@@ -485,6 +485,22 @@ impl CreatedWorkspaceDirectory {
     /// Creates one new owner-and-SYSTEM-protected directory below an existing
     /// absolute local fixed-volume parent. Existing leaves are never adopted.
     pub fn create_protected(parent: &Path, leaf: &str) -> Result<Self, WorkspaceError> {
+        Self::create_protected_inner(parent, leaf, false)
+    }
+
+    /// Reports the new directory's location if validation after creation fails.
+    pub fn create_protected_with_recovery(
+        parent: &Path,
+        leaf: &str,
+    ) -> Result<Self, WorkspaceError> {
+        Self::create_protected_inner(parent, leaf, true)
+    }
+
+    fn create_protected_inner(
+        parent: &Path,
+        leaf: &str,
+        report_recovery: bool,
+    ) -> Result<Self, WorkspaceError> {
         validate_leaf(leaf)?;
         if !parent.is_absolute() {
             return Err(WorkspaceError::InvalidParent);
@@ -502,17 +518,15 @@ impl CreatedWorkspaceDirectory {
             return Err(WorkspaceError::IdentityRejected);
         }
         let owner = CurrentUser::query()?;
-        match create_directory_handle_with_policy(&parent_handle, leaf, &owner.sid_string, true) {
-            Ok(directory) => Ok(directory),
-            Err(WorkspaceError::AlreadyExists) => Err(WorkspaceError::AlreadyExists),
-            Err(error) => Err(WorkspaceError::PartialWorkspace {
-                path: Path::new(&parent_identity.final_path)
-                    .join(leaf)
-                    .to_string_lossy()
-                    .into_owned(),
-                detail: error.to_string(),
-            }),
-        }
+        let recovery_path =
+            report_recovery.then(|| Path::new(&parent_identity.final_path).join(leaf));
+        create_directory_handle(
+            &parent_handle,
+            leaf,
+            &owner.sid_string,
+            true,
+            recovery_path.as_deref(),
+        )
     }
 
     pub fn identity(&self) -> &WindowsFileIdentity {
@@ -1652,6 +1666,16 @@ fn create_directory_handle_with_policy(
     owner_sid: &str,
     protected_acl: bool,
 ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
+    create_directory_handle(parent, leaf, owner_sid, protected_acl, None)
+}
+
+fn create_directory_handle(
+    parent: &File,
+    leaf: &str,
+    owner_sid: &str,
+    protected_acl: bool,
+    recovery_path: Option<&Path>,
+) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
     let descriptor = if protected_acl {
         SecurityDescriptor::owner_system_only(owner_sid, true)?
     } else {
@@ -1666,11 +1690,21 @@ fn create_directory_handle_with_policy(
         true,
         true,
     )?;
-    clear_short_name(&file)?;
-    let owner = OwnedSid::from_string(owner_sid)?;
-    verify_owner_system_acl(&file, &owner, protected_acl, true)?;
-    let identity = directory_identity(&file)?;
-    verify_created_child(parent, leaf, &file, true)?;
+    let validation = (|| {
+        clear_short_name(&file)?;
+        let owner = OwnedSid::from_string(owner_sid)?;
+        verify_owner_system_acl(&file, &owner, protected_acl, true)?;
+        let identity = directory_identity(&file)?;
+        verify_created_child(parent, leaf, &file, true)?;
+        Ok(identity)
+    })();
+    let identity = validation.map_err(|error: WorkspaceError| match recovery_path {
+        Some(path) => WorkspaceError::PartialWorkspace {
+            path: path.to_string_lossy().into_owned(),
+            detail: error.to_string(),
+        },
+        None => error,
+    })?;
     Ok(CreatedWorkspaceDirectory {
         file,
         identity,

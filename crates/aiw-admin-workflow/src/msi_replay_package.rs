@@ -139,7 +139,7 @@ impl VerifiedMsiReplay {
         let run_id = format!("msi-replay-{}", nonce());
         // Intake verification retains a read-only lease on its immediate
         // parent. Workspace creation needs write authority on a different one.
-        let intake_parent = match CreatedWorkspaceDirectory::create_protected(
+        let intake_parent = match CreatedWorkspaceDirectory::create_protected_with_recovery(
             evidence_parent,
             &format!("{run_id}-inputs"),
         ) {
@@ -148,7 +148,7 @@ impl VerifiedMsiReplay {
                 return Err(incomplete_preparation(
                     &run_id,
                     Path::new(&path),
-                    "Protected inputs creation is unconfirmed. Installer intake and workspace preparation did not begin.",
+                    "The protected inputs directory was created, but validation failed. Installer intake and workspace preparation did not begin.",
                     &detail,
                 ).into());
             }
@@ -573,6 +573,25 @@ mod tests {
             ));
             assert!(evidence.read_dir().unwrap().next().is_none());
         }
+    }
+
+    #[test]
+    fn replay_inputs_preserve_errors_before_directory_creation() {
+        let root = Fixture::new();
+        let occupied = root.0.join("existing");
+        std::fs::create_dir(&occupied).unwrap();
+        assert!(matches!(
+            CreatedWorkspaceDirectory::create_protected_with_recovery(&root.0, "existing"),
+            Err(WorkspaceError::AlreadyExists)
+        ));
+        assert!(matches!(
+            CreatedWorkspaceDirectory::create_protected_with_recovery(
+                &root.0.join("missing"),
+                "inputs"
+            ),
+            Err(WorkspaceError::InvalidParent)
+        ));
+        assert_eq!(root.0.read_dir().unwrap().count(), 1);
     }
 
     #[test]
