@@ -497,14 +497,22 @@ impl CreatedWorkspaceDirectory {
         }
         let parent_handle = open_held_parent(&parent_path)?;
         verify_local_acl_volume(&parent_handle)?;
-        if !same_path(
-            &directory_identity(&parent_handle)?.final_path,
-            &parent_path,
-        ) {
+        let parent_identity = directory_identity(&parent_handle)?;
+        if !same_path(&parent_identity.final_path, &parent_path) {
             return Err(WorkspaceError::IdentityRejected);
         }
         let owner = CurrentUser::query()?;
-        create_directory_handle_with_policy(&parent_handle, leaf, &owner.sid_string, true)
+        match create_directory_handle_with_policy(&parent_handle, leaf, &owner.sid_string, true) {
+            Ok(directory) => Ok(directory),
+            Err(WorkspaceError::AlreadyExists) => Err(WorkspaceError::AlreadyExists),
+            Err(error) => Err(WorkspaceError::PartialWorkspace {
+                path: Path::new(&parent_identity.final_path)
+                    .join(leaf)
+                    .to_string_lossy()
+                    .into_owned(),
+                detail: error.to_string(),
+            }),
+        }
     }
 
     pub fn identity(&self) -> &WindowsFileIdentity {

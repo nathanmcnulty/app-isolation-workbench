@@ -2437,7 +2437,7 @@ fn run_general(command: Command) -> Result<()> {
                         replay_root.as_deref().zip(replay_run_id.as_deref()),
                     )?;
                     let result = preparation_result(prepared);
-                    write_json(&result).map_err(|_| {
+                    write_json(&result).map_err(|error| {
                         let intake = result
                             .receipt
                             .msi
@@ -2452,7 +2452,7 @@ fn run_general(command: Command) -> Result<()> {
                             retryable: false,
                             remediation: "Use the retained workspace and run ID to review the pending approval.".into(),
                             detail: format!(
-                                "Preparation workspace: {}. Installer intake location: {intake}. Planning import completed and is pending approval.",
+                                "Preparation workspace: {}. Installer intake location: {intake}. Planning import completed and is pending approval. {error}",
                                 result.workspace_root,
                             ).into(),
                         }.into()

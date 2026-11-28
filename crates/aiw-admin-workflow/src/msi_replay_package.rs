@@ -4,7 +4,9 @@ use aiw_probe::PortableContentEntryKind;
 use aiw_provider_wsb::{
     MsiReviewedEntryPoint, compile_generic_msi_install, compile_reviewed_msi_launch,
 };
-use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory};
+use aiw_windows_platform::{
+    CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory, WorkspaceError,
+};
 
 const SCHEMA: &str = "aiw.dev/msi-replay-package/v0alpha1";
 // Fixed 8.3 names survive ordinary Windows copies without NTFS short-name aliases.
@@ -54,6 +56,24 @@ fn exact_hex(value: &str) -> bool {
 
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+fn incomplete_preparation(run_id: &str, inputs: &Path, state: &str, cause: &str) -> AiwError {
+    let intake = inputs.join(INTAKE);
+    let detail = format!(
+        "Protected inputs location: {}. Installer intake location: {}. {state} {cause}",
+        inputs.display(),
+        intake.display(),
+    );
+    AiwError {
+        code: "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE".into(),
+        summary: "MSI replay preparation did not complete".into(),
+        stage: "msiReplayPreparation".into(),
+        run_id: Some(run_id.into()),
+        retryable: false,
+        remediation: "Preserve the reported paths and inspect their receipts before retrying. Do not approve or start an incomplete replay preparation.".into(),
+        detail: detail.into(),
+    }
 }
 
 fn validate_projects(
@@ -119,26 +139,25 @@ impl VerifiedMsiReplay {
         let run_id = format!("msi-replay-{}", nonce());
         // Intake verification retains a read-only lease on its immediate
         // parent. Workspace creation needs write authority on a different one.
-        let intake_parent = CreatedWorkspaceDirectory::create_protected(
+        let intake_parent = match CreatedWorkspaceDirectory::create_protected(
             evidence_parent,
             &format!("{run_id}-inputs"),
-        )?;
+        ) {
+            Ok(parent) => parent,
+            Err(WorkspaceError::PartialWorkspace { path, detail }) => {
+                return Err(incomplete_preparation(
+                    &run_id,
+                    Path::new(&path),
+                    "Protected inputs creation is unconfirmed. Installer intake and workspace preparation did not begin.",
+                    &detail,
+                ).into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let intake_parent_path = intake_parent.final_path().to_path_buf();
         drop(intake_parent);
-        let retained_inputs = |recovery_state: &str, detail: String| {
-            AiwError {
-            code: "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE".into(),
-            summary: "MSI replay preparation failed after creating protected inputs".into(),
-            stage: "msiReplayPreparation".into(),
-            run_id: Some(run_id.clone().into()),
-            retryable: false,
-            remediation: "Preserve the reported paths and inspect their receipts before retrying. Do not approve or start an incomplete replay preparation.".into(),
-            detail: format!(
-                "Protected inputs directory: {}. Installer intake location: {}. {recovery_state} {detail}",
-                intake_parent_path.display(),
-                intake_parent_path.join(INTAKE).display(),
-            ).into(),
-        }
+        let retained_inputs = |state: &str, cause: &str| {
+            incomplete_preparation(&run_id, &intake_parent_path, state, cause)
         };
         let intake = aiw_windows_platform::import_application_file_with_metadata(
             &intake_parent_path,
@@ -150,7 +169,7 @@ impl VerifiedMsiReplay {
         .map_err(|error| {
             retained_inputs(
                 "Installer intake completion is unconfirmed. No preparation workspace was created.",
-                error.to_string(),
+                &error.to_string(),
             )
         })?;
         let (project, scenario_id) = if verified_entry_point.is_some() {
@@ -179,7 +198,7 @@ impl VerifiedMsiReplay {
             } else {
                 "Installer intake is published. No new preparation workspace was reported."
             };
-            retained_inputs(recovery_state, error.to_string())
+            retained_inputs(recovery_state, &error.to_string())
         })?;
         let workspace = Path::new(&prepared.receipt.workspace.root.final_path);
         aiw_runner::import_windows_sandbox_preparation(
@@ -191,7 +210,7 @@ impl VerifiedMsiReplay {
         .map_err(|error| {
             retained_inputs(
                 "Installer intake and preparation are published. Pending-approval import completion is unconfirmed.",
-                format!("Preparation workspace: {}. {error}", workspace.display()),
+                &format!("Preparation workspace: {}. {error}", workspace.display()),
             )
         })?;
         Ok(prepared)
@@ -562,7 +581,7 @@ mod tests {
         let package = root.0.join("package");
         let mut verified = verify_package(&package, &write_package(&package)).unwrap();
         // Force the runner's planning validator to fail before inspecting Sandbox readiness.
-        verified.install_project.metadata.id.clear();
+        verified.install_project.schema_version.clear();
         let guest_agent = root.0.join("agent.exe");
         let agent_bytes = b"inert guest-agent fixture";
         std::fs::write(&guest_agent, agent_bytes).unwrap();
