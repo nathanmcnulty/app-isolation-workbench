@@ -561,16 +561,21 @@ mod tests {
         std::fs::write(&guest_agent, b"inert guest-agent fixture").unwrap();
         let evidence = root.0.join("evidence");
         std::fs::create_dir(&evidence).unwrap();
+        let wrong_pin = digest(b"different guest-agent fixture");
+        assert!(valid_sha256(&wrong_pin));
 
         for _ in 0..2 {
             let error = verified
-                .prepare(&guest_agent, &"0".repeat(64), &evidence, None)
+                .prepare(&guest_agent, &wrong_pin, &evidence, None)
                 .unwrap_err();
-            assert!(matches!(
-                error.downcast_ref::<aiw_runner::WsbPreparationError>(),
-                Some(aiw_runner::WsbPreparationError::GuestAgent(detail))
-                    if detail.contains("does not match the expected guest-agent identity")
-            ));
+            assert!(
+                matches!(
+                    error.downcast_ref::<aiw_runner::WsbPreparationError>(),
+                    Some(aiw_runner::WsbPreparationError::GuestAgent(detail))
+                        if detail.contains("does not match the expected guest-agent identity")
+                ),
+                "{error:#}",
+            );
             assert!(evidence.read_dir().unwrap().next().is_none());
         }
     }
