@@ -1,17 +1,26 @@
 # Application-neutral migration audit
 
 Reviewed 2026-11-08 against main `b27942a6a71561395ff462083a79d350aac93d15`
-and cleanup `df6f3295c43dbd6636e68526dd0c8d078abc8d68`. This is a source audit
-and implementation checklist, not implemented generic support. It expands
+and cleanup `df6f3295c43dbd6636e68526dd0c8d078abc8d68`. Those revisions date
+the original source inventory and deletion criteria. The audit expands
 [issue #108](https://github.com/nathanmcnulty/app-isolation-workbench/issues/108)
 and [R0-R5 of the roadmap](ROADMAP.md#current-delivery-sequence).
 
-Implementation update 2026-11-14: [the portable CLI slice](APPLICATION-ASSESSMENT.md)
-adds one capability-selected compiler, guest protocol, protected preparation,
-retained reporting and data-only replay package path. Application identities and
-bytes are external inputs. Native acceptance remains pending; the original audit
-and deletion checklist below remain open for installer/GUI mechanisms and legacy
-execution retirement.
+## Shipped replacements and remaining work
+
+| Replacement | Evidence and remaining migration |
+| --- | --- |
+| [Portable CLI assessment and replay](APPLICATION-ASSESSMENT.md#cli-service-path) | One capability-selected compiler, typed guest protocol, protected preparation and verified retained reporting use external application data. Four authenticated runs cover two external workflows under Ordinary and Classic AppContainer. Keep the initial failed database baseline, and carry coverage gaps through every comparison. Broader descendant and policy measurement remain open. [Sampled native evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence). |
+| [Offline MSI discovery and reviewed launch](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install) | Protected exact x64 MSI intake and retained executable selection enable a fresh reviewed launch, including a bounded operator window mode. Sampled discovery, fresh replay and window smoke checks leave broader MSI and EXE normal-use workflows open. |
+| [Desktop replay review and pinned PowerShell preparation handoff](ARCHITECTURE.md#shipped-workflows) | Shared package verification is available for portable and MSI replay. Native MSI replay review and handoff were sampled with VLC. General desktop intake, preparation, approval, execution and results remain R4 work. [Desktop MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [R4](ROADMAP.md#r4---one-administrator-path-and-truthful-reports). |
+
+Retiring the remaining fixed Notepad++, Bambu Studio and 7-Zip execution
+requires transferred regressions and the [R5 matrix and holdout](ROADMAP.md#r5---prove-generality-and-retire-fixed-execution).
+Generic authoring is downstream. [Draft PR #111](https://github.com/nathanmcnulty/app-isolation-workbench/pull/111)
+is paused as a legacy research record. Its lifetime, image and job-accounting
+mechanisms require independent integration and tests in the generic collector
+before they can support descendant coverage.
+[Stabilization disposition](https://github.com/nathanmcnulty/app-isolation-workbench/issues/143#issuecomment-7245669707).
 
 ## Boundary and migration strategy
 
@@ -30,11 +39,11 @@ mechanism must be justified by reusable behavior, not a renamed brand branch.
 
 ## Source inventory and disposition
 
-This is the concrete starting inventory. The implementation owner must finish a
-repository-wide symbol/call-site audit and attach deletion evidence at R5; this
-review does not claim every product string is an execution decision.
+This inventory records the original fixed coupling targeted for retirement.
+Use the shipped replacements above to trace the current generic paths. R5 still
+requires a repository-wide symbol/call-site audit and deletion evidence.
 
-| Surface and inspected source | Current coupling | Replacement and retirement condition |
+| Surface and inspected source | Fixed coupling audited | Replacement and retirement condition |
 | --- | --- | --- |
 | [Schema](../crates/aiw-schema/src/lib.rs) and [schemas](../schemas) | `ApplicationSource` and `ScenarioStep` are generic, but accepted steps exceed live executor coverage. | Extend/version these concepts; publish capability validation and reject unsupported steps explicitly. Preserve old wire meanings. |
 | [CLI](../crates/aiw-cli/src/main.rs) | Product selection and separate MSI/Bambu/7-Zip command families. | One generic service entry; remove new-execution product selection after equivalent generic acceptance. Keep explicit retained-report/recovery compatibility. |
@@ -42,7 +51,7 @@ review does not claim every product string is an execution decision.
 | [Scenario compiler](../crates/aiw-provider-wsb/src/scenario.rs), [Bambu](../crates/aiw-provider-wsb/src/bambu_scenario.rs), [7-Zip](../crates/aiw-provider-wsb/src/sevenzip.rs), imported requests | Fixed paths/process names, stage sequences, installer hashes and result shapes. | One typed capability-selected compiler/protocol. Fixture paths/arguments/assertions become declarative data. Retain legacy validation only for old evidence/recovery. |
 | [Guest dispatch](../crates/aiw-guest-agent/src/main.rs) and its workload modules | Product-specific request variants and execution. | Generic bounded operations and version dispatch. Remove legacy new-execution variants after regression transfer; retain no arbitrary shell verb. |
 | [Windows platform](../crates/aiw-windows-platform/src) `guest_msi`, `guest_document`, `guest_bambu`, `guest_sevenzip`, `guest_standard_user`, `control_appcontainer` | Reusable native safety and file/process primitives mixed with fixed application logic. | Extract held installer/image validation, reviewed MSI/EXE preparation, standard-user launch, job/deadline/output/cleanup, and measured policy controls. Delete product workflow assembly only after portable and native negative tests cover extracted behavior. |
-| [Runner](../crates/aiw-runner/src) preparation/session/report/bundle/profile modules | Shared custody/recovery core plus product-specific preparation, report, package and replay contracts. | Generic preparation and verified observation/report projection; reuse transaction authority. Keep legacy readers separate from any new run authorization. Package/replay later consumes the same plan. |
+| [Runner](../crates/aiw-runner/src) preparation/session/report/bundle/profile modules | Shared custody/recovery core plus product-specific preparation, report, package and replay contracts. | Use the shipped generic preparation, verified reporting and replay machinery where its capabilities cover the workload. Extend coverage through the same transaction authority. Keep legacy readers separate from new run authorization. |
 | [Core](../crates/aiw-core/src), [orchestrator](../crates/aiw-orchestrator/src), [evidence](../crates/aiw-evidence/src), [probe](../crates/aiw-probe/src) | Reusable comparison, approvals, journals, hashes and host/intake observations; some actions bind fixed WSB workspaces. | Reuse rather than create another verdict engine. Review contract changes that let generic preparation enter authoritative state; never accept caller summaries as verified results. |
 | [Desktop backend](../gui/src/main.rs), [Results](../gui/src/results.rs), [frontend](../gui) | Product pickers, package branches, hard-coded application/function projections. | Generic action/identity/function data from shared services; keep read-only versioned historical projections. UI selections cannot bypass service validation. |
 | [MSIX worker](../crates/aiw-msix-worker/src), [VM scripts](../scripts/vm-msix), [packaging](../packaging) | Fixed Notepad++ capture/execution/manifest assets. | Defer generic authoring to R6. Preserve existing historical verification and exact recovery, not a new fixed app distribution route. |
@@ -80,8 +89,9 @@ change; each implementation slice must specify its actual versions and migration
 
 - [ ] Trace every product enum/name/hash/path decision to fixture data, mechanism,
   historical reader/recovery or a specific production deletion.
-- [ ] Implement one generic intake/plan/service/guest/report path without requiring
-  fixture-registry membership, product hash allowlists or per-app compilation.
+- [ ] Extend the shipped generic intake/plan/service/guest/report path to the
+  required matrix without fixture-registry membership, product hash allowlists
+  or per-app compilation.
 - [ ] Transfer ordinary-user launch, custody, timeout, output, denied-access and
   cleanup regressions from existing paths before removing their mechanisms.
 - [ ] Exercise current reference workflows as data on the generic path; compare
