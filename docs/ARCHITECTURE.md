@@ -185,6 +185,8 @@ and payload hashes remain authoritative. Unknown EAs and standalone FILEHASH on
 directories are rejected. `v0alpha1` requires fresh import, not reinterpretation.
 The fixed-tree discard contract retains exact cache binding. Download-stream
 normalization has its own [versioned policy](DOWNLOAD-METADATA-INTAKE.md).
+The [intake acceptance record](IMMUTABLE-SOURCE-INTAKE.md) distinguishes
+receipt-bound source identity, separately inspected metadata and native proof.
 
 ## Local AI, distribution and host scope
 

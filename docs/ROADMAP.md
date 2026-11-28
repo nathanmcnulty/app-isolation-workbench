@@ -92,6 +92,10 @@ identify concrete code to reuse or remove.
   protected intake, approval/session binding, evidence/journal transactions,
   provider planning, scoped observations, recovery and project-owned controls.
   A schema accepting a source or step does not mean execution implements it.
+- The public Windows intake commands import and re-verify protected MSI, EXE
+  and portable-directory sources. See the
+  [intake acceptance record](IMMUTABLE-SOURCE-INTAKE.md) for the status of
+  three-fixture process and provider observations.
 - The desktop and CLI exist. Their end-to-end application paths still dispatch
   fixed Notepad++, Bambu Studio and 7-Zip workflows, with product-specific guest,
   platform, packaging and report branches. General assessment is not complete.
