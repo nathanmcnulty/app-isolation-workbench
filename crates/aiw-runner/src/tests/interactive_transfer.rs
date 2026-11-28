@@ -42,6 +42,151 @@ fn transfer_process(
     }))
 }
 
+fn interactive_markdown(report: &WsbMsiRunReport, expected_schema: &str) -> String {
+    let WsbMsiRunReport::InteractiveSession(session) = report else {
+        panic!("expected interactive report")
+    };
+    assert_eq!(session.schema_version, expected_schema);
+    let markdown = report.to_markdown();
+    assert_eq!(
+        markdown.lines().next(),
+        Some("# Interactive MSI Sandbox session")
+    );
+    assert!(markdown.contains(&format!("Run: {}\n", session.run_id)));
+    assert!(markdown.contains(&format!(
+        "exited normally within the {} second limit after window readiness",
+        session.session_limit_seconds
+    )));
+    assert!(markdown.contains("Recorded exact-session cleanup verified: true."));
+    assert!(markdown.contains("Application PID: 42; elevated: false; integrity RID: 8192."));
+    for (label, hash) in [
+        ("Installer", &session.scenario.installer_sha256),
+        ("Scenario", &session.scenario.scenario_sha256),
+        ("Receipt", &session.receipt_sha256),
+    ] {
+        assert!(markdown.contains(&format!("{label} SHA-256: `{hash}`\n")));
+    }
+    markdown
+}
+
+#[test]
+fn reviewed_msi_operator_session_markdown_preserves_scratch_only_coverage() {
+    use aiw_provider_wsb::{
+        ImportedMsiApplicationToken, ImportedMsiGuestRequest, ImportedMsiRuntimeContext,
+        MSI_ENTRY_POINT_SELECTION_VERSION, MsiInstallDiscovery, MsiLaunchCandidate,
+        MsiMachineProductState, MsiReviewedEntryPoint, StandardUserRuntimeContext,
+        compile_reviewed_msi_launch,
+    };
+    let mut project: Project = serde_yaml::from_str(include_str!(
+        "../../../../examples/notepad-plus-plus-msi.aiw.yaml"
+    ))
+    .unwrap();
+    let aiw_schema::ApplicationSource::Msi(source) = &mut project.application else {
+        panic!("expected MSI project")
+    };
+    let code = "{A1234567-89AB-CDEF-0123-456789ABCDEF}";
+    let candidate = MsiLaunchCandidate {
+        component_code: code.into(),
+        relative_path: r"Vendor\Tool.exe".into(),
+        size_bytes: 1024,
+        sha256: "a".repeat(64),
+    };
+    source.entry_points[0].path = candidate.relative_path.clone();
+    let installer_sha256 = source.sha256.clone();
+    let scenario = &mut project.scenarios[0];
+    let aiw_schema::ScenarioStep::WaitForProcess { image, .. } = &mut scenario.steps[2] else {
+        panic!("expected wait for application process")
+    };
+    *image = "Tool.exe".into();
+    scenario.steps[3] = aiw_schema::ScenarioStep::WaitForUserClose {
+        timeout_seconds: 90,
+    };
+    let run_id = "reviewed-session";
+    let reviewed = MsiReviewedEntryPoint {
+        schema_version: MSI_ENTRY_POINT_SELECTION_VERSION.into(),
+        source_run_id: "install-only".into(),
+        source_receipt_sha256: "b".repeat(64),
+        source_evidence_root_hash: "c".repeat(64),
+        source_project_revision_sha256: "d".repeat(64),
+        installer_sha256: installer_sha256.clone(),
+        product_code: code.into(),
+        candidate: candidate.clone(),
+    };
+    let compiled =
+        compile_reviewed_msi_launch(&project, "install-launch-close", run_id, &reviewed).unwrap();
+    assert!(compiled.is_reviewed_operator_session());
+    let session_limit_seconds = compiled.interactive_session_seconds.unwrap();
+    let request = ImportedMsiGuestRequest::new(
+        run_id,
+        deterministic_sandbox_id(run_id),
+        "e".repeat(64),
+        "f".repeat(64),
+        compiled,
+        installer_sha256,
+        2048,
+        "1".repeat(64),
+    )
+    .unwrap();
+    let scenario = ImportedMsiScenarioResult::reviewed_launch(
+        &request,
+        MsiInstallDiscovery {
+            product_code: code.into(),
+            before_install: MsiMachineProductState::NotRegistered,
+            after_install: MsiMachineProductState::Installed,
+            candidates: vec![candidate],
+            candidate_scan_complete: true,
+        },
+        42,
+        0,
+    )
+    .unwrap();
+    let application_token = ImportedMsiApplicationToken::new(
+        &request,
+        &scenario,
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": "aiw.dev/token-evidence/v0alpha1",
+            "processId": 42, "tokenType": "primary", "isAppContainer": false,
+            "userSid": "S-1-5-21-1-2-3-1001",
+            "integrity": {"sid": "S-1-16-8192", "rid": 8192, "level": "medium"},
+            "elevationType": "default", "isElevated": false,
+            "capabilities": [], "restrictedSidCount": 0
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let standard_user_context = ImportedMsiRuntimeContext::new(
+        &request,
+        &scenario,
+        &application_token,
+        StandardUserRuntimeContext {
+            user_sid: application_token.token.user_sid.clone(),
+            profile_path: r"C:\Users\AiwStandardUser".into(),
+            roaming_app_data: r"C:\Users\AiwStandardUser\AppData\Roaming".into(),
+            local_app_data: r"C:\Users\AiwStandardUser\AppData\Local".into(),
+            administrators_enabled: false,
+        },
+    )
+    .unwrap();
+    let report = WsbMsiRunReport::InteractiveSession(Box::new(crate::WsbMsiInteractiveReport {
+        schema_version: "aiw.dev/wsb-msi-interactive-report/v0alpha1".into(),
+        run_id: run_id.into(),
+        session_limit_seconds,
+        recorded_cleanup_verified: true,
+        receipt_sha256: "2".repeat(64),
+        evidence_root_hash: "3".repeat(64),
+        scenario,
+        application_token,
+        standard_user_context,
+        document_transfer: None,
+    }));
+    let markdown = interactive_markdown(&report, "aiw.dev/wsb-msi-interactive-report/v0alpha1");
+    assert!(markdown.contains("No document workflow or human interaction is verified."));
+    assert!(markdown.contains(
+        "Scratch data is discarded with the worker; no host document transfer was requested."
+    ));
+    assert!(!markdown.contains("Notepad++"));
+}
+
 #[test]
 fn transfer_execution_rejects_contradictory_output_after_cleanup() {
     // Each receipt hashes its actual artifact correctly. Cross-artifact binding
@@ -219,14 +364,19 @@ fn protected_transfer_preparation_completion_report_and_export() {
     let report =
         report_windows_sandbox_msi_run(&root, "w1-run", &project, &start.guest_agent.sha256)
             .unwrap();
+    let markdown = interactive_markdown(&report, "aiw.dev/wsb-msi-interactive-report/v0alpha2");
+    assert!(markdown.contains("The bounded UTF-8 document transfer is verified."));
+    assert!(markdown.contains(&format!(
+        "Input 14 bytes (`{}`); output {} bytes (`{}`).",
+        hex::encode(Sha256::digest(b"approved input")),
+        output.len(),
+        hex::encode(Sha256::digest(output))
+    )));
+    assert!(markdown.contains("explicit export of the receipt-bound artifact"));
     let WsbMsiRunReport::InteractiveSession(interactive) = report else {
         panic!("expected interactive report")
     };
     assert_eq!(interactive.receipt_sha256, execution.receipt_sha256);
-    assert_eq!(
-        interactive.schema_version,
-        "aiw.dev/wsb-msi-interactive-report/v0alpha2"
-    );
     assert!(
         report_windows_sandbox_msi(&root, "w1-run", &project, &start.guest_agent.sha256).is_err()
     );
