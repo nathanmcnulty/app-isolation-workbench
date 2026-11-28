@@ -215,7 +215,12 @@ try {
         } elseif ($inspection.sha256 -ine $contentHash -or $inspection.sizeBytes -ne (Get-Item -LiteralPath $case.Source).Length) {
             throw "$kind inspection disagrees with the pinned source"
         }
-        if ($kind -eq 'exe' -and $inspection.architecture -cne 'x64') { throw 'EXE inspection did not observe x64' }
+        $expectedArchitecture = if ($kind -eq 'exe') { 'x64' } else { 'unknown' }
+        if ($inspection.architecture -cne $expectedArchitecture -or
+            $inspection.signatureStatus -cnotin @('available', 'missing', 'unknown') -or
+            ($isPortable -and $inspection.signatureStatus -cne 'unknown')) {
+            throw "$kind inspection did not retain the expected architecture and signature observation states"
+        }
 
         $verifiedIntakes = foreach ($number in 1, 2) {
             $id = "$kind-$number"

@@ -22,14 +22,19 @@ Start use separate commands and authority.
 records file import's supported-host tests at `90ae46c`.
 [PR #59](https://github.com/nathanmcnulty/app-isolation-workbench/pull/59#issuecomment-5487528087)
 records the subsequent supported-host suite for portable import. Hosted run
-`33458877228` failed closed on an owner mismatch. [Issue #60](https://github.com/nathanmcnulty/app-isolation-workbench/issues/60)
-owns the hosted owner-context proof. The [installer corpus](INSTALLER-CORPUS.md)
+`33458877228` failed closed on an owner mismatch. [PR #151](https://github.com/nathanmcnulty/app-isolation-workbench/pull/151)
+resolved the hosted proof for #60 at `e498437`. The
+[hosted job](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/46191077661/job/141121753743)
+recorded matching TokenUser and object owners in nine readbacks under an
+elevated test process and rejected an actual Administrators-owned control
+file. That hosted owner test has a different context from the non-elevated
+CLI and its process observer below. The [installer corpus](INSTALLER-CORPUS.md)
 contains retained direct vendor-file import and verification. The
 [reviewed MSI workflow](https://github.com/nathanmcnulty/app-isolation-workbench/pull/130) records a project-control
 MSI imported for a later disposable-worker trial. Those records cover individual
 paths. The three-purpose-built-input intake-only observation remains pending.
 
-## Type checks and remaining contract gaps
+## Current-path acceptance and future inspection
 
 The [file slice acceptance](https://github.com/nathanmcnulty/app-isolation-workbench/issues/56)
 and PR #57 specify copying already-inspected, exact held bytes. Their type
@@ -41,26 +46,26 @@ the root and descendants. The receipt's `sourceKind` binds the import route.
 `msi_and_exe_import_receipts_verify_after_all_writers_close` deliberately uses
 opaque fixture bytes under both suffixes.
 
-- **File content kind.** A PE renamed to `.msi` can pass the public intake
-  checks. If #51 requires binary-format mismatch rejection, the maintenance
-  gap is a bounded classifier over the held source in the public file import
-  path. Acceptance must include correctly named valid MSI and EXE controls,
-  each valid format renamed to the other extension, and malformed/truncated
-  headers. A contradictory format must fail with a stable structured error
-  before creating any intake root. The classifier must use the held bytes and
-  preserve the no-execution boundary. A two-way header check alone would leave
-  MSI database and PE loader validity unmeasured.
-- **Receipt-bound metadata.** Current receipts omit architecture, product
-  version and signature observations. Static inspection supplies a separate
-  EXE machine and signature status. If receipt-bound metadata is required for
-  #51, add a versioned receipt field or a hash-bound inspection record. Test
-  known EXE machine and version-resource values, known MSI platform and
-  ProductVersion values, absent/malformed metadata, and signature observations
-  under the existing cache-only policy. Any portable binary observations need
-  a manifest entry and digest of their own. Verify the binding to the same held
-  SHA-256 and size, reject altered observations, and preserve legacy receipt
-  verification. Missing, unavailable and unvalidated observations must
-  remain distinguishable from trust.
+The original #51 asks for extension/type rejection and identity binding for
+available architecture, version and signer observations. The
+[stabilization review](https://github.com/nathanmcnulty/app-isolation-workbench/issues/143)
+adopts the merged contracts from #52 through #59 for current-path acceptance.
+File type means an ordinary file with the selected extension. The public
+intake can transport a PE renamed to `.msi` as opaque bytes. Content-format
+classification or admission belongs to the future
+[assessment inspection scope](https://github.com/nathanmcnulty/app-isolation-workbench/issues/7).
+
+For metadata, current-path acceptance requires a separately retained held
+inspection linked to the receipt by source kind, SHA-256 and size, or by
+portable manifest identity. The driver also compares native source authority
+and checks that Verify identifies the committed receipt. A failed comparison
+is a current-path gap. The matching fields carry identity evidence, and the
+inspection carries observed and unknown metadata. Product version, MSI
+architecture, portable entry-point architecture, signer identity and
+timestamp remain unmeasured here. Versioned receipt metadata and bounded
+format parsers belong to #7. Any future version must preserve legacy receipt
+verification and bind static observations to the same held bytes. Portable
+binary observations need a manifest entry and digest of their own.
 
 ## Fixture and observation record
 
