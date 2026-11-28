@@ -116,13 +116,14 @@ coordination. Preserve lock/lease ordering and persisted provider transactions.
 Read-only `run status`/reporting must not repair state; `run recover` is explicit.
 Legacy recovery remains limited to the authority its original version recorded.
 
-The private discard proof is still bounded to an exact 19-object tree: protected
-external checkpoint, immutable depublish commit, exact non-replacing rename,
-hash-chained pre-disposition records, handle-only deletion and terminal receipt.
-Foreign/ambiguous state is preserved. Root absence alone is not complete cleanup.
-File flushes do not establish parent-directory/power-loss durability. Do not expose
-that proof as general workspace deletion; public discard and real retained workspace
-shapes need their own design and verification.
+Administrator [prepared discard](WINDOWS-SANDBOX-AUTOMATION.md#discard-an-imported-golden-probe-preparation)
+uses the exact 19-object golden-probe tree, a protected external checkpoint,
+an immutable depublish commit, a non-replacing rename, hash-chained
+pre-disposition records, held-handle deletion and a terminal receipt.
+Recovery preserves foreign or ambiguous state. Completion requires the exact
+disposition chain as well as physical absence. File flushes support strict
+reopen recovery after process interruption. Parent-directory and power-loss
+durability remain unmeasured.
 
 ## Evidence and comparison rules
 

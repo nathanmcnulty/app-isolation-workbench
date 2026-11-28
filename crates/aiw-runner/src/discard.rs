@@ -1,4 +1,4 @@
-//! Private, checkpoint-bound Windows Sandbox depublish transaction.
+//! Checkpoint-bound Windows Sandbox preparation discard.
 //!
 //! This workflow may publish only the protected external intent, the hash-bound
 //! internal revocation record, and the protected external fixed-tree
@@ -27,20 +27,20 @@ use aiw_windows_platform::{
     DispositionProgressBindingEvidence, DispositionProgressError, DispositionProgressSlotState,
     ExactDisposeError, HeldCheckpointBoundWsbDisposition, HeldCleanupReceiptPublication,
     HeldDepublishCommitPublication, HeldDiscardCheckpointPublication, HeldDiscardIntentPublication,
-    HeldDispositionProgressPublication, ReopenedCleanupReceipt, ReopenedDepublishCommit,
-    ReopenedDiscardCheckpoint, ReopenedDiscardIntent, ReopenedDispositionProgress,
-    RunCoordinationKey, RunCoordinationLease, RunCoordinationMode, WsbRootDepublishObservation,
-    WsbRootNamespaceState, classify_checkpoint_bound_wsb_root, classify_cleanup_receipt_slot,
-    classify_disposition_progress_slot, hold_fixed_wsb_tree_for_checkpoint,
-    locate_depublish_commit_from_persisted_root, reopen_checkpoint_bound_wsb_disposition,
-    reopen_checkpoint_bound_wsb_root, reopen_existing_cleanup_receipt,
-    reopen_existing_depublish_commit, reopen_existing_discard_checkpoint,
-    reopen_existing_disposition_progress, reopen_prepared_cleanup_receipt,
-    reopen_prepared_depublish_commit, reopen_prepared_discard_checkpoint,
-    reopen_prepared_discard_intent, reopen_prepared_disposition_progress,
-    reopen_published_discard_intent, reserve_cleanup_receipt, reserve_depublish_commit,
-    reserve_discard_checkpoint, reserve_disposition_progress, stage_discard_intent,
-    try_acquire_run_coordination,
+    HeldDispositionProgressPublication, LocatedDepublishCommit, ReopenedCleanupReceipt,
+    ReopenedDepublishCommit, ReopenedDiscardCheckpoint, ReopenedDiscardIntent,
+    ReopenedDispositionProgress, RunCoordinationKey, RunCoordinationLease, RunCoordinationMode,
+    WsbRootDepublishObservation, WsbRootNamespaceState, classify_checkpoint_bound_wsb_root,
+    classify_cleanup_receipt_slot, classify_disposition_progress_slot,
+    hold_fixed_wsb_tree_for_checkpoint, locate_depublish_commit_from_persisted_root,
+    reopen_checkpoint_bound_wsb_disposition, reopen_checkpoint_bound_wsb_root,
+    reopen_existing_cleanup_receipt, reopen_existing_depublish_commit,
+    reopen_existing_discard_checkpoint, reopen_existing_disposition_progress,
+    reopen_prepared_cleanup_receipt, reopen_prepared_depublish_commit,
+    reopen_prepared_discard_checkpoint, reopen_prepared_discard_intent,
+    reopen_prepared_disposition_progress, reopen_published_discard_intent, reserve_cleanup_receipt,
+    reserve_depublish_commit, reserve_discard_checkpoint, reserve_disposition_progress,
+    stage_discard_intent, try_acquire_run_coordination,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,7 +48,7 @@ use thiserror::Error;
 
 use crate::preparation::{
     WsbPreparationError, open_verified_windows_sandbox_preparation,
-    require_current_readiness_matches_receipt,
+    require_current_readiness_matches_receipt, require_readiness,
 };
 
 const DISCARD_INTENT_SCHEMA: &str = "aiw.dev/wsb-discard-intent/v0alpha1";
@@ -68,7 +68,7 @@ const TERMINAL_CLEANUP_POLICY: &str = "checkpoint-bound-full-disposition-v1";
 const TERMINAL_CLEANUP_OPERATION: &str = "recordTerminalCleanup";
 
 #[derive(Debug, Error)]
-pub(crate) enum WsbDiscardPreparationError {
+pub enum WsbDiscardPreparationError {
     #[error("discard preparation contract is invalid: {0}")]
     Contract(String),
     #[error("verified WSB preparation could not be reopened: {0}")]
@@ -87,6 +87,139 @@ pub(crate) enum WsbDiscardPreparationError {
     DispositionProgress(#[from] DispositionProgressError),
     #[error("protected terminal cleanup receipt failed: {0}")]
     CleanupReceipt(#[from] CleanupReceiptError),
+}
+
+/// Inputs for an explicit discard or exact retry of an imported golden-probe preparation.
+pub struct WsbPreparedDiscardRequest<'a> {
+    pub original_root: &'a Path,
+    pub run_id: &'a str,
+    pub project: &'a Project,
+    pub expected_guest_agent_sha256: &'a str,
+    pub requested_by: &'a str,
+    pub requested_at: &'a str,
+    pub completed_at: &'a str,
+}
+
+/// Verified projection of the terminal receipt for this exact transaction.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbPreparedDiscardResult {
+    pub schema_version: &'static str,
+    pub run_id: String,
+    pub cleanup_id: String,
+    pub disposed_object_count: u8,
+    pub terminal_receipt_path: String,
+    pub terminal_receipt_sha256: String,
+}
+
+/// Revoke and discard the exact fixed tree, or resume its persisted transaction.
+/// Always reuse all request fields after interruption, including both timestamps.
+pub fn discard_prepared_windows_sandbox(
+    request: WsbPreparedDiscardRequest<'_>,
+) -> Result<WsbPreparedDiscardResult, WsbDiscardPreparationError> {
+    require_request_text("requestedBy", request.requested_by)?;
+    require_canonical_utc_timestamp("requestedAt", request.requested_at)?;
+    require_canonical_utc_timestamp("completedAt", request.completed_at)?;
+    if request.completed_at < request.requested_at {
+        return Err(WsbDiscardPreparationError::Contract(
+            "completedAt precedes requestedAt".to_owned(),
+        ));
+    }
+    if !is_sha256(request.expected_guest_agent_sha256) {
+        return Err(WsbDiscardPreparationError::Contract(
+            "expected guest-agent identity is not lowercase SHA-256".to_owned(),
+        ));
+    }
+
+    match locate_depublish_commit_from_persisted_root(request.original_root, request.run_id) {
+        Ok(located) => {
+            let authority = reopen_windows_sandbox_depublish_authority(
+                request.original_root,
+                request.run_id,
+                located,
+                DepublishRecoveryMode::ResumeDiscard,
+                Some(&request),
+            )?;
+            finish_public_discard(authority, request.completed_at)
+        }
+        Err(DepublishCommitError::Missing) => {
+            let layout = RunLayout::new(request.original_root, request.run_id)
+                .map_err(|error| WsbDiscardPreparationError::Orchestrator(error.to_string()))?;
+            let prepared = prepare_windows_sandbox_discard(
+                &layout,
+                request.original_root,
+                request.project,
+                request.expected_guest_agent_sha256,
+                request.requested_by,
+                request.requested_at,
+            )?;
+            require_no_post_depublish_records(prepared.checkpoint())?;
+            let authority = depublish_prepared_windows_sandbox(prepared)?;
+            finish_public_discard(authority, request.completed_at)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn terminal_receipt_slot(
+    checkpoint: &WsbDiscardCheckpointV0Alpha1,
+) -> Result<CleanupReceiptSlotState, WsbDiscardPreparationError> {
+    Ok(classify_cleanup_receipt_slot(
+        &checkpoint.inventory.workspace,
+        &checkpoint.run_id,
+        &checkpoint.revocation.discard_intent_binding.store_key,
+    )?)
+}
+
+fn require_no_post_depublish_records(
+    checkpoint: &WsbDiscardCheckpointV0Alpha1,
+) -> Result<(), WsbDiscardPreparationError> {
+    let workspace = &checkpoint.inventory.workspace;
+    let run_id = &checkpoint.run_id;
+    let store_key = &checkpoint.revocation.discard_intent_binding.store_key;
+    if terminal_receipt_slot(checkpoint)? != CleanupReceiptSlotState::Absent {
+        return Err(WsbDiscardPreparationError::Contract(
+            "terminal receipt exists before depublish".to_owned(),
+        ));
+    }
+    for ordinal in 0..WSB_FIXED_OBJECT_DELETE_ORDER.len() as u8 {
+        if classify_disposition_progress_slot(workspace, run_id, store_key, ordinal)?
+            != DispositionProgressSlotState::Absent
+        {
+            return Err(WsbDiscardPreparationError::Contract(
+                "disposition progress exists before depublish".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn finish_public_discard<A: WsbTombstoneDispositionAuthority>(
+    authority: A,
+    completed_at: &str,
+) -> Result<WsbPreparedDiscardResult, WsbDiscardPreparationError> {
+    let completed = match terminal_receipt_slot(authority.checkpoint())? {
+        CleanupReceiptSlotState::Absent => dispose_checkpoint_bound_wsb_tombstone(authority)?,
+        CleanupReceiptSlotState::Pending | CleanupReceiptSlotState::Published => {
+            reopen_completed_checkpoint_bound_wsb_disposition(authority)?
+        }
+        CleanupReceiptSlotState::Ambiguous => {
+            return Err(WsbDiscardPreparationError::Contract(
+                "terminal cleanup receipt pending and final namespaces are both occupied"
+                    .to_owned(),
+            ));
+        }
+    };
+    let terminal = publish_terminal_wsb_cleanup_receipt(completed, completed_at)?;
+    terminal.revalidate()?;
+    Ok(WsbPreparedDiscardResult {
+        schema_version: "aiw.dev/wsb-prepared-discard-result/v0alpha1",
+        run_id: terminal.receipt.run_id.clone(),
+        cleanup_id: terminal.receipt.cleanup_id.clone(),
+        disposed_object_count: terminal.receipt.disposed_object_count,
+        terminal_receipt_path: terminal.publication.final_path().to_owned(),
+        terminal_receipt_sha256: terminal.receipt_sha256().to_owned(),
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1187,6 +1320,7 @@ pub(crate) fn recover_terminal_wsb_cleanup_receipt(
 enum DepublishRecoveryMode {
     CompleteDepublish,
     DispositionOnly,
+    ResumeDiscard,
 }
 
 fn recover_windows_sandbox_depublish_authority(
@@ -1195,6 +1329,16 @@ fn recover_windows_sandbox_depublish_authority(
     mode: DepublishRecoveryMode,
 ) -> Result<RecoveredDepublishedWsbTombstone, WsbDiscardPreparationError> {
     let located = locate_depublish_commit_from_persisted_root(original_root, run_id)?;
+    reopen_windows_sandbox_depublish_authority(original_root, run_id, located, mode, None)
+}
+
+fn reopen_windows_sandbox_depublish_authority(
+    original_root: &Path,
+    run_id: &str,
+    located: LocatedDepublishCommit,
+    mode: DepublishRecoveryMode,
+    request: Option<&WsbPreparedDiscardRequest<'_>>,
+) -> Result<RecoveredDepublishedWsbTombstone, WsbDiscardPreparationError> {
     let commit: WsbDepublishCommitV0Alpha1 =
         serde_json::from_slice(located.commit()).map_err(|error| {
             WsbDiscardPreparationError::Contract(format!(
@@ -1264,6 +1408,17 @@ fn recover_windows_sandbox_depublish_authority(
     checkpoint_publication.revalidate()?;
 
     let state = classify_checkpoint_bound_wsb_root(&checkpoint.inventory)?;
+    if let Some(request) = request {
+        let intent = validate_discard_retry(request, &intent_publication, &checkpoint)?;
+        if state == WsbRootNamespaceState::Original {
+            require_no_post_depublish_records(&checkpoint)?;
+        }
+        // A terminal receipt can only be validated or published over an already
+        // complete physical prefix. It needs no current provider observation.
+        if terminal_receipt_slot(&checkpoint)? == CleanupReceiptSlotState::Absent {
+            require_current_readiness_matches_intent(&intent)?;
+        }
+    }
     let (commit_publication, observation) = match commit_reopened {
         ReopenedDepublishCommit::Publishable(value) => {
             if mode == DepublishRecoveryMode::DispositionOnly {
@@ -1292,7 +1447,7 @@ fn recover_windows_sandbox_depublish_authority(
             publication.revalidate()?;
             let observation = match state {
                 WsbRootNamespaceState::Original
-                    if mode == DepublishRecoveryMode::CompleteDepublish =>
+                    if mode != DepublishRecoveryMode::DispositionOnly =>
                 {
                     let tree = reopen_checkpoint_bound_wsb_root(&checkpoint.inventory, state)?;
                     tree.revalidate()?;
@@ -1306,7 +1461,7 @@ fn recover_windows_sandbox_depublish_authority(
                     tombstone_path: commit.tombstone_path.clone(),
                 },
                 WsbRootNamespaceState::Absent | WsbRootNamespaceState::Foreign
-                    if mode == DepublishRecoveryMode::DispositionOnly =>
+                    if mode != DepublishRecoveryMode::CompleteDepublish =>
                 {
                     WsbRootDepublishObservation {
                         root_id: checkpoint.inventory.objects[0].id.clone(),
@@ -1327,7 +1482,7 @@ fn recover_windows_sandbox_depublish_authority(
         DepublishRecoveryMode::CompleteDepublish => {
             recovered_state == WsbRootNamespaceState::Tombstone
         }
-        DepublishRecoveryMode::DispositionOnly => matches!(
+        DepublishRecoveryMode::DispositionOnly | DepublishRecoveryMode::ResumeDiscard => matches!(
             recovered_state,
             WsbRootNamespaceState::Tombstone
                 | WsbRootNamespaceState::Absent
@@ -1348,6 +1503,92 @@ fn recover_windows_sandbox_depublish_authority(
         commit_publication,
         observation,
     })
+}
+
+fn validate_discard_retry(
+    request: &WsbPreparedDiscardRequest<'_>,
+    publication: &HeldDiscardIntentPublication,
+    checkpoint: &WsbDiscardCheckpointV0Alpha1,
+) -> Result<WsbDiscardIntent, WsbDiscardPreparationError> {
+    let bytes = publication.read_verified_bytes()?;
+    let intent: WsbDiscardIntent = serde_json::from_slice(&bytes).map_err(|error| {
+        WsbDiscardPreparationError::Contract(format!(
+            "persisted discard intent is invalid: {error}"
+        ))
+    })?;
+    let revocation = &checkpoint.revocation;
+    if canonical_bytes(&intent)? != bytes
+        || intent.schema_version != DISCARD_INTENT_SCHEMA
+        || intent.phase != DISCARD_PHASE
+        || intent.fixed_tree_contract != WSB_FIXED_TREE_CONTRACT_VERSION
+        || intent.run_id != checkpoint.run_id
+        || intent.cleanup_id != checkpoint.cleanup_id
+        || intent.workspace != checkpoint.inventory.workspace
+        || intent.tombstone_leaf != checkpoint.inventory.tombstone_leaf
+        || intent.workspace_identity_sha256 != revocation.workspace_identity_sha256
+        || intent.plan_sha256 != revocation.plan_sha256
+        || intent.import_receipt_sha256 != revocation.import_receipt_sha256
+        || intent.control_path != publication.final_path()
+        || intent.coordination_binding_sha256 != publication.store_key()
+        || intent.requested_by != revocation.requested_by
+        || intent.requested_at != revocation.requested_at
+        || !tombstone_matches_cleanup(&intent)
+    {
+        return Err(WsbDiscardPreparationError::Contract(
+            "persisted intent differs from the exact checkpoint-bound revocation".to_owned(),
+        ));
+    }
+    let project_hash = project_revision_hash(request.project)
+        .map_err(|error| WsbDiscardPreparationError::Orchestrator(error.to_string()))?;
+    require_exact_bindings(&[
+        ("requester", request.requested_by, &intent.requested_by),
+        (
+            "request timestamp",
+            request.requested_at,
+            &intent.requested_at,
+        ),
+        ("project", &project_hash, &intent.project_revision_sha256),
+        (
+            "guest agent",
+            request.expected_guest_agent_sha256,
+            &intent.guest_agent_sha256,
+        ),
+    ])?;
+    Ok(intent)
+}
+
+fn require_current_readiness_matches_intent(
+    intent: &WsbDiscardIntent,
+) -> Result<(), WsbDiscardPreparationError> {
+    let readiness = aiw_windows_platform::assess_windows_sandbox();
+    let trusted = require_readiness(&readiness)?;
+    require_exact_bindings(&[
+        (
+            "provider",
+            &trusted.provider.sha256,
+            &intent.provider_sha256,
+        ),
+        (
+            "provider package",
+            &canonical_hash(trusted.package)?,
+            &intent.provider_package_sha256,
+        ),
+        (
+            "provider catalog",
+            &trusted.catalog.catalog_sha256,
+            &intent.provider_catalog_sha256,
+        ),
+        (
+            "provider file",
+            &canonical_hash(trusted.file_identity)?,
+            &intent.provider_file_identity_sha256,
+        ),
+        (
+            "provider protocol",
+            &canonical_hash(&readiness.cli_protocol)?,
+            &intent.provider_protocol_sha256,
+        ),
+    ])
 }
 
 fn materialize_depublish_commit(
@@ -2518,6 +2759,116 @@ mod tests {
         assert!(tombstone_matches_cleanup(&intent));
         intent.tombstone_leaf = format!("{TOMBSTONE_PREFIX}{}", "9".repeat(64));
         assert!(!tombstone_matches_cleanup(&intent));
+    }
+
+    #[test]
+    #[ignore = "requires a supported Windows Sandbox provider with an empty session list on a disposable worker"]
+    fn native_public_discard_resumes_checkpoint_commit_and_disposition_prefixes() {
+        use crate::preparation::{
+            import_windows_sandbox_preparation, prepare_windows_sandbox_bundle,
+        };
+        use std::{fs, path::PathBuf};
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let base = Fixture(native_unique_parent("public-recovery"));
+        let parent =
+            aiw_windows_platform::CreatedWorkspaceDirectory::create_protected(&base.0, "authority")
+                .unwrap();
+        let parent_path = parent.final_path().to_owned();
+        drop(parent);
+        let project = native_project();
+        let agent = std::env::current_exe().unwrap();
+        let agent_sha256 = hash_bytes(&fs::read(&agent).unwrap());
+        let sentinel = parent_path.join("keep.txt");
+        fs::write(&sentinel, b"unrelated sibling").unwrap();
+
+        for run_id in ["after-checkpoint", "after-commit", "after-disposition"] {
+            let root = parent_path.join(run_id);
+            prepare_windows_sandbox_bundle(
+                run_id,
+                &project,
+                &agent,
+                &agent_sha256,
+                &parent_path,
+                run_id,
+                "2026-11-28T12:00:00Z",
+            )
+            .unwrap();
+            import_windows_sandbox_preparation(
+                &root,
+                &project,
+                &agent_sha256,
+                "2026-11-28T12:01:00Z",
+            )
+            .unwrap();
+            let layout = RunLayout::new(&root, run_id).unwrap();
+            let prepared = prepare_windows_sandbox_discard(
+                &layout,
+                &root,
+                &project,
+                &agent_sha256,
+                "fixture-operator",
+                "2026-11-28T12:02:00Z",
+            )
+            .unwrap();
+            let tombstone = parent_path.join(&prepared.checkpoint.inventory.tombstone_leaf);
+            match run_id {
+                "after-checkpoint" => drop(prepared),
+                "after-commit" => {
+                    let tree = reopen_checkpoint_bound_wsb_root(
+                        prepared.inventory(),
+                        WsbRootNamespaceState::Original,
+                    )
+                    .unwrap();
+                    materialize_depublish_commit(&prepared, &tree).unwrap();
+                }
+                "after-disposition" => {
+                    let depublished = depublish_prepared_windows_sandbox(prepared).unwrap();
+                    let (count, mut tree) =
+                        reopen_disposition_physical_prefix(&depublished.checkpoint().inventory)
+                            .unwrap();
+                    assert_eq!(count, 0);
+                    let previous = canonical_hash(depublished.depublish_commit()).unwrap();
+                    let progress =
+                        materialize_disposition_progress(&depublished, &tree, 0, &previous)
+                            .unwrap();
+                    assert_eq!(tree.dispose_next().unwrap().sequence, 0);
+                    drop(progress);
+                }
+                _ => unreachable!(),
+            }
+            let request = |requested_by| WsbPreparedDiscardRequest {
+                original_root: &root,
+                run_id,
+                project: &project,
+                expected_guest_agent_sha256: &agent_sha256,
+                requested_by,
+                requested_at: "2026-11-28T12:02:00Z",
+                completed_at: "2026-11-28T12:03:00Z",
+            };
+            let namespace_before = (root.exists(), tombstone.exists());
+            assert!(discard_prepared_windows_sandbox(request("different-operator")).is_err());
+            assert_eq!((root.exists(), tombstone.exists()), namespace_before);
+            let result = discard_prepared_windows_sandbox(request("fixture-operator")).unwrap();
+            assert_eq!(result.disposed_object_count, 19);
+            assert_eq!(
+                discard_prepared_windows_sandbox(request("fixture-operator")).unwrap(),
+                result,
+            );
+            assert!(!root.exists());
+            assert!(!tombstone.exists());
+            assert_eq!(fs::read(&sentinel).unwrap(), b"unrelated sibling");
+            eprintln!(
+                "{run_id}: verified terminal receipt {}",
+                result.terminal_receipt_sha256
+            );
+        }
     }
 
     #[cfg(windows)]

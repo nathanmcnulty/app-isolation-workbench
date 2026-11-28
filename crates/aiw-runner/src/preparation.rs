@@ -2169,8 +2169,7 @@ fn open_verified_preparation_with_inspector(
             || receipt.application_assessment.is_some())
     {
         return Err(WsbPreparationError::Contract(
-            "private golden discard does not authorize imported application workspace deletion"
-                .to_owned(),
+            "discard requires the fixed golden-probe workspace shape".to_owned(),
         ));
     }
     require_hash(expected_guest_agent_sha256).map_err(|_| {

@@ -99,6 +99,11 @@ pub use settings_comparison::WsbSettingsComparison;
 pub use settings_comparison::report_windows_sandbox_settings_comparison;
 #[cfg(windows)]
 mod discard;
+#[cfg(windows)]
+pub use discard::{
+    WsbDiscardPreparationError, WsbPreparedDiscardRequest, WsbPreparedDiscardResult,
+    discard_prepared_windows_sandbox,
+};
 mod msi_document;
 mod preparation;
 pub use assessment_report::{

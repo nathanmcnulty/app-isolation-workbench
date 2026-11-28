@@ -47,6 +47,192 @@ fn aiw() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_aiw"))
 }
 
+fn discard_prepared_command(root: &Path, run_id: &str, project: &Path, pin: &str) -> Command {
+    let mut command = Command::new(aiw());
+    command
+        .args(["admin", "discard-prepared-wsb", "--root"])
+        .arg(root)
+        .args(["--run-id", run_id, "--project"])
+        .arg(project)
+        .args([
+            "--guest-agent-sha256",
+            pin,
+            "--requested-by",
+            "fixture-operator",
+            "--requested-at",
+            "2026-11-28T12:02:00Z",
+            "--completed-at",
+            "2026-11-28T12:03:00Z",
+        ]);
+    command
+}
+
+#[test]
+fn prepared_discard_rejects_untyped_authority_and_leaves_an_unrelated_directory_untouched() {
+    let temp = TempDir::new();
+    let project = temp.path().join("project.yaml");
+    fs::write(
+        &project,
+        include_bytes!("../../../examples/minimal.aiw.yaml"),
+    )
+    .unwrap();
+    let root = temp.path().join("unrelated");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("keep.txt"), b"unrelated").unwrap();
+    let pin = "a".repeat(64);
+    for option in ["--force", "--provider", "--delete-list"] {
+        let output = discard_prepared_command(&root, "run-one", &project, &pin)
+            .arg(option)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "AIW_CLI_ARGUMENT_INVALID");
+    }
+    let output = discard_prepared_command(&root, "run-one", &project, &pin)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let code = if cfg!(windows) {
+        "AIW_WSB_PREPARED_DISCARD_REFUSED"
+    } else {
+        "AIW_WINDOWS_REQUIRED"
+    };
+    assert_eq!(error["code"], code);
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"unrelated");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a supported Windows Sandbox provider with an empty session list on a disposable worker"]
+fn native_admin_discard_prepared_wsb() {
+    let temp = TempDir::new();
+    let project = temp.path().join("project.yaml");
+    fs::write(
+        &project,
+        include_bytes!("../../../examples/minimal.aiw.yaml"),
+    )
+    .unwrap();
+    let parent = aiw_windows_platform::CreatedWorkspaceDirectory::create_protected(
+        &temp.path().canonicalize().unwrap(),
+        "authority",
+    )
+    .unwrap();
+    let parent_path = parent.final_path().to_owned();
+    drop(parent);
+    let agent = aiw().canonicalize().unwrap();
+    let pin = hex::encode(Sha256::digest(fs::read(&agent).unwrap()));
+    let run_id = "admin-discard-control";
+
+    let prepare = Command::new(aiw())
+        .args(["run", "prepare-wsb", "--run-id", run_id, "--project"])
+        .arg(&project)
+        .arg("--guest-agent")
+        .arg(&agent)
+        .args(["--guest-agent-sha256", &pin, "--workspace-parent"])
+        .arg(&parent_path)
+        .args(["--created-at", "2026-11-28T12:00:00Z"])
+        .output()
+        .unwrap();
+    assert!(
+        prepare.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepare.stderr)
+    );
+    let prepared: Value = serde_json::from_slice(&prepare.stdout).unwrap();
+    let root = PathBuf::from(prepared["workspaceRoot"].as_str().unwrap());
+    assert_eq!(prepared["runId"], run_id);
+    let import = Command::new(aiw())
+        .args(["run", "import-prepared-wsb", "--workspace"])
+        .arg(&root)
+        .arg("--project")
+        .arg(&project)
+        .args([
+            "--guest-agent-sha256",
+            &pin,
+            "--imported-at",
+            "2026-11-28T12:01:00Z",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+
+    let sibling = parent_path.join("keep.txt");
+    fs::write(&sibling, b"unrelated").unwrap();
+    let wrong_pin = discard_prepared_command(&root, run_id, &project, &"0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!wrong_pin.status.success());
+    let occupied_output = root.join("output").join("keep.txt");
+    fs::write(&occupied_output, b"output").unwrap();
+    let refused = discard_prepared_command(&root, run_id, &project, &pin)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(&occupied_output).unwrap(), b"output");
+    assert!(
+        !root
+            .join("runs")
+            .join(run_id)
+            .join("wsb-revocation.json")
+            .exists()
+    );
+    fs::remove_file(&occupied_output).unwrap();
+
+    let first = discard_prepared_command(&root, run_id, &project, &pin)
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let result: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result["runId"], run_id);
+    assert_eq!(result["disposedObjectCount"], 19);
+    let receipt = fs::read(result["terminalReceiptPath"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        result["terminalReceiptSha256"],
+        hex::encode(Sha256::digest(&receipt))
+    );
+    eprintln!("verified CLI terminal result: {result}");
+    let receipt: Value = serde_json::from_slice(&receipt).unwrap();
+    assert!(
+        !Path::new(
+            receipt["physicalDisposition"]["tombstonePath"]
+                .as_str()
+                .unwrap()
+        )
+        .exists()
+    );
+    assert!(!root.exists());
+    assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
+
+    let repeat = discard_prepared_command(&root, run_id, &project, &pin)
+        .output()
+        .unwrap();
+    assert!(
+        repeat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repeat.stderr)
+    );
+    assert_eq!(repeat.stdout, first.stdout);
+    let wrong_pin = discard_prepared_command(&root, run_id, &project, &"0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!wrong_pin.status.success());
+    assert!(!root.exists());
+}
+
 #[test]
 fn replay_provenance_is_opt_in_on_the_existing_assessment_report_command() {
     let output = Command::new(aiw())

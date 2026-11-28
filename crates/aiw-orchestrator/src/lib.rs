@@ -864,6 +864,8 @@ struct RunLock {
 enum RunLockPurpose {
     Ordinary,
     InspectDiscardState,
+    #[cfg(windows)]
+    ExistingDiscard,
 }
 
 /// Opaque authority that keeps the run lock held across external discard-
@@ -1184,20 +1186,30 @@ impl RunLayout {
             self.reject_if_discard_control_present(stage)?;
         }
         self.revalidate_root()?;
+        #[cfg(windows)]
+        let existing_only = matches!(purpose, RunLockPurpose::ExistingDiscard);
+        #[cfg(not(windows))]
+        let existing_only = false;
         let runs = self.root.join("runs");
-        fs::create_dir_all(&runs).map_err(|error| storage_error("lock", &self.run_id, error))?;
+        if !existing_only {
+            fs::create_dir_all(&runs)
+                .map_err(|error| storage_error("lock", &self.run_id, error))?;
+        }
         ensure_directory(&runs, &self.run_id, "lock")?;
         let locks = runs.join(".locks");
-        fs::create_dir_all(&locks).map_err(|error| storage_error("lock", &self.run_id, error))?;
+        if !existing_only {
+            fs::create_dir_all(&locks)
+                .map_err(|error| storage_error("lock", &self.run_id, error))?;
+        }
         ensure_directory(&locks, &self.run_id, "lock")?;
         let path = self.lock_path();
-        if path.exists() {
+        if existing_only || path.exists() {
             ensure_file(&path, &self.run_id, "lock")?;
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(!existing_only)
             .truncate(false)
             .open(&path)
             .map_err(|error| storage_error("lock", &self.run_id, error))?;
@@ -2518,7 +2530,7 @@ impl RunLayout {
     #[cfg(windows)]
     #[doc(hidden)]
     pub fn acquire_wsb_revocation_lease(&self) -> Result<WsbRevocationLease<'_>, AiwError> {
-        let lock = self.acquire_discard_inspection_lock("revocation")?;
+        let lock = self.acquire_lock_for(RunLockPurpose::ExistingDiscard, "revocation")?;
         Ok(WsbRevocationLease { layout: self, lock })
     }
 

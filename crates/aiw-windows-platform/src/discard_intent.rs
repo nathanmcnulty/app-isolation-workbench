@@ -13,7 +13,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,6 +155,21 @@ impl HeldDiscardIntentPublication {
             &context,
             &self.evidence,
         )
+    }
+
+    /// Read the exact hash-bound intent through the already held publication.
+    #[doc(hidden)]
+    pub fn read_verified_bytes(&self) -> Result<Vec<u8>, DiscardIntentError> {
+        self.revalidate()?;
+        let mut file = &self._intent;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| native_io("Seek(discard-intent)", error))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_INTENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| native_io("ReadFile(discard-intent)", error))?;
+        validate_intent(&bytes, self.intent_sha256())?;
+        Ok(bytes)
     }
 }
 

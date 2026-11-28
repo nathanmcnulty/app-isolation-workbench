@@ -116,6 +116,8 @@ pub enum DepublishCommitError {
     FinalConflict,
     #[error("depublish-commit pending namespace conflicts with an existing object")]
     PendingConflict,
+    #[error("neither pending nor final depublish-commit object is present")]
+    Missing,
 }
 
 #[must_use]
@@ -441,9 +443,7 @@ pub fn reopen_existing_depublish_commit(
             ));
         }
         (false, false) => {
-            return Err(DepublishCommitError::Rejected(
-                "neither pending nor final depublish-commit object is present".to_owned(),
-            ));
+            return Err(DepublishCommitError::Missing);
         }
     };
     let file = open_commit(path, publishable)?;
