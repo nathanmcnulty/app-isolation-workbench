@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$MsiSha256,
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExeSha256,
-    [Parameter(Mandatory)][string]$EvidenceParent
+    [Parameter(Mandatory)][string]$EvidenceParent,
+    [switch]$SeparateObserver
 )
 
 $ErrorActionPreference = 'Stop'
@@ -142,7 +143,7 @@ function Wait-RootStart([int]$ProcessId) {
 
 function Invoke-ObservedJson([string]$Name, [string[]]$Arguments) {
     $result = Invoke-IntakeCli $Name $Arguments
-    $null = Wait-RootStart $result.Pid
+    if (!$SeparateObserver) { $null = Wait-RootStart $result.Pid }
     $trialRoots.Add($result.Pid)
     $result
 }
@@ -196,6 +197,8 @@ $summary = [ordered]@{
     driverSha256 = Get-Sha256 $PSCommandPath
     cliSha256 = $CliSha256; msiSha256 = $MsiSha256; exeSha256 = $ExeSha256
     complete = $false; stage = 'cli-token'
+    intakeChecksPassed = $false
+    processObservation = if ($SeparateObserver) { 'requiresSeparateObserver' } else { 'local' }
     observer = @{
         processId = $PID; userSid = $ownerSid; administratorRoleEnabled = $observerAdministrator
         uacRequested = $false; processSubscriptionObserved = $false; subscriptionStopped = $false
@@ -217,10 +220,15 @@ try {
     $before = Read-EmptyProvider 'provider-before'
     $summary.stage = 'process-control-before'
     Write-Evidence 'result' $summary
-    $null = Register-CimIndicationEvent -Namespace root/cimv2 -ClassName Win32_ProcessStartTrace -SourceIdentifier $subscription
-    $traceActive = $true
-    $opening = Wait-RootStart (Invoke-IntakeCli 'control-before' @('--version')).Pid
-    $summary.observer.processSubscriptionObserved = $true
+    if (!$SeparateObserver) {
+        $null = Register-CimIndicationEvent -Namespace root/cimv2 -ClassName Win32_ProcessStartTrace -SourceIdentifier $subscription
+        $traceActive = $true
+    }
+    $openingPid = (Invoke-IntakeCli 'control-before' @('--version')).Pid
+    if (!$SeparateObserver) {
+        $opening = Wait-RootStart $openingPid
+        $summary.observer.processSubscriptionObserved = $true
+    }
 
     foreach ($case in @(
         @{ Kind = 'msi'; Source = $msiPath; Sha256 = $MsiSha256 },
@@ -313,25 +321,30 @@ try {
 
     $summary.stage = 'process-control-after'
     Write-Evidence 'result' $summary
-    $closing = Wait-RootStart (Invoke-IntakeCli 'control-after' @('--version')).Pid
-    # Allow delivery of events queued before the closing control.
-    Start-Sleep -Seconds 2
-    Read-StartEvents
-    Unregister-Event -SourceIdentifier $subscription
-    $traceActive = $false
-    Read-StartEvents
-    $summary.observer.subscriptionStopped = $true
-    $window = @($starts | Where-Object {
-        $_.fileTimeUtc -ge $opening.fileTimeUtc -and $_.fileTimeUtc -le $closing.fileTimeUtc
-    })
-    $forbiddenImages = @('msiexec.exe', 'Tool.exe', 'payload.exe', 'wsb.exe', 'vmwp.exe')
-    if (@($window | Where-Object {
-        $_.image -in $forbiddenImages -or $_.image -like 'WindowsSandbox*' -or $_.parentPid -in $trialRoots
-    }).Count -ne 0) {
-        throw 'Unexpected child, installer, application or provider process start in the intake window'
+    $closingPid = (Invoke-IntakeCli 'control-after' @('--version')).Pid
+    $summary.processControls = @{ firstPid = $openingPid; lastPid = $closingPid }
+    $summary.cliCommandPids = $trialRoots.ToArray()
+    if (!$SeparateObserver) {
+        $closing = Wait-RootStart $closingPid
+        # Allow delivery of events queued before the closing control.
+        Start-Sleep -Seconds 2
+        Read-StartEvents
+        Unregister-Event -SourceIdentifier $subscription
+        $traceActive = $false
+        Read-StartEvents
+        $summary.observer.subscriptionStopped = $true
+        $window = @($starts | Where-Object {
+            $_.fileTimeUtc -ge $opening.fileTimeUtc -and $_.fileTimeUtc -le $closing.fileTimeUtc
+        })
+        $forbiddenImages = @('msiexec.exe', 'Tool.exe', 'payload.exe', 'wsb.exe', 'vmwp.exe')
+        if (@($window | Where-Object {
+            $_.image -in $forbiddenImages -or $_.image -like 'WindowsSandbox*' -or $_.parentPid -in $trialRoots
+        }).Count -ne 0) {
+            throw 'Unexpected child, installer, application or provider process start in the intake window'
+        }
+        $summary.tracedCliRoots = $trialRoots.ToArray()
+        $summary.observationWindow = @{ first = $opening; last = $closing; eventCount = $window.Count }
     }
-    $summary.tracedCliRoots = $trialRoots.ToArray()
-    $summary.observationWindow = @{ first = $opening; last = $closing; eventCount = $window.Count }
     $summary.stage = 'provider-after'
     Write-Evidence 'result' $summary
     $after = Read-EmptyProvider 'provider-after'
@@ -343,8 +356,9 @@ try {
     $null = Get-PinnedFile $Cli $CliSha256 'aiw.exe'
     $null = Get-PinnedFile $Msi $MsiSha256 'AiwLaunchControlReady.msi'
     $null = Get-PinnedFile $Exe $ExeSha256 'Tool.exe'
-    $summary.stage = 'complete'
-    $summary.complete = $true
+    $summary.intakeChecksPassed = $true
+    $summary.stage = if ($SeparateObserver) { 'awaiting-separate-process-observation' } else { 'complete' }
+    $summary.complete = !$SeparateObserver
 } catch {
     $summary.error = $_.Exception.Message
     $summary.commandCleanup = $_.Exception.Data['AiwOwnedCliCleanup']
@@ -358,7 +372,7 @@ try {
             Read-StartEvents
         }
     } finally {
-        Write-Evidence 'process-starts' $starts.ToArray()
+        if (!$SeparateObserver) { Write-Evidence 'process-starts' $starts.ToArray() }
         Write-Evidence 'result' $summary
     }
 }

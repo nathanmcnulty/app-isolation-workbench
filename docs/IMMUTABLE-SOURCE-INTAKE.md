@@ -32,7 +32,7 @@ CLI and its process observer below. The [installer corpus](INSTALLER-CORPUS.md)
 contains retained direct vendor-file import and verification. The
 [reviewed MSI workflow](https://github.com/nathanmcnulty/app-isolation-workbench/pull/130) records a project-control
 MSI imported for a later disposable-worker trial. Those records cover individual
-paths. The three-purpose-built-input intake-only observation remains pending.
+paths. The native result below covers the three purpose-built inputs directly.
 
 ## Current-path acceptance and future inspection
 
@@ -78,12 +78,90 @@ Stage those exact bytes as `AiwLaunchControlReady.msi` and `Tool.exe`.
 | EXE | Project-built message-box control, 3,072 bytes. Its PE machine is `0x8664`. SHA-256 `b4c6071bf1b42b2a7cfe9ad90411323882eb493ee9d82c65a35e662e57942430`. |
 | Portable directory | Fresh tree assembled by the driver from the pinned EXE, a fixed README and one empty subdirectory. The four expected sorted entries are `bin`, `bin/tool.exe`, `empty` and `readme.txt`. |
 
+## Native result
+
+On November 28, 2026, the supported Windows worker imported each fixture twice and
+verified all six committed receipts. The independently pinned CLI was built from
+`b2cad497e0c0ca13c90f30d9978191b6767ccdea` and matched the reviewed intake,
+token, provider assessment and dependency paths at `4f805382`. Its SHA-256
+was `943b48f82db9cdab99ecdd9d684702d10a099f3ccf28f23e07cfd7badd80f150`.
+
+The CLI pin and this PR have identical Cargo manifests, lockfiles and
+toolchain settings. The `aiw-probe` and `aiw-token` crates, protected workspace
+and exact filesystem helpers, source inspection, both import implementations,
+and Windows Sandbox assessment are identical. `aiw-cli/src/main.rs` differs
+for the separate #28 discard command. Its intake, token probe and host
+assessment arms are identical. The other source differences at the pin are
+`aiw-cli/tests/cli_contract.rs`, `aiw-orchestrator/src/lib.rs`,
+`aiw-runner/src/{discard,lib,preparation}.rs`, and
+`aiw-windows-platform/src/{depublish_commit,discard_intent}.rs`. They cover
+the separate #28 path. The pin also updates `docs/THREAT-MODEL.md` and
+`docs/WINDOWS-SANDBOX-AUTOMATION.md`. This PR updates `docs/ARCHITECTURE.md`
+and `docs/ROADMAP.md` and adds this record, the two intake evidence drivers
+and the inert process-cleanup test.
+
+| Executed script | SHA-256 |
+| --- | --- |
+| `verify-intake-acceptance.ps1` with `-SeparateObserver` | `91034d31721c7f35f3546c99e2c4f6cec27aca44c7c5647ab88ca441690ddf68` |
+| Fixed limited task wrapper `run-intake51.ps1` | `0c2a0b1fa57b80f7413fad9ced139c83cb3093f97ae8611a29b31c28f2e0cc5e` |
+| Fixed elevated observer `observe-intake51.ps1` | `f50b988f8e748c40176ce7cd0475881b9c4c8ce54d743fd84928a287bf29f5c1` |
+
+The native run used the retained private wrapper and observer. This PR keeps the
+same intake driver and publishes a maintained passive observer with the same
+WMI capture and correlation criteria. Its correlation was replayed against the
+retained native records. The passive launcher did not produce the live capture.
+
+| Source | Verified receipts | Observed architecture | Embedded signature status |
+| --- | ---: | --- | --- |
+| MSI | 2 | `unknown` | `missing` |
+| EXE | 2 | `x64` | `missing` |
+| Portable directory | 2 | `unknown` | `unknown` |
+
+The source kind, held authority and content identity matched inspection and both
+receipts for each fixture. Every intake root owner matched the CLI TokenUser.
+The portable checks matched the four names and object types, both file extents,
+the file hashes and manifest root
+`bb9cbcff5328d919ad0a101d75a0d5cec0c9d6147fa002edef86f7fa9739a358`.
+Verify returned the committed digest and the matching root and payload identities.
+
+The initial limited-context CIM subscription returned `Call cancelled` before
+any imports. An inert WMI process control then observed its own child under the
+separate elevated observer, while the same observer API returned access denied
+in the limited console context. The successful follow-up used that separate
+observer. The operator CLI ran with a non-elevated, Medium, limited token.
+The runner requested no UAC elevation.
+
+The observer matched all 15 intake command roots and both control roots.
+Across 24 recorded starts in their window, it observed zero unexpected
+children or known installer, application or provider image starts. The two
+catalog-verified Windows Sandbox 0.8.114.0 inventories were empty at their
+respective readbacks. Process-event loss remains unmeasured. The reviewed
+command paths and these observations support intake-only acceptance.
+
+## Repeat the evidence run
+
 [The native evidence driver](../scripts/research/verify-intake-acceptance.ps1)
 requires an assigned supported Windows context with an independently pinned
 `aiw.exe`, compatible owner SID and the registered catalog-bound Windows Sandbox
 provider. Use its typed path and hash parameters with the staged files and
 an existing private evidence parent. It creates a fresh `intake-51-<guid>`
 subdirectory and records its exact path in `result.json`.
+
+The direct CLI sequence for an MSI and a portable tree is below. Use absolute
+paths for the sources, the existing intake parent and the external receipt
+files. Select fresh intake IDs.
+
+```powershell
+& $aiw application inspect --source $msiPath --kind msi
+& $aiw application import --source $msiPath --kind msi --intake-parent $intakeParent --intake-id msi-001 > $msiReceipt
+& $aiw application verify-import --receipt $msiReceipt
+
+& $aiw application inspect --source $portablePath --kind portable-directory
+& $aiw application import-portable --source $portablePath --intake-parent $intakeParent --intake-id portable-001 > $portableReceipt
+& $aiw application verify-portable-import --receipt $portableReceipt
+```
+
+Use `--kind exe` for the EXE file sequence.
 
 The driver invokes `application inspect`, then imports each fixture under two
 fresh IDs and verifies each import from its externally retained JSON. It
@@ -103,6 +181,42 @@ driver. If the observer cannot subscribe in this context, the observer
 privilege requirement remains unresolved. Any separately authorized elevated
 observer needs its own recorded context while the intake CLI remains
 non-elevated and owner-compatible.
+
+For a separate observer, pass `-SeparateObserver` to retain the verified
+intake outcomes and the command and control PIDs. The driver records
+`intakeChecksPassed: true` and `complete: false` after successful intake
+checks. The scoped observer record completes the proof by independently
+matching the expected process IDs, parent, SID, image and console session
+between measured controls. Preserve both records.
+
+1. Verify the appointed worker and independently supplied CLI, fixture and
+   script pins. Use a fresh private evidence directory accessible to both
+   approved contexts. Record the operator SID and console session from the
+   worker admission. Keep the observer in its separate approved context.
+2. Start the [passive observer](../scripts/research/observe-intake-acceptance.ps1)
+   with the shared evidence path and the recorded pins and identity.
+
+   ```powershell
+   & $observerScript -EvidenceParent $evidenceParent -OperatorSid $operatorSid -OperatorSessionId $operatorSessionId `
+       -CliSha256 $cliSha256 -DriverSha256 $driverSha256 -SourceRevision $cliRevision
+   ```
+
+3. Read `observer-ready.json` from the controller. Confirm the inert control
+   start and the recorded pins. Dispatch the one-shot task once under
+   `Interactive` logon and `Limited` run level. Its operator script runs
+   this invocation.
+
+   ```powershell
+   & $intakeDriver -Cli $cliPath -CliSha256 $cliSha256 -SourceRevision $cliRevision `
+       -Msi $msiPath -MsiSha256 $msiSha256 -Exe $exePath -ExeSha256 $exeSha256 `
+       -EvidenceParent $evidenceParent -SeparateObserver
+   ```
+
+4. Check the task exit, the driver's `result.json`, and
+   `separate-observer-result.json`. Require all 17 CLI starts, a stopped
+   subscription and zero unexpected starts before recording the process gate.
+   Retain raw starts and both provider readbacks. Verify the exact completed
+   task and its staged-file identities before cleaning up transport artifacts.
 
 Known `aiw --version` processes bracket native process observation. The
 driver requires an observed root for each command and looks for any children
@@ -124,7 +238,7 @@ checks that a write failure immediately after process start leaves the child
 exited and preserves the primary error even if writing the cleanup record fails.
 
 Retain the result, command outputs, process events and protected receipts under
-the fresh private evidence path. Successful completion emits `complete: true`.
+the fresh private evidence path.
 An interrupted or conflicting intake is preserved for inspection. Retry in a
 new evidence root and use a new intake ID within that root. File bytes are
 flushed and synced. Parent-directory and power-loss durability remain
