@@ -39,6 +39,22 @@ function Test-JsonEquality($Left, $Right) {
         (ConvertTo-Json -InputObject $Right -Depth 32 -Compress)
 }
 
+function Stop-OwnedCli([Diagnostics.Process]$Process) {
+    $result = [ordered]@{ joined = $false; killRequested = $true }
+    try {
+        $Process.Kill()
+    } catch {
+        $result.killError = $_.Exception.Message
+    }
+    try {
+        $result.joined = $Process.WaitForExit(5000)
+        if ($result.joined) { $result.exitCode = $Process.ExitCode }
+    } catch {
+        $result.joinError = $_.Exception.Message
+    }
+    $result
+}
+
 function Invoke-IntakeCli([string]$Name, [string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($cliPath)
     $start.UseShellExecute = $false
@@ -55,13 +71,13 @@ function Invoke-IntakeCli([string]$Name, [string[]]$Arguments) {
         $heldHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($image))
         if ($heldHash -ine $CliSha256) { throw 'AIW image changed before command start' }
         $process = [Diagnostics.Process]::Start($start)
+        # Keep the original process handle attached to the Process until its final join.
+        $null = $process.SafeHandle
         $invocation = [ordered]@{ pid = $process.Id; arguments = $Arguments; exitCode = $null }
         Write-Evidence "$Name-command" $invocation
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(30000)) {
-            $process.Kill()
-            if (!$process.WaitForExit(5000)) { throw "$Name root process did not stop after timeout" }
             throw "$Name timed out"
         }
         $invocation.exitCode = $process.ExitCode
@@ -75,6 +91,18 @@ function Invoke-IntakeCli([string]$Name, [string[]]$Arguments) {
         [IO.File]::WriteAllText((Join-Path $root "$Name.stderr"), $stderr.Result)
         if ($process.ExitCode -ne 0 -or $stderr.Result.Length -ne 0) { throw "$Name failed; see $root" }
         [pscustomobject]@{ Pid = $process.Id; Path = $outputPath; Text = $stdout.Result }
+    } catch {
+        $failure = $_
+        if ($null -ne $process) {
+            $cleanup = Stop-OwnedCli $process
+            $failure.Exception.Data['AiwOwnedCliCleanup'] = $cleanup
+            try {
+                Write-Evidence "$Name-cleanup" $cleanup
+            } catch {
+                $failure.Exception.Data['AiwOwnedCliCleanupEvidenceError'] = $_.Exception.Message
+            }
+        }
+        throw $failure
     } finally {
         if ($null -ne $process) { $process.Dispose() }
         $image.Dispose()
@@ -209,9 +237,16 @@ try {
         $contentHash = if ($isPortable) { $inspection.portableManifest.manifestSha256 } else { $case.Sha256 }
         if ($isPortable) {
             $entries = @($inspection.portableManifest.entries)
+            $exeSize = (Get-Item -LiteralPath $portableExe).Length
+            $readme = Join-Path $portable 'readme.txt'
+            $readmeSize = (Get-Item -LiteralPath $readme).Length
             if (!$contentHash -or ($entries.relativePath -join '|') -cne 'bin|bin/tool.exe|empty|readme.txt' -or
+                ($entries.kind -join '|') -cne 'directory|file|directory|file' -or
+                $entries[0].sizeBytes -ne 0 -or $entries[2].sizeBytes -ne 0 -or
+                $entries[1].sizeBytes -ne $exeSize -or $entries[3].sizeBytes -ne $readmeSize -or
+                $inspection.sizeBytes -ne ($exeSize + $readmeSize) -or
                 $entries[1].sha256 -ine $ExeSha256 -or
-                $entries[3].sha256 -cne (Get-Sha256 (Join-Path $portable 'readme.txt'))) {
+                $entries[3].sha256 -cne (Get-Sha256 $readme)) {
                 throw 'Portable inspection did not bind the expected fixture tree'
             }
         } elseif ($inspection.sha256 -ine $contentHash -or $inspection.sizeBytes -ne (Get-Item -LiteralPath $case.Source).Length) {
@@ -312,6 +347,8 @@ try {
     $summary.complete = $true
 } catch {
     $summary.error = $_.Exception.Message
+    $summary.commandCleanup = $_.Exception.Data['AiwOwnedCliCleanup']
+    $summary.commandCleanupEvidenceError = $_.Exception.Data['AiwOwnedCliCleanupEvidenceError']
     throw
 } finally {
     try {

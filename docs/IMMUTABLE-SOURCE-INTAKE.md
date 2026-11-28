@@ -116,7 +116,12 @@ starts and all 15 intake command roots. Event loss is unmeasured. The reviewed
 call paths and observed process starts support a bounded conclusion about
 invocation during intake. The two lists sample provider state at their respective
 readback times. A missing process control or unavailable provider readback
-leaves that observation incomplete.
+leaves that observation incomplete. On a command failure, the driver
+terminates and joins the root through its retained process object and records
+the cleanup outcome alongside the original failure. The
+[inert fault control](../scripts/research/tests/test-intake-process-cleanup.ps1)
+checks that a write failure immediately after process start leaves the child
+exited and preserves the primary error even if writing the cleanup record fails.
 
 Retain the result, command outputs, process events and protected receipts under
 the fresh private evidence path. Successful completion emits `complete: true`.
