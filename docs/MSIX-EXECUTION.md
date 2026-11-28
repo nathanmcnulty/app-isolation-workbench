@@ -5,7 +5,23 @@ takes precedence. This document is retained as a record of testing, not current
 publishing guidance. Hosted app-specific publication is retired or paused;
 remaining local fixed-app builders are part of the unfinished migration.
 
-Current execution requires an observed stable x64 Core 7.6+ machine runtime on controller and worker, the explicit `PowerShell.7.6` HTTPS endpoint, and a new approved cold baseline containing both. Preparations and receipts bind those runtime identities. See the [setup and acceptance plan](handoffs/2026-10-24-powershell76/SETUP-AND-ACCEPTANCE.md); the historical baseline and completed trials below do not establish acceptance of this migration.
+The fixed workflow requires stable x64 PowerShell Core 7.6 or later from the
+machine installation on the controller and worker, with the explicit
+`PowerShell.7.6` HTTPS endpoint. Preparations and receipts bind those runtime
+identities to the approved cold baseline.
+
+The deployed VM107 baseline `aiw-msix-worker107-core76plus-clean-r2` passed a
+baseline-only cold restore and Clean proof on signed Core 7.6.9. The qualified
+package at source `35fde35` then passed the separately approved native A–D run
+`msix-1793226013277315400`, covering installation, launch, console document
+open/edit/save/close, payload and configuration evidence, and uninstall. Review
+verified all 111 exported payloads, including 44 raw originals, before the final
+cold restore, Clean proof and lease release. The desktop displayed `Supported
+workflow verified`. The merge, CI run and immutable milestone are the retained
+acceptance record. [PR #103](https://github.com/nathanmcnulty/app-isolation-workbench/pull/103) · [CI 40844615874](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/40844615874) · [Milestone 8da7fce](https://github.com/nathanmcnulty/app-isolation-workbench/commit/8da7fce098520bfc95a61784e0ce270351c82b29)
+
+This acceptance is bound to the fixed workflow, qualified package and observed
+baseline. Broader compatibility and effective isolation remain unmeasured.
 
 Validated 2026-10-22: the production desktop drove a fresh approved run on VM107,
 collected native lifecycle evidence and completed cold restore/clean readback.

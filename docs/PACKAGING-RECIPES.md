@@ -111,12 +111,11 @@ and stops on failure. `comparison.json` is a bounded experiment observation;
 the underlying CLI reports remain the reverified evidence source. There is no
 new compatibility verdict or reusable host-launch authorization.
 
-For a separately staged package on Windows PowerShell 5.1, pass `-CliPath`,
+For a separately staged package on stable x64 PowerShell Core 7.6 or later, pass `-CliPath`,
 `-CliSha256`, `-BaselineProject`, and `-CandidateProject` with independently
 verified package and project bytes. Native CLI diagnostics on stderr are retained
 without interrupting the process before its exit code is known. CLI JSON is
-written as UTF-8; PowerShell 5.1 native-output redirection writes UTF-16 and
-cannot be passed back as an AIW JSON input. `-BaselineEvidenceRoot` may point
+written as UTF-8. `-BaselineEvidenceRoot` may point
 to a completed baseline from the same host for read-only re-verification while
 candidate and relocated replay each launch a fresh worker.
 

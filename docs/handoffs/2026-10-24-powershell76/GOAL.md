@@ -1,6 +1,12 @@
-# Finish AIW's PowerShell 7.6+ migration
+# PowerShell 7.6+ migration handoff (historical)
 
-**Status: adopted by Nathan, 2026-10-24.** The owning session is implementing the complete offline source/test package and one final sanitized checkpoint push. Runtime installation, remoting/security/baseline changes and fresh native acceptance remain separately gated by the provisioning boundary below. See [the consolidated setup/acceptance plan](SETUP-AND-ACCEPTANCE.md) and [validation record](VALIDATION.md).
+The fixed-workflow migration and native acceptance completed in merged PR #103.
+The [MSIX execution record](../../MSIX-EXECUTION.md) points to the approved cold
+baseline, qualified source and final Clean and release evidence. This archived
+handoff preserves the 2026-10-24 plan and approval boundaries. Its branch,
+setup and trial instructions describe the original session. See the
+[setup plan](SETUP-AND-ACCEPTANCE.md) and [validation record](VALIDATION.md)
+for the dated checkpoints. [Merged PR #103](https://github.com/nathanmcnulty/app-isolation-workbench/pull/103)
 
 ## Outcome and ownership
 

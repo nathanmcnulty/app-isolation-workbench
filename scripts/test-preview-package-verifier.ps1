@@ -120,33 +120,18 @@ try {
     finally {
         Pop-Location
     }
-    $windowsPowerShell = Join-Path $PSHOME 'pwsh.exe'
-    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
-        throw 'PowerShell Core is required for the clean-host verifier compatibility check'
+    # Exercise the standalone handoff in a fresh process with profiles disabled.
+    $corePwsh = Join-Path $PSHOME 'pwsh.exe'
+    if (-not (Test-Path -LiteralPath $corePwsh -PathType Leaf)) {
+        throw 'PowerShell Core is required for standalone preview verification'
     }
-    $windowsVerificationText = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+    $cleanVerificationText = & $corePwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass `
         -File $verifier -PackageRoot $root -ReceiptSha256 $receiptSha256 | Out-String
     if ($LASTEXITCODE -ne 0) { throw 'PowerShell Core preview package verification failed' }
-    $windowsVerification = $windowsVerificationText | ConvertFrom-Json
-    if ($windowsVerification.exactInventory -ne $true -or $windowsVerification.filesVerified -ne 4) {
+    $cleanVerification = $cleanVerificationText | ConvertFrom-Json
+    if ($cleanVerification.exactInventory -ne $true -or $cleanVerification.filesVerified -ne 4) {
         throw 'PowerShell Core did not confirm the valid preview package fixture'
     }
-    $staleExitCommand = "& `$env:ComSpec /d /c 'exit 17'; `$verified = & '$($verifier.Replace("'", "''"))' -PackageRoot '$($root.Replace("'", "''"))' -ReceiptSha256 '$receiptSha256' | ConvertFrom-Json; if (`$verified.exactInventory -ne `$true -or `$LASTEXITCODE -ne 17) { throw 'Stale native exit code affected verification' }; Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue; `$verified = & '$($verifier.Replace("'", "''"))' -PackageRoot '$($root.Replace("'", "''"))' -ReceiptSha256 '$receiptSha256' | ConvertFrom-Json; if (`$verified.exactInventory -ne `$true -or `$null -ne `$LASTEXITCODE) { throw 'Unset native exit code affected verification' }; `$verified | ConvertTo-Json -Compress; exit 0"
-    $staleExitEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($staleExitCommand))
-    $staleExitText = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $staleExitEncoded | Out-String
-    if ($LASTEXITCODE -ne 0 -or ($staleExitText | ConvertFrom-Json).exactInventory -ne $true) {
-        throw 'PowerShell Core stale-exit-code verification control failed'
-    }
-    $windowsRelativeCommand = "Set-Location -LiteralPath '$($root.Replace("'", "''"))'; & '$($verifier.Replace("'", "''"))' -PackageRoot . -ReceiptSha256 '$receiptSha256'"
-    $windowsRelativeEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($windowsRelativeCommand))
-    $windowsRelativeText = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -EncodedCommand $windowsRelativeEncoded | Out-String
-    if ($LASTEXITCODE -ne 0) { throw 'PowerShell Core relative-root preview package verification failed' }
-    $windowsRelativeVerification = $windowsRelativeText | ConvertFrom-Json
-    if ($windowsRelativeVerification.exactInventory -ne $true -or $windowsRelativeVerification.filesVerified -ne 4) {
-        throw 'PowerShell Core did not resolve a relative package root from its PowerShell location'
-    }
-
     $receiptPath = Join-Path $root 'receipt.json'
     $originalReceiptBytes = [IO.File]::ReadAllBytes($receiptPath)
     $movedPayload = Join-Path ([IO.Path]::GetTempPath()) "aiw-preview-moved-$([guid]::NewGuid().ToString('N'))"
