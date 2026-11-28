@@ -97,8 +97,8 @@ assessment arms are identical. The other source differences at the pin are
 `aiw-windows-platform/src/{depublish_commit,discard_intent}.rs`. They cover
 the separate #28 path. The pin also updates `docs/THREAT-MODEL.md` and
 `docs/WINDOWS-SANDBOX-AUTOMATION.md`. This PR updates `docs/ARCHITECTURE.md`
-and `docs/ROADMAP.md` and adds this record, the two intake evidence drivers
-and the inert process-cleanup test.
+and `docs/ROADMAP.md` and adds this record, the intake driver, passive collector,
+read-only correlator and inert controls.
 
 | Executed script | SHA-256 |
 | --- | --- |
@@ -106,10 +106,11 @@ and the inert process-cleanup test.
 | Fixed limited task wrapper `run-intake51.ps1` | `0c2a0b1fa57b80f7413fad9ced139c83cb3093f97ae8611a29b31c28f2e0cc5e` |
 | Fixed elevated observer `observe-intake51.ps1` | `f50b988f8e748c40176ce7cd0475881b9c4c8ce54d743fd84928a287bf29f5c1` |
 
-The native run used the retained private wrapper and observer. This PR keeps the
-same intake driver and publishes a maintained passive observer with the same
-WMI capture and correlation criteria. Its correlation was replayed against the
-retained native records. The passive launcher did not produce the live capture.
+The native run used the retained private wrapper and observer on the controlled
+worker. This PR keeps the same intake driver. The maintained observer streams
+the same WMI observations to its caller. A separate, read-only correlator
+reproduced the process result from the retained native records. The live
+observations apply to the executed script pins in the table.
 
 | Source | Verified receipts | Observed architecture | Embedded signature status |
 | --- | ---: | --- | --- |
@@ -190,19 +191,22 @@ matching the expected process IDs, parent, SID, image and console session
 between measured controls. Preserve both records.
 
 1. Verify the appointed worker and independently supplied CLI, fixture and
-   script pins. Use a fresh private evidence directory accessible to both
-   approved contexts. Record the operator SID and console session from the
-   worker admission. Keep the observer in its separate approved context.
+   script pins. Record the operator SID and console session from worker
+   admission. Give the limited operator a fresh evidence directory.
+   Keep the observer's stdout and stderr in a separate administrator-controlled
+   destination. The limited operator needs no write access to that destination
+   or its ancestors.
 2. Start the [passive observer](../scripts/research/observe-intake-acceptance.ps1)
-   with the shared evidence path and the recorded pins and identity.
+   as a separate PowerShell process in the approved observer context. Use a
+   fixed capture duration that covers the planned intake. The observer writes
+   only to stdout and accepts only the duration.
 
    ```powershell
-   & $observerScript -EvidenceParent $evidenceParent -OperatorSid $operatorSid -OperatorSessionId $operatorSessionId `
-       -CliSha256 $cliSha256 -DriverSha256 $driverSha256 -SourceRevision $cliRevision
+   & $pwshPath -NoLogo -NoProfile -NonInteractive -File $observerScript -DurationSeconds 120 1> $trustedObserverRecords
    ```
 
-3. Read `observer-ready.json` from the controller. Confirm the inert control
-   start and the recorded pins. Dispatch the one-shot task once under
+3. Read the initial `ready` record through the trusted output. Confirm the
+   inert control and dispatch the one-shot task once under
    `Interactive` logon and `Limited` run level. Its operator script runs
    this invocation.
 
@@ -212,11 +216,23 @@ between measured controls. Preserve both records.
        -EvidenceParent $evidenceParent -SeparateObserver
    ```
 
-4. Check the task exit, the driver's `result.json`, and
-   `separate-observer-result.json`. Require all 17 CLI starts, a stopped
-   subscription and zero unexpected starts before recording the process gate.
-   Retain raw starts and both provider readbacks. Verify the exact completed
-   task and its staged-file identities before cleaning up transport artifacts.
+4. Let the observer finish on its fixed deadline. Check its exit and terminal
+   `capture` record through the trusted output. Hash the exact stdout bytes in
+   that context. Supply the digest independently of the operator's evidence
+   and make a read-only copy of the capture available for limited review.
+5. In the limited review context, run the
+   [read-only correlator](../scripts/research/correlate-intake-processes.ps1).
+
+   ```powershell
+   & $correlatorScript -ObserverRecords $observerRecordsCopy -ObserverSha256 $trustedObserverSha256 `
+       -OperatorResult $operatorResult -OperatorSid $operatorSid -OperatorSessionId $operatorSessionId `
+       -CliSha256 $cliSha256 -DriverSha256 $driverSha256 -SourceRevision $cliRevision
+   ```
+
+   Require the successful task exit, the driver's `intakeChecksPassed` result
+   and the matching process window with all 17 CLI starts. Retain raw starts
+   and both provider readbacks. Verify the exact completed task and the owned
+   staged-file identities before cleaning up transport artifacts.
 
 Known `aiw --version` processes bracket native process observation. The
 driver requires an observed root for each command and looks for any children
