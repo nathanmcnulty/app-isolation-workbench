@@ -54,6 +54,8 @@ try {
         $previousTmp = $env:TMP
         $testTemp = $null
         $testTempParent = [IO.Path]::GetTempPath()
+        $testTempDisposition = $null
+        $showOwnerProof = $name -eq 'Workspace' -and $env:GITHUB_ACTIONS -eq 'true'
         try {
             if ($program -eq 'cargo' -and $name -ne 'Format') {
                 $null = Assert-AiwBuildStoragePolicy -RepositoryRoot $repoRoot
@@ -66,17 +68,36 @@ try {
                 New-Item -ItemType Directory -Path $candidateTemp -ErrorAction Stop | Out-Null
                 # Register ownership only after exclusive directory creation succeeds.
                 $testTemp = $candidateTemp
+                $testTempDisposition = 'preserved'
                 $env:TEMP = $testTemp
                 $env:TMP = $testTemp
             }
+            if ($showOwnerProof) { $arguments += @('--', '--show-output') }
             & $program @arguments 1> $stdout 2> $stderr
             $exitCode = $LASTEXITCODE
+            if ($showOwnerProof -and $exitCode -eq 0) {
+                $expected = @(
+                    'file-msi/intake', 'file-msi/payload', 'file-exe/intake', 'file-exe/payload',
+                    'file-msix/intake', 'file-msix/payload', 'portable/intake', 'portable/payload',
+                    'workspace/inherited-file', 'mismatch'
+                )
+                $prefix = 'aiw-owner-context '
+                $proofs = @(Get-Content -LiteralPath $stdout | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+                $labels = @($proofs | ForEach-Object { $_.Substring($prefix.Length).Split(' ')[0] })
+                if ($labels.Count -ne $expected.Count -or @($expected | Where-Object { $_ -cnotin $labels }).Count) {
+                    throw 'Hosted workspace tests did not produce the complete owner-context proof'
+                }
+                $proofs | Write-Host
+            }
         } catch { $failure = $_.Exception.Message }
         finally {
             $env:TEMP = $previousTemp
             $env:TMP = $previousTmp
-            if ($testTemp) {
-                try { Remove-AiwOwnedTestDirectory -Path $testTemp -Parent $testTempParent }
+            if ($testTemp -and $null -eq $failure -and $exitCode -eq 0) {
+                try {
+                    Remove-AiwOwnedTestDirectory -Path $testTemp -Parent $testTempParent
+                    $testTempDisposition = 'removed'
+                }
                 catch { $failure = "$failure Owned test cleanup failed: $($_.Exception.Message)".Trim() }
             }
         }
@@ -91,7 +112,8 @@ try {
             stdout = $stdout
             stderr = $stderr
             testTemp = $testTemp
-            testTempRemoved = $null -ne $testTemp -and -not (Test-Path -LiteralPath $testTemp)
+            testTempRemoved = $testTempDisposition -ceq 'removed'
+            testTempDisposition = $testTempDisposition
         }
         if (!$record.passed) {
             $record.failure = $failure
@@ -142,6 +164,7 @@ $json | Set-Content -LiteralPath (Join-Path $logRoot 'summary.json')
     changedEntriesAfter = $after.Count
     checks = @($results | ForEach-Object {
         $brief = [ordered]@{ check = $_.check; passed = $_.passed; exitCode = $_.exitCode; seconds = $_.seconds }
+        if ($_.testTempDisposition -ceq 'preserved') { $brief.preservedTestTemp = $_.testTemp }
         if (!$_.passed) { $brief.failure = $_.failure; $brief.tail = $_.tail }
         $brief
     })

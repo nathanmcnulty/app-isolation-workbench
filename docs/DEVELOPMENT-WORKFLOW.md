@@ -108,6 +108,36 @@ application/VM runtime contract or the separate release-workflow pins.
 `scripts/test-ci-runtime-selection.ps1` checks the actual selection logic with
 inert download/install stubs.
 
+### Owner-bound native tests
+
+The **Verify and audit** job runs `scripts/verify.ps1` and the full Rust
+workspace suite directly under the GitHub-hosted `windows-2025` runner
+account. The baseline [job at `4f80538`](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/46179899402/job/141086858231)
+passed verification, dependency audit and governance. Its logs showed the
+`runneradmin` profile and a successful workspace test command. The job
+did not record the Rust test process's token or the objects' actual owners.
+
+The workspace tests now query the native test process token for `TokenUser`
+and elevation, and query the actual owner of each protected intake root and
+payload from a Windows file handle. The test suite covers MSI, EXE and MSIX
+file imports, a nested portable-directory import, and an inherited workspace
+file. The hosted job requires these observations in its log. The assertions
+compare the observed SID strings separately from the production ACL verifier.
+Production sets the owner explicitly at creation, including for children
+that inherit the owner/SYSTEM DACL. The hosted negative control assigns
+Administrators as the actual owner of an inert file and requires the verifier
+to reject it against the measured `TokenUser`. A local standard user can
+exercise the same rejection by supplying Administrators as the expected SID.
+
+The import proof tests release their verification leases, preflight the
+receipt identities and dispose the opened intake objects child-first.
+`check-local.ps1` restores the caller's TEMP/TMP and removes its scoped test
+directory only on success. On failure or refused cleanup, the summary gives
+the preserved directory path. On hosted CI the job log is durable and the
+remaining fixture contents are left for ephemeral runner teardown.
+See [issue #60](https://github.com/nathanmcnulty/app-isolation-workbench/issues/60)
+and the [Windows owner readback API](https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo).
+
 ## Reduce repeated reasoning
 
 - Update the short handoff at a milestone, with links to detailed evidence. Avoid rereading the entire roadmap and historical transcripts on every continuation.
