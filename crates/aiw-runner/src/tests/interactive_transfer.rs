@@ -138,6 +138,7 @@ fn reviewed_msi_operator_session_markdown_preserves_scratch_only_coverage() {
         },
         42,
         0,
+        false,
     )
     .unwrap();
     let application_token = ImportedMsiApplicationToken::new(
