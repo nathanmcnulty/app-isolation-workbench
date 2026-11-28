@@ -725,7 +725,14 @@ mod tests {
 
     impl Drop for Root {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            if std::thread::panicking() {
+                eprintln!(
+                    "Preserved failed protected-file fixture: {}",
+                    self.0.display()
+                );
+            } else {
+                let _ = fs::remove_dir_all(&self.0);
+            }
         }
     }
 
@@ -756,6 +763,18 @@ mod tests {
             assert!(verified.verified);
             assert_eq!(verified.payload, receipt.payload);
             assert_eq!(verified.receipt_sha256.len(), 64);
+            let label = match kind {
+                ApplicationInspectionKind::Msi => "file-msi",
+                ApplicationInspectionKind::Exe => "file-exe",
+                ApplicationInspectionKind::Msix => "file-msix",
+                ApplicationInspectionKind::PortableDirectory => unreachable!(),
+            };
+            crate::workspace::owner_context_test::prove_and_dispose_import(
+                label,
+                &receipt.intake_root,
+                &receipt.payload,
+                [&receipt.receipt, &receipt.source_directory],
+            );
         }
     }
 
