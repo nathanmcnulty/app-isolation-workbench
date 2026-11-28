@@ -21,6 +21,8 @@ Testing has included Notepad++, Bambu Studio, and 7-Zip. These are historical te
 
 Testing targets Windows 11 24H2 or later on x64. Execution requires explicit approval and disposable Windows workers. There is no automatic telemetry. A passing workflow is not proof that an application is safe or that every isolation boundary is effective.
 
+Repository scripts and the PowerShell module require stable x64 PowerShell Core 7.6 or later. See the [development guide](docs/DEVELOPMENT-WORKFLOW.md) for runtime selection and validation.
+
 ## Learn more
 
 - [Roadmap](docs/ROADMAP.md): intended administrator journey, staged recovery, and acceptance criteria.
