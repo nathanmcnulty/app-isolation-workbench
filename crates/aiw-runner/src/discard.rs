@@ -2827,6 +2827,8 @@ mod tests {
                     )
                     .unwrap();
                     drop(materialize_depublish_commit(&prepared, &tree).unwrap());
+                    drop(tree);
+                    drop(prepared);
                 }
                 "after-disposition" => {
                     let depublished = depublish_prepared_windows_sandbox(prepared).unwrap();
