@@ -160,6 +160,7 @@ $portableExe = Join-Path $portable 'bin\tool.exe'
 if ((Get-Sha256 $portableExe) -ine $ExeSha256) { throw 'Portable control image does not match the EXE pin' }
 
 $subscription = "aiw-intake-$([guid]::NewGuid())"
+$traceActive = $false
 $starts = [Collections.Generic.List[object]]::new()
 $trialRoots = [Collections.Generic.List[int]]::new()
 $summary = [ordered]@{
@@ -169,7 +170,7 @@ $summary = [ordered]@{
     complete = $false; stage = 'cli-token'
     observer = @{
         processId = $PID; userSid = $ownerSid; administratorRoleEnabled = $observerAdministrator
-        uacRequested = $false; processSubscriptionObserved = $false
+        uacRequested = $false; processSubscriptionObserved = $false; subscriptionStopped = $false
     }
     processObserverLoss = 'unmeasured'
     kinds = [ordered]@{}
@@ -189,6 +190,7 @@ try {
     $summary.stage = 'process-control-before'
     Write-Evidence 'result' $summary
     $null = Register-CimIndicationEvent -Namespace root/cimv2 -ClassName Win32_ProcessStartTrace -SourceIdentifier $subscription
+    $traceActive = $true
     $opening = Wait-RootStart (Invoke-IntakeCli 'control-before' @('--version')).Pid
     $summary.observer.processSubscriptionObserved = $true
 
@@ -280,6 +282,10 @@ try {
     # Allow delivery of events queued before the closing control.
     Start-Sleep -Seconds 2
     Read-StartEvents
+    Unregister-Event -SourceIdentifier $subscription
+    $traceActive = $false
+    Read-StartEvents
+    $summary.observer.subscriptionStopped = $true
     $window = @($starts | Where-Object {
         $_.fileTimeUtc -ge $opening.fileTimeUtc -and $_.fileTimeUtc -le $closing.fileTimeUtc
     })
@@ -308,9 +314,12 @@ try {
     $summary.error = $_.Exception.Message
     throw
 } finally {
-    Unregister-Event -SourceIdentifier $subscription -ErrorAction SilentlyContinue
     try {
-        Read-StartEvents
+        if ($traceActive) {
+            Unregister-Event -SourceIdentifier $subscription
+            $summary.observer.subscriptionStopped = $true
+            Read-StartEvents
+        }
     } finally {
         Write-Evidence 'process-starts' $starts.ToArray()
         Write-Evidence 'result' $summary

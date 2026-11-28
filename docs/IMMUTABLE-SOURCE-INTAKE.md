@@ -107,6 +107,7 @@ non-elevated and owner-compatible.
 Known `aiw --version` processes bracket native process observation. The
 driver requires an observed root for each command and looks for any children
 of those roots and known installer, fixture and provider image starts during
+the window. It stops the subscription and drains queued events before evaluating
 the window. Two `aiw host assess` calls outside the window require empty
 session lists under the same verified provider identity. The
 [process event source](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/krnlprov/win32-processstarttrace)
