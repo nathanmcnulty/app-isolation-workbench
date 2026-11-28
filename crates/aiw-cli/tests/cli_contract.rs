@@ -47,8 +47,14 @@ fn aiw() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_aiw"))
 }
 
-fn discard_prepared_command(root: &Path, run_id: &str, project: &Path, pin: &str) -> Command {
-    let mut command = Command::new(aiw());
+fn discard_prepared_command(
+    cli: &Path,
+    root: &Path,
+    run_id: &str,
+    project: &Path,
+    pin: &str,
+) -> Command {
+    let mut command = Command::new(cli);
     command
         .args(["admin", "discard-prepared-wsb", "--root"])
         .arg(root)
@@ -81,7 +87,7 @@ fn prepared_discard_rejects_untyped_authority_and_leaves_an_unrelated_directory_
     fs::write(root.join("keep.txt"), b"unrelated").unwrap();
     let pin = "a".repeat(64);
     for option in ["--force", "--provider", "--delete-list"] {
-        let output = discard_prepared_command(&root, "run-one", &project, &pin)
+        let output = discard_prepared_command(&aiw(), &root, "run-one", &project, &pin)
             .arg(option)
             .output()
             .unwrap();
@@ -90,7 +96,7 @@ fn prepared_discard_rejects_untyped_authority_and_leaves_an_unrelated_directory_
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(error["code"], "AIW_CLI_ARGUMENT_INVALID");
     }
-    let output = discard_prepared_command(&root, "run-one", &project, &pin)
+    let output = discard_prepared_command(&aiw(), &root, "run-one", &project, &pin)
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -125,15 +131,18 @@ fn native_admin_discard_prepared_wsb() {
     .unwrap();
     let parent_path = parent.final_path().to_owned();
     drop(parent);
-    let agent = aiw().canonicalize().unwrap();
-    let pin = hex::encode(Sha256::digest(fs::read(&agent).unwrap()));
+    // The opt-in proof can run on a disposable worker with relocated binaries.
+    let cli = std::env::var_os("AIW_NATIVE_DISCARD_CLI").map_or_else(aiw, PathBuf::from);
+    let cli = cli.canonicalize().unwrap();
+    let agent = &cli;
+    let pin = hex::encode(Sha256::digest(fs::read(agent).unwrap()));
     let run_id = "admin-discard-control";
 
-    let prepare = Command::new(aiw())
+    let prepare = Command::new(&cli)
         .args(["run", "prepare-wsb", "--run-id", run_id, "--project"])
         .arg(&project)
         .arg("--guest-agent")
-        .arg(&agent)
+        .arg(agent)
         .args(["--guest-agent-sha256", &pin, "--workspace-parent"])
         .arg(&parent_path)
         .args(["--created-at", "2026-11-28T12:00:00Z"])
@@ -147,7 +156,7 @@ fn native_admin_discard_prepared_wsb() {
     let prepared: Value = serde_json::from_slice(&prepare.stdout).unwrap();
     let root = PathBuf::from(prepared["workspaceRoot"].as_str().unwrap());
     assert_eq!(prepared["runId"], run_id);
-    let import = Command::new(aiw())
+    let import = Command::new(&cli)
         .args(["run", "import-prepared-wsb", "--workspace"])
         .arg(&root)
         .arg("--project")
@@ -168,13 +177,13 @@ fn native_admin_discard_prepared_wsb() {
 
     let sibling = parent_path.join("keep.txt");
     fs::write(&sibling, b"unrelated").unwrap();
-    let wrong_pin = discard_prepared_command(&root, run_id, &project, &"0".repeat(64))
+    let wrong_pin = discard_prepared_command(&cli, &root, run_id, &project, &"0".repeat(64))
         .output()
         .unwrap();
     assert!(!wrong_pin.status.success());
     let occupied_output = root.join("output").join("keep.txt");
     fs::write(&occupied_output, b"output").unwrap();
-    let refused = discard_prepared_command(&root, run_id, &project, &pin)
+    let refused = discard_prepared_command(&cli, &root, run_id, &project, &pin)
         .output()
         .unwrap();
     assert!(!refused.status.success());
@@ -188,7 +197,7 @@ fn native_admin_discard_prepared_wsb() {
     );
     fs::remove_file(&occupied_output).unwrap();
 
-    let first = discard_prepared_command(&root, run_id, &project, &pin)
+    let first = discard_prepared_command(&cli, &root, run_id, &project, &pin)
         .output()
         .unwrap();
     assert!(
@@ -217,7 +226,7 @@ fn native_admin_discard_prepared_wsb() {
     assert!(!root.exists());
     assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
 
-    let repeat = discard_prepared_command(&root, run_id, &project, &pin)
+    let repeat = discard_prepared_command(&cli, &root, run_id, &project, &pin)
         .output()
         .unwrap();
     assert!(
@@ -226,7 +235,7 @@ fn native_admin_discard_prepared_wsb() {
         String::from_utf8_lossy(&repeat.stderr)
     );
     assert_eq!(repeat.stdout, first.stdout);
-    let wrong_pin = discard_prepared_command(&root, run_id, &project, &"0".repeat(64))
+    let wrong_pin = discard_prepared_command(&cli, &root, run_id, &project, &"0".repeat(64))
         .output()
         .unwrap();
     assert!(!wrong_pin.status.success());

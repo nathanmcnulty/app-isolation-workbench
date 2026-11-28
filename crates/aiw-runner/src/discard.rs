@@ -2826,7 +2826,7 @@ mod tests {
                         WsbRootNamespaceState::Original,
                     )
                     .unwrap();
-                    materialize_depublish_commit(&prepared, &tree).unwrap();
+                    drop(materialize_depublish_commit(&prepared, &tree).unwrap());
                 }
                 "after-disposition" => {
                     let depublished = depublish_prepared_windows_sandbox(prepared).unwrap();

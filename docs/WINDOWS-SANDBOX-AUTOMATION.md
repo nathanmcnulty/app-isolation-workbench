@@ -142,7 +142,6 @@ if ($prepared.workspaceRoot -ne $prepared.receipt.workspace.root.finalPath -or
     $AgentSha256 -cne $prepared.receipt.guestAgent.sha256) {
     throw 'Preparation result or independent agent pin does not match'
 }
-if (Test-Path -LiteralPath $DiscardResultJson) { throw 'Choose a new result destination' }
 $discardArgs = @(
     'admin', 'discard-prepared-wsb', '--root', $prepared.workspaceRoot,
     '--run-id', $prepared.runId, '--project', $ProjectPath,
@@ -151,19 +150,36 @@ $discardArgs = @(
 )
 $result = & $Aiw @discardArgs
 if ($LASTEXITCODE -ne 0) { throw 'Discard did not return a verified terminal receipt' }
-$result | Set-Content -LiteralPath $DiscardResultJson -Encoding utf8 -ErrorAction Stop
-($result -join [Environment]::NewLine) | ConvertFrom-Json
+$json = $result -join [Environment]::NewLine
+$bytes = [Text.UTF8Encoding]::new($false).GetBytes($json + [Environment]::NewLine)
+$file = [IO.File]::Open($DiscardResultJson, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+try {
+    $file.Write($bytes, 0, $bytes.Length)
+    $file.Flush($true)
+} finally {
+    $file.Dispose()
+}
+$json | ConvertFrom-Json
 ```
 
-Both timestamps use `YYYY-MM-DDTHH:MM:SSZ`. The second is an operator-supplied
-label for the terminal receipt. Success returns the original run ID, cleanup ID,
+Both timestamps are operator-supplied labels in `YYYY-MM-DDTHH:MM:SSZ`.
+They are persisted in the revocation and terminal receipt and do not measure
+when those transactions ran. Success returns the original run ID, cleanup ID,
 `disposedObjectCount` of 19, and the external terminal receipt path and SHA-256.
 Retain the intent, checkpoint, depublish commit, progress files and receipt in
-place. Repeat the same command and argument values after interruption. Supply
-the original root even after its name disappears. With unchanged records and namespace, an exact repeat revalidates
-the transaction and returns the same result. Recovery preserves an unrelated
-replacement at the original path. Unbound or partial records, changed inputs,
-and ambiguous physical state stop the operation for review.
+place.
+
+After an interruption, repeat the same original workspace root, run ID, project
+revision, independent agent hash, requester label and both timestamp labels.
+Use the original root even after its name disappears. With unchanged records
+and namespace, an exact repeat returns the same verified result. If discard
+succeeds but writing the result fails, keep the external receipt in place and
+rerun the block with the same command inputs and a fresh result destination.
+The create-new write preserves any file that already occupies the destination.
+
+Recovery preserves an unrelated replacement at the original path. Unbound or
+partial records, changed inputs, and ambiguous physical state stop the
+operation for review.
 
 Approved fixed-probe runs continue to use `run start` under their existing
 approval and recovery gates, as recorded in PR #50. A recorded revocation
