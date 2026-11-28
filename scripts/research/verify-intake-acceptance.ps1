@@ -33,6 +33,12 @@ function Write-Evidence([string]$Name, $Value) {
         Set-Content -LiteralPath (Join-Path $root "$Name.json") -Encoding utf8NoBOM
 }
 
+function Test-JsonEquality($Left, $Right) {
+    $null -ne $Left -and $null -ne $Right -and
+        (ConvertTo-Json -InputObject $Left -Depth 32 -Compress) -ceq
+        (ConvertTo-Json -InputObject $Right -Depth 32 -Compress)
+}
+
 function Invoke-IntakeCli([string]$Name, [string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($cliPath)
     $start.UseShellExecute = $false
@@ -79,12 +85,16 @@ function Read-StartEvents {
     foreach ($event in @(Get-Event -SourceIdentifier $subscription -ErrorAction SilentlyContinue)) {
         $record = $event.SourceEventArgs.NewEvent
         if ($starts.Count -ge 10000) { throw 'Process start observation exceeded its event bound' }
+        $sid = if ($record.Sid.Length -gt 0) {
+            [Security.Principal.SecurityIdentifier]::new([byte[]]$record.Sid, 0).Value
+        }
         $starts.Add([ordered]@{
             pid = [int]$record.ProcessID
             parentPid = [int]$record.ParentProcessID
             image = [string]$record.ProcessName
             sessionId = [int]$record.SessionID
             fileTimeUtc = [long]$record.TIME_CREATED
+            userSid = $sid
         })
         Remove-Event -EventIdentifier $event.EventIdentifier
     }
@@ -95,7 +105,8 @@ function Wait-RootStart([int]$ProcessId) {
     do {
         Read-StartEvents
         $matches = @($starts | Where-Object { $_.pid -eq $ProcessId -and $_.parentPid -eq $PID })
-        if ($matches.Count -eq 1 -and $matches[0].image -ieq 'aiw.exe') { return $matches[0] }
+        if ($matches.Count -eq 1 -and $matches[0].image -ieq 'aiw.exe' -and
+            $matches[0].userSid -ceq $ownerSid) { return $matches[0] }
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 5000)
     throw "Missing or ambiguous AIW root process start for PID $ProcessId"
@@ -123,7 +134,14 @@ if (!$IsWindows -or $PSVersionTable.PSVersion.PreReleaseLabel -or
     throw 'Intake acceptance requires stable PowerShell Core 7.6 or later on x64 Windows'
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try { $ownerSid = $identity.User.Value } finally { $identity.Dispose() }
+try {
+    $ownerSid = $identity.User.Value
+    $observerAdministrator = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+} finally {
+    $identity.Dispose()
+}
 $cliPath = Get-PinnedFile $Cli $CliSha256 'aiw.exe'
 $msiPath = Get-PinnedFile $Msi $MsiSha256 'AiwLaunchControlReady.msi'
 $exePath = Get-PinnedFile $Exe $ExeSha256 'Tool.exe'
@@ -136,7 +154,7 @@ $intakes = (New-Item -ItemType Directory -Path (Join-Path $root 'intakes')).Full
 $portable = (New-Item -ItemType Directory -Path (Join-Path $root 'portable-control')).FullName
 $null = New-Item -ItemType Directory -Path (Join-Path $portable 'bin')
 $null = New-Item -ItemType Directory -Path (Join-Path $portable 'empty')
-$portableExe = Join-Path $portable 'bin\Tool.exe'
+$portableExe = Join-Path $portable 'bin\tool.exe'
 [IO.File]::Copy($exePath, $portableExe)
 [IO.File]::WriteAllText((Join-Path $portable 'readme.txt'), "AIW intake control`n")
 if ((Get-Sha256 $portableExe) -ine $ExeSha256) { throw 'Portable control image does not match the EXE pin' }
@@ -148,17 +166,31 @@ $summary = [ordered]@{
     evidenceRoot = $root; sourceRevision = $SourceRevision
     driverSha256 = Get-Sha256 $PSCommandPath
     cliSha256 = $CliSha256; msiSha256 = $MsiSha256; exeSha256 = $ExeSha256
-    actorSid = $ownerSid; complete = $false; stage = 'provider-before'
+    complete = $false; stage = 'cli-token'
+    observer = @{
+        processId = $PID; userSid = $ownerSid; administratorRoleEnabled = $observerAdministrator
+        uacRequested = $false; processSubscriptionObserved = $false
+    }
     processObserverLoss = 'unmeasured'
     kinds = [ordered]@{}
 }
 try {
+    Write-Evidence 'result' $summary
+    $tokenProbe = Invoke-IntakeCli 'cli-token' @('probe', 'token')
+    $token = $tokenProbe.Text | ConvertFrom-Json
+    $summary.cliToken = $token
+    if ($observerAdministrator -or $token.processId -ne $tokenProbe.Pid -or $token.userSid -cne $ownerSid -or
+        $token.isElevated -ne $false -or $token.integrity.level -cne 'medium' -or $token.tokenType -cne 'primary') {
+        throw 'The CLI and observer must run under the same non-elevated Medium Windows user'
+    }
+    $summary.stage = 'provider-before'
     Write-Evidence 'result' $summary
     $before = Read-EmptyProvider 'provider-before'
     $summary.stage = 'process-control-before'
     Write-Evidence 'result' $summary
     $null = Register-CimIndicationEvent -Namespace root/cimv2 -ClassName Win32_ProcessStartTrace -SourceIdentifier $subscription
     $opening = Wait-RootStart (Invoke-IntakeCli 'control-before' @('--version')).Pid
+    $summary.observer.processSubscriptionObserved = $true
 
     foreach ($case in @(
         @{ Kind = 'msi'; Source = $msiPath; Sha256 = $MsiSha256 },
@@ -170,10 +202,12 @@ try {
         Write-Evidence 'result' $summary
         $inspection = (Invoke-ObservedJson "$kind-inspect" @('application', 'inspect', '--source', $case.Source, '--kind', $kind)).Text | ConvertFrom-Json
         $isPortable = $kind -eq 'portable-directory'
+        $expectedKind = if ($isPortable) { 'portableDirectory' } else { $kind }
+        if ($inspection.kind -cne $expectedKind) { throw "Inspection kind mismatch for $kind" }
         $contentHash = if ($isPortable) { $inspection.portableManifest.manifestSha256 } else { $case.Sha256 }
         if ($isPortable) {
             $entries = @($inspection.portableManifest.entries)
-            if (($entries.relativePath -join '|') -cne 'bin|bin/Tool.exe|empty|readme.txt' -or
+            if (!$contentHash -or ($entries.relativePath -join '|') -cne 'bin|bin/tool.exe|empty|readme.txt' -or
                 $entries[1].sha256 -ine $ExeSha256 -or
                 $entries[3].sha256 -cne (Get-Sha256 (Join-Path $portable 'readme.txt'))) {
                 throw 'Portable inspection did not bind the expected fixture tree'
@@ -183,7 +217,7 @@ try {
         }
         if ($kind -eq 'exe' -and $inspection.architecture -cne 'x64') { throw 'EXE inspection did not observe x64' }
 
-        $receiptHashes = foreach ($number in 1, 2) {
+        $verifiedIntakes = foreach ($number in 1, 2) {
             $id = "$kind-$number"
             $command = if ($isPortable) { 'import-portable' } else { 'import' }
             $arguments = @('application', $command, '--source', $case.Source, '--intake-parent', $intakes, '--intake-id', $id)
@@ -193,24 +227,43 @@ try {
             $committed = Join-Path $intakes "$id\intake.json"
             $owner = (Get-Acl -LiteralPath (Split-Path -Parent $committed)).GetOwner([Security.Principal.SecurityIdentifier]).Value
             if ($receipt.intakeId -cne $id -or $owner -cne $ownerSid) { throw "$id root owner or intake ID mismatch" }
-            $expectedKind = if ($isPortable) { 'portableDirectory' } else { $kind }
             $digest = if ($isPortable) { $receipt.manifestSha256 } else { $receipt.sha256 }
             $size = if ($isPortable) { $receipt.totalSizeBytes } else { $receipt.sizeBytes }
             if ($receipt.sourceKind -cne $expectedKind -or $digest -ine $contentHash -or $size -ne $inspection.sizeBytes) {
                 throw "$id receipt identity mismatch"
             }
+            $sourceMatches = if ($isPortable) {
+                (Test-JsonEquality $receipt.sourceManifest $inspection.portableManifest) -and
+                    (Test-JsonEquality $receipt.sourceAuthority $inspection.portableDirectoryAuthority)
+            } else {
+                Test-JsonEquality $receipt.source $inspection.fileAuthority
+            }
+            if (!$sourceMatches) { throw "$id receipt does not bind the inspected source authority" }
+            if (!(Test-JsonEquality $receipt (Get-Content -LiteralPath $committed -Raw | ConvertFrom-Json))) {
+                throw "$id retained import output differs from its committed receipt"
+            }
             $committedHash = Get-Sha256 $committed
             $command = if ($isPortable) { 'verify-portable-import' } else { 'verify-import' }
             $verified = (Invoke-ObservedJson "$id-verify" @('application', $command, '--receipt', $imported.Path)).Text | ConvertFrom-Json
+            $identityMatches = if ($isPortable) {
+                Test-JsonEquality $receipt.payloadDirectory $verified.payloadDirectory
+            } else {
+                Test-JsonEquality $receipt.payload $verified.payload
+            }
             if (!$verified.verified -or $verified.receiptSha256 -cne $committedHash -or
                 (Get-Sha256 $committed) -cne $committedHash -or
-                ($isPortable -and ($verified.verifiedEntries -ne 4 -or $verified.manifestSha256 -cne $contentHash))) {
+                !(Test-JsonEquality $receipt.intakeRoot $verified.intakeRoot) -or !$identityMatches -or
+                ($isPortable -and ($verified.entryCount -ne 4 -or $verified.verifiedEntries -ne 4 -or
+                    $verified.manifestSha256 -cne $contentHash))) {
                 throw "$id committed receipt verification mismatch"
             }
-            $verified.receiptSha256
+            @{ intakeId = $id; receiptSha256 = $verified.receiptSha256; ownerSid = $owner }
+        }
+        if ($verifiedIntakes[0].receiptSha256 -ceq $verifiedIntakes[1].receiptSha256) {
+            throw "$kind imports unexpectedly share a workspace receipt digest"
         }
         $summary.kinds[$kind] = @{
-            stableContentSha256 = $contentHash; receiptSha256 = @($receiptHashes)
+            sourceKind = $expectedKind; stableContentSha256 = $contentHash; intakes = @($verifiedIntakes)
             inspectedArchitecture = $inspection.architecture; inspectedSignatureStatus = $inspection.signatureStatus
             productVersion = 'unmeasured'; signerIdentity = 'unmeasured'; signerTimestamp = 'unmeasured'
         }
