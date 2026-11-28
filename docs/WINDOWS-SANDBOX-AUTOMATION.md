@@ -133,33 +133,36 @@ workspace and its protected parent.
 ```powershell
 # $Aiw, $PreparationResultJson, $ProjectPath, $AgentSha256,
 # $RequestedBy, $RequestedAt, $CompletedAt, $DiscardResultJson
-$Aiw = (Resolve-Path -LiteralPath $Aiw -ErrorAction Stop).ProviderPath
-$ProjectPath = (Resolve-Path -LiteralPath $ProjectPath -ErrorAction Stop).ProviderPath
-$prepared = Get-Content -Raw -LiteralPath $PreparationResultJson -ErrorAction Stop | ConvertFrom-Json
-if ($prepared.workspaceRoot -ne $prepared.receipt.workspace.root.finalPath -or
-    $prepared.runId -ne $prepared.receipt.runId -or
-    $AgentSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-    $AgentSha256 -cne $prepared.receipt.guestAgent.sha256) {
-    throw 'Preparation result or independent agent pin does not match'
+& {
+    $ErrorActionPreference = 'Stop'
+    $Aiw = (Resolve-Path -LiteralPath $Aiw -ErrorAction Stop).ProviderPath
+    $ProjectPath = (Resolve-Path -LiteralPath $ProjectPath -ErrorAction Stop).ProviderPath
+    $prepared = Get-Content -Raw -LiteralPath $PreparationResultJson -ErrorAction Stop | ConvertFrom-Json
+    if ($prepared.workspaceRoot -ne $prepared.receipt.workspace.root.finalPath -or
+        $prepared.runId -ne $prepared.receipt.runId -or
+        $AgentSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $AgentSha256 -cne $prepared.receipt.guestAgent.sha256) {
+        throw 'Preparation result or independent agent pin does not match'
+    }
+    $discardArgs = @(
+        'admin', 'discard-prepared-wsb', '--root', $prepared.workspaceRoot,
+        '--run-id', $prepared.runId, '--project', $ProjectPath,
+        '--guest-agent-sha256', $AgentSha256, '--requested-by', $RequestedBy,
+        '--requested-at', $RequestedAt, '--completed-at', $CompletedAt
+    )
+    $result = & $Aiw @discardArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Discard did not return a verified terminal receipt' }
+    $json = $result -join [Environment]::NewLine
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json + [Environment]::NewLine)
+    $file = [IO.File]::Open($DiscardResultJson, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        $file.Write($bytes, 0, $bytes.Length)
+        $file.Flush($true)
+    } finally {
+        $file.Dispose()
+    }
+    $json | ConvertFrom-Json
 }
-$discardArgs = @(
-    'admin', 'discard-prepared-wsb', '--root', $prepared.workspaceRoot,
-    '--run-id', $prepared.runId, '--project', $ProjectPath,
-    '--guest-agent-sha256', $AgentSha256, '--requested-by', $RequestedBy,
-    '--requested-at', $RequestedAt, '--completed-at', $CompletedAt
-)
-$result = & $Aiw @discardArgs
-if ($LASTEXITCODE -ne 0) { throw 'Discard did not return a verified terminal receipt' }
-$json = $result -join [Environment]::NewLine
-$bytes = [Text.UTF8Encoding]::new($false).GetBytes($json + [Environment]::NewLine)
-$file = [IO.File]::Open($DiscardResultJson, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-try {
-    $file.Write($bytes, 0, $bytes.Length)
-    $file.Flush($true)
-} finally {
-    $file.Dispose()
-}
-$json | ConvertFrom-Json
 ```
 
 Both timestamps are operator-supplied labels in `YYYY-MM-DDTHH:MM:SSZ`.
