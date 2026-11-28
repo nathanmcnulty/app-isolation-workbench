@@ -2,9 +2,9 @@
 
 This is the current product direction and delivery order.
 [Issue #108](https://github.com/nathanmcnulty/app-isolation-workbench/issues/108)
-tracks the application-neutral recovery. [Repository scope](REPOSITORY-SCOPE.md)
-sets publication and licensing boundaries. This plan does not implement the
-capabilities below, authorize live trials, or change a provider/runtime pin.
+records the original application-neutral recovery plan and is closed. The
+delivery gates below track the outstanding scope. [Repository scope](REPOSITORY-SCOPE.md)
+sets publication and licensing boundaries.
 
 The shipped slices cover portable CLI assessment and replay, offline MSI install
 discovery and reviewed launch, and desktop replay review with a pinned PowerShell
@@ -94,8 +94,8 @@ implemented entry points and their trust boundaries.
 - Generic MSI planning, install discovery and reviewed launch use the exact MSI
   and retained executable selection. The bounded operator window is implemented.
   Sampled installation, replay and window-close observations establish specific
-  MSI behavior. Broader normal-use workflows, reviewed EXE support and effective
-  policy measurements still need evidence.
+  MSI behavior. Broader normal-use workflows, generic reviewed EXE execution
+  and effective policy measurements remain open.
   [MSI workflow and evidence](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install).
 - Desktop Workflow verifies portable and MSI replay packages and produces a
   pinned manual PowerShell handoff. Preparation, approval and Start remain
@@ -349,9 +349,10 @@ Windows-only, native and hosted results distinct. Independent review and require
 CI must cover the exact integration head. No new live trial is needed to reword
 unchanged historical evidence. See [development workflow](DEVELOPMENT-WORKFLOW.md).
 
-Public discard for real retained workspace shapes remains unfinished; the private
-19-object proof is not general cleanup. Preserve user data/evidence and foreign
-state. Retention, evidence deletion and recovery need explicit scopes.
+Public prepared discard and staged recovery still need native proof on a
+trusted 0.8.107.0 worker. The private 19-object proof retains its original scope.
+General retained workspace deletion, evidence retention and recovery need
+explicit scopes. [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 
 ## Not on the critical path
 
