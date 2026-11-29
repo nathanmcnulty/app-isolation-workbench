@@ -11,10 +11,12 @@ pub(crate) mod application_assessment;
 mod application_assessment_tests;
 #[cfg(windows)]
 pub use application_assessment::{
-    ApplicationAssessmentPreparationInput, prepare_windows_sandbox_application_assessment,
+    ApplicationAssessmentPreparationInput, ApplicationAssessmentPreparationSource,
+    prepare_windows_sandbox_application_assessment,
 };
 pub use application_assessment::{
-    WsbApplicationAssessment, WsbAssessmentInput, build_wsb_application_assessment_preparation,
+    AssessmentIntakeReceipt, WsbApplicationAssessment, WsbAssessmentInput,
+    build_wsb_application_assessment_preparation,
 };
 pub(crate) mod paired;
 pub(crate) mod sevenzip;

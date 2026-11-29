@@ -6,7 +6,6 @@ use aiw_provider_wsb::assessment_request::{
 };
 #[cfg(test)]
 use aiw_provider_wsb::{
-    assessment::ASSESSMENT_SCOPE,
     assessment_evidence::{
         APPLICATION_ASSESSMENT_EVIDENCE_EVENT, ASSESSMENT_NATIVE_OBSERVATION_SCHEMA,
         assessment_result_reference, verify_assessment_evidence, verify_assessment_progress,
@@ -93,7 +92,7 @@ fn failed(
                     .collect(),
             ],
             driver_completed: false,
-            scope: ASSESSMENT_SCOPE.into(),
+            scope: request.assessment.scope().into(),
         },
     }
 }

@@ -180,7 +180,7 @@ fn empty(plan: &CompiledAssessment) -> AssessmentNativeOutcome {
         profile_cleanup: None,
         driver_errors: vec![],
         driver_completed: false,
-        scope: ASSESSMENT_SCOPE.into(),
+        scope: plan.scope().into(),
     }
 }
 fn plan_guard(plan: &CompiledAssessment) -> Result<()> {
@@ -526,8 +526,13 @@ fn execute_steps(
         };
         let operation = (|| -> Result<()> {
             match step {
-                CompiledAssessmentStep::StagePortable => {
-                    row.kind = "stagePortable".into();
+                CompiledAssessmentStep::StagePortable | CompiledAssessmentStep::StageExe => {
+                    row.kind = match step {
+                        CompiledAssessmentStep::StageExe => "stageExe",
+                        CompiledAssessmentStep::StagePortable => "stagePortable",
+                        _ => unreachable!("outer match requires a staging step"),
+                    }
+                    .into();
                     for entry in &plan.portable_entries {
                         if entry.kind == aiw_probe::PortableContentEntryKind::File {
                             let path = files::at(APP, &entry.relative_path)?;
@@ -539,7 +544,7 @@ fn execute_steps(
                             if held.observation().sha256 != entry.sha256.as_deref().unwrap_or("")
                                 || held.observation().size_bytes != entry.size_bytes
                             {
-                                return Err("staged portable inventory differs".into());
+                                return Err("staged application inventory differs".into());
                             }
                             held.revalidate().map_err(|e| e.to_string())?;
                         }

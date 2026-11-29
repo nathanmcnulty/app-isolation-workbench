@@ -97,6 +97,125 @@ fn malformed_replay_manifest_reports_a_parse_location_without_writes() {
     assert_eq!(fs::read_dir(&package).unwrap().count(), 1);
 }
 
+#[test]
+#[cfg(windows)]
+fn standalone_exe_source_refusals_are_visible_in_plan_and_prepare() {
+    let temp = TempDir::new();
+    let project = temp.path().join("project.json");
+    let settings = temp.path().join("settings.json");
+    let inputs = temp.path().join("inputs.json");
+    let agent = temp.path().join("agent.exe");
+    let evidence = temp.path().join("evidence");
+    let wrong_extension = temp.path().join("private-source.exebak");
+    let download = temp.path().join("private-download.exe");
+    let payload = b"inert standalone EXE source fixture";
+    let agent_payload = b"inert first-party agent fixture";
+    for path in [&wrong_extension, &download] {
+        fs::write(path, payload).unwrap();
+    }
+    fs::write(
+        format!("{}:Zone.Identifier", download.display()),
+        b"[ZoneTransfer]\r\nZoneId=3\r\n",
+    )
+    .unwrap();
+    fs::write(&agent, agent_payload).unwrap();
+    fs::write(&inputs, b"{}").unwrap();
+    fs::create_dir(&evidence).unwrap();
+    fs::write(
+        &project,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": aiw_schema::PROJECT_SCHEMA_VERSION, "kind": aiw_schema::PROJECT_KIND,
+            "metadata": {"name": "synthetic-exe", "displayName": "Inert EXE control", "owner": "local"},
+            "application": {"type": "exe", "path": "control.exe",
+                "sha256": hex::encode(Sha256::digest(payload)), "architecture": "x64",
+                "entryPoints": [{"id": "main", "path": "payload.exe"}]},
+            "isolationIntent": {"runtimeBoundary": "windowsSandbox", "network": "blocked",
+                "allowClipboard": false, "allowHostFileAccess": false, "allowHostRegistryAccess": false,
+                "requireDescendantCoverage": false},
+            "candidates": [{"id": "ordinary", "type": "unpackagedBaseline", "config": {"type": "baseline"}}],
+            "scenarios": [{"id": "workflow", "description": "Inert source refusal",
+                "steps": [{"type": "launch", "entrypoint": "main"}, {"type": "expectExitCode", "value": 0}]}],
+            "assertions": {"requireEffectiveBackendMatch": true, "requireTargetTokenEvidence": true,
+                "requireExpectedChildCoverage": false, "requireOfflineCanaryDenied": false,
+                "failOnEvidenceTruncation": true}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &settings,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": aiw_provider_wsb::assessment::ASSESSMENT_SETTINGS_SCHEMA,
+            "scenarioId": "workflow", "candidateId": "ordinary", "workingDirectory": ".",
+            "inputs": [], "assertions": [{"id": "stderr", "target": {"type": "stderr", "launchStep": 1},
+                "expectedSizeBytes": 0}],
+            "totalTimeoutSeconds": 60, "processTimeoutSeconds": 20,
+            "stdoutMaxBytes": 4096, "stderrMaxBytes": 4096, "fileMaxBytes": 8192
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    for (source, expected) in [
+        (&wrong_extension, "must have an .exe extension"),
+        (
+            &download,
+            "application import --kind exe --archive-download-metadata",
+        ),
+    ] {
+        let assessment = |command| {
+            let mut cli = Command::new(aiw());
+            cli.args(["application", command, "--project"])
+                .arg(&project)
+                .arg("--settings")
+                .arg(&settings)
+                .arg("--source")
+                .arg(source);
+            cli
+        };
+        let plan = assessment("plan-assessment").output().unwrap();
+        assert!(plan.status.success(), "{plan:?}");
+        assert!(plan.stderr.is_empty());
+        let out = String::from_utf8(plan.stdout).unwrap();
+        let preview: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(preview["compiled"], Value::Null);
+        assert_eq!(preview["sourceManifest"], Value::Null);
+        assert_eq!(preview["providerCalls"], 0);
+        assert_eq!(preview["applicationExecutions"], 0);
+        let blockers = preview["blockers"].as_array().unwrap();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0]["code"], "unsupportedSource");
+        let guidance = blockers[0]["message"].as_str().unwrap();
+        assert!(guidance.contains(expected), "{guidance}");
+
+        let prepare = assessment("prepare-assessment")
+            .arg("--inputs")
+            .arg(&inputs)
+            .arg("--guest-agent")
+            .arg(&agent)
+            .arg("--guest-agent-sha256")
+            .arg(hex::encode(Sha256::digest(agent_payload)))
+            .arg("--evidence-parent")
+            .arg(&evidence)
+            .args(["--operator", "local"])
+            .output()
+            .unwrap();
+        assert_eq!(prepare.status.code(), Some(1), "{prepare:?}");
+        assert!(prepare.stdout.is_empty());
+        let err = String::from_utf8(prepare.stderr).unwrap();
+        let refusal: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(refusal["code"], "AIW_ASSESSMENT_EXE_SOURCE_REFUSED");
+        assert_eq!(refusal["stage"], "assessmentSource");
+        assert_eq!(refusal["runId"], Value::Null);
+        assert_eq!(refusal["retryable"], false);
+        assert_eq!(refusal["remediation"], guidance);
+        let leaf = source.file_name().unwrap().to_str().unwrap();
+        assert!(!out.contains(leaf));
+        assert!(!err.contains(leaf));
+        assert_eq!(fs::read_dir(&evidence).unwrap().count(), 0);
+    }
+}
+
 #[cfg(windows)]
 fn synthetic_replay_package(
     temp: &TempDir,

@@ -114,16 +114,17 @@ pub use assessment_report::{
 };
 #[cfg(windows)]
 pub use preparation::{
-    ApplicationAssessmentPreparationInput, import_windows_sandbox_paired_preparation,
-    import_windows_sandbox_sevenzip_preparation, prepare_windows_sandbox_application_assessment,
-    prepare_windows_sandbox_paired_controls, prepare_windows_sandbox_sevenzip_assessment,
-    verify_windows_sandbox_paired_preparation, verify_windows_sandbox_sevenzip_preparation,
+    ApplicationAssessmentPreparationInput, ApplicationAssessmentPreparationSource,
+    import_windows_sandbox_paired_preparation, import_windows_sandbox_sevenzip_preparation,
+    prepare_windows_sandbox_application_assessment, prepare_windows_sandbox_paired_controls,
+    prepare_windows_sandbox_sevenzip_assessment, verify_windows_sandbox_paired_preparation,
+    verify_windows_sandbox_sevenzip_preparation,
 };
 pub use preparation::{
-    ProviderProtocolObservation, WsbApplicationAssessment, WsbAssessmentInput, WsbPairedControls,
-    WsbSevenZipAssessment, WsbSevenZipInstaller, build_wsb_application_assessment_preparation,
-    build_wsb_paired_controls_preparation, build_wsb_sevenzip_preparation,
-    build_wsb_static_sevenzip_preparation,
+    AssessmentIntakeReceipt, ProviderProtocolObservation, WsbApplicationAssessment,
+    WsbAssessmentInput, WsbPairedControls, WsbSevenZipAssessment, WsbSevenZipInstaller,
+    build_wsb_application_assessment_preparation, build_wsb_paired_controls_preparation,
+    build_wsb_sevenzip_preparation, build_wsb_static_sevenzip_preparation,
 };
 mod session;
 
@@ -3175,7 +3176,13 @@ fn ensure_approval(
         assessment
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
-        if intake_receipt_sha256 != &assessment.intake_receipt_sha256
+        if plan
+            .trust_deltas
+            .iter()
+            .filter(|delta| delta.as_str() == assessment.trust_delta())
+            .count()
+            != 1
+            || intake_receipt_sha256 != &assessment.intake_receipt_sha256
             || source_manifest_sha256 != &assessment.compiled.portable_manifest_sha256
             || assessment_sha256
                 != &assessment
