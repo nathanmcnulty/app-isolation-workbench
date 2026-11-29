@@ -11,9 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     StandardUserRuntimeContext,
-    assessment::{
-        ASSESSMENT_SCOPE, AssessmentAssertionTarget, AssessmentMode, CompiledAssessmentStep,
-    },
+    assessment::{AssessmentAssertionTarget, AssessmentMode, CompiledAssessmentStep},
     assessment_observation::{
         APPLICATION_ASSESSMENT_RESULT_SCHEMA, ApplicationAssessmentResult, AssessmentCapture,
         AssessmentCollectorTarget, AssessmentFileObservation, AssessmentImageObservation,
@@ -27,6 +25,7 @@ pub const ASSESSMENT_NATIVE_OBSERVATION_SCHEMA: &str =
 pub const VERIFIED_ASSESSMENT_EVIDENCE_SCHEMA: &str =
     "aiw.dev/verified-assessment-evidence/v0alpha1";
 pub const VERIFIED_ASSESSMENT_SCOPE: &str = "Only the declared portable CLI workflow and reported elevated-collector/standard-user root-process, capture, work-file and cleanup facts. No general compatibility, isolation, descendants, DLL/memory, brokers, network-denial, loaded-memory or host-coverage verdict; this is bound native evidence, not host attestation.";
+pub const VERIFIED_EXE_ASSESSMENT_SCOPE: &str = "Only the declared standalone EXE CLI workflow and reported elevated-collector/standard-user root-process, capture, work-file and cleanup facts. No general compatibility, isolation, descendants, DLL/memory, brokers, network-denial, loaded-memory or host-coverage verdict; this is bound native evidence, not host attestation.";
 
 fn collector_protection(
     native: &crate::assessment_observation::AssessmentNativeOutcome,
@@ -197,6 +196,7 @@ pub enum AssessmentFactStatus {
 #[serde(rename_all = "camelCase")]
 pub enum AssessmentStepKind {
     StagePortable,
+    StageExe,
     Launch,
     ExpectExitCode,
     ObserveFile,
@@ -490,6 +490,7 @@ fn kind(step: &CompiledAssessmentStep) -> (AssessmentStepKind, &'static str) {
         CompiledAssessmentStep::StagePortable => {
             (AssessmentStepKind::StagePortable, "stagePortable")
         }
+        CompiledAssessmentStep::StageExe => (AssessmentStepKind::StageExe, "stageExe"),
         CompiledAssessmentStep::Launch { .. } => (AssessmentStepKind::Launch, "launch"),
         CompiledAssessmentStep::ExpectExitCode { .. } => {
             (AssessmentStepKind::ExpectExitCode, "expectExitCode")
@@ -632,7 +633,7 @@ fn verify_assessment_result_inner(
                 }
             && native.semantic_sha256 == plan.semantic_sha256
             && native.mode == plan.mode
-            && native.scope == ASSESSMENT_SCOPE,
+            && native.scope == request.assessment.scope(),
         "result schema or reviewed execution binding differs",
     )?;
     require(
@@ -762,7 +763,7 @@ fn verify_assessment_result_inner(
             stderr_complete: None,
         };
         match expected {
-            CompiledAssessmentStep::StagePortable => {
+            CompiledAssessmentStep::StagePortable | CompiledAssessmentStep::StageExe => {
                 require(
                     row.process.is_none()
                         && row.image.is_none()
@@ -1200,7 +1201,11 @@ fn verify_assessment_result_inner(
             VERIFIED_ASSESSMENT_EVIDENCE_SCHEMA
         }
         .into(),
-        scope: VERIFIED_ASSESSMENT_SCOPE.into(),
+        scope: if request.assessment.is_standalone_exe() {
+            VERIFIED_EXE_ASSESSMENT_SCOPE.into()
+        } else {
+            VERIFIED_ASSESSMENT_SCOPE.into()
+        },
         semantic_sha256: plan.semantic_sha256.clone(),
         mode: plan.mode,
         status,
@@ -1411,7 +1416,7 @@ fn reduce_progress_events(
         profile_cleanup: None,
         driver_errors: vec![],
         driver_completed: false,
-        scope: ASSESSMENT_SCOPE.into(),
+        scope: plan.scope().into(),
     };
     let mut records = 0;
     let mut context_seen = 0;
@@ -2089,7 +2094,7 @@ mod tests {
                     administrators_enabled: false,
                 }),
                 profile_sid: classic.then(|| "S-1-15-2-1-2-3-4-5-6-7".into()),
-                steps: vec![empty_step(0, "stagePortable"), launch, exit],
+                steps: vec![empty_step(0, kind(&plan.steps[0]).1), launch, exit],
                 assertions: vec![AssessmentAssertionObservation {
                     id: plan.settings.assertions[0].id.clone(),
                     passed: Some(true),
@@ -2110,7 +2115,7 @@ mod tests {
                 profile_cleanup: classic.then_some(true),
                 driver_errors: vec![],
                 driver_completed: true,
-                scope: ASSESSMENT_SCOPE.into(),
+                scope: request.assessment.scope().into(),
             },
         }
     }
@@ -4048,15 +4053,108 @@ mod tests {
     }
     #[test]
     fn authenticated_terminal_binds_original_json_bytes_including_whitespace() {
-        use crate::assessment_channel::*;
         let (request, result) = authenticated_fixture();
-        let (raw_progress, records, mut state) = authenticated_records(&request, &result);
+        verify_signed_fixture(&request, &result, true).unwrap();
+    }
+
+    #[test]
+    fn authenticated_assessment_keeps_exe_and_portable_stage_scope_and_images_distinct() {
+        use crate::assessment::{ASSESSMENT_EXE_LEAF, ASSESSMENT_SCOPE, EXE_ASSESSMENT_SCOPE};
+        use crate::assessment_request::assessment_value_sha256;
+
+        for exe in [false, true] {
+            let (mut request, mut result) = system_protection_fixture();
+            let (stage, scope, verified_scope, leaf) = if exe {
+                let (project, settings, manifest) = crate::assessment::tests::exe_fixture();
+                request.assessment = compile_assessment(&project, &settings, &manifest).unwrap();
+                request.assessment_sha256 = assessment_value_sha256(&request.assessment).unwrap();
+                request.request_sha256 = request.request_hash().unwrap();
+                let observed = self::result(&request);
+                result.request_sha256 = request.request_sha256.clone();
+                result.assessment_sha256 = request.assessment_sha256.clone();
+                result.native.semantic_sha256 = request.assessment.semantic_sha256.clone();
+                result.native.steps = observed.native.steps;
+                result.native.scope = observed.native.scope;
+                (
+                    AssessmentStepKind::StageExe,
+                    EXE_ASSESSMENT_SCOPE,
+                    VERIFIED_EXE_ASSESSMENT_SCOPE,
+                    ASSESSMENT_EXE_LEAF,
+                )
+            } else {
+                (
+                    AssessmentStepKind::StagePortable,
+                    ASSESSMENT_SCOPE,
+                    VERIFIED_ASSESSMENT_SCOPE,
+                    "tool.exe",
+                )
+            };
+            let (raw, records, _) = authenticated_records(&request, &result);
+            let parsed = parse_authenticated_assessment_progress(&raw, &records, &request).unwrap();
+            assert!(parsed.terminal_present);
+            assert_eq!(parsed.result.native.scope, scope);
+            let launch = &parsed.result.native.steps[1];
+            let image = launch.image.as_ref().unwrap();
+            let process = launch.process.as_ref().unwrap();
+            assert_eq!(image.identity.final_path, image_path(leaf));
+            assert_eq!(image.identity, process.image_identity);
+            assert_eq!(image.sha256, process.image_sha256);
+            assert_eq!(image.size_bytes, process.image_size_bytes);
+            let verified = verify_signed_fixture(&request, &result, false).unwrap();
+            assert_eq!(verified.steps[0].kind, stage);
+            assert_eq!(verified.scope, verified_scope);
+
+            let mut wrong_scope = result.clone();
+            wrong_scope.native.scope = if exe {
+                ASSESSMENT_SCOPE
+            } else {
+                EXE_ASSESSMENT_SCOPE
+            }
+            .into();
+            assert!(verify_signed_fixture(&request, &wrong_scope, false).is_err());
+
+            let mut wrong_stage = result.clone();
+            wrong_stage.native.steps[0].kind =
+                if exe { "stagePortable" } else { "stageExe" }.into();
+            let (raw, records, _) = authenticated_records(&request, &wrong_stage);
+            assert!(parse_authenticated_assessment_progress(&raw, &records, &request).is_err());
+            assert!(verify_signed_fixture(&request, &wrong_stage, false).is_err());
+
+            if exe {
+                let mut wrong_image = result.clone();
+                wrong_image.native.steps[1]
+                    .image
+                    .as_mut()
+                    .unwrap()
+                    .identity
+                    .final_path = image_path("tool.exe");
+                assert!(verify_signed_fixture(&request, &wrong_image, false).is_err());
+
+                let mut wrong_process = result.clone();
+                wrong_process.native.steps[1]
+                    .process
+                    .as_mut()
+                    .unwrap()
+                    .image_identity
+                    .final_path = image_path("tool.exe");
+                assert!(verify_signed_fixture(&request, &wrong_process, false).is_err());
+            }
+        }
+    }
+
+    fn verify_signed_fixture(
+        request: &ApplicationAssessmentGuestRequest,
+        result: &ApplicationAssessmentResult,
+        exercise_raw_tampering: bool,
+    ) -> Result<VerifiedAssessmentEvidence, String> {
+        use crate::assessment_channel::*;
+        let (raw_progress, records, mut state) = authenticated_records(request, result);
         let mut log = aiw_evidence::EvidenceLog::new();
         log.append(aiw_evidence::EvidenceEvent {
             observed_utc: "untrusted-time".into(),
             kind: APPLICATION_ASSESSMENT_EVIDENCE_EVENT.into(),
             source: "aiw-guest-agent".into(),
-            payload: serde_json::to_value(assessment_result_reference(&request, &result).unwrap())
+            payload: serde_json::to_value(assessment_result_reference(request, result).unwrap())
                 .unwrap(),
         })
         .unwrap();
@@ -4066,7 +4164,7 @@ mod tests {
             evidence.push(b'\n');
         }
         let root = log.manifest().unwrap().root_hash;
-        let mut raw_result = serde_json::to_vec_pretty(&result).unwrap();
+        let mut raw_result = serde_json::to_vec_pretty(result).unwrap();
         raw_result.extend_from_slice(b"\r\n");
         let receipt = crate::WindowsSandboxCompletionReceipt {
             schema_version: crate::WINDOWS_SANDBOX_COMPLETION_RECEIPT_SCHEMA_VERSION.into(),
@@ -4136,48 +4234,28 @@ mod tests {
             .canonical_wire()
             .unwrap();
         let terminal = state.accept_terminal(&wire, &SyntheticChannel).unwrap();
-        verify_authenticated_assessment_evidence(
-            &terminal,
-            &evidence,
-            &root,
-            &raw_result,
-            &raw_receipt,
-            &raw_progress,
-            &records,
-            &request,
-            &result,
-        )
-        .unwrap();
-        // Semantically identical reserialization is NOT the signed raw artifact.
-        let canonical = serde_json::to_vec(&result).unwrap();
-        assert!(
+        let verify = |raw_result, raw_receipt| {
             verify_authenticated_assessment_evidence(
                 &terminal,
                 &evidence,
                 &root,
-                &canonical,
-                &raw_receipt,
+                raw_result,
+                raw_receipt,
                 &raw_progress,
                 &records,
-                &request,
-                &result
+                request,
+                result,
             )
-            .is_err()
-        );
-        raw_receipt.push(b' ');
-        assert!(
-            verify_authenticated_assessment_evidence(
-                &terminal,
-                &evidence,
-                &root,
-                &raw_result,
-                &raw_receipt,
-                &raw_progress,
-                &records,
-                &request,
-                &result
-            )
-            .is_err()
-        );
+        };
+        let verified = verify(&raw_result, &raw_receipt)?;
+        if exercise_raw_tampering {
+            // Equivalent JSON still has a different signed raw identity.
+            let canonical = serde_json::to_vec(result).unwrap();
+            assert!(verify(&canonical, &raw_receipt).is_err());
+            let mut changed_receipt = raw_receipt.clone();
+            changed_receipt.push(b' ');
+            assert!(verify(&raw_result, &changed_receipt).is_err());
+        }
+        Ok(verified)
     }
 }
