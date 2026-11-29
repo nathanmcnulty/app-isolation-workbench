@@ -6,9 +6,10 @@ records the original application-neutral recovery plan and is closed. The
 delivery gates below track the outstanding scope. [Repository scope](REPOSITORY-SCOPE.md)
 sets publication and licensing boundaries.
 
-The shipped slices cover portable CLI assessment and replay, offline MSI install
-discovery and reviewed launch, and desktop replay review with a pinned PowerShell
-handoff. The status below records the sampled evidence and the remaining gates.
+The shipped slices cover portable CLI assessment and replay, reviewed standalone
+EXE assessment, offline MSI install discovery and reviewed launch, and desktop
+replay review with a pinned PowerShell handoff. The status below records the
+sampled evidence and the remaining gates.
 
 ## Product decision
 
@@ -91,11 +92,19 @@ implemented entry points and their trust boundaries.
   declared results and preserve unmeasured coverage. The earlier failed
   database input condition remains in the record.
   [Portable evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence).
+- A project-owned standalone EXE completed the declared workflow in fresh
+  Ordinary and Classic AppContainer Sandboxes. The retained reports cover
+  staging, root policy, exit, captures and cleanup for these controls.
+  [Standalone EXE contract and evidence](APPLICATION-ASSESSMENT.md#review-a-standalone-exe).
+- Authenticated completed launch evidence can include the cumulative association
+  count from the owned job's empty-job cleanup query. Root-only, acknowledged
+  child and timeout controls sampled this field. Descendant identity and policy
+  remain unmeasured. [Owned job accounting](ASSESSMENT-EVIDENCE-CHANNEL.md#owned-job-accounting).
 - Generic MSI planning, install discovery and reviewed launch use the exact MSI
   and retained executable selection. The bounded operator window is implemented.
   Sampled installation, replay and window-close observations establish specific
-  MSI behavior. Broader normal-use workflows, generic reviewed EXE execution
-  and effective policy measurements remain open.
+  MSI behavior. Broader normal-use workflows and effective policy measurements
+  remain open.
   [MSI workflow and evidence](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install).
 - Desktop Workflow verifies portable and MSI replay packages and produces a
   pinned manual PowerShell handoff. Preparation, approval and Start remain
