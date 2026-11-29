@@ -1,4 +1,4 @@
-//! Pure portable/offline CLI assessment compiler. No filesystem or execution authority.
+//! Pure offline CLI assessment compiler. No filesystem or execution authority.
 //!
 //! Callers must separately bind these content facts to protected intake, current
 //! worker/agent identities and a fresh approved run. A successful compilation is
@@ -14,8 +14,11 @@ use sha2::{Digest, Sha256};
 pub const ASSESSMENT_SETTINGS_SCHEMA: &str = "aiw.dev/assessment-settings/v0alpha1";
 pub const COMPILED_ASSESSMENT_SCHEMA: &str = "aiw.dev/compiled-assessment/v0alpha1";
 pub const ASSESSMENT_SCOPE: &str = "Portable offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
+const EXE_ASSESSMENT_SCOPE: &str = "Standalone EXE offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
 const MAX_ENTRIES: usize = 4096;
 const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+pub const ASSESSMENT_EXE_MAX_BYTES: u64 = MAX_TOTAL;
+pub const ASSESSMENT_EXE_LEAF: &str = "payload.exe";
 const MAX_CAPTURE: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -89,6 +92,7 @@ pub enum AssessmentUserContext {
 )]
 pub enum CompiledAssessmentStep {
     StagePortable,
+    StageExe,
     Launch {
         entrypoint: String,
         path: String,
@@ -333,6 +337,24 @@ pub fn compile_assessment(
     compile(project, settings, manifest).map_err(|error| vec![error])
 }
 
+/// Inventory of the normalized, single-file EXE mapping. Hash and size must
+/// come from held file observation or a verified intake receipt on the host.
+pub fn assessment_exe_manifest(sha256: &str, size_bytes: u64) -> PortableContentManifest {
+    let entries = vec![PortableContentEntry {
+        relative_path: ASSESSMENT_EXE_LEAF.into(),
+        kind: PortableContentEntryKind::File,
+        size_bytes,
+        sha256: Some(sha256.into()),
+    }];
+    PortableContentManifest {
+        schema_version: aiw_probe::PORTABLE_MANIFEST_SCHEMA.into(),
+        root_path: String::new(),
+        manifest_sha256: assessment_manifest_sha256(&entries),
+        total_size_bytes: size_bytes,
+        entries,
+    }
+}
+
 fn compile(
     project: &Project,
     settings: &AssessmentSettings,
@@ -364,31 +386,57 @@ fn compile(
             "extensions, secret authority and analyst execution are unsupported",
         );
     }
-    let ApplicationSource::PortableDirectory(source) = &project.application else {
-        return reject(
-            B::UnsupportedSource,
-            "application",
-            "first capability supports portable-directory staging only",
-        );
+    use aiw_schema::ApplicationArchitecture::X64;
+    let (entry_points, standalone_exe) = match &project.application {
+        ApplicationSource::PortableDirectory(source)
+            if source.update_uninstall.is_none()
+                && source.expected_signer.is_none()
+                && source.architecture == X64 =>
+        {
+            validate_manifest(manifest)?;
+            if source.content_manifest_sha256 != manifest.manifest_sha256 {
+                return reject(
+                    B::InvalidManifest,
+                    "application.contentManifestSha256",
+                    "source content differs from reviewed manifest",
+                );
+            }
+            (&source.entry_points, false)
+        }
+        ApplicationSource::Exe(source)
+            if source.update_uninstall.is_none()
+                && source.expected_signer.is_none()
+                && source.architecture == X64
+                && !source.may_reboot
+                && source.silent_arguments.is_empty() =>
+        {
+            validate_manifest(manifest)?;
+            let expected = assessment_exe_manifest(&source.sha256, manifest.total_size_bytes);
+            if manifest.entries != expected.entries || manifest.total_size_bytes == 0 {
+                return reject(
+                    B::InvalidManifest,
+                    "application.sha256",
+                    "source differs from the reviewed standalone EXE hash or single-file inventory",
+                );
+            }
+            if !matches!(source.entry_points.as_slice(), [entry] if entry.path == ASSESSMENT_EXE_LEAF)
+            {
+                return reject(
+                    B::MissingEntryPoint,
+                    "application.entryPoints",
+                    "requires one explicitly reviewed entry point at payload.exe",
+                );
+            }
+            (&source.entry_points, true)
+        }
+        _ => {
+            return reject(
+                B::UnsupportedSource,
+                "application",
+                "requires an x64 portable directory or standalone EXE without signer, silent-install, reboot, update or uninstall settings",
+            );
+        }
     };
-    if source.update_uninstall.is_some()
-        || source.expected_signer.is_some()
-        || source.architecture != aiw_schema::ApplicationArchitecture::X64
-    {
-        return reject(
-            B::UnsupportedSource,
-            "application",
-            "requires reviewed x64 portable source without signer/update/uninstall claims",
-        );
-    }
-    validate_manifest(manifest)?;
-    if source.content_manifest_sha256 != manifest.manifest_sha256 {
-        return reject(
-            B::InvalidManifest,
-            "application.contentManifestSha256",
-            "source content differs from reviewed manifest",
-        );
-    }
     let Some(candidate) = project
         .candidates
         .iter()
@@ -511,16 +559,26 @@ fn compile(
             "selected scenario does not exist",
         );
     };
-    if scenario.steps.is_empty() || scenario.steps.len() > 64 {
+    if scenario.steps.is_empty() || scenario.steps.len() + usize::from(standalone_exe) > 64 {
         return reject(B::InvalidSettings, "scenario.steps", "requires 1..64 steps");
     }
     let mut steps = Vec::new();
     let mut last_launch = None;
-    let mut staged = false;
+    let mut staged = standalone_exe;
+    if standalone_exe {
+        steps.push(CompiledAssessmentStep::StageExe);
+    }
     let mut observed = BTreeSet::new();
     for (index, step) in scenario.steps.iter().enumerate() {
         let field = format!("scenario.steps[{index}]");
         match step {
+            ScenarioStep::Install if standalone_exe => {
+                return reject(
+                    B::UnsupportedStep,
+                    field,
+                    "generic EXE installation, discovery and silent-install are unsupported",
+                );
+            }
             ScenarioStep::Install if index == 0 && !staged => {
                 staged = true;
                 steps.push(CompiledAssessmentStep::StagePortable);
@@ -529,7 +587,7 @@ fn compile(
                 entrypoint,
                 arguments,
             } if staged => {
-                let Some(entry) = source.entry_points.iter().find(|e| e.id == *entrypoint) else {
+                let Some(entry) = entry_points.iter().find(|e| e.id == *entrypoint) else {
                     return reject(
                         B::MissingEntryPoint,
                         field,
@@ -553,6 +611,13 @@ fn compile(
                         "requires a nonempty reviewed .exe manifest entry",
                     );
                 }
+                if standalone_exe && !arguments.is_empty() {
+                    return reject(
+                        B::InvalidArguments,
+                        field,
+                        "standalone EXE arguments must be specified on the reviewed entry point",
+                    );
+                }
                 let argv: Vec<_> = entry.arguments.iter().chain(arguments).cloned().collect();
                 if argv.len() > 128
                     || argv.iter().any(|a| a.contains('\0') || a.len() > 4096)
@@ -568,7 +633,7 @@ fn compile(
                         "argument vector exceeds count/UTF16 bound or contains NUL",
                     );
                 }
-                last_launch = Some(index);
+                last_launch = Some(steps.len());
                 steps.push(CompiledAssessmentStep::Launch {
                     entrypoint: entrypoint.clone(),
                     path: entry.path.clone(),
@@ -791,6 +856,18 @@ fn validate_work_namespace(
 }
 
 impl CompiledAssessment {
+    pub fn is_standalone_exe(&self) -> bool {
+        matches!(self.steps.first(), Some(CompiledAssessmentStep::StageExe))
+    }
+
+    pub fn scope(&self) -> &'static str {
+        if self.is_standalone_exe() {
+            EXE_ASSESSMENT_SCOPE
+        } else {
+            ASSESSMENT_SCOPE
+        }
+    }
+
     /// Independent worker-wire validation, sharing the compiler's full checks.
     /// The reconstructed project is a validation device, NOT original intake or
     /// operator authority. Host admission must additionally recompile and compare
@@ -817,18 +894,33 @@ impl CompiledAssessment {
         }
         let mut entries = BTreeMap::new();
         let mut scenario = Vec::new();
-        for step in &self.steps {
+        let standalone_exe = self.is_standalone_exe();
+        for (index, step) in self.steps.iter().enumerate() {
             scenario.push(match step {
                 CompiledAssessmentStep::StagePortable => ScenarioStep::Install,
+                CompiledAssessmentStep::StageExe if index == 0 => continue,
+                CompiledAssessmentStep::StageExe => {
+                    return reject(
+                        B::UnsupportedStep,
+                        "compiled.steps",
+                        "unexpected EXE staging",
+                    );
+                }
                 CompiledAssessmentStep::Launch {
                     entrypoint,
                     path,
                     arguments,
                     ..
                 } => {
+                    let entry_arguments = if standalone_exe {
+                        arguments.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let definition = (path.clone(), entry_arguments);
                     if entries
-                        .insert(entrypoint.clone(), path.clone())
-                        .is_some_and(|old| old != *path)
+                        .insert(entrypoint.clone(), definition.clone())
+                        .is_some_and(|old| old != definition)
                     {
                         return reject(
                             B::MissingEntryPoint,
@@ -838,7 +930,11 @@ impl CompiledAssessment {
                     }
                     ScenarioStep::Launch {
                         entrypoint: entrypoint.clone(),
-                        arguments: arguments.clone(),
+                        arguments: if standalone_exe {
+                            Vec::new()
+                        } else {
+                            arguments.clone()
+                        },
                     }
                 }
                 CompiledAssessmentStep::ExpectExitCode { value, .. } => {
@@ -860,12 +956,21 @@ impl CompiledAssessment {
         };
         let entry_points: Vec<_> = entries
             .into_iter()
-            .map(|(id, path)| serde_json::json!({"id":id,"path":path,"arguments":[]}))
+            .map(|(id, (path, arguments))| serde_json::json!({"id":id,"path":path,"arguments":arguments}))
             .collect();
+        let application = if standalone_exe {
+            serde_json::json!({"type":"exe","path":ASSESSMENT_EXE_LEAF,
+                "sha256":self.portable_entries.first().and_then(|entry| entry.sha256.as_deref()),
+                "architecture":"x64","entryPoints":entry_points})
+        } else {
+            serde_json::json!({"type":"portableDirectory","path":"source",
+                "contentManifestSha256":self.portable_manifest_sha256,
+                "architecture":"x64","entryPoints":entry_points})
+        };
         let project: Project = serde_json::from_value(serde_json::json!({
             "schemaVersion": aiw_schema::PROJECT_SCHEMA_VERSION, "kind": aiw_schema::PROJECT_KIND,
             "metadata":{"name":"wire-validation","displayName":"Wire validation only","owner":"local"},
-            "application":{"type":"portableDirectory","path":"source","contentManifestSha256":self.portable_manifest_sha256,"architecture":"x64","entryPoints":entry_points},
+            "application":application,
             "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,"allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
             "candidates":[{"id":self.settings.candidate_id,"type":candidate_type,"config":config}],
             "scenarios":[{"id":self.settings.scenario_id,"description":"Wire validation only","steps":scenario}],
@@ -941,6 +1046,143 @@ pub(crate) mod tests {
             file_max_bytes: 8192,
         };
         (project, settings, manifest)
+    }
+
+    pub(crate) fn exe_fixture() -> (Project, AssessmentSettings, PortableContentManifest) {
+        let (mut project, settings, _) = fixture();
+        let hash = hex::encode(Sha256::digest(b"abc"));
+        project.application = serde_json::from_value(serde_json::json!({
+            "type":"exe","path":"control.exe","sha256":hash,"architecture":"x64",
+            "entryPoints":[{"id":"main","path":ASSESSMENT_EXE_LEAF,"arguments":["--read","input.json"]}]
+        })).unwrap();
+        project.scenarios[0].steps = vec![
+            ScenarioStep::Launch {
+                entrypoint: "main".into(),
+                arguments: vec![],
+            },
+            ScenarioStep::ExpectExitCode { value: 0 },
+        ];
+        (project, settings, assessment_exe_manifest(&hash, 3))
+    }
+
+    #[test]
+    fn standalone_exe_wire_roundtrip_keeps_only_reviewed_payload_and_arguments() {
+        let (mut project, mut settings, manifest) = exe_fixture();
+        let ordinary = compile_assessment(&project, &settings, &manifest).unwrap();
+        assert_eq!(ordinary.steps[0], CompiledAssessmentStep::StageExe);
+        assert!(
+            matches!(&ordinary.steps[1], CompiledAssessmentStep::Launch {
+            path, arguments, size_bytes: 3, ..
+        } if path == ASSESSMENT_EXE_LEAF && arguments == &["--read", "input.json"])
+        );
+        assert_eq!(
+            ordinary.steps[2],
+            CompiledAssessmentStep::ExpectExitCode {
+                launch_step: 1,
+                value: 0
+            }
+        );
+        let restored: CompiledAssessment =
+            serde_json::from_slice(&serde_json::to_vec(&ordinary).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored, ordinary);
+        project.metadata.name = "other-label".into();
+        project.metadata.display_name = "Other display name".into();
+        assert_eq!(
+            compile_assessment(&project, &settings, &manifest).unwrap(),
+            ordinary
+        );
+        settings.candidate_id = "candidate".into();
+        let classic = compile_assessment(&project, &settings, &manifest).unwrap();
+        classic.validate().unwrap();
+        assert_eq!(classic.mode, AssessmentMode::ClassicAppContainer);
+        assert_eq!(classic.semantic_sha256, ordinary.semantic_sha256);
+        assert!(
+            crate::assessment_request::ApplicationAssessmentGuestRequest::new(
+                "exe-control".into(),
+                "4a0f039f-4bb7-4d14-b1d8-4c9891bc44a3".into(),
+                "a".repeat(64),
+                "b".repeat(64),
+                "c".repeat(64),
+                ordinary,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn standalone_exe_refuses_unsupported_or_unreviewed_declarations() {
+        let (project, settings, manifest) = exe_fixture();
+        for (pointer, replacement, code) in [
+            (
+                "/application/type",
+                serde_json::json!("msi"),
+                AssessmentBlockerCode::UnsupportedSource,
+            ),
+            (
+                "/application/sha256",
+                serde_json::json!("f".repeat(64)),
+                AssessmentBlockerCode::InvalidManifest,
+            ),
+            (
+                "/application/entryPoints/0/path",
+                serde_json::json!("other.exe"),
+                AssessmentBlockerCode::MissingEntryPoint,
+            ),
+            (
+                "/application/entryPoints/0/path",
+                serde_json::json!("../payload.exe"),
+                AssessmentBlockerCode::InvalidProject,
+            ),
+            (
+                "/application/entryPoints",
+                serde_json::json!([]),
+                AssessmentBlockerCode::InvalidProject,
+            ),
+            (
+                "/application/silentArguments",
+                serde_json::json!(["/quiet"]),
+                AssessmentBlockerCode::UnsupportedSource,
+            ),
+            (
+                "/application/mayReboot",
+                serde_json::json!(true),
+                AssessmentBlockerCode::UnsupportedSource,
+            ),
+            (
+                "/application/entryPoints/0/arguments",
+                serde_json::json!(["bad\0arg"]),
+                AssessmentBlockerCode::InvalidArguments,
+            ),
+            (
+                "/scenarios/0/steps/0",
+                serde_json::json!({"type":"launch","entrypoint":"main","arguments":["unreviewed"]}),
+                AssessmentBlockerCode::InvalidArguments,
+            ),
+        ] {
+            let mut value = serde_json::to_value(&project).unwrap();
+            *value.pointer_mut(pointer).unwrap() = replacement;
+            if pointer == "/application/type" {
+                value["application"]["path"] = serde_json::json!("control.msi");
+            }
+            let changed = serde_json::from_value(value).unwrap();
+            let blockers = compile_assessment(&changed, &settings, &manifest).unwrap_err();
+            assert_eq!(blockers[0].code, code, "{pointer}: {blockers:?}");
+        }
+        for step in [ScenarioStep::Install, ScenarioStep::GracefulClose] {
+            let mut changed = project.clone();
+            changed.scenarios[0].steps.push(step);
+            let blockers = compile_assessment(&changed, &settings, &manifest).unwrap_err();
+            assert_eq!(blockers[0].code, AssessmentBlockerCode::UnsupportedStep);
+        }
+        let mut changed = project;
+        changed.scenarios[0].steps.insert(0, ScenarioStep::Install);
+        let blockers = compile_assessment(&changed, &settings, &manifest).unwrap_err();
+        assert!(
+            blockers[0]
+                .message
+                .contains("EXE installation, discovery and silent-install")
+        );
     }
 
     #[test]

@@ -120,10 +120,10 @@ pub use preparation::{
     verify_windows_sandbox_paired_preparation, verify_windows_sandbox_sevenzip_preparation,
 };
 pub use preparation::{
-    ProviderProtocolObservation, WsbApplicationAssessment, WsbAssessmentInput, WsbPairedControls,
-    WsbSevenZipAssessment, WsbSevenZipInstaller, build_wsb_application_assessment_preparation,
-    build_wsb_paired_controls_preparation, build_wsb_sevenzip_preparation,
-    build_wsb_static_sevenzip_preparation,
+    AssessmentIntakeReceipt, ProviderProtocolObservation, WsbApplicationAssessment,
+    WsbAssessmentInput, WsbPairedControls, WsbSevenZipAssessment, WsbSevenZipInstaller,
+    build_wsb_application_assessment_preparation, build_wsb_paired_controls_preparation,
+    build_wsb_sevenzip_preparation, build_wsb_static_sevenzip_preparation,
 };
 mod session;
 

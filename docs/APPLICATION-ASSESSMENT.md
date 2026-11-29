@@ -484,12 +484,40 @@ backend, generic MSIX authoring, W4/W5 or production acceptance. Preserve legacy
 receipts and readers; retire superseded execution after equivalent generic
 coverage transfers.
 
+## Review a standalone EXE
+
+Supply the absolute `.exe` path to both `application plan-assessment` and
+`application prepare-assessment` via `--source`. Declare `application.type: exe`,
+an independently reviewed SHA-256, `architecture: x64`, and exactly one
+entry point with `path: payload.exe`. The fixed entry path is the normalized
+filename inside the Sandbox. Put the reviewed argument vector on the entry
+point, leave the scenario's launch arguments empty, and specify the working
+directory in assessment settings. The working directory is guest scratch space.
+Choose the existing Ordinary or offline Classic AppContainer candidate.
+
+Start the scenario with a typed `launch` and use the existing bounded exit
+and work-file observations. The compiler inserts `stageExe` at index 0, so the
+first launch is index 1 for output assertions. EXE `install`, installer
+discovery, silent-install arguments, signer requirements, reboot, update and
+uninstall are outside this capability. For a downloaded EXE with metadata
+streams, first use `application import --kind exe --archive-download-metadata`
+and supply the normalized payload from that intake as `--source`.
+
+Preparation imports the reviewed file into the fresh workspace and binds the
+file receipt and hash to the plan. Review and approve the plan before issuing
+the separate Start. Start holds and verifies the protected receipt and payload
+and maps only the normalized file's directory read-only. The authenticated
+guest collector checks the staged image and holds the pinned image for launch.
+The retained report and comparison use the same coverage rules as the portable
+path. Descendant policy, network denial, general compatibility, and effective
+isolation remain unmeasured. Native EXE execution on VM107 remains unverified.
+
 ## CLI service path
 
 All new commands consume administrator-supplied run data; no application recipe
 registry or vendor asset manifest selects execution:
 
-- `application plan-assessment`: inspect held portable metadata and return the
+- `application plan-assessment`: inspect held portable or standalone EXE content and return the
   compiled plan or capability blockers, with zero provider calls/executions.
 - `application prepare-assessment`: protect the exact source, inputs and enrolled
   AIW agent; import the hash-bound plan and return review data. The input map is a
@@ -508,7 +536,7 @@ registry or vendor asset manifest selects execution:
   for an absent receipt, `mismatched` for a failed identity, format or binding
   check, and `unavailable` when a receipt check cannot be completed.
 - `application export-assessment-package`, `verify-assessment-package` and
-  `prepare-assessment-package`: copy/verify the same external data and prepare
+  `prepare-assessment-package`: copy/verify portable directory data and prepare
   fresh review. Import never reuses execution authority.
 - Add `--format review` to `verify-assessment-package` for a compact, read-only
   JSON review bound to the exact `package.json` SHA-256. It shows declared

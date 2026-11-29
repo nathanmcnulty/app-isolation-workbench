@@ -259,6 +259,13 @@ impl ApplicationAssessmentGuestRequest {
                 "application assessment request version or execution binding is invalid".into(),
             );
         }
+        if self.assessment.is_standalone_exe()
+            && self.schema_version != APPLICATION_ASSESSMENT_REQUEST_V3_SCHEMA
+        {
+            return Err(
+                "standalone EXE requires the authenticated SYSTEM0 assessment protocol".into(),
+            );
+        }
         self.assessment
             .validate()
             .map_err(|error| format!("compiled assessment rejected: {error:?}"))?;
@@ -465,6 +472,35 @@ mod tests {
             nonce_hex: "1".repeat(64),
             host_ack_public_key_hex: hex::encode(key),
         }
+    }
+
+    #[test]
+    fn standalone_exe_roundtrips_through_the_authenticated_request() {
+        let old = request();
+        let (project, settings, manifest) = crate::assessment::tests::exe_fixture();
+        let compiled =
+            crate::assessment::compile_assessment(&project, &settings, &manifest).unwrap();
+        let request = ApplicationAssessmentGuestRequest::new_authenticated(
+            old.run_id,
+            old.sandbox_id,
+            old.config_sha256,
+            old.agent_sha256,
+            old.project_revision_sha256,
+            compiled,
+            channel(),
+        )
+        .unwrap();
+        let reopened: ApplicationAssessmentGuestRequest =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        reopened.require_authenticated_execution().unwrap();
+        assert_eq!(reopened, request);
+        assert_eq!(
+            reopened
+                .channel_binding()
+                .unwrap()
+                .application_content_manifest_sha256,
+            manifest.manifest_sha256
+        );
     }
     #[test]
     fn historical_wire_has_no_channel_and_refuses_even_explicit_null() {

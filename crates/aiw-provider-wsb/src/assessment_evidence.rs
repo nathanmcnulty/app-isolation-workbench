@@ -11,9 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     StandardUserRuntimeContext,
-    assessment::{
-        ASSESSMENT_SCOPE, AssessmentAssertionTarget, AssessmentMode, CompiledAssessmentStep,
-    },
+    assessment::{AssessmentAssertionTarget, AssessmentMode, CompiledAssessmentStep},
     assessment_observation::{
         APPLICATION_ASSESSMENT_RESULT_SCHEMA, ApplicationAssessmentResult, AssessmentCapture,
         AssessmentCollectorTarget, AssessmentFileObservation, AssessmentImageObservation,
@@ -197,6 +195,7 @@ pub enum AssessmentFactStatus {
 #[serde(rename_all = "camelCase")]
 pub enum AssessmentStepKind {
     StagePortable,
+    StageExe,
     Launch,
     ExpectExitCode,
     ObserveFile,
@@ -486,6 +485,7 @@ fn kind(step: &CompiledAssessmentStep) -> (AssessmentStepKind, &'static str) {
         CompiledAssessmentStep::StagePortable => {
             (AssessmentStepKind::StagePortable, "stagePortable")
         }
+        CompiledAssessmentStep::StageExe => (AssessmentStepKind::StageExe, "stageExe"),
         CompiledAssessmentStep::Launch { .. } => (AssessmentStepKind::Launch, "launch"),
         CompiledAssessmentStep::ExpectExitCode { .. } => {
             (AssessmentStepKind::ExpectExitCode, "expectExitCode")
@@ -628,7 +628,7 @@ fn verify_assessment_result_inner(
                 }
             && native.semantic_sha256 == plan.semantic_sha256
             && native.mode == plan.mode
-            && native.scope == ASSESSMENT_SCOPE,
+            && native.scope == request.assessment.scope(),
         "result schema or reviewed execution binding differs",
     )?;
     require(
@@ -757,7 +757,7 @@ fn verify_assessment_result_inner(
             stderr_complete: None,
         };
         match expected {
-            CompiledAssessmentStep::StagePortable => {
+            CompiledAssessmentStep::StagePortable | CompiledAssessmentStep::StageExe => {
                 require(
                     row.process.is_none()
                         && row.image.is_none()
@@ -1184,7 +1184,11 @@ fn verify_assessment_result_inner(
             VERIFIED_ASSESSMENT_EVIDENCE_SCHEMA
         }
         .into(),
-        scope: VERIFIED_ASSESSMENT_SCOPE.into(),
+        scope: if request.assessment.is_standalone_exe() {
+            VERIFIED_ASSESSMENT_SCOPE.replace("portable CLI", "standalone EXE CLI")
+        } else {
+            VERIFIED_ASSESSMENT_SCOPE.into()
+        },
         semantic_sha256: plan.semantic_sha256.clone(),
         mode: plan.mode,
         status,
@@ -1395,7 +1399,7 @@ fn reduce_progress_events(
         profile_cleanup: None,
         driver_errors: vec![],
         driver_completed: false,
-        scope: ASSESSMENT_SCOPE.into(),
+        scope: plan.scope().into(),
     };
     let mut records = 0;
     let mut context_seen = 0;
@@ -2089,7 +2093,7 @@ mod tests {
                 profile_cleanup: classic.then_some(true),
                 driver_errors: vec![],
                 driver_completed: true,
-                scope: ASSESSMENT_SCOPE.into(),
+                scope: request.assessment.scope().into(),
             },
         }
     }

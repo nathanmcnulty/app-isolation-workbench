@@ -1,5 +1,4 @@
-//! Pure authority regressions. All identities and bytes are synthetic: no
-//! filesystem, provider, tool or application is invoked by these tests.
+//! Authority regressions with synthetic identities and inert files.
 use super::application_assessment::*;
 use super::*;
 use aiw_probe::{
@@ -108,7 +107,7 @@ fn fixture() -> (
     };
     let assessment = WsbApplicationAssessment {
         intake_receipt_sha256: hex::encode(Sha256::digest(serde_json::to_vec(&receipt).unwrap())),
-        intake_receipt: receipt,
+        intake_receipt: AssessmentIntakeReceipt::Portable(Box::new(receipt)),
         compiled,
         fixtures_directory: id(r"C:\AIW\run-one\fixtures", 'a'),
         fixture_directories: vec![id(r"C:\AIW\run-one\fixtures\samples", 'b')],
@@ -135,6 +134,15 @@ fn fixture() -> (
         super::synthetic::static_identity(&readiness),
     )
 }
+
+fn portable_intake(
+    assessment: &mut WsbApplicationAssessment,
+) -> &mut PortableDirectoryImportReceipt {
+    let AssessmentIntakeReceipt::Portable(receipt) = &mut assessment.intake_receipt else {
+        panic!("portable fixture required");
+    };
+    receipt
+}
 fn build(
     project: &Project,
     assessment: WsbApplicationAssessment,
@@ -149,6 +157,165 @@ fn build(
         "now",
         assessment,
     )
+}
+
+#[cfg(windows)]
+#[test]
+fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
+    use aiw_orchestrator::{ApprovalRecord, RunLayout};
+    use aiw_schema::{
+        ApplicationArchitecture, ApplicationSource, EntryPoint, FileApplicationSource, ScenarioStep,
+    };
+    use std::fs;
+
+    struct StaticOnly(aiw_probe::WindowsSandboxStaticIdentity);
+    impl PreparationProviderInspector for StaticOnly {
+        fn static_identity(&self) -> Result<aiw_probe::WindowsSandboxStaticIdentity, String> {
+            Ok(self.0.clone())
+        }
+
+        fn runtime_readiness(&self) -> aiw_probe::WindowsSandboxReadiness {
+            panic!("standalone EXE preparation and retained reads need no runtime probe")
+        }
+    }
+
+    let temp = super::tests::TempDir::new("assessment-exe");
+    let source = temp.0.join("control.exe");
+    let agent = temp.0.join("agent.exe");
+    let input = temp.0.join("input.json");
+    let payload_bytes = b"inert standalone execution fixture";
+    let agent_bytes = b"inert enrolled guest-agent fixture";
+    fs::write(&source, payload_bytes).unwrap();
+    fs::write(&agent, agent_bytes).unwrap();
+    fs::write(&input, b"{}").unwrap();
+    let hash = hex::encode(Sha256::digest(payload_bytes));
+    let agent_hash = hex::encode(Sha256::digest(agent_bytes));
+    let (mut project, assessment, identity) = fixture();
+    project.application = ApplicationSource::Exe(FileApplicationSource {
+        path: "control.exe".into(),
+        sha256: hash.clone(),
+        expected_signer: None,
+        silent_arguments: vec![],
+        entry_points: vec![EntryPoint {
+            id: "main".into(),
+            path: ASSESSMENT_EXE_LEAF.into(),
+            arguments: vec!["input.json".into()],
+        }],
+        architecture: ApplicationArchitecture::X64,
+        may_reboot: false,
+        update_uninstall: None,
+    });
+    project.scenarios[0].steps = vec![
+        ScenarioStep::Launch {
+            entrypoint: "main".into(),
+            arguments: vec![],
+        },
+        ScenarioStep::ExpectExitCode { value: 0 },
+    ];
+    let inspector = StaticOnly(identity);
+    let inputs = std::collections::BTreeMap::from([("input".into(), input)]);
+    let prepare = |project: &Project| {
+        prepare_assessment_with_inspector(
+            &temp.0,
+            "run-one",
+            project,
+            &agent,
+            &agent_hash,
+            "now",
+            ApplicationAssessmentPreparationInput {
+                source: &source,
+                settings: &assessment.compiled.settings,
+                inputs: &inputs,
+            },
+            &inspector,
+        )
+    };
+    fs::write(&source, b"changed bytes").unwrap();
+    assert!(matches!(
+        prepare(&project),
+        Err(WsbPreparationError::Contract(_))
+    ));
+    assert!(!temp.0.join("run-one").exists());
+    fs::write(&source, payload_bytes).unwrap();
+    let artifacts = prepare(&project).unwrap();
+    assert!(artifacts.receipt.approval_required);
+    assert!(!artifacts.receipt.provider_acquired && !artifacts.receipt.provider_mutated);
+    let receipt = artifacts.receipt.application_assessment.as_ref().unwrap();
+    let AssessmentIntakeReceipt::Exe(exe) = &receipt.intake_receipt else {
+        panic!("standalone EXE must retain its file receipt");
+    };
+    assert_eq!(exe.sha256, hash);
+    aiw_windows_platform::verify_application_file_import(exe).unwrap();
+    assert_eq!(
+        artifacts.wsb_plan.mappings[1].sandbox_folder,
+        r"C:\AIW\Input\App"
+    );
+    assert_eq!(
+        normalized_windows_path(&artifacts.wsb_plan.mappings[1].host_folder),
+        normalized_windows_path(&exe.source_directory.final_path)
+    );
+    let workspace = temp.0.join("run-one");
+    import_preparation_with_inspector(
+        &workspace,
+        &project,
+        &agent_hash,
+        "now",
+        ProviderInspectionMode::LegacyByProfile,
+        &inspector,
+    )
+    .unwrap();
+    let layout = RunLayout::new(&workspace, "run-one").unwrap();
+    assert!(!layout.approval_path().exists());
+    let read_report = || {
+        crate::report_windows_sandbox_application_assessment(
+            &workspace,
+            "run-one",
+            &project,
+            &agent_hash,
+        )
+    };
+    let report = read_report().unwrap();
+    assert_eq!(report.evidence_status, "notRun");
+    assert!(report.gaps.iter().any(|gap| gap.contains("descendants")));
+    assert!(
+        report
+            .gaps
+            .iter()
+            .any(|gap| gap.contains("effective isolation"))
+    );
+    assert_eq!(
+        serde_json::to_value(&report).unwrap(),
+        serde_json::to_value(read_report().unwrap()).unwrap()
+    );
+    assert!(!layout.approval_path().exists());
+    let approval = ApprovalRecord::for_plan(&artifacts.run_plan, "operator", "now").unwrap();
+    layout.write_approval(&approval).unwrap();
+    let held =
+        aiw_windows_platform::HeldRunWorkspace::reopen_bound(&artifacts.receipt.workspace).unwrap();
+    let lease = open_application_files(&held, &artifacts.receipt).unwrap();
+    assert!(fs::write(&exe.payload.final_path, b"blocked while held").is_err());
+    drop(lease);
+
+    let mut changed = artifacts.clone();
+    let changed_intake = changed.receipt.application_assessment.as_mut().unwrap();
+    let AssessmentIntakeReceipt::Exe(modified) = &mut changed_intake.intake_receipt else {
+        unreachable!();
+    };
+    modified.source.identity.file_id = "0".repeat(32);
+    changed_intake.intake_receipt_sha256 = hex::encode(Sha256::digest(
+        serde_json::to_vec(&changed_intake.intake_receipt).unwrap(),
+    ));
+    let changed_plan = expected_application_run_plan(&changed.receipt).unwrap();
+    assert_ne!(approval.plan_hash, changed_plan.hash().unwrap());
+
+    for path in [&exe.payload.final_path, &exe.receipt.final_path] {
+        let original = fs::read(path).unwrap();
+        fs::write(path, b"changed protected bytes").unwrap();
+        assert!(open_application_files(&held, &artifacts.receipt).is_err());
+        assert!(read_report().is_err());
+        fs::write(path, original).unwrap();
+        drop(open_application_files(&held, &artifacts.receipt).unwrap());
+    }
 }
 
 #[test]
@@ -280,7 +447,7 @@ fn unlisted_portable_plan_is_closed_offline_and_does_not_approve_or_dispatch() {
 fn hashes_do_not_authorize_rebinding_intake_or_fixture_roots() {
     let (project, assessment, identity) = fixture();
     let mut wrong = assessment.clone();
-    wrong.intake_receipt.payload_directory.final_path = r"C:\foreign\payload".into();
+    portable_intake(&mut wrong).payload_directory.final_path = r"C:\foreign\payload".into();
     wrong.intake_receipt_sha256 = hex::encode(Sha256::digest(
         serde_json::to_vec(&wrong.intake_receipt).unwrap(),
     ));
@@ -306,19 +473,16 @@ fn source_workflow_and_policy_changes_require_a_new_exact_plan() {
     changed.compiled.settings.process_timeout_seconds += 1;
     assert!(build(&project, changed, &identity).is_err());
     let mut changed = assessment.clone();
-    changed.intake_receipt.source_manifest.entries[0].sha256 = Some("f".repeat(64));
+    portable_intake(&mut changed).source_manifest.entries[0].sha256 = Some("f".repeat(64));
     changed.intake_receipt_sha256 = hex::encode(Sha256::digest(
         serde_json::to_vec(&changed.intake_receipt).unwrap(),
     ));
     assert!(build(&project, changed, &identity).is_err());
     let mut candidate = assessment.clone();
     candidate.compiled.settings.candidate_id = "candidate".into();
-    candidate.compiled = compile_assessment(
-        &project,
-        &candidate.compiled.settings,
-        &candidate.intake_receipt.source_manifest,
-    )
-    .unwrap();
+    let manifest = portable_intake(&mut candidate).source_manifest.clone();
+    candidate.compiled =
+        compile_assessment(&project, &candidate.compiled.settings, &manifest).unwrap();
     let candidate = build(&project, candidate, &identity).unwrap();
     assert_ne!(approval.plan_hash, candidate.run_plan.hash().unwrap());
     assert_eq!(
@@ -361,7 +525,7 @@ fn mappings_and_legacy_profiles_cannot_borrow_generic_preparation_authority() {
 }
 
 fn large_request() -> super::super::ExecutionGuestRequest {
-    let (mut project, assessment, _) = fixture();
+    let (mut project, mut assessment, _) = fixture();
     for _ in 0..6 {
         project.scenarios[0].steps.extend([
             aiw_schema::ScenarioStep::Launch {
@@ -371,12 +535,8 @@ fn large_request() -> super::super::ExecutionGuestRequest {
             aiw_schema::ScenarioStep::ExpectExitCode { value: 0 },
         ]);
     }
-    let compiled = compile_assessment(
-        &project,
-        &assessment.compiled.settings,
-        &assessment.intake_receipt.source_manifest,
-    )
-    .unwrap();
+    let manifest = portable_intake(&mut assessment).source_manifest.clone();
+    let compiled = compile_assessment(&project, &assessment.compiled.settings, &manifest).unwrap();
     let request = aiw_provider_wsb::assessment_request::ApplicationAssessmentGuestRequest::new(
         "request-size-run".into(),
         "89a0192b-477c-4fa6-9d75-5a63e6685bd7".into(),

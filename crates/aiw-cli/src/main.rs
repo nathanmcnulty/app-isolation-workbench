@@ -364,6 +364,7 @@ enum ApplicationCommand {
         project: PathBuf,
         #[arg(long)]
         settings: PathBuf,
+        /// Portable source directory or reviewed standalone .exe file.
         #[arg(long)]
         source: PathBuf,
     },
@@ -373,6 +374,7 @@ enum ApplicationCommand {
         project: PathBuf,
         #[arg(long)]
         settings: PathBuf,
+        /// Portable source directory or reviewed standalone .exe file.
         #[arg(long)]
         source: PathBuf,
         /// JSON object mapping reviewed input IDs to administrator-supplied files.

@@ -45,6 +45,31 @@ pub fn preview(
     settings: &AssessmentSettings,
     source: &Path,
 ) -> Result<ApplicationAssessmentPreview> {
+    use aiw_provider_wsb::assessment::{ASSESSMENT_EXE_MAX_BYTES, assessment_exe_manifest};
+    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory};
+    if matches!(project.application, ApplicationSource::Exe(_)) {
+        if !source
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
+        {
+            bail!("standalone source must have an .exe extension");
+        }
+        let held = HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES)?;
+        let observed = held.observation();
+        if !observed.download_metadata.is_empty() {
+            bail!(
+                "standalone EXE download metadata requires explicit application import with archive-download-metadata"
+            );
+        }
+        let preview = preview_from_manifest(
+            project,
+            settings,
+            &assessment_exe_manifest(&observed.sha256, observed.size_bytes),
+        )?;
+        held.revalidate()?;
+        return Ok(preview);
+    }
     if !matches!(project.application, ApplicationSource::PortableDirectory(_)) {
         return Ok(ApplicationAssessmentPreview {
             schema_version: APPLICATION_PREVIEW_SCHEMA.into(),
@@ -55,13 +80,13 @@ pub fn preview(
             blockers: vec![AssessmentBlocker {
                 code: aiw_provider_wsb::assessment::AssessmentBlockerCode::UnsupportedSource,
                 field: "application".into(),
-                message: "the first generic execution capability supports portable-directory staging; installer preparation is not implemented".into(),
+                message: "assessment supports portable directories and standalone EXEs; installer execution is outside this capability".into(),
             }],
             provider_calls: 0,
             application_executions: 0,
         });
     }
-    let held = aiw_windows_platform::HeldPortableDirectory::open(source)
+    let held = HeldPortableDirectory::open(source)
         .map_err(|error| anyhow!("portable source inspection refused: {error}"))?;
     let preview = preview_from_manifest(project, settings, held.manifest())?;
     held.revalidate()
@@ -307,7 +332,7 @@ pub fn prepare_for_review(
         run_id,
         workspace,
         evidence_root,
-        recipe: serde_json::json!({"schemaVersion":"aiw.dev/application-assessment-review/v0alpha2", "application":project.metadata.display_name,"assessment":assessment.compiled,"executionContext":aiw_provider_wsb::assessment_request::AssessmentExecutionContext::SYSTEM0,"providerChecks":{"runtime":"requiredAtStartNotObserved","requiredProtocol":prepared.receipt.provider_protocol},"mappings":prepared.wsb_plan.mappings,"scope":aiw_provider_wsb::assessment::ASSESSMENT_SCOPE}),
+        recipe: serde_json::json!({"schemaVersion":"aiw.dev/application-assessment-review/v0alpha2", "application":project.metadata.display_name,"assessment":assessment.compiled,"executionContext":aiw_provider_wsb::assessment_request::AssessmentExecutionContext::SYSTEM0,"providerChecks":{"runtime":"requiredAtStartNotObserved","requiredProtocol":prepared.receipt.provider_protocol},"mappings":prepared.wsb_plan.mappings,"scope":assessment.compiled.scope()}),
         proposed_approval: ApprovalRecord::for_plan(&prepared.run_plan, identity, now_rfc3339())?,
         plan: prepared.run_plan,
     };
@@ -755,6 +780,62 @@ mod locator_tests {
 
     #[cfg(windows)]
     #[test]
+    fn standalone_exe_preview_reads_the_held_hash_without_creating_authority() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("aiw-exe-preview-{}", nonce()));
+        fs::create_dir(&root).unwrap();
+        let owned_root = FixtureRoot(root);
+        let source = owned_root.0.join("control.exe");
+        let bytes = b"inert preview control";
+        fs::write(&source, bytes).unwrap();
+        let project: Project = serde_json::from_value(serde_json::json!({
+            "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
+            "metadata":{"name":"exe-preview","displayName":"Preview control","owner":"local"},
+            "application":{"type":"exe","path":"control.exe","sha256":hex::encode(Sha256::digest(bytes)),
+                "architecture":"x64","entryPoints":[{"id":"main","path":"payload.exe","arguments":[]}]},
+            "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,
+                "allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
+            "candidates":[{"id":"ordinary","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+            "scenarios":[{"id":"workflow","description":"Preview","steps":[{"type":"launch","entrypoint":"main"}]}],
+            "assertions":{"requireEffectiveBackendMatch":true,"requireTargetTokenEvidence":true,
+                "requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":true}
+        })).unwrap();
+        let settings: AssessmentSettings = serde_json::from_value(serde_json::json!({
+            "schemaVersion":"aiw.dev/assessment-settings/v0alpha1","scenarioId":"workflow","candidateId":"ordinary",
+            "workingDirectory":".","inputs":[],
+            "assertions":[{"id":"stdout","target":{"type":"stdout","launchStep":1},"expectedSizeBytes":0}],
+            "totalTimeoutSeconds":60,"processTimeoutSeconds":20,
+            "stdoutMaxBytes":4096,"stderrMaxBytes":4096,"fileMaxBytes":8192
+        })).unwrap();
+        let result = preview(&project, &settings, &source).unwrap();
+        assert!(result.compiled.unwrap().is_standalone_exe());
+        assert!(result.blockers.is_empty());
+        assert_eq!(
+            (result.provider_calls, result.application_executions),
+            (0, 0)
+        );
+        fs::write(&source, b"changed preview bytes").unwrap();
+        let changed = preview(&project, &settings, &source).unwrap();
+        assert!(changed.compiled.is_none());
+        assert_eq!(
+            changed.blockers[0].code,
+            aiw_provider_wsb::assessment::AssessmentBlockerCode::InvalidManifest
+        );
+        assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    struct FixtureRoot(PathBuf);
+
+    #[cfg(windows)]
+    impl Drop for FixtureRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn replay_receipt_conflicts_return_a_recoverable_pending_locator() {
         use aiw_orchestrator::{
             APPLICATION_ASSESSMENT_TRUST_DELTA, PlannedAction, RecoveryStatus, RunLifecycleKind,
@@ -763,13 +844,6 @@ mod locator_tests {
         };
         use aiw_windows_platform::HeldRunWorkspace;
         use std::fs;
-
-        struct FixtureRoot(PathBuf);
-        impl Drop for FixtureRoot {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
 
         let root = std::env::temp_dir().join(format!(
             "aiw-replay-evidence-{}-{}",

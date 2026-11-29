@@ -112,6 +112,12 @@ impl ApplicationReplayPackage {
         if self.schema_version != REPLAY_PACKAGE_SCHEMA {
             return Err(ReplayValidationError::UnsupportedSchema.into());
         }
+        if !matches!(
+            self.project.application,
+            aiw_schema::ApplicationSource::PortableDirectory(_)
+        ) {
+            return Err(ReplayValidationError::InvalidPlan.into());
+        }
         self.compiled
             .validate()
             .map_err(|e| anyhow!("invalid package plan: {e:?}"))
@@ -300,6 +306,7 @@ pub struct ReplayPackageReview {
 )]
 enum ReplayReviewStep {
     StagePortable,
+    StageExe,
     Launch {
         entrypoint: String,
         relative_path: String,
@@ -338,6 +345,7 @@ fn review_verified_package(verified: &VerifiedApplicationReplayPackage) -> Repla
         .iter()
         .map(|step| match step {
             CompiledAssessmentStep::StagePortable => ReplayReviewStep::StagePortable,
+            CompiledAssessmentStep::StageExe => ReplayReviewStep::StageExe,
             CompiledAssessmentStep::Launch {
                 entrypoint,
                 path,
