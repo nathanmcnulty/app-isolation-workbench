@@ -62,7 +62,40 @@ fn unsupported_source_preview(
 }
 
 #[cfg(windows)]
+const EXE_SOURCE_REFUSED: &str = "AIW_ASSESSMENT_EXE_SOURCE_REFUSED";
+
+#[cfg(windows)]
+fn exe_source_refusal(remediation: &str) -> AiwError {
+    AiwError {
+        code: EXE_SOURCE_REFUSED.into(),
+        summary: "standalone EXE source was refused".into(),
+        stage: "assessmentSource".into(),
+        run_id: None,
+        retryable: false,
+        remediation: remediation.into(),
+        detail: "No assessment plan or evidence workspace was created.".into(),
+    }
+}
+
+#[cfg(windows)]
 pub fn preview(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+) -> Result<ApplicationAssessmentPreview> {
+    match preview_checked_source(project, settings, source) {
+        Err(error) => match error.downcast_ref::<AiwError>() {
+            Some(refusal) if refusal.code.as_ref() == EXE_SOURCE_REFUSED => {
+                unsupported_source_preview(project, "source", &refusal.remediation)
+            }
+            _ => Err(error),
+        },
+        result => result,
+    }
+}
+
+#[cfg(windows)]
+fn preview_checked_source(
     project: &Project,
     settings: &AssessmentSettings,
     source: &Path,
@@ -73,11 +106,10 @@ pub fn preview(
         let held = match HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES) {
             Ok(held) => held,
             Err(SourceInspectionError::StreamPolicy(_)) => {
-                return unsupported_source_preview(
-                    project,
-                    "source",
+                return Err(exe_source_refusal(
                     "Source streams could not be verified as unnamed data only. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload.",
-                );
+                )
+                .into());
             }
             Err(error) => return Err(error.into()),
         };
@@ -87,11 +119,10 @@ pub fn preview(
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
         {
-            return unsupported_source_preview(
-                project,
-                "source",
+            return Err(exe_source_refusal(
                 "The canonical standalone source must have an .exe extension.",
-            );
+            )
+            .into());
         }
         let preview = preview_from_manifest(
             project,
@@ -290,7 +321,7 @@ pub fn prepare_for_review(
     if identity.trim().is_empty() || !valid_sha256(agent_sha256) {
         bail!("operator and independently enrolled first-party agent identity are required");
     }
-    let preview = preview(project, settings, source)?;
+    let preview = preview_checked_source(project, settings, source)?;
     if !preview.blockers.is_empty() {
         bail!(
             "assessment capability blocked: {}",
