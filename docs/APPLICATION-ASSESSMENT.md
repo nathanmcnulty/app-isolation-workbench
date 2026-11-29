@@ -509,8 +509,20 @@ the separate Start. Start holds and verifies the protected receipt and payload
 and maps only the normalized file's directory read-only. The authenticated
 guest collector checks the staged image and holds the pinned image for launch.
 The retained report and comparison use the same coverage rules as the portable
-path. Descendant policy, network denial, general compatibility, and effective
-isolation remain unmeasured. Native EXE execution on VM107 remains unverified.
+path. Two fresh VM107 Sandboxes passed the pinned first-party EXE control
+under Ordinary and Classic AppContainer. The authenticated reports verified
+staging, root policy, exit and captures, and exact cleanup. Descendant policy,
+network denial, general compatibility, and effective isolation remain
+unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-isolation-workbench/pull/154).
+
+## Open a generic retained assessment in the desktop
+
+In **Open a retained report (read-only)**, choose **Generic application
+assessment** and enter the original workspace and run ID returned by
+preparation. The desktop reopens the protected record through the shared
+assessment verifier and shows the workflow, recorded cleanup and gaps.
+A verified workflow badge requires authenticated local Start evidence and
+verified cleanup. Loading the report performs no provider action.
 
 ## CLI service path
 

@@ -917,7 +917,13 @@ mod desktop {
     ) -> std::result::Result<(), String> {
         if !matches!(
             kind.as_str(),
-            "assessment" | "interactive" | "bambu" | "msix" | "paired" | "sevenzip"
+            "genericAssessment"
+                | "assessment"
+                | "interactive"
+                | "bambu"
+                | "msix"
+                | "paired"
+                | "sevenzip"
         ) || workspace.is_empty()
             || run_id.is_empty()
         {
@@ -928,6 +934,34 @@ mod desktop {
         let paired_controller = c.clone();
         let paired_id = id.clone();
         spawn_work(app, c, id, move || {
+            if kind == "genericAssessment" {
+                let run =
+                    service::application_assessment::open_retained(Path::new(&workspace), &run_id)?;
+                let report = service::application_assessment::report(&run)?;
+                let (outcome, summary) = if report.has_verified_workflow() {
+                    (
+                        ResultOutcome::Verified,
+                        "The declared workflow and recorded cleanup were verified. Review the coverage gaps in the report.",
+                    )
+                } else {
+                    (
+                        ResultOutcome::Incomplete,
+                        "Review the recorded workflow state, cleanup and coverage gaps.",
+                    )
+                };
+                return Ok((
+                    Phase::Completed,
+                    ResultView {
+                        outcome,
+                        run_id,
+                        workspace,
+                        evidence_root: path_text(&run.evidence_root)?,
+                        summary: summary.into(),
+                        can_export_document: false,
+                        report_markdown: serde_json::to_string_pretty(&report)?,
+                    },
+                ));
+            }
             if kind == "sevenzip" {
                 let run = service::sevenzip::open_retained(Path::new(&workspace), &run_id)?;
                 paired_controller

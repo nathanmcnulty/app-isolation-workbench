@@ -50,6 +50,19 @@ impl GenericApplicationRunReport {
     pub fn has_authenticated_start_evidence(&self) -> bool {
         self.evidence_status == "authenticatedLocalStart"
     }
+
+    /// The declared workflow passed and the retained proof verified cleanup.
+    pub fn has_verified_workflow(&self) -> bool {
+        use aiw_provider_wsb::assessment_evidence::AssessmentFactStatus::Passed;
+
+        self.has_authenticated_start_evidence()
+            && self.recorded_cleanup_verified == Some(true)
+            && self.evidence.as_ref().is_some_and(|evidence| {
+                evidence.driver_complete
+                    && evidence.workflow_status == Passed
+                    && evidence.cleanup.status == Passed
+            })
+    }
 }
 
 #[cfg(windows)]
