@@ -11,7 +11,8 @@ pub(crate) mod application_assessment;
 mod application_assessment_tests;
 #[cfg(windows)]
 pub use application_assessment::{
-    ApplicationAssessmentPreparationInput, prepare_windows_sandbox_application_assessment,
+    ApplicationAssessmentPreparationInput, ApplicationAssessmentPreparationSource,
+    prepare_windows_sandbox_application_assessment,
 };
 pub use application_assessment::{
     AssessmentIntakeReceipt, WsbApplicationAssessment, WsbAssessmentInput,

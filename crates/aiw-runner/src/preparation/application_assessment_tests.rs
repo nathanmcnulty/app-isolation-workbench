@@ -363,7 +363,7 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     ];
     let inspector = StaticOnly(identity);
     let inputs = std::collections::BTreeMap::from([("input".into(), input)]);
-    let prepare = |source: &Path| {
+    let prepare = |source: ApplicationAssessmentPreparationSource<'_>| {
         prepare_assessment_with_inspector(
             &temp.0,
             "run-one",
@@ -381,7 +381,7 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     };
     fs::write(&source, b"changed bytes").unwrap();
     assert!(matches!(
-        prepare(&source),
+        prepare(ApplicationAssessmentPreparationSource::Path(&source)),
         Err(WsbPreparationError::Contract(_))
     ));
     assert!(!temp.0.join("run-one").exists());
@@ -389,12 +389,20 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     let wrong_extension = temp.0.join("control.exebak");
     fs::write(&wrong_extension, payload_bytes).unwrap();
     assert!(matches!(
-        prepare(&wrong_extension),
+        prepare(ApplicationAssessmentPreparationSource::Path(&wrong_extension)),
         Err(WsbPreparationError::Contract(detail))
             if detail == "canonical standalone source must have an .exe extension"
     ));
     assert!(!temp.0.join("run-one").exists());
-    let artifacts = prepare(&source).unwrap();
+    // The caller can transfer custody of the reviewed object without supplying a
+    // path for a second open of that input.
+    let held =
+        aiw_windows_platform::HeldApplicationFile::open_bounded(&source, ASSESSMENT_EXE_MAX_BYTES)
+            .unwrap();
+    let artifacts = prepare(ApplicationAssessmentPreparationSource::HeldExe(Box::new(
+        held,
+    )))
+    .unwrap();
     assert!(artifacts.receipt.approval_required);
     assert!(!artifacts.receipt.provider_acquired && !artifacts.receipt.provider_mutated);
     let receipt = artifacts.receipt.application_assessment.as_ref().unwrap();

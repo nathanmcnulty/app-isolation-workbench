@@ -279,8 +279,14 @@ pub fn build_wsb_application_assessment_preparation(
 }
 
 #[cfg(windows)]
+pub enum ApplicationAssessmentPreparationSource<'a> {
+    Path(&'a Path),
+    HeldExe(Box<aiw_windows_platform::HeldApplicationFile>),
+}
+
+#[cfg(windows)]
 pub struct ApplicationAssessmentPreparationInput<'a> {
-    pub source: &'a Path,
+    pub source: ApplicationAssessmentPreparationSource<'a>,
     pub settings: &'a aiw_provider_wsb::assessment::AssessmentSettings,
     pub inputs: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
 }
@@ -374,17 +380,26 @@ pub(super) fn prepare_assessment_with_inspector(
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, HeldRunWorkspace};
     validate_request_contract(run_id, project, created_at)?;
-    let source = match &project.application {
-        ApplicationSource::PortableDirectory(_) => HeldAssessmentSource::Portable(Box::new(
-            HeldPortableDirectory::open(input.source).map_err(native_error)?,
-        )),
-        ApplicationSource::Exe(_) => {
-            let held = HeldApplicationFile::open_bounded(
-                input.source,
-                aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES,
-            )
-            .map_err(native_error)?;
-            if !Path::new(&held.observation().canonical_path)
+    use ApplicationAssessmentPreparationSource as Source;
+    let source = match (&project.application, input.source) {
+        (ApplicationSource::PortableDirectory(_), Source::Path(path)) => {
+            HeldAssessmentSource::Portable(Box::new(
+                HeldPortableDirectory::open(path).map_err(native_error)?,
+            ))
+        }
+        (ApplicationSource::Exe(_), source) => {
+            let held = match source {
+                Source::Path(path) => Box::new(
+                    HeldApplicationFile::open_bounded(
+                        path,
+                        aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES,
+                    )
+                    .map_err(native_error)?,
+                ),
+                Source::HeldExe(held) => held,
+            };
+            let observation = held.observation();
+            if !Path::new(&observation.canonical_path)
                 .extension()
                 .and_then(|value| value.to_str())
                 .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
@@ -393,7 +408,17 @@ pub(super) fn prepare_assessment_with_inspector(
                     "canonical standalone source must have an .exe extension".into(),
                 ));
             }
-            HeldAssessmentSource::Exe(Box::new(held))
+            if observation.size_bytes > aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES
+                || !observation.only_unnamed_data_stream
+                || !observation.download_metadata.is_empty()
+                || observation.link_count != 1
+            {
+                return Err(WsbPreparationError::Contract(
+                    "held standalone source differs from the assessment file policy".into(),
+                ));
+            }
+            held.revalidate().map_err(native_error)?;
+            HeldAssessmentSource::Exe(held)
         }
         _ => {
             return Err(WsbPreparationError::Contract(

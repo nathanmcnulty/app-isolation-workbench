@@ -90,17 +90,21 @@ pub fn preview(
             }
             _ => Err(error),
         },
-        result => result,
+        result => result.map(|(preview, _)| preview),
     }
 }
 
 #[cfg(windows)]
-fn preview_checked_source(
+fn preview_checked_source<'a>(
     project: &Project,
     settings: &AssessmentSettings,
-    source: &Path,
-) -> Result<ApplicationAssessmentPreview> {
+    source: &'a Path,
+) -> Result<(
+    ApplicationAssessmentPreview,
+    aiw_runner::ApplicationAssessmentPreparationSource<'a>,
+)> {
     use aiw_provider_wsb::assessment::{ASSESSMENT_EXE_MAX_BYTES, assessment_exe_manifest};
+    use aiw_runner::ApplicationAssessmentPreparationSource as Source;
     use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, SourceInspectionError};
     if matches!(project.application, ApplicationSource::Exe(_)) {
         let held = match HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES) {
@@ -130,21 +134,22 @@ fn preview_checked_source(
             &assessment_exe_manifest(&observed.sha256, observed.size_bytes),
         )?;
         held.revalidate()?;
-        return Ok(preview);
+        return Ok((preview, Source::HeldExe(Box::new(held))));
     }
     if !matches!(project.application, ApplicationSource::PortableDirectory(_)) {
         return unsupported_source_preview(
             project,
             "application",
             "assessment supports portable directories and standalone EXEs; installer execution is outside this capability",
-        );
+        )
+        .map(|preview| (preview, Source::Path(source)));
     }
     let held = HeldPortableDirectory::open(source)
         .map_err(|error| anyhow!("portable source inspection refused: {error}"))?;
     let preview = preview_from_manifest(project, settings, held.manifest())?;
     held.revalidate()
         .map_err(|error| anyhow!("portable source changed during preview: {error}"))?;
-    Ok(preview)
+    Ok((preview, Source::Path(source)))
 }
 
 #[cfg(not(windows))]
@@ -321,7 +326,7 @@ pub fn prepare_for_review(
     if identity.trim().is_empty() || !valid_sha256(agent_sha256) {
         bail!("operator and independently enrolled first-party agent identity are required");
     }
-    let preview = preview_checked_source(project, settings, source)?;
+    let (preview, source) = preview_checked_source(project, settings, source)?;
     if !preview.blockers.is_empty() {
         bail!(
             "assessment capability blocked: {}",

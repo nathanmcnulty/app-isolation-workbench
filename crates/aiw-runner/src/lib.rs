@@ -114,10 +114,11 @@ pub use assessment_report::{
 };
 #[cfg(windows)]
 pub use preparation::{
-    ApplicationAssessmentPreparationInput, import_windows_sandbox_paired_preparation,
-    import_windows_sandbox_sevenzip_preparation, prepare_windows_sandbox_application_assessment,
-    prepare_windows_sandbox_paired_controls, prepare_windows_sandbox_sevenzip_assessment,
-    verify_windows_sandbox_paired_preparation, verify_windows_sandbox_sevenzip_preparation,
+    ApplicationAssessmentPreparationInput, ApplicationAssessmentPreparationSource,
+    import_windows_sandbox_paired_preparation, import_windows_sandbox_sevenzip_preparation,
+    prepare_windows_sandbox_application_assessment, prepare_windows_sandbox_paired_controls,
+    prepare_windows_sandbox_sevenzip_assessment, verify_windows_sandbox_paired_preparation,
+    verify_windows_sandbox_sevenzip_preparation,
 };
 pub use preparation::{
     AssessmentIntakeReceipt, ProviderProtocolObservation, WsbApplicationAssessment,
