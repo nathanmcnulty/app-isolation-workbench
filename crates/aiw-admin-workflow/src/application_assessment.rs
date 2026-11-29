@@ -40,6 +40,28 @@ pub fn preview_from_manifest(
 }
 
 #[cfg(windows)]
+fn unsupported_source_preview(
+    project: &Project,
+    field: &str,
+    message: &str,
+) -> Result<ApplicationAssessmentPreview> {
+    Ok(ApplicationAssessmentPreview {
+        schema_version: APPLICATION_PREVIEW_SCHEMA.into(),
+        application_display_name: project.metadata.display_name.clone(),
+        project_revision_sha256: aiw_orchestrator::project_revision_hash(project)?,
+        source_manifest: None,
+        compiled: None,
+        blockers: vec![AssessmentBlocker {
+            code: aiw_provider_wsb::assessment::AssessmentBlockerCode::UnsupportedSource,
+            field: field.into(),
+            message: message.into(),
+        }],
+        provider_calls: 0,
+        application_executions: 0,
+    })
+}
+
+#[cfg(windows)]
 pub fn preview(
     project: &Project,
     settings: &AssessmentSettings,
@@ -48,20 +70,28 @@ pub fn preview(
     use aiw_provider_wsb::assessment::{ASSESSMENT_EXE_MAX_BYTES, assessment_exe_manifest};
     use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, SourceInspectionError};
     if matches!(project.application, ApplicationSource::Exe(_)) {
-        let held = HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES)
-            .map_err(|error| match error {
-                SourceInspectionError::StreamPolicy(_) => anyhow!(
-                    "{error}. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload"
-                ),
-                _ => error.into(),
-            })?;
+        let held = match HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES) {
+            Ok(held) => held,
+            Err(SourceInspectionError::StreamPolicy(_)) => {
+                return unsupported_source_preview(
+                    project,
+                    "source",
+                    "Source streams could not be verified as unnamed data only. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload.",
+                );
+            }
+            Err(error) => return Err(error.into()),
+        };
         let observed = held.observation();
         if !Path::new(&observed.canonical_path)
             .extension()
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
         {
-            bail!("canonical standalone source must have an .exe extension");
+            return unsupported_source_preview(
+                project,
+                "source",
+                "The canonical standalone source must have an .exe extension.",
+            );
         }
         let preview = preview_from_manifest(
             project,
@@ -72,20 +102,11 @@ pub fn preview(
         return Ok(preview);
     }
     if !matches!(project.application, ApplicationSource::PortableDirectory(_)) {
-        return Ok(ApplicationAssessmentPreview {
-            schema_version: APPLICATION_PREVIEW_SCHEMA.into(),
-            application_display_name: project.metadata.display_name.clone(),
-            project_revision_sha256: aiw_orchestrator::project_revision_hash(project)?,
-            source_manifest: None,
-            compiled: None,
-            blockers: vec![AssessmentBlocker {
-                code: aiw_provider_wsb::assessment::AssessmentBlockerCode::UnsupportedSource,
-                field: "application".into(),
-                message: "assessment supports portable directories and standalone EXEs; installer execution is outside this capability".into(),
-            }],
-            provider_calls: 0,
-            application_executions: 0,
-        });
+        return unsupported_source_preview(
+            project,
+            "application",
+            "assessment supports portable directories and standalone EXEs; installer execution is outside this capability",
+        );
     }
     let held = HeldPortableDirectory::open(source)
         .map_err(|error| anyhow!("portable source inspection refused: {error}"))?;
@@ -825,24 +846,38 @@ mod locator_tests {
         assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 1);
         let renamed = owned_root.0.join("control.exebak");
         fs::rename(&source, &renamed).unwrap();
-        assert!(
-            preview(&project, &settings, &renamed)
-                .unwrap_err()
-                .to_string()
-                .contains("canonical standalone source must have an .exe extension")
-        );
+        let wrong_extension = preview(&project, &settings, &renamed).unwrap();
         fs::rename(&renamed, &source).unwrap();
         fs::write(
             format!("{}:Zone.Identifier", source.display()),
             b"[ZoneTransfer]\r\nZoneId=3\r\n",
         )
         .unwrap();
-        assert!(
-            preview(&project, &settings, &source)
-                .unwrap_err()
-                .to_string()
-                .contains("application import --kind exe --archive-download-metadata")
-        );
+        let stream_policy = preview(&project, &settings, &source).unwrap();
+        for (blocked, guidance) in [
+            (wrong_extension, "must have an .exe extension"),
+            (
+                stream_policy,
+                "application import --kind exe --archive-download-metadata",
+            ),
+        ] {
+            assert!(blocked.source_manifest.is_none());
+            assert!(blocked.compiled.is_none());
+            assert_eq!(
+                (blocked.provider_calls, blocked.application_executions),
+                (0, 0)
+            );
+            let [blocker] = blocked.blockers.as_slice() else {
+                panic!("expected a single source blocker");
+            };
+            assert_eq!(
+                blocker.code,
+                aiw_provider_wsb::assessment::AssessmentBlockerCode::UnsupportedSource
+            );
+            assert_eq!(blocker.field, "source");
+            assert!(blocker.message.contains(guidance));
+            assert!(!blocker.message.contains("control.EXE"));
+        }
     }
 
     #[cfg(windows)]
