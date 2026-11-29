@@ -804,6 +804,30 @@ mod comparison_tests {
     }
 
     #[test]
+    fn retained_badge_requires_current_verified_workflow_and_cleanup() {
+        use aiw_provider_wsb::assessment_evidence::AssessmentFactStatus::Unmeasured;
+
+        let good = completed_report("verified", AssessmentMode::Ordinary);
+        assert!(good.has_verified_workflow());
+
+        let mut historical = good.clone();
+        historical.evidence_status = "verified".into();
+        assert!(!historical.has_verified_workflow());
+
+        let mut unclear_cleanup = good.clone();
+        unclear_cleanup.recorded_cleanup_verified = None;
+        assert!(!unclear_cleanup.has_verified_workflow());
+
+        let mut incomplete = good.clone();
+        incomplete.evidence.as_mut().unwrap().driver_complete = false;
+        assert!(!incomplete.has_verified_workflow());
+
+        let mut unmeasured = good;
+        unmeasured.evidence.as_mut().unwrap().workflow_status = Unmeasured;
+        assert!(!unmeasured.has_verified_workflow());
+    }
+
+    #[test]
     fn comparison_requires_authenticated_start_for_both_retained_reports() {
         let ordinary = completed_report("ordinary", AssessmentMode::Ordinary);
         let classic = completed_report("classic", AssessmentMode::ClassicAppContainer);

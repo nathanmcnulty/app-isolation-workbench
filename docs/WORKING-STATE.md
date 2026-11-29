@@ -9,6 +9,11 @@ records merged revisions, checks and issue dispositions.
 
 ## Measured scope
 
+- Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
+  and Classic AppContainer. Both retained authenticated staging, root, exit,
+  capture and cleanup evidence. Broader coverage remains unmeasured.
+  [EXE proof](APPLICATION-ASSESSMENT.md#review-a-standalone-exe).
+
 - The same pinned portable CLI and guest agent completed two external workflows
   under Ordinary and Classic AppContainer in four fresh Sandboxes. Retained
   comparisons preserve the coverage gaps and the earlier failed database
