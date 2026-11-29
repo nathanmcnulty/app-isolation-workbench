@@ -79,9 +79,10 @@ Independently retained identities for this exact VM handoff:
 The source revision bound by the package is
 `e08115b50fb0ee37fba1f923b377985dc3f1bc94`. Archive compression can differ between
 .NET runtimes; use the hash of the actual delivered ZIP, not a locally rebuilt ZIP.
-The package verifier also now normalizes short-form Windows paths and trailing
-separators before checking containment. The packaged historical verifier bytes
-remain unchanged and bound by their original receipt.
+The verifier accepts short-form package paths, trailing separators and alternate
+Windows casing of the package root. Inventory paths within the package still
+match the receipt exactly. The packaged historical verifier bytes remain bound
+by their original receipt.
 
 ## Exact optional operator commands on the dedicated VM
 
