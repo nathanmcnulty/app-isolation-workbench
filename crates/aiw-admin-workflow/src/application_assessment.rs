@@ -46,21 +46,22 @@ pub fn preview(
     source: &Path,
 ) -> Result<ApplicationAssessmentPreview> {
     use aiw_provider_wsb::assessment::{ASSESSMENT_EXE_MAX_BYTES, assessment_exe_manifest};
-    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory};
+    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, SourceInspectionError};
     if matches!(project.application, ApplicationSource::Exe(_)) {
-        if !source
+        let held = HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES)
+            .map_err(|error| match error {
+                SourceInspectionError::StreamPolicy(_) => anyhow!(
+                    "{error}. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload"
+                ),
+                _ => error.into(),
+            })?;
+        let observed = held.observation();
+        if !Path::new(&observed.canonical_path)
             .extension()
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
         {
-            bail!("standalone source must have an .exe extension");
-        }
-        let held = HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES)?;
-        let observed = held.observation();
-        if !observed.download_metadata.is_empty() {
-            bail!(
-                "standalone EXE download metadata requires explicit application import with archive-download-metadata"
-            );
+            bail!("canonical standalone source must have an .exe extension");
         }
         let preview = preview_from_manifest(
             project,
@@ -785,7 +786,7 @@ mod locator_tests {
         let root = std::env::temp_dir().join(format!("aiw-exe-preview-{}", nonce()));
         fs::create_dir(&root).unwrap();
         let owned_root = FixtureRoot(root);
-        let source = owned_root.0.join("control.exe");
+        let source = owned_root.0.join("control.EXE");
         let bytes = b"inert preview control";
         fs::write(&source, bytes).unwrap();
         let project: Project = serde_json::from_value(serde_json::json!({
@@ -822,6 +823,26 @@ mod locator_tests {
             aiw_provider_wsb::assessment::AssessmentBlockerCode::InvalidManifest
         );
         assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 1);
+        let renamed = owned_root.0.join("control.exebak");
+        fs::rename(&source, &renamed).unwrap();
+        assert!(
+            preview(&project, &settings, &renamed)
+                .unwrap_err()
+                .to_string()
+                .contains("canonical standalone source must have an .exe extension")
+        );
+        fs::rename(&renamed, &source).unwrap();
+        fs::write(
+            format!("{}:Zone.Identifier", source.display()),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        assert!(
+            preview(&project, &settings, &source)
+                .unwrap_err()
+                .to_string()
+                .contains("application import --kind exe --archive-download-metadata")
+        );
     }
 
     #[cfg(windows)]

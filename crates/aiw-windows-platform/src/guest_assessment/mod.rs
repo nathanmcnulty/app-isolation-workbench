@@ -527,10 +527,10 @@ fn execute_steps(
         let operation = (|| -> Result<()> {
             match step {
                 CompiledAssessmentStep::StagePortable | CompiledAssessmentStep::StageExe => {
-                    row.kind = if plan.is_standalone_exe() {
-                        "stageExe"
-                    } else {
-                        "stagePortable"
+                    row.kind = match step {
+                        CompiledAssessmentStep::StageExe => "stageExe",
+                        CompiledAssessmentStep::StagePortable => "stagePortable",
+                        _ => unreachable!("outer match requires a staging step"),
                     }
                     .into();
                     for entry in &plan.portable_entries {

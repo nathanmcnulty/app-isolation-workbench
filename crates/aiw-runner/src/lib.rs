@@ -3175,7 +3175,13 @@ fn ensure_approval(
         assessment
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
-        if intake_receipt_sha256 != &assessment.intake_receipt_sha256
+        if plan
+            .trust_deltas
+            .iter()
+            .filter(|delta| delta.as_str() == assessment.trust_delta())
+            .count()
+            != 1
+            || intake_receipt_sha256 != &assessment.intake_receipt_sha256
             || source_manifest_sha256 != &assessment.compiled.portable_manifest_sha256
             || assessment_sha256
                 != &assessment

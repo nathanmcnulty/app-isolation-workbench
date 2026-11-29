@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 pub const ASSESSMENT_SETTINGS_SCHEMA: &str = "aiw.dev/assessment-settings/v0alpha1";
 pub const COMPILED_ASSESSMENT_SCHEMA: &str = "aiw.dev/compiled-assessment/v0alpha1";
 pub const ASSESSMENT_SCOPE: &str = "Portable offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
-const EXE_ASSESSMENT_SCOPE: &str = "Standalone EXE offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
+pub(crate) const EXE_ASSESSMENT_SCOPE: &str = "Standalone EXE offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
 const MAX_ENTRIES: usize = 4096;
 const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 pub const ASSESSMENT_EXE_MAX_BYTES: u64 = MAX_TOTAL;
@@ -925,7 +925,7 @@ impl CompiledAssessment {
                         return reject(
                             B::MissingEntryPoint,
                             "compiled.steps",
-                            "entry ID resolves to different code paths",
+                            "entry ID resolves to different code paths or reviewed arguments",
                         );
                     }
                     ScenarioStep::Launch {

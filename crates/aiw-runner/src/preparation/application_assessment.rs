@@ -66,6 +66,14 @@ impl AssessmentIntakeReceipt {
 }
 
 impl WsbApplicationAssessment {
+    pub(crate) fn trust_delta(&self) -> &'static str {
+        if self.compiled.is_standalone_exe() {
+            aiw_orchestrator::EXE_ASSESSMENT_TRUST_DELTA
+        } else {
+            APPLICATION_ASSESSMENT_TRUST_DELTA
+        }
+    }
+
     pub(crate) fn validate(
         &self,
         workspace: &WorkspaceBindingEvidence,
@@ -108,6 +116,9 @@ impl WsbApplicationAssessment {
                     && intake.intake_id == APPLICATION_INTAKE_LEAF
                     && intake.source_kind == ApplicationInspectionKind::Exe
                     && intake.download_metadata_archive.is_none()
+                    && intake.source.schema_version == aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA
+                    && intake.source.only_unnamed_data_stream
+                    && intake.source.link_count == 1
                     && intake.source.download_metadata.is_empty()
                     && intake.source.sha256 == intake.sha256
                     && intake.source.size_bytes == intake.size_bytes
@@ -368,23 +379,21 @@ pub(super) fn prepare_assessment_with_inspector(
             HeldPortableDirectory::open(input.source).map_err(native_error)?,
         )),
         ApplicationSource::Exe(_) => {
-            if !input
-                .source
+            let held = HeldApplicationFile::open_bounded(
+                input.source,
+                aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES,
+            )
+            .map_err(native_error)?;
+            if !Path::new(&held.observation().canonical_path)
                 .extension()
                 .and_then(|value| value.to_str())
                 .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
             {
                 return Err(WsbPreparationError::Contract(
-                    "standalone source must have an .exe extension".into(),
+                    "canonical standalone source must have an .exe extension".into(),
                 ));
             }
-            HeldAssessmentSource::Exe(Box::new(
-                HeldApplicationFile::open_bounded(
-                    input.source,
-                    aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES,
-                )
-                .map_err(native_error)?,
-            ))
+            HeldAssessmentSource::Exe(Box::new(held))
         }
         _ => {
             return Err(WsbPreparationError::Contract(
@@ -610,14 +619,7 @@ pub(super) fn expected_application_run_plan_for_read(
             },
             PlannedAction::CollectEvidence,
         ],
-        vec![
-            if assessment.compiled.is_standalone_exe() {
-                aiw_orchestrator::EXE_ASSESSMENT_TRUST_DELTA.into()
-            } else {
-                APPLICATION_ASSESSMENT_TRUST_DELTA.into()
-            },
-            TRUST_DELTA_MAPPINGS.into(),
-        ],
+        vec![assessment.trust_delta().into(), TRUST_DELTA_MAPPINGS.into()],
     )
     .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
     if historical && receipt.schema_version == HISTORICAL_APPLICATION_PREPARATION_V3 {

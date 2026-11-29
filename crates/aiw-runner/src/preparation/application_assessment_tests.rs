@@ -2,9 +2,10 @@
 use super::application_assessment::*;
 use super::*;
 use aiw_probe::{
-    ApplicationFileEaAuthority, ApplicationInspectionKind, PortableContentEntry,
-    PortableContentEntryKind, PortableContentManifest, PortableDirectoryAuthority,
-    PortableDirectoryImportReceipt, PortableEntryAuthority, PortableImportEntry,
+    ApplicationFileEaAuthority, ApplicationFileImportReceipt, ApplicationInspectionKind,
+    PortableContentEntry, PortableContentEntryKind, PortableContentManifest,
+    PortableDirectoryAuthority, PortableDirectoryImportReceipt, PortableEntryAuthority,
+    PortableImportEntry,
 };
 use aiw_provider_wsb::assessment::*;
 
@@ -159,6 +160,154 @@ fn build(
     )
 }
 
+fn exe_artifacts() -> PreparedWsbArtifacts {
+    let (project, mut assessment, identity) = fixture();
+    let mut project = serde_json::to_value(project).unwrap();
+    let portable = portable_intake(&mut assessment);
+    let entry = &portable.entries[0];
+    let sha256 = entry.sha256.clone().unwrap();
+    let size_bytes = entry.size_bytes;
+    project["application"] = serde_json::json!({
+        "type":"exe", "path":"tool.exe", "sha256":sha256, "architecture":"x64",
+        "entryPoints":[{"id":"main","path":ASSESSMENT_EXE_LEAF,"arguments":["input.json"]}]
+    });
+    project["scenarios"][0]["steps"] = serde_json::json!([
+        {"type":"launch","entrypoint":"main"}, {"type":"expectExitCode","value":0}
+    ]);
+    let project = serde_json::from_value(project).unwrap();
+    let receipt = ApplicationFileImportReceipt {
+        schema_version: aiw_probe::APPLICATION_FILE_IMPORT_RECEIPT_SCHEMA.into(),
+        intake_id: portable.intake_id.clone(),
+        source_kind: ApplicationInspectionKind::Exe,
+        source: aiw_probe::ApplicationFileAuthority {
+            schema_version: aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA.into(),
+            identity: portable.source_authority.entries[0].identity.clone(),
+            size_bytes,
+            sha256: sha256.clone(),
+            only_unnamed_data_stream: true,
+            link_count: 1,
+            download_metadata: vec![],
+        },
+        download_metadata_archive: None,
+        intake_root: portable.intake_root.clone(),
+        intake_root_eas: portable.intake_root_eas.clone(),
+        source_directory: portable.source_directory.clone(),
+        source_directory_eas: portable.source_directory_eas.clone(),
+        payload_relative_path: format!("source/{ASSESSMENT_EXE_LEAF}"),
+        payload: super::tests::identity(
+            r"C:\AIW\run-one\application-intake\source\payload.exe",
+            '9',
+        ),
+        payload_eas: entry.eas.clone(),
+        receipt: portable.receipt.clone(),
+        size_bytes,
+        sha256: sha256.clone(),
+    };
+    assessment.intake_receipt_sha256 =
+        hex::encode(Sha256::digest(serde_json::to_vec(&receipt).unwrap()));
+    assessment.intake_receipt = AssessmentIntakeReceipt::Exe(Box::new(receipt));
+    assessment.compiled = compile_assessment(
+        &project,
+        &assessment.compiled.settings,
+        &assessment_exe_manifest(&sha256, size_bytes),
+    )
+    .unwrap();
+    build(&project, assessment, &identity).unwrap()
+}
+
+#[test]
+fn standalone_exe_assessment_rejects_historical_preparation_schemas() {
+    let current = exe_artifacts();
+    current.validate_historical().unwrap();
+    for schema in [
+        HISTORICAL_APPLICATION_PREPARATION_V1,
+        HISTORICAL_APPLICATION_PREPARATION_V2,
+        HISTORICAL_APPLICATION_PREPARATION_V3,
+    ] {
+        let mut old = current.clone();
+        old.receipt.schema_version = schema.into();
+        old.run_plan = expected_application_run_plan_for_read(&old.receipt, true).unwrap();
+        old.receipt.run_plan_sha256 = old.run_plan.hash().unwrap();
+        assert!(
+            matches!(
+                old.validate_historical(),
+                Err(WsbPreparationError::Contract(detail))
+                    if detail == "historical preparation cannot bind a standalone EXE"
+            ),
+            "{schema}"
+        );
+    }
+}
+
+#[test]
+fn standalone_exe_assessment_rejects_invalid_source_authority_with_matching_digest() {
+    let artifacts = exe_artifacts();
+    let assessment = artifacts.receipt.application_assessment.as_ref().unwrap();
+    for (schema, unnamed, link_count) in [
+        ("unknown", true, 1),
+        (aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA, false, 1),
+        (aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA, true, 2),
+    ] {
+        let mut bad = assessment.clone();
+        let AssessmentIntakeReceipt::Exe(receipt) = &mut bad.intake_receipt else {
+            unreachable!();
+        };
+        receipt.source.schema_version = schema.into();
+        receipt.source.only_unnamed_data_stream = unnamed;
+        receipt.source.link_count = link_count;
+        bad.intake_receipt_sha256 = hex::encode(Sha256::digest(
+            serde_json::to_vec(&bad.intake_receipt).unwrap(),
+        ));
+        assert!(bad.validate(&artifacts.receipt.workspace).is_err());
+    }
+}
+
+#[test]
+fn application_assessment_requires_matching_trust_delta_at_preparation_and_approval() {
+    use crate::{RunnerError, WsbGoldenProbeStart, ensure_approval};
+    use aiw_orchestrator::{ApprovalRecord, EXE_ASSESSMENT_TRUST_DELTA};
+
+    let (project, assessment, identity) = fixture();
+    for (artifacts, wrong_delta) in [
+        (exe_artifacts(), APPLICATION_ASSESSMENT_TRUST_DELTA),
+        (
+            build(&project, assessment, &identity).unwrap(),
+            EXE_ASSESSMENT_TRUST_DELTA,
+        ),
+    ] {
+        let receipt = &artifacts.receipt;
+        let start = WsbGoldenProbeStart {
+            schema_version: "aiw.dev/wsb-application-assessment-start/v0alpha2".into(),
+            run_root: receipt.workspace.root.final_path.clone(),
+            project_path: r"C:\AIW\project.json".into(),
+            wsb_plan: artifacts.wsb_plan.clone(),
+            provider: receipt.provider.clone(),
+            guest_agent: receipt.guest_agent.clone(),
+            workspace: receipt.workspace.clone(),
+            workspace_identity_sha256: receipt.workspace_identity_sha256.clone(),
+            timeout_seconds: 60,
+            msi: None,
+            bambu: None,
+            paired_controls: None,
+            seven_zip: None,
+            application_assessment: receipt.application_assessment.clone(),
+        };
+        let approval = ApprovalRecord::for_plan(&artifacts.run_plan, "operator", "now").unwrap();
+        ensure_approval(&artifacts.run_plan, &approval, &start).unwrap();
+
+        let mut wrong = artifacts;
+        wrong.run_plan.trust_deltas[0] = wrong_delta.into();
+        wrong.receipt.run_plan_sha256 = wrong.run_plan.hash().unwrap();
+        assert!(wrong.validate().is_err());
+        assert!(wrong.validate_historical().is_err());
+        let approval = ApprovalRecord::for_plan(&wrong.run_plan, "operator", "now").unwrap();
+        assert!(matches!(
+            ensure_approval(&wrong.run_plan, &approval, &start),
+            Err(RunnerError::ApprovalBinding)
+        ));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
@@ -180,7 +329,7 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     }
 
     let temp = super::tests::TempDir::new("assessment-exe");
-    let source = temp.0.join("control.exe");
+    let source = temp.0.join("control.EXE");
     let agent = temp.0.join("agent.exe");
     let input = temp.0.join("input.json");
     let payload_bytes = b"inert standalone execution fixture";
@@ -214,16 +363,16 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     ];
     let inspector = StaticOnly(identity);
     let inputs = std::collections::BTreeMap::from([("input".into(), input)]);
-    let prepare = |project: &Project| {
+    let prepare = |source: &Path| {
         prepare_assessment_with_inspector(
             &temp.0,
             "run-one",
-            project,
+            &project,
             &agent,
             &agent_hash,
             "now",
             ApplicationAssessmentPreparationInput {
-                source: &source,
+                source,
                 settings: &assessment.compiled.settings,
                 inputs: &inputs,
             },
@@ -232,12 +381,20 @@ fn standalone_exe_prepares_reopens_and_refuses_approved_intake_drift() {
     };
     fs::write(&source, b"changed bytes").unwrap();
     assert!(matches!(
-        prepare(&project),
+        prepare(&source),
         Err(WsbPreparationError::Contract(_))
     ));
     assert!(!temp.0.join("run-one").exists());
     fs::write(&source, payload_bytes).unwrap();
-    let artifacts = prepare(&project).unwrap();
+    let wrong_extension = temp.0.join("control.exebak");
+    fs::write(&wrong_extension, payload_bytes).unwrap();
+    assert!(matches!(
+        prepare(&wrong_extension),
+        Err(WsbPreparationError::Contract(detail))
+            if detail == "canonical standalone source must have an .exe extension"
+    ));
+    assert!(!temp.0.join("run-one").exists());
+    let artifacts = prepare(&source).unwrap();
     assert!(artifacts.receipt.approval_required);
     assert!(!artifacts.receipt.provider_acquired && !artifacts.receipt.provider_mutated);
     let receipt = artifacts.receipt.application_assessment.as_ref().unwrap();
