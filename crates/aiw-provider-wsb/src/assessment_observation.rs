@@ -814,7 +814,7 @@ pub enum AssessmentProgressEvent {
     },
     LaunchStarted {
         index: usize,
-        process: AssessmentProcessObservation,
+        process: Box<AssessmentProcessObservation>,
     },
     Step {
         observation: Box<AssessmentStepObservation>,

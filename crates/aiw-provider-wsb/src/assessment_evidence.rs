@@ -228,7 +228,8 @@ pub struct VerifiedAssessmentStep {
     pub exit_code: Option<u32>,
     pub timed_out: Option<bool>,
     pub root_policy: AssessmentFactStatus,
-    /// Cumulative Windows job associations at cleanup; process identities are unmeasured.
+    /// Windows job associations counted at cleanup, including some refused attempts.
+    /// Process identities remain unmeasured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_total_processes: Option<u32>,
     pub stdout_complete: Option<bool>,
@@ -1598,7 +1599,10 @@ fn reduce_progress_events(
                         "created root precedes collector key-protection gate",
                     )?;
                 }
-                pending = Some(AssessmentStartedProcess { index, process });
+                pending = Some(AssessmentStartedProcess {
+                    index,
+                    process: *process,
+                });
             }
             E::Step { observation } => {
                 require(
@@ -2666,7 +2670,7 @@ mod tests {
                 process.stderr.complete = false;
                 events.push(E::LaunchStarted {
                     index: row.index,
-                    process,
+                    process: Box::new(process),
                 });
             }
             events.push(E::Step {

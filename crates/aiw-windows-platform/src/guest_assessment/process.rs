@@ -513,7 +513,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
             .progress
             .record(&AssessmentProgressEvent::LaunchStarted {
                 index: spec.step_index,
-                process: result.clone(),
+                process: Box::new(result.clone()),
             })
         {
             result.errors.push(bound_error(&error));
@@ -596,7 +596,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
             spec.progress
                 .record(&AssessmentProgressEvent::LaunchStarted {
                     index: spec.step_index,
-                    process: result.clone(),
+                    process: Box::new(result.clone()),
                 })?;
             started_recorded = true;
             // Signed publication may synchronously flush past the deadline.
@@ -637,7 +637,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
                 .progress
                 .record(&AssessmentProgressEvent::LaunchStarted {
                     index: spec.step_index,
-                    process: result.clone(),
+                    process: Box::new(result.clone()),
                 })
         {
             result.errors.push(bound_error(&error));
