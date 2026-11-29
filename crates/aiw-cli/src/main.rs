@@ -391,6 +391,7 @@ enum ApplicationCommand {
         project: PathBuf,
         #[arg(long)]
         settings: PathBuf,
+        /// Portable source directory or reviewed standalone .exe file.
         #[arg(long)]
         source: PathBuf,
     },
@@ -400,6 +401,7 @@ enum ApplicationCommand {
         project: PathBuf,
         #[arg(long)]
         settings: PathBuf,
+        /// Portable source directory or reviewed standalone .exe file.
         #[arg(long)]
         source: PathBuf,
         /// JSON object mapping reviewed input IDs to administrator-supplied files.
@@ -2514,7 +2516,27 @@ fn run_general(command: Command) -> Result<()> {
                         &evidence_parent,
                         replay_root.as_deref().zip(replay_run_id.as_deref()),
                     )?;
-                    write_json(&preparation_result(prepared))
+                    let result = preparation_result(prepared);
+                    write_json(&result).map_err(|error| {
+                        let intake = result
+                            .receipt
+                            .msi
+                            .as_ref()
+                            .map(|msi| msi.import_receipt.intake_root.final_path.as_str())
+                            .unwrap_or("see the preparation receipt");
+                        AiwError {
+                            code: "AIW_MSI_REPLAY_RESULT_OUTPUT_FAILED".into(),
+                            summary: "MSI replay preparation completed but its result could not be written".into(),
+                            stage: "msiReplayPreparation".into(),
+                            run_id: Some(result.run_id.into()),
+                            retryable: false,
+                            remediation: "Use the retained workspace and run ID to review the pending approval.".into(),
+                            detail: format!(
+                                "Preparation workspace: {}. Installer intake location: {intake}. Planning import completed and is pending approval. {error}",
+                                result.workspace_root,
+                            ).into(),
+                        }.into()
+                    })
                 }
                 #[cfg(not(windows))]
                 {

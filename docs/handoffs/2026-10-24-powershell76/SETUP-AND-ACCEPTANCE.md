@@ -1,6 +1,8 @@
 # Consolidated PowerShell setup and native acceptance approval
 
-Status: prepared offline; **not executed or approved by adopting GOAL.md**.
+Archived plan. Separate approval, deployment and acceptance later completed for
+the fixed workflow recorded in the [MSIX execution record](../../MSIX-EXECUTION.md).
+The original `GOAL.md` adoption covered offline work only.
 One approval may cover the bounded stages below. A narrower approval must name
 its stages. Stop on identity/hash/ACL/capability mismatch; do not repair by falling
 back to Windows PowerShell, weakening HTTPS, or broad Enable-PSRemoting.

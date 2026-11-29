@@ -58,6 +58,7 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
     "aiw.dev/run-plan/application-assessment/v2";
 pub const APPLICATION_CHANNEL_START_INTENT_FILE: &str = "assessment-channel-start-intent.json";
 pub const APPLICATION_ASSESSMENT_TRUST_DELTA: &str = "stages reviewed portable application and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
+pub const EXE_ASSESSMENT_TRUST_DELTA: &str = "stages one reviewed standalone EXE and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
 pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V1: &str =
     "aiw.dev/run-plan/application-assessment/v1";
 pub const WSB_APPLICATION_ASSESSMENT_IMPORT_SCHEMA: &str =
@@ -4153,7 +4154,12 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                     && plan
                         .trust_deltas
                         .iter()
-                        .filter(|v| v.as_str() == APPLICATION_ASSESSMENT_TRUST_DELTA)
+                        .filter(|v| {
+                            matches!(
+                                v.as_str(),
+                                APPLICATION_ASSESSMENT_TRUST_DELTA | EXE_ASSESSMENT_TRUST_DELTA
+                            )
+                        })
                         .count()
                         != 1
                 {

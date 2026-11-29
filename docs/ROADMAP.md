@@ -1,19 +1,14 @@
 # Roadmap
 
-Updated 2026-11-21. This is the current product direction and delivery order.
+This is the current product direction and delivery order.
 [Issue #108](https://github.com/nathanmcnulty/app-isolation-workbench/issues/108)
-tracks the application-neutral recovery. [Repository scope](REPOSITORY-SCOPE.md)
-sets publication and licensing boundaries. This plan does not implement the
-capabilities below, authorize live trials, or change a provider/runtime pin.
+records the original application-neutral recovery plan and is closed. The
+delivery gates below track the outstanding scope. [Repository scope](REPOSITORY-SCOPE.md)
+sets publication and licensing boundaries.
 
-The [first generic CLI slice](APPLICATION-ASSESSMENT.md) now implements portable
-offline planning, protected preparation, shared execution/report contracts and
-data-only replay packaging. Two different external CLI workflows now pass the
-unchanged path under Ordinary and Classic AppContainer in fresh disposable
-workers, with independent signed-evidence/cleanup admission and retained
-comparisons. An initial failed input condition remains preserved separately.
-See the [sampled evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence).
-This does not satisfy the broader corpus, installer, desktop or release gates below.
+The shipped slices cover portable CLI assessment and replay, offline MSI install
+discovery and reviewed launch, and desktop replay review with a pinned PowerShell
+handoff. The status below records the sampled evidence and the remaining gates.
 
 ## Product decision
 
@@ -83,27 +78,39 @@ This is the target journey, not a claim that today's desktop implements it.
 
 ## Current implementation and evidence
 
-The reviewed source base is main `b27942a6a71561395ff462083a79d350aac93d15`
-(PR #106), with the README and distribution cleanup layered above it. The
-[architecture](ARCHITECTURE.md) and [migration audit](APPLICATION-AGNOSTIC-MIGRATION.md)
-identify concrete code to reuse or remove.
+The [shipped architecture](ARCHITECTURE.md#shipped-workflows) traces the
+implemented entry points and their trust boundaries.
 
-- Generic building blocks exist: `ApplicationSource`, typed `ScenarioStep`,
-  protected intake, approval/session binding, evidence/journal transactions,
-  provider planning, scoped observations, recovery and project-owned controls.
-  A schema accepting a source or step does not mean execution implements it.
-- The desktop and CLI exist. Their end-to-end application paths still dispatch
-  fixed Notepad++, Bambu Studio and 7-Zip workflows, with product-specific guest,
-  platform, packaging and report branches. General assessment is not complete.
+- The public Windows intake commands import and re-verify protected MSI, EXE
+  and portable-directory sources. The native three-fixture trial verified
+  receipt custody with bounded process and provider observations.
+  [Intake acceptance](IMMUTABLE-SOURCE-INTAKE.md#native-result).
+- Four authenticated portable CLI runs used the same pinned engine with two
+  external workflows in fresh workers, once under Ordinary and once under
+  Classic AppContainer for each workflow. Retained comparisons found matching
+  declared results and preserve unmeasured coverage. The earlier failed
+  database input condition remains in the record.
+  [Portable evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence).
+- Generic MSI planning, install discovery and reviewed launch use the exact MSI
+  and retained executable selection. The bounded operator window is implemented.
+  Sampled installation, replay and window-close observations establish specific
+  MSI behavior. Broader normal-use workflows, generic reviewed EXE execution
+  and effective policy measurements remain open.
+  [MSI workflow and evidence](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install).
+- Desktop Workflow verifies portable and MSI replay packages and produces a
+  pinned manual PowerShell handoff. Preparation, approval and Start remain
+  separate. The VLC trial samples native desktop MSI replay review and handoff.
+  [Desktop MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial).
 - Retained Notepad++/Bambu workflow and MSIX records, project-owned paired controls,
   and the fixed 7-Zip comparison are useful scoped regression evidence. The
   [7-Zip record](SEVENZIP-NATIVE-ACCEPTANCE.md) includes a successful exact run
   and an earlier incomplete attempt; neither certifies an arbitrary app.
 - The [Results Explorer](RESULTS-EXPLORER.md) verifies retained inputs and exports
   bounded summaries. It is not a generic live assessment or a second verdict engine.
-- MXC remains planning-only at the checked-in pin. Classic AppContainer has scoped
-  controls and a fixed app comparison; general descendant, policy and repeatability
-  coverage remain work. MSIX delivery does not establish an isolation boundary.
+- MXC remains planning-only at the checked-in pin. Classic AppContainer has
+  scoped controls, a fixed app comparison and the sampled generic portable
+  comparisons. General descendant, policy and repeatability coverage remain
+  open. MSIX delivery does not establish an isolation boundary.
 - Third-party application publication is retired/paused as described in
   [scope](REPOSITORY-SCOPE.md). Existing desktop assets/builders still need an
   application-neutral replacement. Prior releases and native evidence are unchanged.
@@ -114,6 +121,12 @@ Milestones are ordered by dependency and useful outcome, not dates or app count.
 Small completed slices may ship with explicit limits. The generic release gate
 requires R1-R5; R6 is optional later work. R0's source/distribution safeguards also
 apply throughout. A candidate that truthfully fails is a valid assessment result.
+
+The shipped portable, MSI and desktop slices contribute to R1–R4 within their
+recorded limits. R5 still requires the broad fixture matrix, independent holdout
+and removal of superseded fixed execution. The
+[migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition)
+links the current replacement paths and retirement conditions.
 
 ### R0 - Establish the recovery boundary
 
@@ -336,9 +349,10 @@ Windows-only, native and hosted results distinct. Independent review and require
 CI must cover the exact integration head. No new live trial is needed to reword
 unchanged historical evidence. See [development workflow](DEVELOPMENT-WORKFLOW.md).
 
-Public discard for real retained workspace shapes remains unfinished; the private
-19-object proof is not general cleanup. Preserve user data/evidence and foreign
-state. Retention, evidence deletion and recovery need explicit scopes.
+Public prepared discard and staged recovery still need native proof on a
+trusted 0.8.107.0 worker. The private 19-object proof retains its original scope.
+General retained workspace deletion, evidence retention and recovery need
+explicit scopes. [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 
 ## Not on the critical path
 
@@ -355,3 +369,9 @@ The [previous roadmap](ROADMAP-HISTORY-2026-11-06.md) preserves fixed-profile
 benchmarks and their original acceptance links. [Historical release gates](RELEASE-GATES-HISTORY-2026-11-08.md)
 record exact prior preview/public-alpha proof. They explain retained evidence;
 they do not define the next supported-app catalog or authorize new publication.
+
+The stabilization ledger records the disposition of the earlier roadmap issues.
+The assessment umbrella (#7), MXC research (#8), export and desktop release
+gates (#9–#10), and downstream authoring, capture, signing and migration
+milestones (#11–#15) still apply at their respective scopes.
+[Stabilization disposition](https://github.com/nathanmcnulty/app-isolation-workbench/issues/143#issuecomment-7245669707).

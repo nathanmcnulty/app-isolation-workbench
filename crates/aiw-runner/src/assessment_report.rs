@@ -383,7 +383,7 @@ impl WsbMsiInteractiveReport {
                 "No document workflow or human interaction is verified. Scratch data is discarded with the worker; no host document transfer was requested.".to_owned()
             });
         format!(
-            "# Notepad++ interactive Sandbox session\n\nRun: {}\n\nThe process exited normally within the {} second limit after window readiness. {}\n\nRecorded exact-session cleanup verified: {}.\n\nInstaller SHA-256: `{}`\n\nScenario SHA-256: `{}`\n\nReceipt SHA-256: `{}`\n\nApplication PID: {}; elevated: {}; integrity RID: {}.\n",
+            "# Interactive MSI Sandbox session\n\nRun: {}\n\nThe process exited normally within the {} second limit after window readiness. {}\n\nRecorded exact-session cleanup verified: {}.\n\nInstaller SHA-256: `{}`\n\nScenario SHA-256: `{}`\n\nReceipt SHA-256: `{}`\n\nApplication PID: {}; elevated: {}; integrity RID: {}.\n",
             self.run_id,
             self.session_limit_seconds,
             transfer,

@@ -1,18 +1,18 @@
 # Architecture
 
-Updated 2026-11-08 against main `b27942a` and the repository-scope cleanup.
-The [roadmap](ROADMAP.md) defines the recovery sequence; the
-[source migration audit](APPLICATION-AGNOSTIC-MIGRATION.md) names coupling and
-removal work. Proposed generic contracts below are not implemented merely by
-being documented. Historical evidence remains bound to its original source.
+The [roadmap](ROADMAP.md) defines the delivery sequence. The
+[migration audit](APPLICATION-AGNOSTIC-MIGRATION.md) tracks the remaining fixed
+execution and its replacement criteria. Historical evidence remains bound to
+its original source and claim scope.
 
 ## Product shape
 
 AIW is an administrator-led laboratory for application installation/use assessment,
 comparison and optional adaptation/authoring. **Workbench -> Wizard** is the
 product progression; older records use Studio for the latter. Assessment must
-stand alone before general packaging. A Windows desktop and CLI already exist,
-but their end-to-end application workflows remain product-specific.
+stand alone before general packaging. The CLI runs supported portable, standalone EXE and MSI
+assessments from administrator-supplied data. The desktop supports offline replay
+review and a pinned PowerShell handoff alongside its fixed workflows.
 
 The target architecture is one capability-selected path for an administrator's
 application, not one adapter per application. Extend existing typed concepts and
@@ -39,27 +39,53 @@ intake        reporting           |
 The outer worker and selected application-level isolation are separate. An ordinary
 process in Sandbox is an in-worker baseline, not ordinary execution on every endpoint.
 
-## Current components and limits
+## Shipped workflows
 
-| Component | Implemented role | Recovery work / explicit limit |
+| Entry point | Service and execution boundary | Retained evidence and limits |
 | --- | --- | --- |
-| `aiw-schema` | Typed project source (`msi`, `exe`, `portableDirectory`), entry points, intent, scenarios and versioned migration. | Schema recognition is broader than runtime support. Compile/validate supported operations coherently rather than introduce a parallel project format. |
-| `aiw-probe`, `aiw-token`, `aiw-windows-platform` | Host/token/source observations; protected native intake and held-object authority; Windows execution helpers. | Generic source import is not generic installation. Product workflow code is mixed with reusable native mechanisms and must be extracted carefully. |
-| `aiw-orchestrator` | Plans, approvals, lifecycle/event journals, cancellation, results, cross-file validation and recovery authority. | It does not itself execute providers. Windows Sandbox authority enters through validated preparation/import, not generic caller-created state. |
-| `aiw-runner`, `aiw-provider-wsb` | Preparation, import, exact provider sessions, receipt verification, fixed app/control execution and recovery; retained reports, bundles and profiles. | Fixed MSI/Bambu/7-Zip and other closed paths must become generic capability-selected preparation/operations; do not generalize by accepting arbitrary commands. |
-| `aiw-admin-workflow` | Shared operator services, complete approval review, separate Start, progress, fixed assessment/packaging and export workflows. | Replace product assets/recipe selection with one reviewed generic application plan while keeping authoritative services shared by GUI/CLI. |
-| `aiw-guest-agent`, native helpers | Measured guest execution, stage observations, process/token/output checks and receipt-last completion for closed workloads. | Product request variants and workflow-specific executors remain. Target one typed operation protocol with explicit evidence and limits. |
-| `aiw-core`, `aiw-evidence` | Comparison/evidence primitives, canonical identity and verification support. | Reuse them behind verified evidence. Existing core statuses include `Passed`, `Failed`, `Skipped`, `Incomplete`; broader result semantics require explicit version/mapping, not a new unreviewed verdict engine. |
-| `aiw-control-fixture`, `aiw-control-appcontainer`, `aiw-golden-probe` | Project-owned controls and scoped token/file/registry/child boundary evidence. | Validate collection/enforcement mechanisms; do not substitute controls for a vendor application's own target/descendant observations. |
-| `aiw-cli`, `powershell`, `gui` | CLI/PowerShell and actual Tauri desktop surfaces; offline retained Results browsing/export. | Product selections/projections remain. Offline Results opens verified selections, not trusted caller report JSON, and does not execute/recover runs. |
-| `aiw-msix-worker`, VM helpers | Fixed MSIX worker lifecycle and retained report integration. | Fixed lifecycle evidence is not arbitrary conversion or a containment verdict. Generic packaging is optional later work. |
-| `aiw-provider-mxc` | Non-executing, pinned MXC dry-run/planning adapter. | No MXC execution acceptance; current upstream contracts require a separately reviewed pin/adapter migration before adoption. |
+| CLI portable `application plan-assessment` and `prepare-assessment` | The shared admin service drives protected intake and the capability compiler. The typed portable guest request runs in an offline Windows Sandbox under Ordinary (standard user) or Classic AppContainer with blocked network intent. A fixed guest SYSTEM collector signs evidence and launches the application with the selected unprivileged token. [Admin service](../crates/aiw-admin-workflow/src/application_assessment.rs), [compiler](../crates/aiw-provider-wsb/src/assessment.rs), [guest collector](../crates/aiw-windows-platform/src/guest_assessment/authenticated.rs). | Retained Read verifies the signed progress and terminal artifact bindings before projection. Comparison checks workflow and content identities and preserves coverage gaps. The four admitted external runs sample declared CLI function, root tokens and cleanup. [Evidence channel](ASSESSMENT-EVIDENCE-CHANNEL.md#chosen-boundary), [sampled evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence). |
+| CLI standalone EXE `application plan-assessment` and `prepare-assessment` | The same service holds the reviewed x64 EXE through preflight and protected intake. The compiler adds a single-file staging step and the authenticated guest collector verifies the staged image before launch inside the offline Sandbox. Ordinary and Classic AppContainer use the same separate plan, approval and Start boundaries as portable assessment. [EXE preparation](../crates/aiw-admin-workflow/src/application_assessment.rs), [EXE staging](../crates/aiw-provider-wsb/src/assessment.rs). | Retained Read uses the shared verifier and records the declared root workflow and cleanup. Standalone assessment excludes installer lifecycle and portable replay packages. Its evidence scope leaves descendants, DLL loading, network denial and effective isolation unmeasured. [Standalone EXE contract](APPLICATION-ASSESSMENT.md#review-a-standalone-exe). |
+| CLI `application plan-msi-install`, `run prepare-wsb-msi`, and `run report-wsb-msi-run` | The CLI calls the runner to prepare a typed, exact x64 MSI plan. The guest elevates the fixed machine install inside the offline Sandbox. Discovery checks fresh machine registration and scans registered executable component key paths under Program Files. [Runner preparation](../crates/aiw-runner/src/preparation.rs), [MSI contract](../crates/aiw-provider-wsb/src/imported_msi.rs), [guest dispatch](../crates/aiw-guest-agent/src/main.rs). | Completion-verified MSI evidence binds the install result and exact candidate identities. The bounded scan covers registered key paths. [Install and discovery](APPLICATION-ASSESSMENT.md#approved-msi-installation-and-discovery). |
+| CLI reviewed MSI launch or bounded operator window | The runner reopens the verified install-only selection and prepares a fresh, separately approved run. A second offline Sandbox reinstalls the pinned MSI, verifies the exact component and held executable, and launches it as a standard user. The typed plan requests graceful close or waits for the operator to close the window. [Runner report and selection](../crates/aiw-runner/src/assessment_report.rs), [native MSI execution](../crates/aiw-windows-platform/src/guest_msi_product.rs). | The retained result records observed window readiness, user context, exit and cleanup. Current requested-close plans require a posted close request before exit can satisfy that step. A window smoke check leaves task outcomes and effective isolation unmeasured. [Reviewed launch](APPLICATION-ASSESSMENT.md#launch-a-reviewed-msi-entry-point), [operator window](APPLICATION-ASSESSMENT.md#keep-a-reviewed-msi-window-open-for-an-operator). |
+| Desktop Workflow replay review and CLI portable and MSI replay package export, verification and preparation | Tauri and the CLI share package verifiers. Portable review accepts an optional baseline for declaration comparison. MSI review requires an independently supplied manifest pin. The desktop generates a pinned PowerShell command for manual CLI preparation. MSI launch replay must match fresh install-only evidence before preparing a new launch. [Tauri commands](../gui/src/main.rs), [portable verifier](../crates/aiw-admin-workflow/src/application_package.rs), [MSI verifier](../crates/aiw-admin-workflow/src/msi_replay_package.rs). | Verification reviews package bytes and declarations. Preparation creates fresh review authority and leaves approval and Start separate. Native desktop MSI replay evidence is scoped to the VLC trial and its follow-up. [Portable handoff](APPLICATION-ASSESSMENT.md#cli-service-path), [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial). |
+| Desktop Results Explorer | Opens verified retained selections through read-only services and exports bounded summaries. [Desktop Results](../gui/src/results.rs), [Results Explorer](RESULTS-EXPLORER.md). | Opening or exporting results carries no Start, recovery or retry authority. |
 
-Source details and deletion criteria are in the [migration audit](APPLICATION-AGNOSTIC-MIGRATION.md).
-Retained implemented behavior is documented in [reports](ASSESSMENT-REPORT.md),
-[Results](RESULTS-EXPLORER.md), [paired controls](PAIRED-NATIVE-APPROVAL.md),
-[7-Zip assessment](SEVENZIP-ASSESSMENT.md) and [MSIX execution](MSIX-EXECUTION.md).
-Their limits are not relaxed by this architecture.
+Generic assessment Read and Compare use the protected workspace and admitted
+receipt, terminal result and progress. An authenticated completed launch can
+include the cumulative owned-job association count from the same query that
+verified an empty job. Older reports can omit the count. The Ordinary portable
+controls sampled root-only, acknowledged child and timeout cases. These
+measurements leave descendant identity, descendant policy and network denial
+unmeasured. [Shared report reader](../crates/aiw-runner/src/application_report.rs),
+[owned job accounting](ASSESSMENT-EVIDENCE-CHANNEL.md#owned-job-accounting),
+[portable control results](https://github.com/nathanmcnulty/app-isolation-workbench/pull/155).
+
+Packaged acceptance for opening generic retained reports is tracked in
+[draft #156](https://github.com/nathanmcnulty/app-isolation-workbench/pull/156).
+
+## Shared ownership and remaining fixed paths
+
+- [Schema](../crates/aiw-schema/src/lib.rs) defines typed sources, intent and
+  scenarios. Compiler coverage determines which declared operations can run.
+  Protected intake and held-object authority stay in the
+  [Windows platform layer](../crates/aiw-windows-platform/src).
+- The [orchestrator](../crates/aiw-orchestrator/src) owns plan, approval and journal
+  validation. The [runner](../crates/aiw-runner/src) imports validated preparation,
+  consumes approved Start authority, owns exact provider sessions and verifies
+  retained evidence. The [WSB provider](../crates/aiw-provider-wsb/src) defines
+  the typed requests and implements the Sandbox protocol. `run status` reads
+  retained state. `run recover` is the explicit mutation path.
+- [Core](../crates/aiw-core/src) and [evidence](../crates/aiw-evidence/src) provide
+  comparison and canonical verification primitives. Project-owned
+  [paired controls](PAIRED-NATIVE-APPROVAL.md) measure selected mechanisms.
+  Application-specific target and descendant claims require their own observations.
+- The fixed Notepad++ document, Bambu Studio and 7-Zip workflows and fixed MSIX
+  lifecycle coexist with generic execution. Their recipe selection, request
+  dispatch, projections and package assembly remain migration work. Preserve
+  their scoped evidence and exact recovery. [Migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition),
+  [7-Zip assessment](SEVENZIP-ASSESSMENT.md), [MSIX execution](MSIX-EXECUTION.md).
+- [MXC](../crates/aiw-provider-mxc/src) remains pinned and planning-only. Its
+  research and adoption gate is separate from the implemented Sandbox worker.
 
 ## Lifecycles and contracts
 
@@ -82,11 +108,11 @@ project revision and WSB workspace evidence; earlier unbound plans remain readab
 but cannot authorize mutation. Namespaced metadata/extensions cannot execute code
 or control privileged behavior.
 
-The generic extension must bind source identity, supported install mechanism,
-entry-point discovery/review, argument vector, working directory, user context,
-inputs, output assertions, requested boundary, observation scopes, budgets and
-cleanup. Discovery may produce candidates but cannot grant new authority. Resolve
-ambiguity and bind newly selected executable/policy authority before launch.
+Each supported mechanism binds the applicable source identity, installation or
+staging operation, entry point, argument vector, working directory, user context,
+inputs, assertions, boundary, observation scopes, budgets and cleanup in its
+versioned contracts. Discovery produces candidates for a new review. An exact
+retained selection is evidence for preparation, and launch requires fresh approval.
 
 Authoritative state remains inspectable files: immutable project revisions,
 hash-bound plans/approvals, append-only events/evidence, artifacts and terminal
@@ -117,13 +143,20 @@ Read-only `run status`/reporting must not repair state; `run recover` is explici
 Legacy recovery remains limited to the authority its original version recorded.
 
 Administrator [prepared discard](WINDOWS-SANDBOX-AUTOMATION.md#discard-an-imported-golden-probe-preparation)
-uses the exact 19-object golden-probe tree, a protected external checkpoint,
-an immutable depublish commit, a non-replacing rename, hash-chained
-pre-disposition records, held-handle deletion and a terminal receipt.
-Recovery preserves foreign or ambiguous state. Completion requires the exact
-disposition chain as well as physical absence. File flushes support strict
+uses the exact 19-object golden-probe tree. It uses a protected external
+checkpoint, an immutable depublish commit, an exact non-replacing rename,
+hash-chained pre-disposition records, held-handle deletion and a terminal receipt.
+Recovery preserves foreign or ambiguous state. Completion requires both the
+exact disposition chain and physical absence. The private proof covers strict
 reopen recovery after process interruption. Parent-directory and power-loss
 durability remain unmeasured.
+
+Public CLI native discard and staged recovery still require live validation
+with a trusted Sandbox 0.8.107.0 registration. VM107's 0.8.114.0 registration
+refused the legacy path at golden-probe preparation. General retained workspace
+shapes require their own design and verification.
+[Private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
+[Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 
 ## Evidence and comparison rules
 
@@ -186,6 +219,8 @@ and payload hashes remain authoritative. Unknown EAs and standalone FILEHASH on
 directories are rejected. `v0alpha1` requires fresh import, not reinterpretation.
 The fixed-tree discard contract retains exact cache binding. Download-stream
 normalization has its own [versioned policy](DOWNLOAD-METADATA-INTAKE.md).
+The [intake acceptance record](IMMUTABLE-SOURCE-INTAKE.md) distinguishes
+receipt-bound source identity, separately inspected metadata and native proof.
 
 ## Local AI, distribution and host scope
 

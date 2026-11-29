@@ -85,9 +85,10 @@ Preparation reopens the retained install-only evidence; it cannot use a loose
 selection JSON or a previous launch as the source. Review and approve the
 fresh plan separately. The new Sandbox reinstalls the exact MSI, checks the
 registered component and its executable bytes, and opens the held image as a
-standard user. Success records that its own window appeared, it closed on
-request with the expected exit code, its process job was empty, and the
-provider cleaned up. A changed executable or missing window fails this run.
+standard user. Success requires observing its own window, successfully posting
+at least one `WM_CLOSE` request, observing the expected exit code, verifying an
+empty process job, and completing provider cleanup. A changed executable,
+missing window, or exit before any close request fails this run.
 New reviewed launch plans allow three minutes for graceful close. AIW sends
 close requests to the verified process's visible, enabled windows, including
 windows that become available after a startup dialog closes. Use an overall
@@ -148,9 +149,13 @@ verified view shows the installer hash and size and the reviewed executable
 path and hash. **Prepare from PowerShell** generates
 `application prepare-msi-replay-package` with the reviewed path and pin.
 Run it manually on the worker using an independently enrolled guest agent.
-It rechecks the package, creates protected installer intake, and imports
-the prepared install-only plan in a fresh workspace. Use the returned
-`workspaceRoot` and `runId` for `run review-approval` and `run start`.
+It rechecks the package and guest agent before creating protected installer
+intake. The runner independently verifies the held guest-agent file when
+preparing the bundle, then imports the prepared install-only plan in a fresh
+workspace. Save the preparation JSON and use its `workspaceRoot` and `runId`
+for `run review-approval` and `run start`. If preparation reports incomplete
+state, preserve the exact paths in the error and inspect their receipts
+before retrying.
 For Start, pass `install.jsn` from the reviewed bundle as the project and
 use the same independently enrolled guest agent SHA-256.
 
@@ -159,10 +164,25 @@ install-only evidence against the same package by adding `--replay-root`,
 `--replay-run-id`, and `--replay-guest-agent-sha256` to the verification
 command. It compares the newly measured product, component, exact path,
 file size and executable hash and rejects the original run as replay.
-To prepare the packaged launch, use the same pinned preparation command
-with `--replay-root` and `--replay-run-id` from the new install-only run.
-Preparation reopens the evidence with the supplied agent hash and requires
-that same match before creating launch intake or plans. Review the new
+To prepare the packaged launch, load the saved preparation JSON for the fresh
+install-only run that just passed verification. In PowerShell, generate the two
+JSON string entries from that record:
+
+```powershell
+$installReplay = Get-Content -Raw -LiteralPath (Read-Host 'Path to the fresh install-only preparation JSON') | ConvertFrom-Json
+(ConvertTo-Json -Compress ('--replay-root=' + $installReplay.workspaceRoot)) + ','
+ConvertTo-Json -Compress ('--replay-run-id=' + $installReplay.runId)
+```
+
+In a copy of the same pinned desktop command, find the embedded JSON
+`"arguments"` array. Add a comma to the end of the `"--evidence-parent=..."`
+line, then paste both generated lines before the array's closing `]`. Keep
+the existing package, pin, guest agent and evidence parent entries. Arguments
+after the wrapper's closing `}` are rejected before the CLI runs.
+
+Run the edited command. Preparation reopens the evidence with the supplied
+agent hash and requires the same match before creating launch intake or plans.
+Use the new preparation result's `workspaceRoot` and `runId` to review the
 launch plan, then approve and Start it separately with `launch.jsn`.
 
 #### VM107 desktop replay trial
@@ -464,12 +484,52 @@ backend, generic MSIX authoring, W4/W5 or production acceptance. Preserve legacy
 receipts and readers; retire superseded execution after equivalent generic
 coverage transfers.
 
+## Review a standalone EXE
+
+Supply the absolute `.exe` path to both `application plan-assessment` and
+`application prepare-assessment` via `--source`. Declare `application.type: exe`,
+an independently reviewed SHA-256, `architecture: x64`, and exactly one
+entry point with `path: payload.exe`. The fixed entry path is the normalized
+filename inside the Sandbox. Put the reviewed argument vector on the entry
+point, leave the scenario's launch arguments empty, and specify the working
+directory in assessment settings. The working directory is guest scratch space.
+Choose the existing Ordinary or offline Classic AppContainer candidate.
+
+Start the scenario with a typed `launch` and use the existing bounded exit
+and work-file observations. The compiler inserts `stageExe` at index 0, so the
+first launch is index 1 for output assertions. EXE `install`, installer
+discovery, silent-install arguments, signer requirements, reboot, update and
+uninstall are outside this capability. For a downloaded EXE with metadata
+streams, first use `application import --kind exe --archive-download-metadata`
+and supply the normalized payload from that intake as `--source`.
+
+Preparation imports the reviewed file into the fresh workspace and binds the
+file receipt and hash to the plan. Review and approve the plan before issuing
+the separate Start. Start holds and verifies the protected receipt and payload
+and maps only the normalized file's directory read-only. The authenticated
+guest collector checks the staged image and holds the pinned image for launch.
+The retained report and comparison use the same coverage rules as the portable
+path. Two fresh VM107 Sandboxes passed the pinned first-party EXE control
+under Ordinary and Classic AppContainer. The authenticated reports verified
+staging, root policy, exit and captures, and exact cleanup. Descendant policy,
+network denial, general compatibility, and effective isolation remain
+unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-isolation-workbench/pull/154).
+
+## Open a generic retained assessment in the desktop
+
+In **Open a retained report (read-only)**, choose **Generic application
+assessment** and enter the original workspace and run ID returned by
+preparation. The desktop reopens the protected record through the shared
+assessment verifier and shows the workflow, recorded cleanup and gaps.
+A verified workflow badge requires authenticated local Start evidence and
+verified cleanup. Loading the report performs no provider action.
+
 ## CLI service path
 
 All new commands consume administrator-supplied run data; no application recipe
 registry or vendor asset manifest selects execution:
 
-- `application plan-assessment`: inspect held portable metadata and return the
+- `application plan-assessment`: inspect held portable or standalone EXE content and return the
   compiled plan or capability blockers, with zero provider calls/executions.
 - `application prepare-assessment`: protect the exact source, inputs and enrolled
   AIW agent; import the hash-bound plan and return review data. The input map is a
@@ -488,7 +548,7 @@ registry or vendor asset manifest selects execution:
   for an absent receipt, `mismatched` for a failed identity, format or binding
   check, and `unavailable` when a receipt check cannot be completed.
 - `application export-assessment-package`, `verify-assessment-package` and
-  `prepare-assessment-package`: copy/verify the same external data and prepare
+  `prepare-assessment-package`: copy/verify portable directory data and prepare
   fresh review. Import never reuses execution authority.
 - Add `--format review` to `verify-assessment-package` for a compact, read-only
   JSON review bound to the exact `package.json` SHA-256. It shows declared

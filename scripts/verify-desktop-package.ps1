@@ -104,7 +104,10 @@ foreach ($record in $safeRecords) {
 
 $reparse = Get-ChildItem -LiteralPath $root -Recurse -Force | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }
 if ($reparse) { throw 'Package tree contains a reparse point' }
-$actualPaths = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -cne $receiptPath } | ForEach-Object { $_.FullName.Substring($rootPrefix.Length).Replace('\', '/') })
+# Compare paths within the package so the spelling of its absolute root is immaterial.
+$actualPaths = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force |
+    ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') } |
+    Where-Object { $_ -cne 'receipt.json' })
 $actualPaths = Sort-OrdinalStrings $actualPaths
 if ((ConvertTo-Json $actualPaths -Compress) -cne (ConvertTo-Json $recordPaths -Compress)) { throw 'Package inventory contains missing or unexpected files' }
 

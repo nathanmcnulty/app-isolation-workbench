@@ -485,6 +485,22 @@ impl CreatedWorkspaceDirectory {
     /// Creates one new owner-and-SYSTEM-protected directory below an existing
     /// absolute local fixed-volume parent. Existing leaves are never adopted.
     pub fn create_protected(parent: &Path, leaf: &str) -> Result<Self, WorkspaceError> {
+        Self::create_protected_inner(parent, leaf, false)
+    }
+
+    /// Reports the new directory's location if validation after creation fails.
+    pub fn create_protected_with_recovery(
+        parent: &Path,
+        leaf: &str,
+    ) -> Result<Self, WorkspaceError> {
+        Self::create_protected_inner(parent, leaf, true)
+    }
+
+    fn create_protected_inner(
+        parent: &Path,
+        leaf: &str,
+        report_recovery: bool,
+    ) -> Result<Self, WorkspaceError> {
         validate_leaf(leaf)?;
         if !parent.is_absolute() {
             return Err(WorkspaceError::InvalidParent);
@@ -497,14 +513,20 @@ impl CreatedWorkspaceDirectory {
         }
         let parent_handle = open_held_parent(&parent_path)?;
         verify_local_acl_volume(&parent_handle)?;
-        if !same_path(
-            &directory_identity(&parent_handle)?.final_path,
-            &parent_path,
-        ) {
+        let parent_identity = directory_identity(&parent_handle)?;
+        if !same_path(&parent_identity.final_path, &parent_path) {
             return Err(WorkspaceError::IdentityRejected);
         }
         let owner = CurrentUser::query()?;
-        create_directory_handle_with_policy(&parent_handle, leaf, &owner.sid_string, true)
+        let recovery_path =
+            report_recovery.then(|| Path::new(&parent_identity.final_path).join(leaf));
+        create_directory_handle(
+            &parent_handle,
+            leaf,
+            &owner.sid_string,
+            true,
+            recovery_path.as_deref(),
+        )
     }
 
     pub fn identity(&self) -> &WindowsFileIdentity {
@@ -1644,6 +1666,16 @@ fn create_directory_handle_with_policy(
     owner_sid: &str,
     protected_acl: bool,
 ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
+    create_directory_handle(parent, leaf, owner_sid, protected_acl, None)
+}
+
+fn create_directory_handle(
+    parent: &File,
+    leaf: &str,
+    owner_sid: &str,
+    protected_acl: bool,
+    recovery_path: Option<&Path>,
+) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
     let descriptor = if protected_acl {
         SecurityDescriptor::owner_system_only(owner_sid, true)?
     } else {
@@ -1658,11 +1690,21 @@ fn create_directory_handle_with_policy(
         true,
         true,
     )?;
-    clear_short_name(&file)?;
-    let owner = OwnedSid::from_string(owner_sid)?;
-    verify_owner_system_acl(&file, &owner, protected_acl, true)?;
-    let identity = directory_identity(&file)?;
-    verify_created_child(parent, leaf, &file, true)?;
+    let validation = (|| {
+        clear_short_name(&file)?;
+        let owner = OwnedSid::from_string(owner_sid)?;
+        verify_owner_system_acl(&file, &owner, protected_acl, true)?;
+        let identity = directory_identity(&file)?;
+        verify_created_child(parent, leaf, &file, true)?;
+        Ok(identity)
+    })();
+    let identity = validation.map_err(|error: WorkspaceError| match recovery_path {
+        Some(path) => WorkspaceError::PartialWorkspace {
+            path: path.to_string_lossy().into_owned(),
+            detail: error.to_string(),
+        },
+        None => error,
+    })?;
     Ok(CreatedWorkspaceDirectory {
         file,
         identity,
@@ -2717,6 +2759,183 @@ impl Drop for SecurityDescriptor {
 }
 
 #[cfg(test)]
+pub(crate) mod owner_context_test {
+    use super::*;
+    use std::mem::size_of_val;
+    use windows::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
+
+    fn read_owner(file: &File) -> String {
+        let mut owner = PSID::default();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the handle is live and the two output buffers are writable.
+        let result = unsafe {
+            GetSecurityInfo(
+                raw_handle(file),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut owner),
+                None,
+                None,
+                None,
+                Some(&mut descriptor),
+            )
+        };
+        assert_eq!(result.0, 0, "owner readback failed");
+        let _descriptor = SecurityDescriptor(descriptor);
+        // SAFETY: the descriptor owns this SID for the remainder of the readback.
+        assert!(unsafe { IsValidSid(owner) }.as_bool());
+        sid_to_string(owner).unwrap()
+    }
+
+    fn read_process_token() -> (String, bool) {
+        let token = OwnedHandle::current_process_token().unwrap();
+        // A Windows SID has at most 15 subauthorities. This aligned buffer
+        // accommodates TOKEN_USER and the maximum SID independently of creation.
+        let mut user = [0_usize; 16];
+        let mut written = 0;
+        // SAFETY: the token is queryable and both output buffers are writable.
+        unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                Some(user.as_mut_ptr().cast()),
+                size_of_val(&user) as u32,
+                &mut written,
+            )
+        }
+        .unwrap();
+        // SAFETY: the successful query initialized TOKEN_USER in the aligned buffer.
+        let token_user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() };
+        let token_sid = sid_to_string(token_user.User.Sid).unwrap();
+        let mut elevation = TOKEN_ELEVATION::default();
+        // SAFETY: elevation is a correctly sized writable output buffer.
+        unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut written,
+            )
+        }
+        .unwrap();
+        (token_sid, elevation.TokenIsElevated != 0)
+    }
+
+    fn prove_owner(label: &str, file: &File) {
+        let (token_sid, elevated) = read_process_token();
+        let owner_sid = read_owner(file);
+        assert_eq!(owner_sid, token_sid, "{label}");
+        println!(
+            "aiw-owner-context {label} tokenUser={token_sid} objectOwner={owner_sid} elevated={elevated}"
+        );
+    }
+
+    // The caller has verified the import and dropped its leases. Preflight the
+    // entire receipt roster, then dispose the opened objects child-first.
+    pub(crate) fn prove_and_dispose_import<'a>(
+        label: &str,
+        root: &'a WindowsFileIdentity,
+        payload: &'a WindowsFileIdentity,
+        objects: impl IntoIterator<Item = &'a WindowsFileIdentity>,
+    ) {
+        let mut objects: Vec<_> = objects.into_iter().chain([root, payload]).collect();
+        let root_path = Path::new(&root.final_path);
+        objects.sort_by_key(|identity| {
+            std::cmp::Reverse(Path::new(&identity.final_path).components().count())
+        });
+        let files: Vec<_> = objects
+            .into_iter()
+            .map(|expected| {
+                let path = Path::new(&expected.final_path);
+                assert!(path.starts_with(root_path));
+                let file = OpenOptions::new()
+                    .access_mode(
+                        READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | FILE_READ_DATA.0 | DELETE.0,
+                    )
+                    .share_mode(FILE_SHARE_READ.0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                    .open(path)
+                    .unwrap();
+                let attributes = basic_attributes(&file).unwrap();
+                assert_eq!(attributes & FILE_ATTRIBUTE_REPARSE_POINT.0, 0);
+                assert_eq!(&file_identity(&file).unwrap(), expected);
+                if expected == root {
+                    prove_owner(&format!("{label}/intake"), &file);
+                }
+                if expected == payload {
+                    prove_owner(&format!("{label}/payload"), &file);
+                }
+                (path, file, attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
+            })
+            .collect();
+        for (path, file, directory) in &files {
+            if *directory {
+                let mut expected: Vec<_> = files
+                    .iter()
+                    .filter(|(child, _, _)| child.parent() == Some(*path))
+                    .map(|(child, _, _)| child.file_name().unwrap().to_str().unwrap().to_owned())
+                    .collect();
+                let mut actual: Vec<_> = crate::exact_dispose::directory_entries(file)
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .collect();
+                expected.sort();
+                actual.sort();
+                assert_eq!(actual, expected, "fixture roster changed at {path:?}");
+            } else {
+                assert_eq!(basic_link_count(file).unwrap(), 1, "{path:?}");
+            }
+        }
+        for (_, file, _) in files {
+            mark_delete(&file).unwrap();
+        }
+        assert!(!root_path.try_exists().unwrap());
+    }
+
+    pub(super) fn prove_administrators_mismatch(file: &File, workspace: &Path) {
+        const ADMINISTRATORS: &str = "S-1-5-32-544";
+        prove_owner("workspace/inherited-file", file);
+        let (token_sid, elevated) = read_process_token();
+        assert_ne!(token_sid, ADMINISTRATORS);
+        if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+            // The hosted runner can assign its Administrators group as owner.
+            // This inert negative control uses the real TokenUser as the expected SID.
+            assert!(
+                elevated,
+                "hosted owner-mismatch control requires an elevated token"
+            );
+            let path = workspace.join("wrong-owner-control");
+            let control = create_owner_system_file(&path, ADMINISTRATORS).unwrap();
+            let actual = read_owner(&control);
+            assert_eq!(actual, ADMINISTRATORS);
+            assert_owner_mismatch(&control, &token_sid, true);
+            mark_delete(&control).unwrap();
+            drop(control);
+            assert!(!path.try_exists().unwrap());
+            println!(
+                "aiw-owner-context mismatch tokenUser={token_sid} objectOwner={actual} rejected=owner-mismatch"
+            );
+        } else {
+            // A standard local user can exercise the same comparison without
+            // requiring permission to assign a group as the actual owner.
+            assert_owner_mismatch(file, ADMINISTRATORS, false);
+        }
+    }
+
+    fn assert_owner_mismatch(file: &File, expected_owner: &str, protected: bool) {
+        let expected_owner = OwnedSid::from_string(expected_owner).unwrap();
+        let error = verify_owner_system_acl(file, &expected_owner, protected, false).unwrap_err();
+        assert!(matches!(
+            error,
+            WorkspaceError::AclRejectedDetail { ref detail }
+                if detail == "object owner does not match the current user SID"
+        ));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -3531,8 +3750,7 @@ mod tests {
         let mut events = reopened_run.create_file_new("events.json").unwrap();
         let user = CurrentUser::query().unwrap();
         verify_owner_system_acl(events.as_file(), &user.sid, false, false).unwrap();
-        let administrators = OwnedSid::from_string("S-1-5-32-544").unwrap();
-        assert!(verify_owner_system_acl(events.as_file(), &administrators, false, false).is_err());
+        owner_context_test::prove_administrators_mismatch(events.as_file(), workspace.root_path());
         events.as_file_mut().write_all(b"bound-child").unwrap();
         events.as_file_mut().sync_all().unwrap();
         drop(events);

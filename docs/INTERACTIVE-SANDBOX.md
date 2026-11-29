@@ -302,12 +302,12 @@ Write-Host "Package verified ($($verification.filesVerified) files)."
 ```
 
 Keep `$LASTEXITCODE` checks after native `aiw.exe` or a separately launched
-`powershell.exe`, where that exit code belongs to the process just invoked.
-The verifier regression validates the package with an inherited native exit
-code of 17 and with no native exit code in both PowerShell 7 and Windows
-PowerShell 5.1, while
-existing negative hash, payload, path, profile and inventory controls still
-reject invalid packages.
+`pwsh.exe`, where that exit code belongs to the process just invoked. The
+maintained verifier regression runs on stable x64 PowerShell Core 7.6 or later.
+It checks an inherited native exit code of 17, an unset exit code, relative-root
+resolution and clean `-NoProfile` verification. Negative hash, payload, path,
+profile and inventory controls still reject invalid packages. The original
+regression also ran on Windows PowerShell 5.1 before the runtime migration.
 
 ### Packaged administrator export validation (2026-10-01)
 

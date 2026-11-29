@@ -18,6 +18,50 @@ test("every desktop UI command is declared and allowed for the main window", () 
   }
 });
 
+test("generic retained results use only the read-only load action", async () => {
+  const html = fs.readFileSync(require.resolve("../ui/index.html"), "utf8");
+  assert.match(html, /<option value="genericAssessment">Generic application assessment<\/option>/);
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", disabled: false, handlers: {},
+      classList: { toggle() {} }, scrollIntoView() {},
+      addEventListener(event, handler) { this.handlers[event] = handler; },
+    });
+    return elements.get(id);
+  };
+  const calls = [];
+  const snapshot = { phase: "idle", workflowId: null };
+  const context = {
+    document: {
+      getElementById: element,
+      querySelector: () => ({ value: "assessment" }),
+      querySelectorAll: () => [],
+    },
+    window: {
+      AiwDisplay: display,
+      __TAURI__: { core: { invoke: async (name, args) => {
+        calls.push({ name, args });
+        return snapshot;
+      } } },
+    },
+    setInterval() {},
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
+  await new Promise(setImmediate);
+  element("retainedKind").value = "genericAssessment";
+  element("retainedWorkspace").value = "C:\\owned\\retained";
+  element("retainedRunId").value = "assessment-control";
+  calls.length = 0;
+  await element("loadRetained").handlers.click();
+
+  assert.deepEqual(calls.map(call => call.name), ["load_retained_report", "get_state"]);
+  const { args } = calls[0];
+  assert.equal(args.kind, "genericAssessment");
+  assert.equal(args.workspace, "C:\\owned\\retained");
+  assert.equal(args.runId, "assessment-control");
+});
+
 test("MSIX selects its own file path and keeps editing and recovery under backend control", async () => {
   const elements=new Map();
   const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};

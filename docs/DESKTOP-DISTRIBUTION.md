@@ -5,7 +5,11 @@ takes precedence. This document is retained as a record of testing, not current
 publishing guidance. Hosted app-specific publication is retired or paused;
 remaining local fixed-app builders are part of the unfinished migration.
 
-Build and helper scripts now require stable x64 PowerShell Core 7.6+. Production MSIX execution selects `C:\Program Files\PowerShell\7\pwsh.exe` and requires the separately approved worker runtime, endpoint and baseline described in the [setup plan](handoffs/2026-10-24-powershell76/SETUP-AND-ACCEPTANCE.md). A verified archive alone does not establish native acceptance of that runtime migration.
+Build and helper scripts require stable x64 PowerShell Core 7.6 or later.
+Production MSIX execution selects `C:\Program Files\PowerShell\7\pwsh.exe` and
+binds the approved worker runtime, endpoint and baseline. Native acceptance
+applies to the exact qualified package and workflow recorded in the
+[MSIX execution record](MSIX-EXECUTION.md).
 
 The desktop handoff now exports an already verified package and extracts it on
 another supported Windows host without rebuilding or running an application.
@@ -75,9 +79,10 @@ Independently retained identities for this exact VM handoff:
 The source revision bound by the package is
 `e08115b50fb0ee37fba1f923b377985dc3f1bc94`. Archive compression can differ between
 .NET runtimes; use the hash of the actual delivered ZIP, not a locally rebuilt ZIP.
-The package verifier also now normalizes short-form Windows paths and trailing
-separators before checking containment. The packaged historical verifier bytes
-remain unchanged and bound by their original receipt.
+The verifier accepts short-form package paths, trailing separators and alternate
+Windows casing of the package root. Inventory paths within the package still
+match the receipt exactly. The packaged historical verifier bytes remain bound
+by their original receipt.
 
 ## Exact optional operator commands on the dedicated VM
 

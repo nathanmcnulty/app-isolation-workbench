@@ -7,7 +7,7 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
-Current source requires stable x64 PowerShell Core 7.6 or later at the machine-wide path. Use the [runtime setup and acceptance plan](handoffs/2026-10-24-powershell76/SETUP-AND-ACCEPTANCE.md) before creating a new VM107 baseline or running a migrated trial. Prior preview observations below retain their original runtime provenance.
+Current source requires stable x64 PowerShell Core 7.6 or later at the machine-wide path. The [MSIX execution record](MSIX-EXECUTION.md) documents the separately approved VM107 baseline and the exact fixed workflow accepted on Core 7.6.9. The preview observations below retain their original runtime provenance.
 
 This is the release-candidate handoff for the first supported administrator
 preview. It prepares one immutable, verifiable archive for a second operator on

@@ -859,7 +859,14 @@ mod tests {
 
     impl Drop for Root {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            if std::thread::panicking() {
+                eprintln!(
+                    "Preserved failed portable-import fixture: {}",
+                    self.0.display()
+                );
+            } else {
+                let _ = fs::remove_dir_all(&self.0);
+            }
         }
     }
 
@@ -912,6 +919,17 @@ mod tests {
             )
             .unwrap(),
             b"portable-app"
+        );
+        drop(held);
+        crate::workspace::owner_context_test::prove_and_dispose_import(
+            "portable",
+            &receipt.intake_root,
+            &receipt.payload_directory,
+            receipt
+                .entries
+                .iter()
+                .map(|entry| &entry.identity)
+                .chain([&receipt.receipt, &receipt.source_directory]),
         );
     }
 

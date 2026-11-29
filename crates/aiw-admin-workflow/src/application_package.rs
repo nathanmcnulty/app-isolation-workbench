@@ -112,6 +112,12 @@ impl ApplicationReplayPackage {
         if self.schema_version != REPLAY_PACKAGE_SCHEMA {
             return Err(ReplayValidationError::UnsupportedSchema.into());
         }
+        if !matches!(
+            self.project.application,
+            aiw_schema::ApplicationSource::PortableDirectory(_)
+        ) {
+            return Err(ReplayValidationError::InvalidPlan.into());
+        }
         self.compiled
             .validate()
             .map_err(|e| anyhow!("invalid package plan: {e:?}"))
@@ -300,6 +306,7 @@ pub struct ReplayPackageReview {
 )]
 enum ReplayReviewStep {
     StagePortable,
+    StageExe,
     Launch {
         entrypoint: String,
         relative_path: String,
@@ -338,6 +345,7 @@ fn review_verified_package(verified: &VerifiedApplicationReplayPackage) -> Repla
         .iter()
         .map(|step| match step {
             CompiledAssessmentStep::StagePortable => ReplayReviewStep::StagePortable,
+            CompiledAssessmentStep::StageExe => ReplayReviewStep::StageExe,
             CompiledAssessmentStep::Launch {
                 entrypoint,
                 path,
@@ -645,6 +653,37 @@ mod tests {
             BTreeMap::from([("input".into(), input)]),
         )
     }
+    #[test]
+    fn replay_package_rejects_compiled_standalone_exe_assessment() {
+        let (root, _, project, settings, _) = fixture();
+        std::fs::remove_dir_all(root).unwrap();
+        let mut project = serde_json::to_value(project).unwrap();
+        let hash = hex::encode(Sha256::digest(b"inert"));
+        project["application"] = serde_json::json!({
+            "type":"exe","path":"control.exe","sha256":hash,"architecture":"x64",
+            "entryPoints":[{"id":"main","path":"payload.exe","arguments":["input.bin"]}]
+        });
+        project["scenarios"][0]["steps"] = serde_json::json!([
+            {"type":"launch","entrypoint":"main"},{"type":"expectExitCode","value":0}
+        ]);
+        let project = serde_json::from_value(project).unwrap();
+        let manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(&hash, 5);
+        let compiled = compile_assessment(&project, &settings, &manifest).unwrap();
+        assert!(compiled.is_standalone_exe());
+        let package = ApplicationReplayPackage {
+            schema_version: REPLAY_PACKAGE_SCHEMA.into(),
+            project,
+            compiled,
+        };
+        assert_eq!(
+            package
+                .validate()
+                .unwrap_err()
+                .downcast_ref::<ReplayValidationError>(),
+            Some(&ReplayValidationError::InvalidPlan)
+        );
+    }
+
     #[test]
     fn replay_package_roundtrip_recompiles_same_data_and_refuses_drift() {
         let (root, source, project, settings, inputs) = fixture();

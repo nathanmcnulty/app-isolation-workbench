@@ -50,6 +50,19 @@ impl GenericApplicationRunReport {
     pub fn has_authenticated_start_evidence(&self) -> bool {
         self.evidence_status == "authenticatedLocalStart"
     }
+
+    /// The declared workflow passed and the retained proof verified cleanup.
+    pub fn has_verified_workflow(&self) -> bool {
+        use aiw_provider_wsb::assessment_evidence::AssessmentFactStatus::Passed;
+
+        self.has_authenticated_start_evidence()
+            && self.recorded_cleanup_verified == Some(true)
+            && self.evidence.as_ref().is_some_and(|evidence| {
+                evidence.driver_complete
+                    && evidence.workflow_status == Passed
+                    && evidence.cleanup.status == Passed
+            })
+    }
 }
 
 #[cfg(windows)]
@@ -345,6 +358,11 @@ fn report_authenticated(
         .application_assessment
         .as_ref()
         .ok_or(RunnerError::Drift)?;
+    let coverage_gap = if assessment.compiled.is_standalone_exe() {
+        "Only declared standalone EXE CLI facts are in scope; descendants, DLLs, network denial, general compatibility and effective isolation remain unmeasured."
+    } else {
+        "Only declared portable CLI facts are in scope; descendants, DLLs, network denial and general compatibility remain unmeasured."
+    };
     let mut report=GenericApplicationRunReport{
         schema_version:if before.plan.schema == aiw_orchestrator::APPLICATION_ASSESSMENT_RUN_PLAN_SCHEMA { "aiw.dev/generic-application-run-report/v0alpha3" } else { "aiw.dev/generic-application-run-report/v0alpha2" }.into(),run_id:layout.run_id().into(),
         project_revision_sha256:artifacts.receipt.project_revision_sha256.clone(),semantic_sha256:assessment.compiled.semantic_sha256.clone(),
@@ -352,7 +370,7 @@ fn report_authenticated(
         provider_sha256:artifacts.receipt.provider.sha256.clone(),mode:assessment.compiled.mode,windows:None,
         execution_context: (before.plan.schema == aiw_orchestrator::APPLICATION_ASSESSMENT_RUN_PLAN_SCHEMA).then_some(aiw_provider_wsb::assessment_request::AssessmentExecutionContext::SYSTEM0),
         recorded_cleanup_verified:None,recorded_outcome:None,evidence_status:"notRun".into(),receipt_sha256:None,evidence_root_hash:None,evidence:None,diagnostic_progress:None,
-        gaps:vec!["Only declared portable CLI facts are in scope; descendants, DLLs, network denial and general compatibility remain unmeasured.".into(),"Cleanup is historical; retained Read never queries the provider or regenerates keys.".into(),"Execution origin requires this trusted local approved Start anchor; imported self-chosen keys establish internal integrity only.".into()],
+        gaps:vec![coverage_gap.into(),"Cleanup is historical; retained Read never queries the provider or regenerates keys.".into(),"Execution origin requires this trusted local approved Start anchor; imported self-chosen keys establish internal integrity only.".into()],
     };
     if let aiw_orchestrator::RecoveryStatus::Terminal { result, .. } = &before.status {
         report.recorded_outcome = Some(result.outcome);
