@@ -65,6 +65,17 @@ try {
     if ($valid.exactInventory -ne $true -or $valid.filesVerified -ne $records.Count) { throw 'Valid desktop package fixture did not verify' }
     $normalizedRoot = & $verifier -PackageRoot ($root + '\') -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | ConvertFrom-Json
     if ($normalizedRoot.exactInventory -ne $true) { throw 'Trailing-separator package root did not verify' }
+    $differentCasedRoot = $root.ToUpperInvariant()
+    $differentCased = & $verifier -PackageRoot $differentCasedRoot -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | ConvertFrom-Json
+    if ($differentCased.exactInventory -ne $true -or $differentCased.filesVerified -ne $records.Count) { throw 'Differently cased Windows package root did not verify' }
+    $nestedReceipt = Join-Path $root 'product\receipt.json'
+    try {
+        Write-Utf8NoBom $nestedReceipt 'unexpected nested fixture'
+        Assert-Rejected { & $verifier -PackageRoot $differentCasedRoot -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision } 'an unexpected nested receipt.json'
+    }
+    finally {
+        Remove-Item -LiteralPath $nestedReceipt -Force
+    }
     & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision
 
     $signedExport = Join-Path ([IO.Path]::GetTempPath()) "aiw-signed-refusal-$([guid]::NewGuid().ToString('N'))"
