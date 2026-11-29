@@ -498,6 +498,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
         exit_code: None,
         timed_out: false,
         job_empty: None,
+        job_total_processes: None,
         stdout: stdout.prefix.observation(),
         stderr: stderr.prefix.observation(),
         errors: vec![],
@@ -512,7 +513,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
             .progress
             .record(&AssessmentProgressEvent::LaunchStarted {
                 index: spec.step_index,
-                process: result.clone(),
+                process: Box::new(result.clone()),
             })
         {
             result.errors.push(bound_error(&error));
@@ -595,7 +596,7 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
             spec.progress
                 .record(&AssessmentProgressEvent::LaunchStarted {
                     index: spec.step_index,
-                    process: result.clone(),
+                    process: Box::new(result.clone()),
                 })?;
             started_recorded = true;
             // Signed publication may synchronously flush past the deadline.
@@ -636,13 +637,18 @@ pub(super) fn launch(spec: Launch<'_>) -> Result<AssessmentProcessObservation> {
                 .progress
                 .record(&AssessmentProgressEvent::LaunchStarted {
                     index: spec.step_index,
-                    process: result.clone(),
+                    process: Box::new(result.clone()),
                 })
         {
             result.errors.push(bound_error(&error));
         }
-        match job.terminate_and_verify_empty() {
-            Ok(()) => result.job_empty = Some(true),
+        match job.terminate_and_measure_empty() {
+            Ok(total_processes) => {
+                result.job_empty = Some(true);
+                if result.creation_time_100ns.is_some() {
+                    result.job_total_processes = Some(total_processes);
+                }
+            }
             Err(error) => {
                 result.job_empty = Some(false);
                 result

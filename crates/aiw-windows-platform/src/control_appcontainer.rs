@@ -929,7 +929,9 @@ impl Job {
         unsafe { TerminateJobObject(self.handle(), 1) }
             .map_err(|error| fixed(format!("terminate fixture job failed: {error}")))
     }
-    fn active_processes(&self) -> Result<u32, ControlAppContainerError> {
+    fn accounting(
+        &self,
+    ) -> Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, ControlAppContainerError> {
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         unsafe {
             QueryInformationJobObject(
@@ -941,22 +943,30 @@ impl Job {
             )
         }
         .map_err(|error| fixed(format!("query fixture job failed: {error}")))?;
-        Ok(accounting.ActiveProcesses)
+        Ok(accounting)
     }
     pub(crate) fn terminate_and_verify_empty(&self) -> Result<(), ControlAppContainerError> {
-        if self.active_processes()? > 0 {
+        self.terminate_and_measure_empty().map(|_| ())
+    }
+    /// Return the cumulative association count from the same query that
+    /// confirmed there were no active processes in this exact job.
+    pub(crate) fn terminate_and_measure_empty(&self) -> Result<u32, ControlAppContainerError> {
+        if self.accounting()?.ActiveProcesses > 0 {
             self.terminate()?;
         }
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(2))
             .ok_or_else(|| fixed("fixture cleanup deadline overflowed"))?;
-        while self.active_processes()? != 0 {
+        loop {
+            let accounting = self.accounting()?;
+            if accounting.ActiveProcesses == 0 {
+                return Ok(accounting.TotalProcesses);
+            }
             if Instant::now() >= deadline {
                 return Err(fixed("fixture job remained active after cleanup"));
             }
             thread::sleep(Duration::from_millis(10));
         }
-        Ok(())
     }
 }
 fn wait(handle: HANDLE, timeout: Duration) -> Result<(), ControlAppContainerError> {

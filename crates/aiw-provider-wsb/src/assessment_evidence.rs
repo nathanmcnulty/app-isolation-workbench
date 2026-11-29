@@ -228,6 +228,10 @@ pub struct VerifiedAssessmentStep {
     pub exit_code: Option<u32>,
     pub timed_out: Option<bool>,
     pub root_policy: AssessmentFactStatus,
+    /// Windows job associations counted at cleanup, including some refused attempts.
+    /// Process identities remain unmeasured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_total_processes: Option<u32>,
     pub stdout_complete: Option<bool>,
     pub stderr_complete: Option<bool>,
 }
@@ -754,6 +758,7 @@ fn verify_assessment_result_inner(
             exit_code: None,
             timed_out: None,
             root_policy: F::NotRun,
+            job_total_processes: None,
             stdout_complete: None,
             stderr_complete: None,
         };
@@ -880,6 +885,17 @@ fn verify_assessment_result_inner(
                     projected.exit_code = process.exit_code;
                     projected.timed_out = Some(process.timed_out);
                     projected.root_policy = policy;
+                    if let Some(total) = process.job_total_processes {
+                        require(
+                            authenticated
+                                && system0
+                                && lifetime_ok
+                                && process.job_empty == Some(true)
+                                && total > 0,
+                            "job accounting requires authenticated root lifetime and empty owned job",
+                        )?;
+                        projected.job_total_processes = Some(total);
+                    }
                     projected.stdout_complete = Some(out);
                     projected.stderr_complete = Some(err);
                     if image_ok
@@ -1551,6 +1567,7 @@ fn reduce_progress_events(
                 require(
                     process.exit_code.is_none()
                         && process.job_empty.is_none()
+                        && process.job_total_processes.is_none()
                         && !process.timed_out,
                     "pre-Resume creation record claims completion",
                 )?;
@@ -1587,7 +1604,10 @@ fn reduce_progress_events(
                         "created root precedes collector key-protection gate",
                     )?;
                 }
-                pending = Some(AssessmentStartedProcess { index, process });
+                pending = Some(AssessmentStartedProcess {
+                    index,
+                    process: *process,
+                });
             }
             E::Step { observation } => {
                 require(
@@ -2041,6 +2061,7 @@ mod tests {
             exit_code: Some(0),
             timed_out: false,
             job_empty: Some(true),
+            job_total_processes: None,
             stdout: capture_bytes(b"abc", plan.settings.stdout_max_bytes),
             stderr: capture_bytes(b"", plan.settings.stderr_max_bytes),
             errors: vec![],
@@ -2646,6 +2667,7 @@ mod tests {
                 let mut process = observed.clone();
                 process.exit_code = None;
                 process.job_empty = None;
+                process.job_total_processes = None;
                 process.timed_out = false;
                 process.stdout = capture_bytes(b"", request.assessment.settings.stdout_max_bytes);
                 process.stdout.complete = false;
@@ -2653,7 +2675,7 @@ mod tests {
                 process.stderr.complete = false;
                 events.push(E::LaunchStarted {
                     index: row.index,
-                    process,
+                    process: Box::new(process),
                 });
             }
             events.push(E::Step {
@@ -3437,6 +3459,74 @@ mod tests {
         });
         (request, result)
     }
+    #[test]
+    fn job_accounting_uses_the_authenticated_completed_launch() {
+        let (request, mut result) = system_protection_fixture();
+        let earlier = verify_assessment_result_inner(&request, &result).unwrap();
+        assert_eq!(earlier.steps[1].job_total_processes, None);
+        assert!(
+            serde_json::to_value(&earlier.steps[1])
+                .unwrap()
+                .get("jobTotalProcesses")
+                .is_none()
+        );
+
+        result.native.steps[1]
+            .process
+            .as_mut()
+            .unwrap()
+            .job_total_processes = Some(2);
+        let verified = verify_assessment_result_inner(&request, &result).unwrap();
+        assert_eq!(verified.steps[1].job_total_processes, Some(2));
+        assert_eq!(verified.status, earlier.status);
+        assert_eq!(verified.coverage.gaps, earlier.coverage.gaps);
+        assert!(
+            verified
+                .coverage
+                .gaps
+                .contains(&AssessmentCoverageGap::DescendantsUnmeasured)
+        );
+        let (raw, records, _) = authenticated_records(&request, &result);
+        verify_authenticated_assessment_progress(&raw, &records, &request, &result).unwrap();
+
+        let mut changed = result.clone();
+        changed.native.steps[1]
+            .process
+            .as_mut()
+            .unwrap()
+            .job_total_processes = Some(3);
+        assert!(
+            verify_authenticated_assessment_progress(&raw, &records, &request, &changed).is_err()
+        );
+
+        for (total, empty, remove_birth) in [(0, true, false), (2, false, false), (2, true, true)] {
+            let mut changed = result.clone();
+            let process = changed.native.steps[1].process.as_mut().unwrap();
+            process.job_total_processes = Some(total);
+            process.job_empty = Some(empty);
+            if remove_birth {
+                process.creation_time_100ns = None;
+            }
+            assert!(
+                verify_assessment_result_inner(&request, &changed)
+                    .unwrap_err()
+                    .contains("job accounting requires authenticated root lifetime")
+            );
+        }
+
+        let (previous_request, mut previous_result) = logon_provenance_fixture();
+        previous_result.native.steps[1]
+            .process
+            .as_mut()
+            .unwrap()
+            .job_total_processes = Some(2);
+        assert!(
+            verify_assessment_result_inner(&previous_request, &previous_result)
+                .unwrap_err()
+                .contains("job accounting requires authenticated root lifetime")
+        );
+    }
+
     fn service_protection_fixture() -> (
         ApplicationAssessmentGuestRequest,
         ApplicationAssessmentResult,

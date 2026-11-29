@@ -221,6 +221,20 @@ approved issuer anchor, it proves internal integrity only, not authenticated
 execution origin. Export must state this distinction. Retained local Read and
 export remain provider-zero and must never execute the application.
 
+## Owned job accounting
+
+For a bound root launch, the current collector can retain
+`jobTotalProcesses` from the same query that confirmed the owned job was empty.
+The verifier admits the count in a completed launch row with current
+authenticated evidence, a valid root lifetime and a successful empty-job
+observation. An absent count stays absent when reading older reports.
+
+Windows counts some refused association attempts in this value. The count
+establishes neither descendant identities nor a descendant policy result.
+Native qualification requires a root-only control, a project-owned child
+control with independent child acknowledgment, and a timeout control in
+fresh Sandboxes. [Windows job accounting](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information).
+
 ## Storage and validation gates
 
 Bound complete producer and consumer bytes, record count, per-record overhead,
