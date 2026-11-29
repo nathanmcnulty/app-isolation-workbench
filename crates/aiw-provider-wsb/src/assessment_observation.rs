@@ -29,6 +29,10 @@ pub struct AssessmentProcessObservation {
     pub exit_code: Option<u32>,
     pub timed_out: bool,
     pub job_empty: Option<bool>,
+    /// Windows TotalProcesses from the owned job snapshot that confirmed cleanup.
+    /// Includes association attempts Windows counted and then refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_total_processes: Option<u32>,
     pub stdout: AssessmentCapture,
     pub stderr: AssessmentCapture,
     pub errors: Vec<String>,
