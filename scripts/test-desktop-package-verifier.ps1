@@ -63,6 +63,24 @@ try {
 
     $valid = & $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | ConvertFrom-Json
     if ($valid.exactInventory -ne $true -or $valid.filesVerified -ne $records.Count) { throw 'Valid desktop package fixture did not verify' }
+    $missingRoot = Join-Path $root 'missing-package'
+    try {
+        & $verifier -PackageRoot $missingRoot -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | Out-Null
+        throw 'Missing package was accepted'
+    } catch {
+        if ($_.Exception.Message -cne 'Package root is missing') { throw }
+    }
+    & {
+        # Model a provider that cannot resolve existence and returns the real error on lookup.
+        function Test-Path { return $false }
+        function Get-Item { throw [UnauthorizedAccessException]::new('Synthetic metadata access failure') }
+        try {
+            & $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | Out-Null
+            throw 'Metadata access failure was accepted'
+        } catch [UnauthorizedAccessException] {
+            if ($_.Exception.Message -cne 'Synthetic metadata access failure') { throw }
+        }
+    }
     $normalizedRoot = & $verifier -PackageRoot ($root + '\') -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | ConvertFrom-Json
     if ($normalizedRoot.exactInventory -ne $true) { throw 'Trailing-separator package root did not verify' }
     $differentCasedRoot = $root.ToUpperInvariant()
@@ -89,6 +107,27 @@ try {
     try {
         $testTool = Join-Path $sidecarRoot 'desktop-package-archive.ps1'
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -Destination $testTool
+        $archiveSource = Get-Content -LiteralPath $testTool -Raw
+        $limitDeclaration = '$maximumArchiveBytes = 512MB'
+        if ([regex]::Matches($archiveSource, [regex]::Escape($limitDeclaration)).Count -ne 1) { throw 'Archive limit declaration changed' }
+        $payloadBytes = [long](($records | Measure-Object -Property sizeBytes -Sum).Sum)
+        $receiptBytes = (Get-Item -LiteralPath (Join-Path $root 'receipt.json')).Length
+        # Include the receipt in the aggregate. Each synthetic file still fits individually.
+        $smallLimit = $payloadBytes + $receiptBytes - 1
+        [IO.File]::WriteAllText($testTool, $archiveSource.Replace($limitDeclaration, ('$maximumArchiveBytes = ' + $smallLimit)))
+        Copy-Item -LiteralPath $verifier -Destination (Join-Path $sidecarRoot 'verify-desktop-package.ps1')
+        $boundedOutput = Join-Path $sidecarRoot 'over-budget'
+        & {
+            function New-Item { throw 'Archive began staging before checking its limit' }
+            try {
+                & $testTool -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $boundedOutput | Out-Null
+                throw 'Aggregate limit accepted a package one byte over budget'
+            } catch {
+                if ($_.Exception.Message -cne 'Archive contents exceed the bounded handoff contract') { throw }
+            }
+        }
+        if (Test-Path -LiteralPath $boundedOutput) { throw 'Aggregate refusal published a destination' }
+        [IO.File]::WriteAllText($testTool, $archiveSource)
         $marker = Join-Path $sidecarRoot 'verifier-executed.txt'
         "[IO.File]::WriteAllText('$marker', 'executed')" | Set-Content (Join-Path $sidecarRoot 'verify-desktop-package.ps1')
         function Get-AuthenticodeSignature {
