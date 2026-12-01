@@ -275,15 +275,22 @@
 
   async function action(name, args) {
     if (state.busy) return;
-    if (name === "load_retained_report") {
-      state.retainedSelection = args.kind === "genericAssessment"
-        ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId }
-        : null;
+    const loadsRetained = name === "load_retained_report";
+    const retainedSelection = loadsRetained && args.kind === "genericAssessment"
+      ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId }
+      : null;
+    if (loadsRetained) {
+      state.retainedSelection = null;
       renderRetainedAssessment(null);
     }
     state.epoch += 1;
     state.localError = null; state.busy = true; setBusy(true);
-    try { await call(name, args); if (state.polling) await state.pollPromise; await poll(); }
+    try {
+      await call(name, args);
+      if (state.polling) await state.pollPromise;
+      if (retainedSelection) state.retainedSelection = retainedSelection;
+      await poll();
+    }
     catch (error) { displayLocalError(error); }
     finally { state.busy = false; applyControls(state.current, false); }
   }

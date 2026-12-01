@@ -62,8 +62,10 @@ test("generic retained results use only the read-only load action", async () => 
   assert.equal(args.runId, "assessment-control");
 });
 
-test("generic retained evidence guidance follows the selected report and clears on refusal", async () => {
-  const elements = new Map(), calls = [];
+const retainedRunId = "assessment-control", retainedWorkspace = "C:\\owned\\retained";
+
+async function retainedResultsFixture(invoke) {
+  const elements = new Map(), calls = [], intervals = [];
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
       value: "", disabled: false, hidden: id === "retainedAssessmentOverview", handlers: {}, children: [],
@@ -74,7 +76,6 @@ test("generic retained evidence guidance follows the selected report and clears 
     });
     return elements.get(id);
   };
-  let snapshot = { phase: "idle", workflowId: null }, nextSnapshot, loadError;
   const context = {
     document: {
       getElementById: element,
@@ -83,30 +84,39 @@ test("generic retained evidence guidance follows the selected report and clears 
     },
     window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
-      if (name === "load_retained_report") {
-        if (loadError) throw loadError;
-        snapshot = nextSnapshot;
-      }
-      return snapshot;
+      return invoke(name);
     } } } },
-    setInterval() {},
+    setInterval: callback => intervals.push(callback),
   };
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
   await new Promise(setImmediate);
-  const runId = "assessment-control", workspace = "C:\\owned\\retained";
   element("retainedKind").value = "genericAssessment";
-  element("retainedWorkspace").value = workspace;
-  element("retainedRunId").value = runId;
-  const load = () => element("loadRetained").handlers.click();
-  const completed = (workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete") => ({
+  element("retainedWorkspace").value = retainedWorkspace;
+  element("retainedRunId").value = retainedRunId;
+  return { element, calls, load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
+}
+
+function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete") {
+  return {
     phase: "completed", workflowId,
-    result: { outcome, runId, workspace, canExportDocument: false, reportMarkdown: JSON.stringify({
-      schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId, evidenceStatus, recordedCleanupVerified, gaps,
+    result: { outcome, runId: retainedRunId, workspace: retainedWorkspace, canExportDocument: false, reportMarkdown: JSON.stringify({
+      schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: retainedRunId, evidenceStatus, recordedCleanupVerified, gaps,
     }) },
+  };
+}
+
+test("generic retained evidence guidance follows the selected report and clears on refusal", async () => {
+  let snapshot = { phase: "idle", workflowId: null }, nextSnapshot, loadError;
+  const { element, calls, load } = await retainedResultsFixture(name => {
+    if (name === "load_retained_report") {
+      if (loadError) throw loadError;
+      snapshot = nextSnapshot;
+    }
+    return snapshot;
   });
 
   const hostileGap = "Descendants <script>inert</script>\u202e";
-  nextSnapshot = completed("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap]);
+  nextSnapshot = completedRetainedResult("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap]);
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, false);
   assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
@@ -116,13 +126,13 @@ test("generic retained evidence guidance follows the selected report and clears 
     [["li", "Descendants <script>inert</script>\\u202e"]]);
   assert.equal(element("reportMarkdown").textContent, clean(nextSnapshot.result.reportMarkdown));
 
-  nextSnapshot = completed("second", "incompleteStart", null, []);
+  nextSnapshot = completedRetainedResult("second", "incompleteStart", null, []);
   await load();
   assert.equal(element("retainedAssessmentCleanup").textContent, "Unmeasured");
   assert.match(element("retainedAssessmentNextStep").textContent, /own preparation and approval/);
   assert.equal(element("retainedAssessmentCoverage").hidden, true);
 
-  nextSnapshot = completed("third", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  nextSnapshot = completedRetainedResult("third", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
   await load();
   assert.equal(element("resultBadge").textContent, "Verified");
   assert.equal(element("export").disabled, true);
@@ -141,7 +151,7 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("resultCard").hidden, true);
   assert.equal(element("errorSummary").textContent, "Retained verification failed");
 
-  nextSnapshot = completed("fifth", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  nextSnapshot = completedRetainedResult("fifth", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
   element("retainedKind").value = "assessment";
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, true);
@@ -151,6 +161,62 @@ test("generic retained evidence guidance follows the selected report and clears 
     "load_retained_report", "get_state", "load_retained_report", "load_retained_report", "get_state",
     "load_retained_report", "get_state",
   ]);
+});
+
+test("a refused same-locator retry cannot claim a delayed first load", async () => {
+  let snapshot = { phase: "idle", workflowId: null }, failFirstPoll = false;
+  const { element, calls, load, poll } = await retainedResultsFixture(name => {
+    if (name === "load_retained_report") {
+      if (snapshot.phase === "preparing") throw new Error("Wait for the current workflow to finish.");
+      snapshot = { phase: "preparing", workflowId: "first" };
+      failFirstPoll = true;
+    } else if (failFirstPoll) {
+      failFirstPoll = false;
+      throw new Error("State read unavailable");
+    }
+    return snapshot;
+  });
+
+  await load();
+  assert.equal(element("phaseBadge").textContent, "Ready");
+  assert.match(element("errorRemediation").textContent, /State read unavailable/);
+  await load();
+  assert.match(element("errorRemediation").textContent, /Wait for the current workflow to finish/);
+
+  snapshot = completedRetainedResult("first", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  await poll();
+  assert.equal(element("reportMarkdown").textContent, snapshot.result.reportMarkdown);
+  assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.match(element("errorRemediation").textContent, /Wait for the current workflow to finish/);
+  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_retained_report", "get_state", "load_retained_report", "get_state"]);
+});
+
+test("retained guidance waits for a state read issued after acknowledgement", async () => {
+  let reads = 0, acknowledge, resolveEarlierRead, resolveLaterRead;
+  const { element, calls, load, poll } = await retainedResultsFixture(name => {
+    if (name === "load_retained_report") return new Promise(resolve => { acknowledge = resolve; });
+    reads += 1;
+    if (reads === 1) return { phase: "idle", workflowId: null };
+    if (reads === 2) return new Promise(resolve => { resolveEarlierRead = resolve; });
+    return new Promise(resolve => { resolveLaterRead = resolve; });
+  });
+
+  const loading = load();
+  const earlierRead = poll();
+  acknowledge();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_retained_report", "get_state"]);
+
+  resolveEarlierRead(completedRetainedResult("older", "incompleteStart", null, []));
+  await earlierRead;
+  await new Promise(setImmediate);
+  assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(reads, 3);
+
+  resolveLaterRead(completedRetainedResult("accepted", "authenticatedLocalStart", true, [], "verified"));
+  await loading;
+  assert.equal(element("retainedAssessmentOverview").hidden, false);
+  assert.match(element("retainedAssessmentEvidence").textContent, /authenticated against the local Start/);
 });
 
 test("MSIX selects its own file path and keeps editing and recovery under backend control", async () => {
