@@ -1,8 +1,9 @@
 # Read-only Sandbox protocol research
 
-An unknown Store CLI version remains unsupported until its protocol and owned
-lifecycle have been reviewed and measured. Do not replace the exact version gate
-with a wildcard, relabel old plans, replay a refused run or downgrade a worker.
+AIW admits trusted Store CLI registrations from 0.8.107.0 upward when the
+reported version and supported wire format agree with the package. Preparation
+binds the exact provider into each plan. Retained approvals and observations
+keep their original provider identities.
 
 The opt-in `research-sandbox-protocol` feature adds the
 `sandbox_protocol_capture` example. It is excluded from default builds and accepts
@@ -32,15 +33,15 @@ list bytes as an admitted session inventory without the matching reviewed parser
 
 Native capture belongs on the selected validation worker, with exact-source
 artifact hashes and retained original output. Keep raw diagnostics private. A new
-version still needs explicit plan/receipt/recovery selection, strict raw-response
-tests, and fresh first-party exact-ID lifecycle and interruption/recovery proof
-before application trials. Historical 0.8.107.0 evidence keeps its original scope.
+version needs strict raw-response tests and fresh first-party exact-ID lifecycle
+and interruption/recovery proof before application trials can be cited as tested
+on that release. Historical 0.8.107.0 evidence keeps its original scope.
 
 VM107's installed `0.8.114.0` completed all seven fixed read-only queries with
 exit 0, empty stderr and unchanged held provider identity. The verb help
 corroborates explicit `--id`, inline `--config` and `--raw` syntax; the actual
 empty list uses `WindowsSandboxEnvironments`. Complete original stream bytes and
 hashes were retained privately and independently reviewed. This supports testing
-the explicit versioned adapter. Start response/ID behavior, connection, exact
+the shared adapter on that release. Start response/ID behavior, connection, exact
 stop/absence, interruption and recovery still require fresh approved first-party
 native controls; no application compatibility follows from these diagnostics.

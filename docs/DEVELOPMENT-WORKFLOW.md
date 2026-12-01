@@ -85,7 +85,8 @@ cleanup must not be retried through another mechanism.
 
 Unknown Sandbox CLI versions can be investigated with the opt-in, fixed
 [read-only protocol capture](SANDBOX-PROTOCOL-CAPTURE.md). Its diagnostic output
-does not relax the production version gate or establish execution readiness.
+does not establish production execution readiness. Admission checks the minimum
+version, trusted Store identity, and supported wire format.
 
 The ordinary Windows suite verifies global mutex acquisition with the current process token. Hosted Windows runners can be elevated, so they cannot prove unelevated acquisition. Run the separate environment-specific check from an unelevated PowerShell session:
 
