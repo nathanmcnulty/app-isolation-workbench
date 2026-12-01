@@ -108,13 +108,14 @@ input directories and output parent stationary on fixed local volumes. Supply
 the exact build revision and a fresh output path.
 
 ```powershell
-./scripts/new-assessment-distribution-inventory.ps1 @{
+$inventory = @{
     CoreDirectory = $reviewedCoreOutput
     DesktopDirectory = $reviewedDesktopOutput
     TextDirectory = $reviewedDistributionText
     SourceRevision = $reviewedSourceRevision
     ManifestPath = $freshCandidateInventory
 }
+./scripts/new-assessment-distribution-inventory.ps1 @inventory
 ```
 
 The command emits the new inventory path. An independent reviewer verifies the
