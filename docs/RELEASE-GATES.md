@@ -85,8 +85,6 @@ The inventory limit is 16 KiB. Its `schemaVersion` is
 `sourceRevision` is the full lowercase Git revision, and its `target` is
 `x86_64-pc-windows-msvc`. The `files` array records each member once with its
 exact `path`, integer `sizeBytes` from 1 byte to 128 MiB, and lowercase `sha256`.
-A future assembler can emit this inventory from the reviewed build artifacts
-and notice files.
 Obtain the expected inventory SHA-256 and source revision independently of the
 staged package. Pass those reviewed values and the staged paths on Windows in
 stable x64 PowerShell Core 7.6 or later.
@@ -101,6 +99,41 @@ Success returns JSON with `exactInventory: true` and the verified identities.
 It establishes agreement with the reviewed inventory. Release acceptance still
 requires build provenance, dependency notice review, signature and archive
 verification, and clean-environment operation. The candidate workflow stays paused.
+
+### Assemble an offline staging handoff
+
+Use the [assembler](../scripts/assemble-assessment-distribution.ps1) with
+the independently reviewed inventory and three ordinary input directories.
+The core directory supplies the CLI, guest agent and control fixture, the
+desktop directory supplies the desktop executable, and the text directory
+supplies the license, README and third-party notices. The four executables
+must come from reviewed builds for the inventory's exact source revision and
+target. Match the project license and README to the revision and supported
+scope. Keep a separate review record for the notices that ties their SHA-256
+to both Cargo lockfiles, the selected Windows target/features and the licenses
+and notices of the distributed dependencies and bundled components.
+
+```powershell
+$assembly = @{
+    CoreDirectory = $reviewedCoreOutput
+    DesktopDirectory = $reviewedDesktopOutput
+    TextDirectory = $reviewedDistributionText
+    ManifestPath = $reviewedInventory
+    ManifestSha256 = $reviewedInventorySha256
+    SourceRevision = $reviewedSourceRevision
+    OutputDirectory = $freshHandoffDirectory
+}
+./scripts/assemble-assessment-distribution.ps1 @assembly
+```
+
+Use fixed local volumes and keep input and output namespaces stationary during
+assembly. The destination parent must be assembler-controlled, outside the
+source checkout, and have at least 10 GiB free. Success publishes a new handoff directory with
+the seven files under `package/` and a byte-for-byte copy of the reviewed
+inventory as `inventory.json` beside it. The JSON output identifies the
+package and inventory paths. Use the separately supplied revision and
+inventory hash for independent verification. Archive, signature and native
+release evidence remain separate gates.
 
 ## Optional replay and package gate
 
