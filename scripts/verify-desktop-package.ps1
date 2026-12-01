@@ -35,14 +35,16 @@ function Sort-OrdinalStrings([string[]]$Values) {
 }
 
 function Assert-Ordinary([string]$Path, [string]$Label, [switch]$Directory) {
-    if (-not (Test-Path -LiteralPath $Path -PathType $(if ($Directory) { 'Container' } else { 'Leaf' }))) { throw "$Label is missing" }
-    $item = Get-Item -LiteralPath $Path -Force
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { throw "$Label is missing" }
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "$Label is a reparse point" }
+    if ($item.PSIsContainer -ne [bool]$Directory) { throw "$Label has an unexpected file type" }
+    return $item
 }
 
-Assert-Ordinary $root 'Package root' -Directory
-Assert-Ordinary $receiptPath 'Package receipt'
-if ((Get-Item -LiteralPath $receiptPath).Length -gt 1048576) { throw 'Package receipt exceeds the bounded contract' }
+$null = Assert-Ordinary $root 'Package root' -Directory
+$receiptItem = Assert-Ordinary $receiptPath 'Package receipt'
+if ($receiptItem.Length -gt 1048576) { throw 'Package receipt exceeds the bounded contract' }
 $rootPrefix = $root.TrimEnd('\') + '\'
 
 $receipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
@@ -91,13 +93,12 @@ foreach ($record in $safeRecords) {
     if ($segments.Count -gt 1) {
         foreach ($segment in $segments[0..($segments.Count - 2)]) {
             $parent = Join-Path $parent $segment
-            Assert-Ordinary $parent "Package payload parent for $relative" -Directory
+            $null = Assert-Ordinary $parent "Package payload parent for $relative" -Directory
         }
     }
     $path = [IO.Path]::GetFullPath((Join-Path $root ($relative.Replace('/', '\'))))
     if (-not $path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw "Package payload escapes the package root: $relative" }
-    Assert-Ordinary $path "Package payload $relative"
-    $item = Get-Item -LiteralPath $path -Force
+    $item = Assert-Ordinary $path "Package payload $relative"
     if ($item.Length -ne [long]$record.sizeBytes) { throw "Package payload size differs from receipt: $relative" }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$record.sha256) { throw "Package payload hash differs from receipt: $relative" }
 }
