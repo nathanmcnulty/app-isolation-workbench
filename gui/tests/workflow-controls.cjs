@@ -62,6 +62,97 @@ test("generic retained results use only the read-only load action", async () => 
   assert.equal(args.runId, "assessment-control");
 });
 
+test("generic retained evidence guidance follows the selected report and clears on refusal", async () => {
+  const elements = new Map(), calls = [];
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", disabled: false, hidden: id === "retainedAssessmentOverview", handlers: {}, children: [],
+      classList: { toggle(name, hidden) { if (name === "hidden") element(id).hidden = hidden; } },
+      scrollIntoView() {}, replaceChildren(...children) { this.children = children; },
+      set innerHTML(_) { throw new Error("HTML injection"); },
+      addEventListener(event, handler) { this.handlers[event] = handler; },
+    });
+    return elements.get(id);
+  };
+  let snapshot = { phase: "idle", workflowId: null }, nextSnapshot, loadError;
+  const context = {
+    document: {
+      getElementById: element,
+      createElement: tag => ({ tag, set innerHTML(_) { throw new Error("HTML injection"); } }),
+      querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [],
+    },
+    window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
+      calls.push({ name, args });
+      if (name === "load_retained_report") {
+        if (loadError) throw loadError;
+        snapshot = nextSnapshot;
+      }
+      return snapshot;
+    } } } },
+    setInterval() {},
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
+  await new Promise(setImmediate);
+  const runId = "assessment-control", workspace = "C:\\owned\\retained";
+  element("retainedKind").value = "genericAssessment";
+  element("retainedWorkspace").value = workspace;
+  element("retainedRunId").value = runId;
+  const load = () => element("loadRetained").handlers.click();
+  const completed = (workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete") => ({
+    phase: "completed", workflowId,
+    result: { outcome, runId, workspace, canExportDocument: false, reportMarkdown: JSON.stringify({
+      schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId, evidenceStatus, recordedCleanupVerified, gaps,
+    }) },
+  });
+
+  const hostileGap = "Descendants <script>inert</script>\u202e";
+  nextSnapshot = completed("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap]);
+  await load();
+  assert.equal(element("retainedAssessmentOverview").hidden, false);
+  assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("resultBadge").textContent, "Needs review");
+  assert.match(element("retainedAssessmentNextStep").textContent, /original preparation record/);
+  assert.deepEqual(element("retainedAssessmentGaps").children.map(gap => [gap.tag, gap.textContent]),
+    [["li", "Descendants <script>inert</script>\\u202e"]]);
+  assert.equal(element("reportMarkdown").textContent, clean(nextSnapshot.result.reportMarkdown));
+
+  nextSnapshot = completed("second", "incompleteStart", null, []);
+  await load();
+  assert.equal(element("retainedAssessmentCleanup").textContent, "Unmeasured");
+  assert.match(element("retainedAssessmentNextStep").textContent, /own preparation and approval/);
+  assert.equal(element("retainedAssessmentCoverage").hidden, true);
+
+  nextSnapshot = completed("third", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  await load();
+  assert.equal(element("resultBadge").textContent, "Verified");
+  assert.equal(element("export").disabled, true);
+  assert.match(element("retainedAssessmentNextStep").textContent, /function results and coverage/);
+
+  loadError = new Error("Retained report rejected");
+  await load();
+  assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("retainedAssessmentGaps").children.length, 0);
+  assert.match(element("errorRemediation").textContent, /Retained report rejected/);
+
+  loadError = null;
+  nextSnapshot = { phase: "failed", workflowId: "fourth", error: { summary: "Retained verification failed" } };
+  await load();
+  assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("resultCard").hidden, true);
+  assert.equal(element("errorSummary").textContent, "Retained verification failed");
+
+  nextSnapshot = completed("fifth", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  element("retainedKind").value = "assessment";
+  await load();
+  assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("reportMarkdown").textContent, nextSnapshot.result.reportMarkdown);
+  assert.deepEqual(calls.map(call => call.name), [
+    "get_state", "load_retained_report", "get_state", "load_retained_report", "get_state",
+    "load_retained_report", "get_state", "load_retained_report", "load_retained_report", "get_state",
+    "load_retained_report", "get_state",
+  ]);
+});
+
 test("MSIX selects its own file path and keeps editing and recovery under backend control", async () => {
   const elements=new Map();
   const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
