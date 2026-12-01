@@ -61,19 +61,18 @@ function Copy-BoundedStream([IO.Stream]$InputStream, [IO.Stream]$OutputStream, [
     }
     if ($copied -ne $ExpectedSize) { throw 'Archive file length differs from its declared size' }
 }
-function Copy-PackageFile([string]$Root, [string]$Relative, [string]$Destination) {
+function Add-BoundedArchiveSize([long]$Total, [long]$Size, [string]$Relative) {
+    if ($Relative -ceq 'receipt.json' -and $Size -gt 1MB) { throw 'Package receipt exceeds the bounded contract' }
+    if ($Size -lt 0 -or $Size -gt $maximumFileBytes -or $Size -gt ($maximumArchiveBytes - $Total)) {
+        throw 'Archive contents exceed the bounded handoff contract'
+    }
+    return $Total + $Size
+}
+function Open-PackageFile([string]$Root, [string]$Relative) {
     if ($allowedPaths -cnotcontains $Relative) { throw 'Package file is outside the closed handoff contract' }
     $source = Join-Path $Root $Relative
     Assert-OrdinaryAncestors $source
-    $inputFile = [IO.File]::Open($source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    try {
-        if ($Relative -ceq 'receipt.json' -and $inputFile.Length -gt 1MB) { throw 'Package receipt exceeds the bounded contract' }
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $Destination)) | Out-Null
-        $outputFile = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { Copy-BoundedStream $inputFile $outputFile $inputFile.Length }
-        finally { $outputFile.Dispose() }
-    }
-    finally { $inputFile.Dispose() }
+    return [IO.File]::Open($source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 }
 function Assert-Publisher([string]$Path) {
     Assert-OrdinaryAncestors $Path
@@ -107,8 +106,7 @@ function Expand-HeldArchive([IO.FileStream]$Stream, [string]$Destination) {
         [long]$total = 0
         foreach ($entry in $zip.Entries) {
             if ($allowedPaths -cnotcontains $entry.FullName -or -not $seen.Add($entry.FullName)) { throw 'Archive contains an unexpected or duplicate path' }
-            $total += $entry.Length
-            if ($entry.Length -gt $maximumFileBytes -or $total -gt $maximumArchiveBytes -or ($entry.FullName -ceq 'receipt.json' -and $entry.Length -gt 1MB)) { throw 'Archive contents exceed the bounded handoff contract' }
+            $total = Add-BoundedArchiveSize $total $entry.Length $entry.FullName
         }
         foreach ($entry in $zip.Entries) {
             $destinationFile = Join-Path $Destination $entry.FullName
@@ -133,7 +131,8 @@ if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Output p
 if (Test-Path -LiteralPath $output) { throw 'Output already exists; choose a fresh directory' }
 $stageLeaf = "aiw-desktop-handoff-$([guid]::NewGuid().ToString('N'))"
 $stage = Join-Path $parent $stageLeaf
-New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+$stageCreated = $false
+$exportFiles = [ordered]@{}
 try {
     if ($RequirePublisherSignature) {
         # Hold the authenticated tools against replacement through invocation and
@@ -148,18 +147,41 @@ try {
         $root = Resolve-LocalPath $PackageRoot
         Assert-OrdinaryAncestors $root
         if ($output.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Archive output must be outside the package' }
+        $receiptFile = Open-PackageFile $root 'receipt.json'
+        $exportFiles.Add('receipt.json', $receiptFile)
+        [long]$total = Add-BoundedArchiveSize 0 $receiptFile.Length 'receipt.json'
         Verify-Package $root
+        $receiptReader = [IO.StreamReader]::new($receiptFile, [Text.Encoding]::UTF8, $true, 1024, $true)
+        try { $receipt = $receiptReader.ReadToEnd() | ConvertFrom-Json }
+        finally { $receiptReader.Dispose() }
+        $receiptFile.Position = 0
+        foreach ($record in $receipt.files) {
+            $relative = [string]$record.path
+            $inputFile = Open-PackageFile $root $relative
+            $exportFiles.Add($relative, $inputFile)
+            $total = Add-BoundedArchiveSize $total $inputFile.Length $relative
+        }
+    }
+
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    $stageCreated = $true
+    if ($PSCmdlet.ParameterSetName -ceq 'Export') {
         $payload = Join-Path $stage 'payload'
-        Copy-PackageFile $root 'receipt.json' (Join-Path $payload 'receipt.json')
-        $receipt = Get-Content -LiteralPath (Join-Path $payload 'receipt.json') -Raw | ConvertFrom-Json
-        foreach ($record in $receipt.files) { Copy-PackageFile $root ([string]$record.path) (Join-Path $payload ([string]$record.path)) }
+        foreach ($relative in $exportFiles.Keys) {
+            $inputFile = $exportFiles[$relative]
+            $destination = Join-Path $payload $relative
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
+            $outputFile = [IO.File]::Open($destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { Copy-BoundedStream $inputFile $outputFile $inputFile.Length }
+            finally { $outputFile.Dispose() }
+        }
         Verify-Package $payload
         $zipPath = Join-Path $stage 'aiw-desktop.zip'
         $stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
         try {
             $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
             try {
-                foreach ($relative in @('receipt.json') + @($receipt.files | ForEach-Object { [string]$_.path })) {
+                foreach ($relative in $exportFiles.Keys) {
                     $entry = $zip.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
                     $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
                     $inputFile = [IO.File]::OpenRead((Join-Path $payload $relative))
@@ -210,8 +232,9 @@ try {
     [ordered]@{ schemaVersion = 'aiw.dev/desktop-archive-result/v0alpha1'; operation = $PSCmdlet.ParameterSetName; outputDirectory = $output; archiveSha256 = $ArchiveSha256; receiptSha256 = $ReceiptSha256; sourceRevision = $SourceRevision; exactInventory = $true; authenticity = 'notEstablished'; publisherSignaturesVerified = [bool]$RequirePublisherSignature; signedPackagePaths = $(if ($RequirePublisherSignature) { $signedPackagePaths } else { @() }) } | ConvertTo-Json -Compress
 }
 finally {
+    foreach ($inputFile in $exportFiles.Values) { $inputFile.Dispose() }
     foreach ($heldTool in $handoffLocks) { $heldTool.Dispose() }
-    if (Test-Path -LiteralPath $stage) {
+    if ($stageCreated -and (Test-Path -LiteralPath $stage)) {
         if ((Split-Path -Parent $stage) -cne $parent -or (Split-Path -Leaf $stage) -cne $stageLeaf) { throw 'Refusing cleanup outside the owned handoff stage' }
         Assert-OrdinaryAncestors $stage
         $reparse = Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }

@@ -3,7 +3,8 @@
 
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, analysis: null, analyzedPath: null, packageResult: null };
+  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
+  let renderedAssessment = { report: null, runId: null };
   const clean = window.AiwDisplay.clean;
   const text = (id, value) => { $(id).textContent = clean(value); };
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
@@ -180,8 +181,31 @@
     try { return clean(JSON.stringify(input, null, 2)); } catch (_) { return "(unavailable)"; }
   }
 
-  function renderResult(result) {
+  function renderRetainedAssessment(result, workflowId) {
+    const selection = state.retainedSelection;
+    const matches = selection && result && workflowId && workflowId !== selection.previousWorkflowId &&
+      result.workspace === selection.workspace && result.runId === selection.runId;
+    const report = matches ? result.reportMarkdown : null;
+    const runId = matches ? result.runId : null;
+    if (report === renderedAssessment.report && runId === renderedAssessment.runId) return;
+    renderedAssessment = { report, runId };
+    const overview = report ? window.AiwDisplay.retainedAssessmentSummary(report, runId) : null;
+    show("retainedAssessmentOverview", !!overview);
+    const gaps = (overview?.gaps || []).map(gap => {
+      const item = document.createElement("li");
+      item.textContent = clean(gap);
+      return item;
+    });
+    text("retainedAssessmentEvidence", overview?.evidence);
+    text("retainedAssessmentCleanup", overview?.cleanup);
+    text("retainedAssessmentNextStep", overview?.nextStep);
+    show("retainedAssessmentCoverage", gaps.length > 0);
+    $("retainedAssessmentGaps").replaceChildren(...gaps);
+  }
+
+  function renderResult(result, workflowId) {
     show("resultCard", !!result);
+    renderRetainedAssessment(result, workflowId);
     if (!result) return;
     const verified = result.outcome === "verified";
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
@@ -228,7 +252,7 @@
       state.startedAt = null;
       text("elapsed", "Elapsed 00:00");
     }
-    state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result); renderError(snapshot.error);
+    state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
     if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
       const target = snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
@@ -251,9 +275,22 @@
 
   async function action(name, args) {
     if (state.busy) return;
+    const loadsRetained = name === "load_retained_report";
+    const retainedSelection = loadsRetained && args.kind === "genericAssessment"
+      ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId }
+      : null;
+    if (loadsRetained) {
+      state.retainedSelection = null;
+      renderRetainedAssessment(null);
+    }
     state.epoch += 1;
     state.localError = null; state.busy = true; setBusy(true);
-    try { await call(name, args); if (state.polling) await state.pollPromise; await poll(); }
+    try {
+      await call(name, args);
+      if (state.polling) await state.pollPromise;
+      if (retainedSelection) state.retainedSelection = retainedSelection;
+      await poll();
+    }
     catch (error) { displayLocalError(error); }
     finally { state.busy = false; applyControls(state.current, false); }
   }
