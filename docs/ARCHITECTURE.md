@@ -152,9 +152,9 @@ reopen recovery after process interruption. Parent-directory and power-loss
 durability remain unmeasured.
 
 Public CLI native discard and staged recovery still require live validation
-with a trusted Sandbox 0.8.107.0 registration. VM107's 0.8.114.0 registration
-refused the legacy path at golden-probe preparation. General retained workspace
-shapes require their own design and verification.
+with a trusted Sandbox registration. AIW admits 0.8.107.0 and newer, and discard
+continues to bind the exact prepared provider identity. General retained
+workspace shapes require their own design and verification.
 [Private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
 [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 

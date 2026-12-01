@@ -1844,41 +1844,23 @@ fn recovery_protocol_for_plan(
         }
         return Ok(required.clone());
     }
-    if let Some(required) = plan.actions.iter().find_map(|action| match action {
-        PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
-            provider_protocol, ..
-        } => provider_protocol.as_ref(),
-        _ => None,
-    }) {
-        if required != &aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol()
-            || transaction.schema_version != session::SESSION_TRANSACTION_SCHEMA_VERSION
-            || transaction.descriptor_sha256.is_some()
-            || transaction
-                .recovery
-                .as_ref()
-                .is_none_or(|binding| &binding.provider_protocol != required)
-        {
-            return Err(RunnerError::Transaction(
-                "install discovery recovery protocol differs from its approved plan".into(),
-            ));
-        }
-        return Ok(required.clone());
-    }
-    // Legacy plans never acquire a newer adapter. Only a validated legacy v2
-    // transaction may lack recovery; v3 must retain its exact107 binding.
     let legacy = aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol();
+    let approved = plan.windows_sandbox_protocol();
+    let required = approved.unwrap_or(&legacy);
     match (
         transaction.schema_version.as_str(),
         transaction.recovery.as_ref(),
     ) {
-        ("aiw.dev/wsb-session-transaction/v0alpha2", None) => Ok(legacy),
+        ("aiw.dev/wsb-session-transaction/v0alpha2", None) if approved.is_none() => Ok(legacy),
         (session::SESSION_TRANSACTION_SCHEMA_VERSION, Some(binding))
-            if binding.provider_protocol == legacy =>
+            if transaction.descriptor_sha256.is_none()
+                && required.adapter().is_ok()
+                && &binding.provider_protocol == required =>
         {
-            Ok(legacy)
+            Ok(required.clone())
         }
         _ => Err(RunnerError::Transaction(
-            "legacy recovery protocol is absent, mixed or not exact107".into(),
+            "persisted recovery protocol differs from the approved plan".into(),
         )),
     }
 }
@@ -2097,17 +2079,8 @@ fn build_execution_context(
     }
     ensure_approval(&plan, &approval, request)?;
     let expected_protocol = plan
-        .actions
-        .iter()
-        .find_map(|action| match action {
-            PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
-                provider_protocol, ..
-            }
-            | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
-                provider_protocol, ..
-            } => provider_protocol.clone(),
-            _ => None,
-        })
+        .windows_sandbox_protocol()
+        .cloned()
         .unwrap_or_else(|| aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol());
     revalidate_project_revision(&plan, Path::new(&request.project_path))?;
     revalidate_identity(&request.provider)?;
@@ -3242,10 +3215,7 @@ fn ensure_approval(
             ) if import_receipt_sha256 == &msi.import_receipt_sha256
                 && application_sha256 == &msi.staged_payload.sha256
                 && scenario_sha256 == &msi.scenario_sha256
-                && provider_protocol
-                    .as_ref()
-                    .map(|protocol| protocol.cli_version.as_str())
-                    == msi.scenario.uses_generic_installer().then_some("0.8.114.0") =>
+                && provider_protocol.is_some() == msi.scenario.uses_generic_installer() =>
             {
                 msi.validate(&request.workspace)
                     .map_err(|_| RunnerError::ApprovalBinding)?;
@@ -5380,6 +5350,42 @@ mod tests {
         transaction.schema_version = "aiw.dev/wsb-session-transaction/v0alpha2".into();
         assert!(recovery_protocol_for_plan(&plan, &transaction).is_err());
     }
+    #[test]
+    fn recovery_preserves_historical_default_and_checks_new_golden_plan_binding() {
+        let (_root, layout, start, readiness) = setup();
+        let context = prepare_execution(&start, &readiness, &layout, false).unwrap();
+        let store = TransactionStore::new(&layout, context.binding);
+        store.create("approved-start").unwrap();
+        let original = layout.read_plan().unwrap();
+        let mut transaction = store.load_current().unwrap().unwrap();
+        let baseline = aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol();
+        assert_eq!(
+            recovery_protocol_for_plan(&original, &transaction).unwrap(),
+            baseline
+        );
+
+        let mut plan = original.clone();
+        let newer = aiw_probe::WindowsSandboxCliAdapter::from_version("0.8.115.0")
+            .unwrap()
+            .protocol();
+        plan.bind_windows_sandbox_protocol(newer.clone()).unwrap();
+        transaction.plan_hash = plan.hash().unwrap();
+        assert!(recovery_protocol_for_plan(&plan, &transaction).is_err());
+        transaction.recovery.as_mut().unwrap().provider_protocol = newer.clone();
+        assert_eq!(
+            recovery_protocol_for_plan(&plan, &transaction).unwrap(),
+            newer
+        );
+        transaction.recovery = None;
+        transaction.schema_version = "aiw.dev/wsb-session-transaction/v0alpha2".into();
+        assert!(recovery_protocol_for_plan(&plan, &transaction).is_err());
+        transaction.plan_hash = original.hash().unwrap();
+        assert_eq!(
+            recovery_protocol_for_plan(&original, &transaction).unwrap(),
+            baseline
+        );
+    }
+
     #[test]
     fn transaction_rejects_foreign_binding_and_requires_pending_recovery() {
         let (_root, layout, start, readiness) = setup();

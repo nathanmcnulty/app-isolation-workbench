@@ -125,7 +125,7 @@ fn paired_static_receipt_defers_runtime_but_start_requires_every_original_identi
     legacy.receipt.schema_version = paired::PAIRED_PREPARATION_SCHEMA.into();
     legacy.receipt.readiness_schema_version = READINESS_SCHEMA.into();
     legacy.receipt.provider_protocol_observation = None;
-    legacy.receipt.provider.version = Some(PINNED_CLI_VERSION.into());
+    legacy.receipt.provider.version = Some(HISTORICAL_CLI_VERSION.into());
     assert!(legacy.validate().is_ok());
     assert!(legacy.validate_historical().is_ok());
     assert!(
@@ -162,7 +162,7 @@ fn paired_static_receipt_defers_runtime_but_start_requires_every_original_identi
             2 => changed.catalog.catalog_sha256 = "f".repeat(64),
             3 => changed.file_identity.file_id = "f".repeat(16),
             4 => changed.os_version.revision += 1,
-            _ => changed.provider.version = Some(PINNED_CLI_VERSION.into()),
+            _ => changed.provider.version = Some(HISTORICAL_CLI_VERSION.into()),
         }
         assert!(
             static_identity_matches_receipt(receipt, &changed).is_err(),
@@ -174,7 +174,7 @@ fn paired_static_receipt_defers_runtime_but_start_requires_every_original_identi
         match mutation {
             0 => changed.receipt.provider_protocol_observation = None,
             1 => changed.receipt.schema_version = paired::PAIRED_PREPARATION_SCHEMA.into(),
-            2 => changed.receipt.provider.version = Some(PINNED_CLI_VERSION.into()),
+            2 => changed.receipt.provider.version = Some(HISTORICAL_CLI_VERSION.into()),
             _ => changed.receipt.readiness_schema_version = READINESS_SCHEMA.into(),
         }
         assert!(

@@ -291,6 +291,9 @@ pub struct RunPlan {
     pub lifecycle: RunLifecycleKind,
     pub created_at: String,
     pub actions: Vec<PlannedAction>,
+    /// Exact provider tuple for plans whose action predates an explicit protocol field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_protocol: Option<aiw_probe::WindowsSandboxCliProtocol>,
     #[serde(default)]
     pub trust_deltas: Vec<String>,
 }
@@ -411,10 +414,40 @@ impl RunPlan {
             lifecycle,
             created_at: created_at.into(),
             actions,
+            provider_protocol: None,
             trust_deltas,
         };
         validate_plan(&value)?;
         Ok(value)
+    }
+
+    pub fn bind_windows_sandbox_protocol(
+        &mut self,
+        protocol: aiw_probe::WindowsSandboxCliProtocol,
+    ) -> Result<(), AiwError> {
+        let previous = self.provider_protocol.replace(protocol);
+        if let Err(error) = self.ensure_current() {
+            self.provider_protocol = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn action_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
+        self.actions.iter().find_map(|action| match action {
+            PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
+                provider_protocol, ..
+            }
+            | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                provider_protocol, ..
+            } => provider_protocol.as_ref(),
+            _ => None,
+        })
+    }
+
+    pub fn windows_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
+        self.action_sandbox_protocol()
+            .or(self.provider_protocol.as_ref())
     }
 
     pub fn hash(&self) -> Result<String, AiwError> {
@@ -4027,6 +4060,27 @@ fn validate_plan_historical(plan: &RunPlan) -> Result<(), AiwError> {
     validate_plan_for_read(plan, true)
 }
 fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwError> {
+    if let Some(protocol) = &plan.provider_protocol
+        && (protocol.adapter().is_err()
+            || plan.action_sandbox_protocol().is_some()
+            || plan.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                )
+            })
+            || !plan
+                .actions
+                .iter()
+                .any(|action| action.windows_sandbox_binding().is_some()))
+    {
+        return Err(run_error(
+            "AIW_PLAN_BINDING_INVALID",
+            "Plan-level Windows Sandbox provider protocol is invalid or duplicates an action binding",
+            "providerProtocol",
+            &plan.run_id,
+        ));
+    }
     let has_application_assessment = plan.actions.iter().any(|action| {
         matches!(
             action,
@@ -4339,9 +4393,10 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 scenario_sha256,
                 provider_protocol,
             } => {
-                if provider_protocol.as_ref().is_some_and(|protocol| {
-                    protocol != &aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol()
-                }) {
+                if provider_protocol
+                    .as_ref()
+                    .is_some_and(|protocol| protocol.adapter().is_err())
+                {
                     return Err(run_error(
                         "AIW_PLAN_BINDING_INVALID",
                         "Install-discovery provider protocol is invalid",

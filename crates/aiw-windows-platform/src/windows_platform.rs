@@ -352,7 +352,7 @@ impl WindowsSandboxExecutionLease {
         let output = self
             .invoke_logged(&["list", "--raw"], deadline, OutputMode::Capture)
             .map_err(WindowsSandboxInvocationError::Process)?;
-        let session_ids = parse_list_for(self.adapter, &output.stdout)
+        let session_ids = parse_list_ids_v0_8_107_0(&output.stdout)
             .map_err(WindowsSandboxInvocationError::Protocol)?;
         Ok(WsbListObservation { session_ids })
     }
@@ -414,7 +414,7 @@ impl WindowsSandboxExecutionLease {
                 OutputMode::Capture,
             )
             .map_err(WindowsSandboxInvocationError::Process)?;
-        let observed = parse_start_for(self.adapter, &output.stdout)
+        let observed = parse_start_v0_8_107_0(&output.stdout)
             .map_err(WindowsSandboxInvocationError::Protocol)?;
         if observed != sandbox_id.as_str() {
             return Err(WindowsSandboxInvocationError::Protocol(
@@ -524,11 +524,9 @@ impl WindowsSandboxExecutionLease {
 pub fn acquire_windows_sandbox(
     expected_provider_sha256: &str,
 ) -> Result<WindowsSandboxExecutionLease, WindowsSandboxInvocationError> {
-    acquire_windows_sandbox_for_protocol(
-        expected_provider_sha256,
-        &ProtocolAdapter::V0_8_107_0.protocol(),
-    )
+    acquire_execution_lease(expected_provider_sha256, None)
 }
+
 pub fn acquire_windows_sandbox_for_protocol(
     expected_provider_sha256: &str,
     expected_protocol: &WindowsSandboxCliProtocol,
@@ -536,9 +534,16 @@ pub fn acquire_windows_sandbox_for_protocol(
     let adapter = expected_protocol
         .adapter()
         .map_err(|e| WindowsSandboxInvocationError::Authority(e.into()))?;
+    acquire_execution_lease(expected_provider_sha256, Some(adapter))
+}
+
+fn acquire_execution_lease(
+    expected_provider_sha256: &str,
+    required: Option<ProtocolAdapter>,
+) -> Result<WindowsSandboxExecutionLease, WindowsSandboxInvocationError> {
     let authority = acquire_verified_provider(
         expected_provider_sha256,
-        adapter,
+        required,
         MutexAcquisitionMode::NormalExecution,
     )?;
     Ok(WindowsSandboxExecutionLease {
@@ -558,6 +563,7 @@ pub fn acquire_windows_sandbox_recovery(
     start_provider_sha256: &str,
     persisted_session: CanonicalSandboxId,
 ) -> Result<WindowsSandboxRecoveryLease, WindowsSandboxInvocationError> {
+    // Callers with no persisted protocol can recover only the historical version.
     acquire_windows_sandbox_recovery_for_protocol(
         start_provider_sha256,
         persisted_session,
@@ -575,7 +581,7 @@ pub fn acquire_windows_sandbox_recovery_for_protocol(
     // Expected version is checked before the readiness list, and before any stop.
     let authority = acquire_verified_provider(
         start_provider_sha256,
-        adapter,
+        Some(adapter),
         MutexAcquisitionMode::Recovery,
     )?;
     Ok(WindowsSandboxRecoveryLease {
@@ -614,7 +620,7 @@ struct ProviderHashBinding {
 
 fn acquire_verified_provider(
     expected_provider_sha256: &str,
-    adapter: ProtocolAdapter,
+    required: Option<ProtocolAdapter>,
     mode: MutexAcquisitionMode,
 ) -> Result<VerifiedProviderAuthority, WindowsSandboxInvocationError> {
     if !is_lowercase_sha256(expected_provider_sha256) {
@@ -623,7 +629,7 @@ fn acquire_verified_provider(
         ));
     }
     let mutex_acquisition = ProviderMutex::try_acquire(mode)?;
-    let readiness = assess_windows_sandbox_for(Some(adapter));
+    let readiness = assess_windows_sandbox_for(required);
     if !readiness.supported {
         return Err(WindowsSandboxInvocationError::Authority(
             readiness.blockers.join(" "),
@@ -632,8 +638,14 @@ fn acquire_verified_provider(
     let provider_identity = readiness.provider_binary.as_ref().ok_or_else(|| {
         WindowsSandboxInvocationError::Authority("provider identity is absent".to_owned())
     })?;
+    let adapter = readiness
+        .cli_protocol
+        .as_ref()
+        .ok_or_else(|| WindowsSandboxInvocationError::Authority("CLI protocol is absent".into()))?
+        .adapter()
+        .map_err(|error| WindowsSandboxInvocationError::Authority(error.into()))?;
     // Readiness has independently established the current Store package,
-    // catalog member, held file identity, and pinned CLI protocol before
+    // catalog member, held file identity, and exact recorded CLI protocol before
     // recovery may treat a changed hash as trusted servicing drift.
     let provider_hash_binding =
         bind_verified_provider_hash(mode, expected_provider_sha256, &provider_identity.sha256)?;
@@ -742,8 +754,7 @@ impl RecoveryProvider for NativeRecoveryProvider<'_> {
             DescendantPolicy::ProviderManaged,
         )
         .map_err(WindowsSandboxInvocationError::Process)?;
-        parse_list_for(self.adapter, &output.stdout)
-            .map_err(WindowsSandboxInvocationError::Protocol)
+        parse_list_ids_v0_8_107_0(&output.stdout).map_err(WindowsSandboxInvocationError::Protocol)
     }
 
     fn stop(
@@ -1166,11 +1177,12 @@ fn assess_provider(
         invocation_deadline(READ_ONLY_TIMEOUT).map_err(|error| error.to_string())?,
         DescendantPolicy::ProviderManaged,
     )?;
-    let session_count = parse_list_for(adapter, &list_output.stdout)?.len();
+    let session_ids = parse_list_ids_v0_8_107_0(&list_output.stdout)?;
+    let session_count = session_ids.len();
 
     result.sandbox_feature = ReadinessState::Available;
     result.current_sessions = ReadinessState::Available;
-    result.current_session_ids = parse_list_for(adapter, &list_output.stdout)?;
+    result.current_session_ids = session_ids;
     if session_count > 0 {
         result.warnings.push(format!(
             "AIW_WSB_EXISTING_SESSIONS: observed {session_count} current Windows Sandbox session(s); execution preflight must require an empty provider."
@@ -3040,14 +3052,19 @@ mod tests {
 
         let recovery_id = live_id("aiw-live-wsb-recovery");
         let mut interrupted = acquire_windows_sandbox(&provider_hash).unwrap();
+        let recovery_protocol = interrupted.readiness().cli_protocol.clone().unwrap();
         interrupted.start(&recovery_id, &plan).unwrap();
         assert_eq!(
             interrupted.list().unwrap().session_ids,
             vec![recovery_id.as_str().to_owned()]
         );
         drop(interrupted);
-        let mut recovery =
-            acquire_windows_sandbox_recovery(&provider_hash, recovery_id.clone()).unwrap();
+        let mut recovery = acquire_windows_sandbox_recovery_for_protocol(
+            &provider_hash,
+            recovery_id.clone(),
+            &recovery_protocol,
+        )
+        .unwrap();
         let recovered = recovery.reconcile().unwrap();
         assert_eq!(recovered.session_id, recovery_id.as_str());
         assert_eq!(recovered.disposition, WsbRecoveryDisposition::Stopped);
@@ -3133,27 +3150,13 @@ mod tests {
     }
 }
 
-fn parse_list_for(adapter: ProtocolAdapter, bytes: &[u8]) -> Result<Vec<String>, String> {
-    match adapter {
-        ProtocolAdapter::V0_8_107_0 | ProtocolAdapter::V0_8_114_0 => {
-            parse_list_ids_v0_8_107_0(bytes)
-        }
-    }
-}
-fn parse_start_for(adapter: ProtocolAdapter, bytes: &[u8]) -> Result<String, String> {
-    match adapter {
-        ProtocolAdapter::V0_8_107_0 | ProtocolAdapter::V0_8_114_0 => parse_start_v0_8_107_0(bytes),
-    }
-}
-
 fn require_protocol_identity(
     package_version: &str,
     observed: &str,
     required: Option<ProtocolAdapter>,
 ) -> Result<ProtocolAdapter, String> {
-    let adapter = ProtocolAdapter::from_version(observed).map_err(|_| {
-        "AIW_WSB_CLI_VERSION_UNSUPPORTED: observed CLI version has no exact adapter".to_owned()
-    })?;
+    let adapter = ProtocolAdapter::from_version(observed)
+        .map_err(|error| format!("AIW_WSB_CLI_VERSION_UNSUPPORTED: {error}"))?;
     if package_version != observed || required.is_some_and(|expected| expected != adapter) {
         return Err("AIW_WSB_CLI_VERSION_UNSUPPORTED: package, observed CLI and approved exact adapter differ".into());
     }
@@ -3178,20 +3181,35 @@ mod versioned_adapter_admission_tests {
         }
     }
     #[test]
-    fn both_explicit_adapters_keep_strict_shared_wire_contract() {
-        for adapter in [ProtocolAdapter::V0_8_107_0, ProtocolAdapter::V0_8_114_0] {
-            assert_eq!(
-                parse_list_for(adapter, br#"{"WindowsSandboxEnvironments":[]}"#).unwrap(),
-                Vec::<String>::new()
-            );
-            assert!(
-                parse_list_for(
-                    adapter,
-                    br#"{"WindowsSandboxEnvironments":[],"extra":true}"#
-                )
-                .is_err()
-            );
-            assert!(parse_start_for(adapter, br#"{"Id":"bad"}"#).is_err());
+    fn unbound_readiness_admits_newer_canonical_version() {
+        let observed = parse_version(b"0.8.115.0\r\n").unwrap();
+        let adapter = require_protocol_identity("0.8.115.0", &observed, None).unwrap();
+        assert_eq!(adapter.protocol().cli_version, observed);
+        assert_eq!(
+            require_protocol_identity("0.8.115.0", &observed, Some(adapter)),
+            Ok(adapter)
+        );
+        for version in ["0.8.106.65535", "0.8.0115.0", "0.8.65536.0"] {
+            assert!(require_protocol_identity(version, version, None).is_err());
         }
+    }
+
+    #[test]
+    fn admitted_versions_keep_the_strict_shared_wire_contract() {
+        let adapter = require_protocol_identity("0.8.115.0", "0.8.115.0", None).unwrap();
+        assert_eq!(
+            adapter.protocol().list_schema,
+            "WindowsSandboxEnvironments/Id"
+        );
+        assert!(
+            parse_list_ids_v0_8_107_0(br#"{"WindowsSandboxEnvironments":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            parse_list_ids_v0_8_107_0(br#"{"WindowsSandboxEnvironments":[],"extra":true}"#)
+                .is_err()
+        );
+        assert!(parse_start_v0_8_107_0(br#"{"Id":"bad"}"#).is_err());
     }
 }

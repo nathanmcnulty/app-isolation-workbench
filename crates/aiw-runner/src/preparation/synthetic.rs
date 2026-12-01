@@ -13,16 +13,16 @@ pub(crate) fn readiness() -> WindowsSandboxReadiness {
             canonical_path: r"C:\Program Files\WindowsApps\wsb.exe".to_owned(),
             sha256: "a".repeat(64),
             size_bytes: 100,
-            version: Some(PINNED_CLI_VERSION.to_owned()),
+            version: Some(HISTORICAL_CLI_VERSION.to_owned()),
             signature_status: ReadinessState::Available,
         }),
         provider_package: Some(WindowsPackageIdentity {
             name: "MicrosoftWindows.WindowsSandbox".to_owned(),
-            full_name: format!("MicrosoftWindows.WindowsSandbox_{PINNED_CLI_VERSION}_x64"),
+            full_name: format!("MicrosoftWindows.WindowsSandbox_{HISTORICAL_CLI_VERSION}_x64"),
             family_name: "MicrosoftWindows.WindowsSandbox_8wekyb3d8bbwe".to_owned(),
             publisher: "CN=Microsoft Corporation".to_owned(),
             publisher_id: "8wekyb3d8bbwe".to_owned(),
-            version: PINNED_CLI_VERSION.to_owned(),
+            version: HISTORICAL_CLI_VERSION.to_owned(),
             architecture: "x64".to_owned(),
             signature_kind: "store".to_owned(),
             status_ok: true,
@@ -47,11 +47,7 @@ pub(crate) fn readiness() -> WindowsSandboxReadiness {
             volume_serial_number: "2".repeat(16),
             file_id: "6".repeat(32),
         }),
-        cli_protocol: Some(WindowsSandboxCliProtocol {
-            cli_version: PINNED_CLI_VERSION.to_owned(),
-            protocol: PINNED_CLI_PROTOCOL.to_owned(),
-            list_schema: PINNED_LIST_SCHEMA.to_owned(),
-        }),
+        cli_protocol: Some(aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol()),
         app_execution_alias: None,
         current_sessions: ReadinessState::Available,
         current_session_ids: vec![],
@@ -99,7 +95,7 @@ pub(crate) fn protected_paired_fixture(
     let package = ready.provider_package.as_mut().unwrap();
     package.family_name = "MicrosoftWindows.WindowsSandbox_cw5n1h2txyewy".into();
     package.publisher_id = "cw5n1h2txyewy".into();
-    package.version = PINNED_CLI_VERSION.into();
+    package.version = HISTORICAL_CLI_VERSION.into();
     ready.catalog_trust.as_mut().unwrap().trust_policy = "cacheOnlyWholeChainExcludeRoot".into();
 
     let windows = aiw_probe::WindowsVersionObservation {

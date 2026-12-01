@@ -66,10 +66,7 @@ pub const WSB_PLANNING_IMPORT_RESULT_SCHEMA_VERSION: &str =
 
 const READINESS_SCHEMA: &str = "aiw.dev/windows-sandbox-readiness/v0alpha2";
 const INSTALL_DISCOVERY_PREPARATION: &str = "aiw.dev/wsb-preparation-receipt/v0alpha7";
-const PINNED_CLI_VERSION: &str = "0.8.107.0";
-// Historical builders keep their original protocol; generic v2 selects explicitly.
-const PINNED_CLI_PROTOCOL: &str = "windowsSandboxCli/v0.8.107.0";
-const PINNED_LIST_SCHEMA: &str = "WindowsSandboxEnvironments/Id";
+const HISTORICAL_CLI_VERSION: &str = "0.8.107.0";
 const GUEST_AGENT_FILE: &str = "aiw-guest-agent.exe";
 const MSI_FILE: &str = "application.msi";
 const BAMBU_FILE: &str = "application.exe";
@@ -591,41 +588,30 @@ impl WsbPreparationReceipt {
                 "receipt identity bindings are inconsistent".to_owned(),
             ));
         }
-        require_pinned_protocol(&self.provider_protocol)?;
+        require_supported_protocol(&self.provider_protocol)?;
         if historical
             && self.application_assessment.is_some()
             && self.schema_version == application_assessment::HISTORICAL_APPLICATION_PREPARATION_V1
-            && self.provider_protocol.cli_version != PINNED_CLI_VERSION
+            && self.provider_protocol.cli_version != HISTORICAL_CLI_VERSION
         {
             return Err(WsbPreparationError::Contract(
                 "historical v1 preparation did not authorize a new protocol".into(),
             ));
         }
-        if install_discovery
-            && (self.provider_protocol
-                != aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol()
-                || self.provider_package.version != self.provider_protocol.cli_version)
+        let historical_static_baseline = deferred
+            && self.application_assessment.is_none()
+            && self.provider_protocol.cli_version == HISTORICAL_CLI_VERSION;
+        let historical_generic_v1 = historical
+            && self.schema_version == application_assessment::HISTORICAL_APPLICATION_PREPARATION_V1;
+        if (!historical_static_baseline
+            && !historical_generic_v1
+            && self.provider_package.version != self.provider_protocol.cli_version)
+            || (!deferred
+                && self.provider.version.as_deref() != Some(&self.provider_protocol.cli_version))
         {
             return Err(WsbPreparationError::Readiness(
-                "install discovery requires the qualified exact114 protocol".into(),
-            ));
-        }
-        if self.application_assessment.is_none()
-            && !install_discovery
-            && self.provider_protocol.cli_version != PINNED_CLI_VERSION
-        {
-            return Err(WsbPreparationError::Readiness(
-                "legacy preparation remains exact107 only".into(),
-            ));
-        }
-        if self.application_assessment.is_some()
-            && !(historical
-                && self.schema_version
-                    == application_assessment::HISTORICAL_APPLICATION_PREPARATION_V1)
-            && self.provider_package.version != self.provider_protocol.cli_version
-        {
-            return Err(WsbPreparationError::Readiness(
-                "required protocol differs from static registered package version".into(),
+                "preparation protocol differs from the recorded provider or Store package version"
+                    .into(),
             ));
         }
         if let Some(assessment) = &self.application_assessment {
@@ -696,6 +682,14 @@ impl PreparedWsbArtifacts {
         }
         if self.receipt.application_assessment.is_some() {
             return application_assessment::validate_application_artifacts(self, historical);
+        }
+        let legacy = aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol();
+        if self.run_plan.windows_sandbox_protocol().unwrap_or(&legacy)
+            != &self.receipt.provider_protocol
+        {
+            return Err(WsbPreparationError::Contract(
+                "approved plan and preparation provider protocols differ".into(),
+            ));
         }
         let mut profile_plan = self.wsb_plan.clone();
         if self.receipt.msi.is_some()
@@ -912,11 +906,6 @@ pub fn build_wsb_preparation(
         .cli_protocol
         .as_ref()
         .ok_or_else(|| WsbPreparationError::Readiness("CLI protocol is absent".into()))?;
-    if protocol.cli_version != PINNED_CLI_VERSION {
-        return Err(WsbPreparationError::Readiness(
-            "legacy preparation requires exact107 protocol".into(),
-        ));
-    }
     let artifacts = build_preparation_identity(
         run_id,
         project,
@@ -980,7 +969,7 @@ fn build_preparation_identity(
     let wsb_plan_sha256 = canonical_hash(&wsb_plan)?;
     let project_revision_sha256 = project_revision_hash(project)
         .map_err(|error| WsbPreparationError::Project(error.to_string()))?;
-    let run_plan = RunPlan::new(
+    let mut run_plan = RunPlan::new(
         run_id,
         &project.metadata.name,
         &project_revision_sha256,
@@ -1004,6 +993,7 @@ fn build_preparation_identity(
         ],
     )
     .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
+    bind_legacy_provider_protocol(&mut run_plan, protocol)?;
     let run_plan_sha256 = run_plan
         .hash()
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
@@ -1047,46 +1037,15 @@ fn build_preparation_identity(
     Ok(artifacts)
 }
 
-fn build_msi_base(
-    run_id: &str,
-    project: &Project,
-    readiness: &WindowsSandboxReadiness,
-    workspace: &WorkspaceBindingEvidence,
-    guest_agent: &BinaryIdentity,
-    created_at: &str,
-    discovery: bool,
-) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
-    if !discovery {
-        return build_wsb_preparation(
-            run_id,
-            project,
-            readiness,
-            workspace,
-            guest_agent,
-            created_at,
-        );
+fn bind_legacy_provider_protocol(
+    plan: &mut RunPlan,
+    protocol: &WindowsSandboxCliProtocol,
+) -> Result<(), WsbPreparationError> {
+    if protocol.cli_version != HISTORICAL_CLI_VERSION {
+        plan.bind_windows_sandbox_protocol(protocol.clone())
+            .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
     }
-    let trusted = require_readiness(readiness)?;
-    let protocol = aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol();
-    if readiness.cli_protocol.as_ref() != Some(&protocol)
-        || trusted.package.version != protocol.cli_version
-    {
-        return Err(WsbPreparationError::Readiness(
-            "install discovery requires the qualified exact114 protocol".into(),
-        ));
-    }
-    build_preparation_identity(
-        run_id,
-        project,
-        workspace,
-        guest_agent,
-        created_at,
-        trusted,
-        &readiness.schema_version,
-        readiness.os_version.as_ref(),
-        &protocol,
-        false,
-    )
+    Ok(())
 }
 
 pub fn build_wsb_msi_preparation(
@@ -1117,14 +1076,13 @@ pub fn build_wsb_msi_preparation(
             "compiled scenario differs from project".to_owned(),
         ));
     }
-    let mut artifacts = build_msi_base(
+    let mut artifacts = build_wsb_preparation(
         run_id,
         project,
         readiness,
         workspace,
         guest_agent,
         created_at,
-        msi.scenario.uses_generic_installer(),
     )?;
     artifacts.wsb_plan.probe.output = GUEST_MSI_RESULT.to_owned();
     artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan)?;
@@ -1156,6 +1114,12 @@ pub fn build_wsb_msi_preparation(
         vec![msi_trust_delta(&msi), TRUST_DELTA_MAPPINGS.to_owned()],
     )
     .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    if !msi.scenario.uses_generic_installer() {
+        bind_legacy_provider_protocol(
+            &mut artifacts.run_plan,
+            &artifacts.receipt.provider_protocol,
+        )?;
+    }
     artifacts.receipt.run_plan_sha256 = artifacts
         .run_plan
         .hash()
@@ -1233,6 +1197,10 @@ pub fn build_wsb_bambu_preparation(
         ],
     )
     .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    bind_legacy_provider_protocol(
+        &mut artifacts.run_plan,
+        &artifacts.receipt.provider_protocol,
+    )?;
     artifacts.receipt.run_plan_sha256 = artifacts
         .run_plan
         .hash()
@@ -1313,7 +1281,7 @@ pub(crate) fn require_readiness(
         .cli_protocol
         .as_ref()
         .ok_or_else(|| WsbPreparationError::Readiness("CLI protocol is absent".to_owned()))?;
-    require_pinned_protocol(protocol)?;
+    require_supported_protocol(protocol)?;
     if provider.version.as_deref() != Some(protocol.cli_version.as_str()) {
         return Err(WsbPreparationError::Readiness(
             "runtime binary version and tuple differ".into(),
@@ -1459,12 +1427,12 @@ pub(crate) fn require_current_readiness_matches_receipt(
     Ok(())
 }
 
-fn require_pinned_protocol(
+fn require_supported_protocol(
     protocol: &WindowsSandboxCliProtocol,
 ) -> Result<(), WsbPreparationError> {
     if protocol.adapter().is_err() {
         return Err(WsbPreparationError::Readiness(
-            "Windows Sandbox CLI protocol does not match the pinned contract".to_owned(),
+            "Windows Sandbox CLI protocol does not match the supported contract".to_owned(),
         ));
     }
     Ok(())
@@ -1803,15 +1771,13 @@ fn prepare_bundle(
             None, // The installer is staged only after the base preparation is built.
             staged_document.is_some(),
         )?;
-        let discovery = matches!(&held_application, Some((_, PreparedApplicationScenario::Msi(scenario))) if scenario.uses_generic_installer());
-        let mut artifacts = build_msi_base(
+        let mut artifacts = build_wsb_preparation(
             run_id,
             project,
             &readiness,
             workspace.evidence(),
             &guest_agent,
             created_at,
-            discovery,
         )?;
         let held_staged_application = if let Some((held, scenario)) = &mut held_application {
             let (file_name, expected_receipt) = match (&application_input, &*scenario) {
@@ -3739,6 +3705,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn newer_golden_preparation_binds_exact_provider_in_approval() {
+        let with_version = |version: &str| {
+            let mut ready = readiness();
+            let protocol = aiw_probe::WindowsSandboxCliAdapter::from_version(version)
+                .unwrap()
+                .protocol();
+            ready.provider_binary.as_mut().unwrap().version = Some(protocol.cli_version.clone());
+            ready.provider_package.as_mut().unwrap().version = protocol.cli_version.clone();
+            ready.cli_protocol = Some(protocol);
+            ready
+        };
+        let build = |ready: &WindowsSandboxReadiness| {
+            build_wsb_preparation("run-one", &project(), ready, &workspace(), &guest(), "now")
+                .unwrap()
+        };
+        let baseline = build(&readiness());
+        let ready = with_version("0.8.115.0");
+        let newer = build(&ready);
+        newer.validate().unwrap();
+        assert_eq!(baseline.run_plan.windows_sandbox_protocol(), None);
+        assert_eq!(
+            newer.run_plan.windows_sandbox_protocol(),
+            Some(&newer.receipt.provider_protocol)
+        );
+        assert_ne!(
+            baseline.run_plan.hash().unwrap(),
+            newer.run_plan.hash().unwrap()
+        );
+        runtime_identity_matches_receipt(&newer.receipt, &ready).unwrap();
+        assert!(
+            runtime_identity_matches_receipt(&newer.receipt, &with_version("0.8.116.0")).is_err()
+        );
+
+        let mut unbound = newer;
+        unbound.run_plan = baseline.run_plan;
+        unbound.receipt.run_plan_sha256 = unbound.run_plan.hash().unwrap();
+        assert!(unbound.validate().is_err());
+    }
+
+    #[test]
     fn strict_receipt_rejects_unknown_fields_and_mutation_claims() {
         let artifacts = build_wsb_preparation(
             "run-one",
@@ -4381,7 +4387,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reviewed_msi_preparation_binds_exact114_and_prior_selection_in_the_approval() {
+    fn reviewed_msi_preparation_binds_observed_protocol_and_prior_selection_in_the_approval() {
         let mut project = msi_project();
         let aiw_schema::ApplicationSource::Msi(source) = &mut project.application else {
             unreachable!()
@@ -4394,7 +4400,9 @@ pub(crate) mod tests {
         };
         *image = "Tool.exe".into();
         let mut ready = readiness();
-        let protocol = aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol();
+        let protocol = aiw_probe::WindowsSandboxCliAdapter::from_version("0.8.115.0")
+            .unwrap()
+            .protocol();
         ready.provider_package.as_mut().unwrap().version = protocol.cli_version.clone();
         ready.provider_binary.as_mut().unwrap().version = Some(protocol.cli_version.clone());
         ready.cli_protocol = Some(protocol.clone());

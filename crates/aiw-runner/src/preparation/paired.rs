@@ -114,6 +114,10 @@ fn finish_paired_preparation(
         vec![CONTROL_TRUST_DELTA.into(), TRUST_DELTA_MAPPINGS.into()],
     )
     .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    bind_legacy_provider_protocol(
+        &mut artifacts.run_plan,
+        &artifacts.receipt.provider_protocol,
+    )?;
     artifacts.receipt.run_plan_sha256 = artifacts
         .run_plan
         .hash()
@@ -217,11 +221,9 @@ pub fn build_wsb_static_paired_preparation(
     controls: WsbPairedControls,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     let trusted = require_static_identity(identity)?;
-    let protocol = WindowsSandboxCliProtocol {
-        cli_version: PINNED_CLI_VERSION.into(),
-        protocol: "windowsSandboxCli/v0.8.107.0".into(),
-        list_schema: "WindowsSandboxEnvironments/Id".into(),
-    };
+    let protocol = aiw_probe::WindowsSandboxCliAdapter::from_version(&identity.package.version)
+        .map_err(|error| WsbPreparationError::Readiness(error.into()))?
+        .protocol();
     let base = build_preparation_identity(
         run_id,
         project,

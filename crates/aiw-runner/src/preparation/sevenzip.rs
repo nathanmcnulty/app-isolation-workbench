@@ -147,6 +147,7 @@ fn finish_sevenzip_preparation(
         vec![SEVENZIP_TRUST_DELTA.into(), TRUST_DELTA_MAPPINGS.into()],
     )
     .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    bind_legacy_provider_protocol(&mut base.run_plan, &base.receipt.provider_protocol)?;
     base.receipt.run_plan_sha256 = base
         .run_plan
         .hash()
@@ -167,11 +168,9 @@ pub fn build_wsb_static_sevenzip_preparation(
     assessment: WsbSevenZipAssessment,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     let trusted = require_static_identity(identity)?;
-    let protocol = WindowsSandboxCliProtocol {
-        cli_version: PINNED_CLI_VERSION.into(),
-        protocol: PINNED_CLI_PROTOCOL.into(),
-        list_schema: PINNED_LIST_SCHEMA.into(),
-    };
+    let protocol = aiw_probe::WindowsSandboxCliAdapter::from_version(&identity.package.version)
+        .map_err(|error| WsbPreparationError::Readiness(error.into()))?
+        .protocol();
     let base = build_preparation_identity(
         run_id,
         project,
