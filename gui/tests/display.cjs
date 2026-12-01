@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { clean, reviewSummary } = require("../ui/display.js");
+const { clean, reviewSummary, retainedAssessmentSummary } = require("../ui/display.js");
 
 test("VM MSIX review names the dedicated target, network, sign-in and recovery boundary", () => {
   const value={profile:"notepad-plus-plus-msix-vm107",worker:{vmId:107,checkpoint:"aiw-msix-worker107-tls-clean-r1"},workflow:"Install, edit, uninstall, collect, restore"};
@@ -46,5 +46,46 @@ test("unknown or incomplete recipes do not get a guessed overview", () => {
     { schemaVersion: "aiw.dev/admin-bambu-recipe/v0alpha1", executionIdentity: "elevated", dataLifetime: "temporary" },
     { schemaVersion: "aiw.dev/wsb-msi-recipe-inspection/v0alpha1", recipe: { data: { lifetime: "temporary" }, limitations: ["", "execution"], trustDeltas: ["known", {}] } }]) {
     assert.equal(reviewSummary(value), null);
+  }
+});
+
+test("retained assessment overview uses the recorded publication and cleanup states", () => {
+  const version = "aiw.dev/generic-application-run-report";
+  const report = { runId: "one", gaps: ["Descendants unmeasured"], recordedCleanupVerified: null };
+  const cases = [
+    ["v0alpha1", "notRun", /No execution evidence/, /approval and execution history/],
+    ["v0alpha1", "incompletePublication", /missing/, /diagnose the interruption/],
+    ["v0alpha1", "verified", /Legacy completion receipt/, /historical report/],
+    ["v0alpha2", "incompleteStart", /Start consumed/, /original records/],
+    ["v0alpha3", "incompleteOrUnauthenticatedPublication", /unauthenticated/, /original preparation record/],
+    ["v0alpha3", "authenticatedLocalStart", /authenticated against the local Start/, /function results and coverage/],
+  ];
+  for (const [schema, evidenceStatus, evidence, nextStep] of cases) {
+    const summary = retainedAssessmentSummary(JSON.stringify({
+      ...report, schemaVersion: `${version}/${schema}`, evidenceStatus,
+    }), report.runId);
+    assert.match(summary.evidence, evidence);
+    assert.match(summary.nextStep, nextStep);
+    assert.equal(summary.cleanup, "Unmeasured");
+    assert.deepEqual(summary.gaps, report.gaps);
+  }
+  for (const [recordedCleanupVerified, label] of [[true, "Verified"], [false, "Unverified"]]) {
+    const summary = retainedAssessmentSummary(JSON.stringify({
+      ...report, schemaVersion: `${version}/v0alpha3`, evidenceStatus: "authenticatedLocalStart", recordedCleanupVerified,
+    }), report.runId);
+    assert.equal(summary.cleanup, label);
+  }
+});
+
+test("unknown, malformed and mismatched retained reports fall back to the raw view", () => {
+  const report = {
+    schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3",
+    runId: "one", evidenceStatus: "incompleteStart", recordedCleanupVerified: null, gaps: [],
+  };
+  for (const value of ["{", JSON.stringify(null), report,
+    ...[{ schemaVersion: "aiw.dev/generic-application-run-report/v0alpha30" }, { runId: "two" },
+      { evidenceStatus: "constructor" }, { recordedCleanupVerified: "true" }, { gaps: [{}] }]
+      .map(changes => JSON.stringify({ ...report, ...changes }))]) {
+    assert.equal(retainedAssessmentSummary(value, "one"), null);
   }
 });
