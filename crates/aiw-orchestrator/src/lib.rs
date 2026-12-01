@@ -2990,16 +2990,8 @@ impl RunLayout {
         if has_target && !has_pending && !has_partial_pending {
             // A completed revocation can already be bound by a discard
             // checkpoint. Replacing it would change its file identity.
-            let complete = run
-                .reopen_file_readonly("wsb-revocation.json")
-                .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
-            let mut observed = Vec::new();
-            complete
-                .as_file()
-                .take(MAX_ARTIFACT + 1)
-                .read_to_end(&mut observed)
-                .map_err(|error| storage_error("revocation", &self.run_id, error))?;
-            if observed != json_file_bytes(revocation, &self.run_id)?
+            let bytes = json_file_bytes(revocation, &self.run_id)?;
+            if !self.bound_revocation_file_matches(run, "wsb-revocation.json", &bytes)?
                 || hash_value(revocation)? != expected_hash
             {
                 return Err(run_error(
@@ -3009,9 +3001,7 @@ impl RunLayout {
                     &self.run_id,
                 ));
             }
-            return complete
-                .revalidate()
-                .map_err(|error| workspace_storage_error("revocation", &self.run_id, error));
+            return Ok(());
         }
 
         if has_pending {
@@ -3573,14 +3563,46 @@ impl RunLayout {
                 hash: record.hash.clone(),
             };
             let head_bytes = json_file_bytes(&head, &self.run_id)?;
-            reconcile_bound_wsb_file(
-                &heads,
-                &head_name(record.sequence),
-                &head_bytes,
-                &self.run_id,
-            )?;
+            let leaf = head_name(record.sequence);
+            let target = heads.final_path().join(&leaf);
+            let pending = self.pending_path(&target);
+            if optional_non_reparse_file(&target, &self.run_id, "revocation")?
+                && !optional_non_reparse_file(&pending, &self.run_id, "revocation")?
+            {
+                // A complete checkpoint binds these journal heads by file ID.
+                if !self.bound_revocation_file_matches(&heads, &leaf, &head_bytes)? {
+                    return Err(run_error(
+                        "AIW_JOURNAL_TAMPERED",
+                        "committed revocation journal head differs from its exact expected bytes",
+                        "revocation",
+                        &self.run_id,
+                    ));
+                }
+            } else {
+                reconcile_bound_wsb_file(&heads, &leaf, &head_bytes, &self.run_id)?;
+            }
         }
         Ok(records)
+    }
+
+    #[cfg(windows)]
+    fn bound_revocation_file_matches(
+        &self,
+        parent: &BoundWorkspaceDirectory,
+        leaf: &str,
+        expected: &[u8],
+    ) -> Result<bool, AiwError> {
+        let file = parent
+            .reopen_file_readonly(leaf)
+            .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
+        let mut observed = Vec::new();
+        file.as_file()
+            .take(MAX_ARTIFACT + 1)
+            .read_to_end(&mut observed)
+            .map_err(|error| storage_error("revocation", &self.run_id, error))?;
+        file.revalidate()
+            .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
+        Ok(observed == expected)
     }
 
     fn preflight_revocation_head_repair_locked(
@@ -8387,7 +8409,7 @@ mod tests {
             assert_eq!(records[1].event.kind, RunEventKind::RevocationIntent);
             assert_eq!(records[2].event.kind, RunEventKind::RevocationRecorded);
 
-            let (run, _) = layout
+            let (run, heads) = layout
                 .bind_wsb_revocation_run_directories(&workspace)
                 .unwrap();
             let original_revocation = run
@@ -8395,6 +8417,34 @@ mod tests {
                 .unwrap()
                 .identity()
                 .clone();
+            let head_identities = || {
+                records
+                    .iter()
+                    .map(|record| {
+                        heads
+                            .reopen_file_readonly(&head_name(record.sequence))
+                            .unwrap()
+                            .identity()
+                            .clone()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let original_heads = head_identities();
+            let lease = layout.acquire_wsb_revocation_lease().unwrap();
+            let mut wrong_retry = lease.begin_bound(&workspace).unwrap();
+            let mut changed = revocation.clone();
+            changed.requested_at = "later".to_owned();
+            assert_eq!(
+                wrong_retry
+                    .persist_staged_revocation_bound(&workspace, &changed)
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "AIW_WSB_REVOCATION_CONFLICT"
+            );
+            drop(wrong_retry);
+            assert_eq!(head_identities(), original_heads);
+
             let lease = layout.acquire_wsb_revocation_lease().unwrap();
             let mut exact_retry = lease.begin_bound(&workspace).unwrap();
             exact_retry
@@ -8408,7 +8458,9 @@ mod tests {
                     .identity(),
                 &original_revocation
             );
+            assert_eq!(head_identities(), original_heads);
             assert_eq!(layout.load_records(false).unwrap(), records);
+            drop(heads);
             drop(run);
 
             drop(workspace);

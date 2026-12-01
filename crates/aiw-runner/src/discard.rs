@@ -1998,15 +1998,44 @@ fn materialize_discard_checkpoint(
                         "persisted discard checkpoint is not the strict schema: {error}"
                     ))
                 })?;
-            if canonical_bytes(&checkpoint)? != existing.checkpoint()
-                || checkpoint.revocation != *authority.revocation()
-                || checkpoint.inventory != inventory_receipt.inventory
-                || checkpoint.checkpoint_file.parent_id != *existing.binding().parent_id()
-                || checkpoint.checkpoint_file.file_id != *existing.binding().checkpoint_id()
-            {
-                return Err(WsbDiscardPreparationError::Contract(
-                    "persisted discard checkpoint differs from fresh held authority".to_owned(),
-                ));
+            let difference = if canonical_bytes(&checkpoint)? != existing.checkpoint() {
+                Some("canonical bytes".to_owned())
+            } else if checkpoint.revocation != *authority.revocation() {
+                Some("revocation binding".to_owned())
+            } else if checkpoint.inventory != inventory_receipt.inventory {
+                let observed = &inventory_receipt.inventory;
+                let category = if let Some((old, current)) = checkpoint
+                    .inventory
+                    .objects
+                    .iter()
+                    .zip(&observed.objects)
+                    .find(|(old, current)| old != current)
+                {
+                    let field = if old.id != current.id {
+                        "file identity"
+                    } else if old.ea != current.ea {
+                        "extended attributes"
+                    } else if old.size_bytes != current.size_bytes || old.sha256 != current.sha256 {
+                        "file content"
+                    } else {
+                        "object metadata"
+                    };
+                    format!("fixed inventory {:?} {field}", old.kind)
+                } else {
+                    "fixed inventory header or object count".to_owned()
+                };
+                Some(category)
+            } else if checkpoint.checkpoint_file.parent_id != *existing.binding().parent_id() {
+                Some("checkpoint parent identity".to_owned())
+            } else if checkpoint.checkpoint_file.file_id != *existing.binding().checkpoint_id() {
+                Some("checkpoint file identity".to_owned())
+            } else {
+                None
+            };
+            if let Some(difference) = difference {
+                return Err(WsbDiscardPreparationError::Contract(format!(
+                    "persisted discard checkpoint differs from fresh held authority ({difference})"
+                )));
             }
             checkpoint
                 .validate()
