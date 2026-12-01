@@ -60,6 +60,91 @@ function Resolve-OrdinaryDirectory([string]$Path) {
     return $item.FullName
 }
 
+if (-not ('AiwAssessmentDistribution.DirectoryHandle' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace AiwAssessmentDistribution
+{
+    public static class DirectoryHandle
+    {
+        private const uint FileListDirectory = 0x1;
+        private const uint FileReadAttributes = 0x80;
+        private const uint FileShareReadAndWrite = 0x3;
+        private const uint OpenExisting = 3;
+        private const uint BackupSemantics = 0x02000000;
+        private const uint OpenReparsePoint = 0x00200000;
+        private const int FileAttributeTagInfoClass = 9;
+        private const uint FileAttributeDirectory = 0x10;
+        private const uint FileAttributeReparsePoint = 0x400;
+        private const uint NormalizedVolumeGuidPath = 0x1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTagInfo
+        {
+            public uint Attributes;
+            public uint ReparseTag;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass,
+            out FileAttributeTagInfo information, uint size);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path,
+            uint capacity, uint flags);
+
+        public static SafeFileHandle OpenOrdinary(string path)
+        {
+            // Hold the directory against delete or rename while assembly uses it.
+            SafeFileHandle handle = CreateFileW(path, FileListDirectory | FileReadAttributes, FileShareReadAndWrite,
+                IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+            try
+            {
+                if (handle.IsInvalid)
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not hold directory: " + path);
+                if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfoClass,
+                    out FileAttributeTagInfo info, (uint)Marshal.SizeOf<FileAttributeTagInfo>()))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not inspect held directory: " + path);
+                if ((info.Attributes & (FileAttributeDirectory | FileAttributeReparsePoint)) != FileAttributeDirectory)
+                    throw new IOException("Expected an ordinary directory: " + path);
+                return handle;
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        public static string GetPhysicalPath(SafeFileHandle handle)
+        {
+            var path = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, NormalizedVolumeGuidPath);
+            if (length == 0)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not resolve the held directory");
+            if (length >= (uint)path.Capacity)
+                throw new IOException("Held directory has no bounded volume GUID path");
+            string normalized = path.ToString();
+            if (!normalized.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Held directory has no volume GUID path");
+            return normalized.TrimEnd('\\');
+        }
+    }
+}
+'@
+}
+
 function Open-AssemblyInput([string]$Path, [long]$MaximumBytes) {
     $item = Get-OrdinaryItem $Path
     if ($item.PSIsContainer) { throw "Expected a file: $Path" }
@@ -112,11 +197,7 @@ $sources = [ordered]@{
 $output = Resolve-LocalPath $OutputDirectory
 $parent = Resolve-OrdinaryDirectory ([IO.Path]::GetDirectoryName($output))
 if (Test-Path -LiteralPath $output) { throw 'Assembly requires a fresh output directory' }
-$repository = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-if ($output.Equals($repository, [StringComparison]::OrdinalIgnoreCase) -or
-    $output.StartsWith($repository + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Distribution output must be outside the source checkout'
-}
+$repository = Resolve-OrdinaryDirectory (Split-Path -Parent $PSScriptRoot)
 
 $stageLeaf = 'aiw-assessment-assembly-' + [guid]::NewGuid().ToString('N')
 $stage = Join-Path $parent $stageLeaf
@@ -127,7 +208,18 @@ $packageCreated = $false
 $createdFiles = [Collections.Generic.List[string]]::new()
 $inputs = [ordered]@{}
 $manifest = $null
+$repositoryHandle = $null
+$parentHandle = $null
 try {
+    $repositoryHandle = [AiwAssessmentDistribution.DirectoryHandle]::OpenOrdinary($repository)
+    $parentHandle = [AiwAssessmentDistribution.DirectoryHandle]::OpenOrdinary($parent)
+    $physicalRepository = [AiwAssessmentDistribution.DirectoryHandle]::GetPhysicalPath($repositoryHandle)
+    $physicalParent = [AiwAssessmentDistribution.DirectoryHandle]::GetPhysicalPath($parentHandle)
+    if ($physicalParent.Equals($physicalRepository, [StringComparison]::OrdinalIgnoreCase) -or
+        $physicalParent.StartsWith($physicalRepository + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Distribution output must be outside the source checkout'
+    }
+
     $manifest = Open-AssemblyInput (Resolve-LocalPath $ManifestPath) 16KB
     $observedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifest)).ToLowerInvariant()
     if ($observedHash -cne $ManifestSha256) {
@@ -168,21 +260,26 @@ try {
         exactInventory = $true
     } | ConvertTo-Json -Compress
 } finally {
-    foreach ($inputFile in $inputs.Values) { $inputFile.Dispose() }
-    if ($manifest) { $manifest.Dispose() }
-    if ($stageCreated) {
-        if ([IO.Path]::GetDirectoryName($stage) -cne $parent -or
-            [IO.Path]::GetFileName($stage) -cnotmatch '\Aaiw-assessment-assembly-[0-9a-f]{32}\z') {
-            throw 'Refusing cleanup outside the owned assembly stage'
+    try {
+        foreach ($inputFile in $inputs.Values) { $inputFile.Dispose() }
+        if ($manifest) { $manifest.Dispose() }
+        if ($stageCreated) {
+            if ([IO.Path]::GetDirectoryName($stage) -cne $parent -or
+                [IO.Path]::GetFileName($stage) -cnotmatch '\Aaiw-assessment-assembly-[0-9a-f]{32}\z') {
+                throw 'Refusing cleanup outside the owned assembly stage'
+            }
+            $null = Get-OrdinaryItem $stage
+            if ($packageCreated) { $null = Get-OrdinaryItem $package }
+            foreach ($path in $createdFiles) {
+                $item = Get-OrdinaryItem $path
+                if ($item.PSIsContainer) { throw 'Refusing to remove a directory in place of an owned file' }
+                [IO.File]::Delete($path)
+            }
+            if ($packageCreated) { [IO.Directory]::Delete($package, $false) }
+            [IO.Directory]::Delete($stage, $false)
         }
-        $null = Get-OrdinaryItem $stage
-        if ($packageCreated) { $null = Get-OrdinaryItem $package }
-        foreach ($path in $createdFiles) {
-            $item = Get-OrdinaryItem $path
-            if ($item.PSIsContainer) { throw 'Refusing to remove a directory in place of an owned file' }
-            [IO.File]::Delete($path)
-        }
-        if ($packageCreated) { [IO.Directory]::Delete($package, $false) }
-        [IO.Directory]::Delete($stage, $false)
+    } finally {
+        if ($parentHandle) { $parentHandle.Dispose() }
+        if ($repositoryHandle) { $repositoryHandle.Dispose() }
     }
 }

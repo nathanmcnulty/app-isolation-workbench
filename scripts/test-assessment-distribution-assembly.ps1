@@ -36,6 +36,8 @@ function Get-LowerHash([string]$Path) {
 }
 
 function Assert-Refused([string]$Label, [string]$Message, [hashtable]$Parameters, [switch]$Existing) {
+    $destinationParent = Split-Path -Parent $Parameters.OutputDirectory
+    $previousStages = @(Get-ChildItem -LiteralPath $destinationParent -Force -Filter 'aiw-assessment-assembly-*' -Name)
     try {
         & $assembler @Parameters | Out-Null
     } catch {
@@ -43,7 +45,8 @@ function Assert-Refused([string]$Label, [string]$Message, [hashtable]$Parameters
         if ((Test-Path -LiteralPath $Parameters.OutputDirectory) -ne $Existing.IsPresent) {
             throw "Unexpected output state after refusing $Label"
         }
-        if (Get-ChildItem -LiteralPath $root -Force -Filter 'aiw-assessment-assembly-*') {
+        if (Get-ChildItem -LiteralPath $destinationParent -Force -Filter 'aiw-assessment-assembly-*' -Name |
+            Where-Object { $_ -cnotin $previousStages }) {
             throw "Disposable assembly stage remains after refusing $Label"
         }
         $cases.Add($Label)
@@ -92,6 +95,16 @@ try {
     }
     $cases.Add('published exact inert handoff')
     Assert-Refused 'existing destination' 'fresh output directory' $params -Existing
+
+    $wrong = $params.Clone()
+    $insideLeaf = 'aiw-refused-output-' + [guid]::NewGuid().ToString('N')
+    $checkout = Split-Path -Parent $PSScriptRoot
+    $wrong.OutputDirectory = Join-Path $checkout $insideLeaf
+    Assert-Refused 'output parent is the checkout' 'outside the source checkout' $wrong
+    $caseVariant = Join-Path $checkout 'SCRIPTS'
+    $insideParent = if (Test-Path -LiteralPath $caseVariant -PathType Container) { $caseVariant } else { $PSScriptRoot }
+    $wrong.OutputDirectory = Join-Path $insideParent $insideLeaf
+    Assert-Refused 'output parent is inside the checkout' 'outside the source checkout' $wrong
 
     $negative = $params.Clone()
     $negative.OutputDirectory = Join-Path $root 'refused'
