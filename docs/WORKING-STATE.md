@@ -38,11 +38,10 @@ records merged revisions, checks and issue dispositions.
 
 ## Remaining scope
 
-- Public prepared discard and staged recovery are the sole outstanding
-  stabilization blocker. The private 19-object proof is retained. VM107 on
-  Sandbox 0.8.114.0 refused an earlier exact-version check before discard.
+- Public prepared discard and staged recovery use the fixed 19-object tree.
   Current admission accepts trusted registrations from 0.8.107.0 upward.
-  Public discard and staged recovery still need fresh native proof on VM107. [Issue #28](https://github.com/nathanmcnulty/app-isolation-workbench/issues/28),
+  The exact provider remains part of the run identity. Native proof and
+  stabilization disposition are tracked in the public discard PR. [Issue #28](https://github.com/nathanmcnulty/app-isolation-workbench/issues/28),
   [private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
   [public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 - Broader normal-use workflows, effective descendant and policy measurements,

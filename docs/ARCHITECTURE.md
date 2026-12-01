@@ -151,10 +151,10 @@ exact disposition chain and physical absence. The private proof covers strict
 reopen recovery after process interruption. Parent-directory and power-loss
 durability remain unmeasured.
 
-Public CLI native discard and staged recovery still require live validation
-with a trusted Sandbox registration. AIW admits 0.8.107.0 and newer, and discard
-continues to bind the exact prepared provider identity. General retained
-workspace shapes require their own design and verification.
+The public discard PR records native validation for the administrator command
+and staged recovery. AIW admits 0.8.107.0 and newer, and discard continues to bind
+the exact prepared provider identity. General retained workspace shapes require
+their own design and verification.
 [Private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
 [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 

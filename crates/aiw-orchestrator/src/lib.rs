@@ -2987,6 +2987,33 @@ impl RunLayout {
         let has_partial_pending =
             optional_non_reparse_file(&pending_pending, &self.run_id, "revocation")?;
 
+        if has_target && !has_pending && !has_partial_pending {
+            // A completed revocation can already be bound by a discard
+            // checkpoint. Replacing it would change its file identity.
+            let complete = run
+                .reopen_file_readonly("wsb-revocation.json")
+                .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
+            let mut observed = Vec::new();
+            complete
+                .as_file()
+                .take(MAX_ARTIFACT + 1)
+                .read_to_end(&mut observed)
+                .map_err(|error| storage_error("revocation", &self.run_id, error))?;
+            if observed != json_file_bytes(revocation, &self.run_id)?
+                || hash_value(revocation)? != expected_hash
+            {
+                return Err(run_error(
+                    "AIW_WSB_REVOCATION_CONFLICT",
+                    "persisted revocation binding differs from this request",
+                    "revocation",
+                    &self.run_id,
+                ));
+            }
+            return complete
+                .revalidate()
+                .map_err(|error| workspace_storage_error("revocation", &self.run_id, error));
+        }
+
         if has_pending {
             self.verify_revocation_file_locked(&pending, revocation, expected_hash)?;
             if has_partial_pending {
@@ -8359,6 +8386,31 @@ mod tests {
             assert_eq!(records.len(), 3);
             assert_eq!(records[1].event.kind, RunEventKind::RevocationIntent);
             assert_eq!(records[2].event.kind, RunEventKind::RevocationRecorded);
+
+            let (run, _) = layout
+                .bind_wsb_revocation_run_directories(&workspace)
+                .unwrap();
+            let original_revocation = run
+                .reopen_file_readonly("wsb-revocation.json")
+                .unwrap()
+                .identity()
+                .clone();
+            let lease = layout.acquire_wsb_revocation_lease().unwrap();
+            let mut exact_retry = lease.begin_bound(&workspace).unwrap();
+            exact_retry
+                .persist_staged_revocation_bound(&workspace, &revocation)
+                .unwrap();
+            assert_eq!(exact_retry.committed_revocation(), Some(&revocation));
+            drop(exact_retry);
+            assert_eq!(
+                run.reopen_file_readonly("wsb-revocation.json")
+                    .unwrap()
+                    .identity(),
+                &original_revocation
+            );
+            assert_eq!(layout.load_records(false).unwrap(), records);
+            drop(run);
+
             drop(workspace);
             fs::remove_dir_all(base).unwrap();
         }

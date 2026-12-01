@@ -1528,7 +1528,7 @@ fn validate_discard_retry(
         || intent.workspace_identity_sha256 != revocation.workspace_identity_sha256
         || intent.plan_sha256 != revocation.plan_sha256
         || intent.import_receipt_sha256 != revocation.import_receipt_sha256
-        || intent.control_path != publication.final_path()
+        || !same_windows_path_text(&intent.control_path, publication.final_path())
         || intent.coordination_binding_sha256 != publication.store_key()
         || intent.requested_by != revocation.requested_by
         || intent.requested_at != revocation.requested_at
@@ -2759,6 +2759,23 @@ mod tests {
         assert!(tombstone_matches_cleanup(&intent));
         intent.tombstone_leaf = format!("{TOMBSTONE_PREFIX}{}", "9".repeat(64));
         assert!(!tombstone_matches_cleanup(&intent));
+    }
+
+    #[test]
+    fn retry_control_path_accepts_ordinary_and_extended_dos_spellings() {
+        let publication = r"C:\AIW\.aiw-discard-v1-control";
+        assert!(same_windows_path_text(
+            r"\\?\C:\AIW\.aiw-discard-v1-control",
+            publication
+        ));
+        assert!(!same_windows_path_text(
+            r"\\?\C:\Different\.aiw-discard-v1-control",
+            publication
+        ));
+        assert!(!same_windows_path_text(
+            r"\\?\C:\AIW\.aiw-discard-v1-different",
+            publication
+        ));
     }
 
     #[test]
