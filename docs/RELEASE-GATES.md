@@ -69,6 +69,39 @@ Before resuming a public desktop workflow:
 The first generic release is still experimental. A precise unsupported operation
 is acceptable; a product-name allowlist disguised as a capability check is not.
 
+### Verify an AIW-only staging directory
+
+The [staging verifier](../scripts/verify-assessment-distribution.ps1) checks a flat
+directory containing `aiw.exe`, `aiw-desktop.exe`, `aiw-guest-agent.exe`,
+`aiw-control-fixture.exe`, `LICENSE`, `README.txt` and
+`THIRD-PARTY-NOTICES.txt`. These names are fixed. The verifier refuses extra or
+missing entries, reparse paths, named data streams, and changed member bytes.
+Keep the staging directory under the assembler's control. Leave its location and
+contents fixed during verification. The result records the observed state.
+
+Keep the reviewed UTF-8 JSON inventory separate from the staging directory.
+The inventory limit is 16 KiB. Its `schemaVersion` is
+`aiw.dev/assessment-distribution/v0alpha1`, its
+`sourceRevision` is the full lowercase Git revision, and its `target` is
+`x86_64-pc-windows-msvc`. The `files` array records each member once with its
+exact `path`, integer `sizeBytes` from 1 byte to 128 MiB, and lowercase `sha256`.
+A future assembler can emit this inventory from the reviewed build artifacts
+and notice files.
+Obtain the expected inventory SHA-256 and source revision independently of the
+staged package. Pass those reviewed values and the staged paths on Windows in
+stable x64 PowerShell Core 7.6 or later.
+
+```powershell
+./scripts/verify-assessment-distribution.ps1 -PackageRoot $stagedDirectory `
+    -ManifestPath $reviewedInventory -ManifestSha256 $reviewedInventorySha256 `
+    -SourceRevision $reviewedSourceRevision
+```
+
+Success returns JSON with `exactInventory: true` and the verified identities.
+It establishes agreement with the reviewed inventory. Release acceptance still
+requires build provenance, dependency notice review, signature and archive
+verification, and clean-environment operation. The candidate workflow stays paused.
+
 ## Optional replay and package gate
 
 Assessment release does not require this gate. When delivering an administrator's
