@@ -76,13 +76,17 @@ directory containing `aiw.exe`, `aiw-desktop.exe`, `aiw-guest-agent.exe`,
 `aiw-control-fixture.exe`, `LICENSE`, `README.txt` and
 `THIRD-PARTY-NOTICES.txt`. These names are fixed. The verifier refuses extra or
 missing entries, reparse paths, named data streams, and changed member bytes.
+Keep the staging directory under the assembler's control. Leave its location and
+contents fixed during verification. The result records the observed state.
 
-Keep the reviewed JSON inventory separate from the staging directory. Its
-`schemaVersion` is `aiw.dev/assessment-distribution/v0alpha1`, its
+Keep the reviewed UTF-8 JSON inventory separate from the staging directory.
+The inventory limit is 16 KiB. Its `schemaVersion` is
+`aiw.dev/assessment-distribution/v0alpha1`, its
 `sourceRevision` is the full lowercase Git revision, and its `target` is
 `x86_64-pc-windows-msvc`. The `files` array records each member once with its
-exact `path`, integer `sizeBytes` and lowercase `sha256`. A future assembler
-can emit this inventory from the reviewed build artifacts and notice files.
+exact `path`, integer `sizeBytes` from 1 byte to 128 MiB, and lowercase `sha256`.
+A future assembler can emit this inventory from the reviewed build artifacts
+and notice files.
 Obtain the expected inventory SHA-256 and source revision independently of the
 staged package. Pass those reviewed values and the staged paths on Windows in
 stable x64 PowerShell Core 7.6 or later.
