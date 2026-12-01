@@ -50,6 +50,7 @@ try {
     }
     & (Join-Path $PSScriptRoot 'verify-repository-content.ps1') | ConvertFrom-Json | Out-Null
     & (Join-Path $PSScriptRoot 'test-repository-content.ps1') | ConvertFrom-Json | Out-Null
+    & (Join-Path $PSScriptRoot 'test-assessment-distribution.ps1') | ConvertFrom-Json | Out-Null
 
     $readmeText = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'README.md')
     foreach ($requiredTerm in @('Workbench', 'alpha', 'experimental', 'Windows 11 24H2', 'no automatic telemetry')) {
