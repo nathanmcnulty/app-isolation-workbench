@@ -96,11 +96,11 @@ async function retainedResultsFixture(invoke) {
   return { element, calls, load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
 }
 
-function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete") {
+function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
   return {
     phase: "completed", workflowId,
     result: { outcome, runId: retainedRunId, workspace: retainedWorkspace, canExportDocument: false, reportMarkdown: JSON.stringify({
-      schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: retainedRunId, evidenceStatus, recordedCleanupVerified, gaps,
+      schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: retainedRunId, evidenceStatus, recordedCleanupVerified, gaps, evidence,
     }) },
   };
 }
@@ -132,16 +132,22 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.match(element("retainedAssessmentNextStep").textContent, /own preparation and approval/);
   assert.equal(element("retainedAssessmentCoverage").hidden, true);
 
-  nextSnapshot = completedRetainedResult("third", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified");
+  nextSnapshot = completedRetainedResult("third", "authenticatedLocalStart", true, ["Descendants unmeasured"], "verified", {
+    workflowStatus: "passed", steps: [{ index: 0, kind: "launch", status: "passed", exitCode: 0 }],
+  });
   await load();
   assert.equal(element("resultBadge").textContent, "Verified");
   assert.equal(element("export").disabled, true);
+  assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
+  assert.equal(element("retainedAssessmentSteps").hidden, false);
+  assert.equal(element("retainedAssessmentStepList").children[0].textContent, "Step 1 · Launch application · Passed (exit code 0)");
   assert.match(element("retainedAssessmentNextStep").textContent, /function results and coverage/);
 
   loadError = new Error("Retained report rejected");
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, true);
   assert.equal(element("retainedAssessmentGaps").children.length, 0);
+  assert.equal(element("retainedAssessmentStepList").children.length, 0);
   assert.match(element("errorRemediation").textContent, /Retained report rejected/);
 
   loadError = null;

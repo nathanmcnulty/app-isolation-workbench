@@ -522,7 +522,9 @@ unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-i
 In **Open a retained report (read-only)**, choose **Generic application
 assessment** and enter the original workspace and run ID returned by
 preparation. The desktop reopens the protected record through the shared
-assessment verifier and shows the workflow, recorded cleanup and gaps.
+assessment verifier and shows recorded cleanup and gaps. Authenticated local
+Start evidence also shows the declared workflow outcome and the recorded steps,
+including exit codes and timeouts where available.
 A verified workflow badge requires authenticated local Start evidence and
 verified cleanup. Loading the report performs no provider action.
 
