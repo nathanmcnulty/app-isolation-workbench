@@ -36,10 +36,27 @@ struct PublicLatch {
     acknowledgement: AssessmentChannelRecord,
 }
 
-pub(super) struct StartChannel {
+pub(super) struct StartChannel<'a> {
     pub descriptor: ExecutionDescriptor,
     pub descriptor_sha256: String,
     signer: Option<AssessmentSigningKey>,
+    observe_wait: Option<&'a mut dyn FnMut(bool)>,
+}
+
+struct ActiveWait<'a>(&'a mut dyn FnMut(bool));
+
+impl<'a> ActiveWait<'a> {
+    fn new(observe: &'a mut dyn FnMut(bool)) -> Self {
+        let active = Self(observe);
+        (active.0)(true);
+        active
+    }
+}
+
+impl Drop for ActiveWait<'_> {
+    fn drop(&mut self) {
+        (self.0)(false);
+    }
 }
 pub(super) struct CngVerifier;
 impl AssessmentChannelVerifier for CngVerifier {
@@ -119,12 +136,13 @@ fn read_exact(
     Ok(bytes)
 }
 
-pub(super) fn begin_start(
+pub(super) fn begin_start<'a>(
     request: &WsbGoldenProbeStart,
     plan: &RunPlan,
     layout: &RunLayout,
     workspace: &HeldRunWorkspace,
-) -> Result<StartChannel, RunnerError> {
+    observe_wait: Option<&'a mut dyn FnMut(bool)>,
+) -> Result<StartChannel<'a>, RunnerError> {
     plan.ensure_current().map_err(journal_error)?;
     let approval = layout.read_approval().map_err(journal_error)?;
     ensure_approval(plan, &approval, request)?;
@@ -202,6 +220,7 @@ pub(super) fn begin_start(
         descriptor,
         descriptor_sha256: digest,
         signer: Some(signer),
+        observe_wait,
     })
 }
 
@@ -693,7 +712,7 @@ fn output_budget(workspace: &HeldRunWorkspace) -> Result<(), RunnerError> {
     workspace.revalidate().map_err(|_| RunnerError::Drift)
 }
 
-impl AuthenticatedAssessmentChannel for StartChannel {
+impl AuthenticatedAssessmentChannel for StartChannel<'_> {
     fn wait(
         &mut self,
         request: &WsbGoldenProbeStart,
@@ -701,6 +720,7 @@ impl AuthenticatedAssessmentChannel for StartChannel {
         context: &ExecutionContext,
         store: &TransactionStore<'_>,
     ) -> Result<(), RunnerError> {
+        let _active = self.observe_wait.take().map(ActiveWait::new);
         let workspace =
             HeldRunWorkspace::reopen_bound(&request.workspace).map_err(|_| RunnerError::Drift)?;
         let (descriptor, digest) = read_descriptor(&workspace, layout, request, &context.plan)?;
@@ -721,9 +741,17 @@ impl AuthenticatedAssessmentChannel for StartChannel {
                 return Err(RunnerError::Cancelled);
             }
             if Instant::now() >= deadline {
-                return Err(RunnerError::Receipt(
-                    "authenticated assessment deadline expired".into(),
-                ));
+                let detail = if session.ack_verified() {
+                    "assessment deadline expired after authenticated collector bootstrap and \
+                     acknowledgement, before terminal evidence was verified. Review any \
+                     authenticated progress and cleanup in the retained report. Missing source \
+                     compatibility observations remain unmeasured."
+                } else {
+                    "assessment deadline expired before authenticated collector bootstrap and \
+                     acknowledgement. Check the enrolled guest-agent build and retained startup \
+                     diagnostics. Source compatibility remains unmeasured."
+                };
+                return Err(RunnerError::Receipt(detail.into()));
             }
             output_budget(&workspace)?;
             if !session.ack_verified() {

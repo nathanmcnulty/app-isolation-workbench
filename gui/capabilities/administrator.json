@@ -8,6 +8,7 @@
     "allow-preview-application-assessment", "allow-prepare-application-assessment", "allow-compare-retained-assessments",
     "allow-get-state", "allow-choose-input", "allow-prepare-workflow", "allow-submit-approval",
     "allow-start-approved-workflow", "allow-cancel-pending", "allow-export-document", "allow-load-retained-report",
+    "allow-cancel-application-assessment",
     "allow-recover-msix-worker", "allow-cancel-paired-workflow", "allow-recover-paired-workflow"
   ]
 }

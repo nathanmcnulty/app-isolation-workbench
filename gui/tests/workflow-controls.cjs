@@ -239,6 +239,38 @@ test("generic assessment prepares selected files, then requires separate approva
     "prepare_application_assessment", "submit_approval", "start_approved_workflow", "load_retained_report"]);
 });
 
+test("running generic cancellation sends only the workflow ID and waits for retained cleanup", async () => {
+  const workflowId = "running-generic-workflow";
+  let snapshot = { phase: "running", workflowId, assessmentCancelAvailable: true };
+  let acknowledge;
+  const { element, calls, poll } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return snapshot;
+    assert.equal(name, "cancel_application_assessment");
+    assert.deepEqual({ ...args }, { workflowId });
+    return new Promise(resolve => { acknowledge = resolve; });
+  });
+  assert.equal(element("cancel").hidden, false);
+  assert.equal(element("cancel").disabled, false);
+  const request = element("cancel").handlers.click();
+  await element("cancel").handlers.click();
+  assert.equal(calls.filter(call => call.name === "cancel_application_assessment").length, 1);
+
+  snapshot = { phase: "running", workflowId, assessmentCancelRequested: true };
+  acknowledge();
+  await request;
+  assert.equal(element("cancel").disabled, true);
+  assert.match(element("cancel").textContent, /waiting for cleanup/);
+  assert.equal(element("resultCard").hidden, true);
+
+  snapshot = { phase: "cancelled", workflowId, result: { liveGenericAssessment: true, outcome: "incomplete", runId: retainedRunId,
+    workspace: retainedWorkspace, reportMarkdown: JSON.stringify({ schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3",
+      runId: retainedRunId, evidenceStatus: "incompletePublication", recordedCleanupVerified: true, gaps: [] }) } };
+  await poll();
+  assert.equal(element("cancel").hidden, true);
+  assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("resultBadge").textContent, "Needs review");
+});
+
 test("retained comparison shows backend scope and clears the selected pair on edit or refusal", async () => {
   const baselineWorkspace = "C:\\retained\\ordinary";
   const candidateWorkspace = "C:\\retained\\appcontainer";

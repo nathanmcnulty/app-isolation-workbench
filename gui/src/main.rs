@@ -354,7 +354,10 @@ mod desktop {
                 &evidence_parent,
                 &operator,
             )?;
-            aiw_desktop::application_assessment::run_with_gate(prepared, &gate)
+            aiw_desktop::application_assessment::run_with_gate(prepared, &gate, |run, waiting| {
+                gate.controller
+                    .observe_assessment_wait(&gate.id, run, waiting);
+            })
         });
         Ok(())
     }
@@ -867,6 +870,19 @@ mod desktop {
         c.cancel(&workflow_id)
     }
     #[tauri::command]
+    async fn cancel_application_assessment(
+        c: State<'_, Controller>,
+        workflow_id: String,
+    ) -> std::result::Result<(), String> {
+        let controller = c.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            controller.cancel_application_assessment(&workflow_id)
+        })
+        .await
+        .map_err(|_| "The desktop could not finish recording cancellation.".to_owned())?
+    }
+
+    #[tauri::command]
     fn cancel_paired_workflow(
         c: State<'_, Controller>,
         workflow_id: String,
@@ -1226,6 +1242,7 @@ mod desktop {
                 submit_approval,
                 start_approved_workflow,
                 cancel_pending,
+                cancel_application_assessment,
                 cancel_paired_workflow,
                 recover_paired_workflow,
                 export_document,

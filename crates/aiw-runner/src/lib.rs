@@ -1219,6 +1219,7 @@ pub fn start_approved_windows_sandbox_golden_probe(
         expected_guest_agent_sha256,
         timeout_seconds,
         false,
+        None,
     )? {
         WsbApprovedExecution::GoldenProbe(result) => Ok(result),
         WsbApprovedExecution::ApplicationAssessment(_)
@@ -1298,6 +1299,29 @@ pub fn start_approved_windows_sandbox(
         expected_guest_agent_sha256,
         timeout_seconds,
         true,
+        None,
+    )
+}
+
+/// Observe the interval in which an exact, connected generic assessment
+/// session is waiting for authenticated collector evidence.
+#[cfg(windows)]
+pub fn start_approved_application_assessment(
+    workspace_root: &Path,
+    project_path: &Path,
+    project: &Project,
+    expected_guest_agent_sha256: &str,
+    timeout_seconds: u32,
+    observe_wait: &mut dyn FnMut(bool),
+) -> Result<WsbApprovedExecution, RunnerError> {
+    start_approved_windows_sandbox_inner(
+        workspace_root,
+        project_path,
+        project,
+        expected_guest_agent_sha256,
+        timeout_seconds,
+        true,
+        Some(observe_wait),
     )
 }
 
@@ -1309,6 +1333,7 @@ fn start_approved_windows_sandbox_inner(
     expected_guest_agent_sha256: &str,
     timeout_seconds: u32,
     allow_msi: bool,
+    observe_assessment_wait: Option<&mut dyn FnMut(bool)>,
 ) -> Result<WsbApprovedExecution, RunnerError> {
     let mut held = preparation::open_preparation_for_start(
         workspace_root,
@@ -1326,6 +1351,9 @@ fn start_approved_windows_sandbox_inner(
         || artifacts.receipt.application_assessment.is_some())
         && !allow_msi
     {
+        return Err(RunnerError::ApprovalBinding);
+    }
+    if observe_assessment_wait.is_some() && artifacts.receipt.application_assessment.is_none() {
         return Err(RunnerError::ApprovalBinding);
     }
     let layout = RunLayout::new(held.workspace().root_path(), &artifacts.receipt.run_id)
@@ -1387,6 +1415,7 @@ fn start_approved_windows_sandbox_inner(
             &artifacts.run_plan,
             &layout,
             held.workspace(),
+            observe_assessment_wait,
         )?;
         let static_context = build_execution_context(&request, &layout, true)?;
         if static_context.binding.descriptor_sha256.as_deref()
