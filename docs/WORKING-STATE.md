@@ -36,14 +36,13 @@ records merged revisions, checks and issue dispositions.
   Both point-in-time provider inventories were empty.
   [Intake evidence](IMMUTABLE-SOURCE-INTAKE.md#native-result).
 
+- The public discard command and all three staged recovery cases passed on
+  VM107 with Windows Sandbox 0.8.114.0. The earlier public CLI trial and the
+  final staged trial cover the fixed 19-object golden-probe tree.
+  [Public discard evidence](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
+
 ## Remaining scope
 
-- Public prepared discard and staged recovery use the fixed 19-object tree.
-  Current admission accepts trusted registrations from 0.8.107.0 upward.
-  The exact provider remains part of the run identity. Native proof and
-  stabilization disposition are tracked in the public discard PR. [Issue #28](https://github.com/nathanmcnulty/app-isolation-workbench/issues/28),
-  [private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
-  [public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 - Broader normal-use workflows, effective descendant and policy measurements,
   full desktop execution, the fixture matrix and independent holdout, and
   retirement of fixed execution remain open. Draft #111 stays paused as a
