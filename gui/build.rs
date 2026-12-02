@@ -7,6 +7,7 @@ fn main() {
             "get_state",
             "choose_input",
             "preview_application_assessment",
+            "prepare_application_assessment",
             "compare_retained_assessments",
             "review_replay_packages",
             "review_msi_replay_package",

@@ -10,7 +10,7 @@
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
   const value = (id) => $(id).value.trim();
   const kind = () => document.querySelector("input[name=workflowKind]:checked").value;
-  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package" }[phase] || "Loading state");
+  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package", stagingAssessment: "Staging assessment" }[phase] || "Loading state");
 
   function errorText(error) {
     if (!error) return "The backend did not provide an error.";
@@ -26,24 +26,49 @@
 
   function setupAssessmentPreview() {
     const paths = { project: "", settings: "", source: "" };
+    const preparation = { guestAgent: "", evidenceParent: "" };
     const choices = [
       ["chooseAssessmentProject", "assessment-project", "project", "assessmentProject"],
       ["chooseAssessmentSettings", "assessment-settings", "settings", "assessmentSettings"],
       ["chooseAssessmentFolder", "workspace", "source", "assessmentSource"],
       ["chooseAssessmentExe", "assessment-exe", "source", "assessmentSource"],
     ];
+    const preparationChoices = [
+      ["chooseAssessmentAgent", "assessment-agent", "guestAgent", "assessmentAgent"],
+      ["chooseAssessmentEvidence", "evidence", "evidenceParent", "assessmentEvidence"],
+    ];
     let busy = false;
+    let previewReady = false;
+    let prepared = false;
+    let fixtures = [];
     const ready = () => Object.values(paths).every(Boolean);
+    const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
+      /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
+      fixtures.every(fixture => fixture.path);
     const updateControls = () => {
-      for (const [button] of choices) $(button).disabled = busy || !invoke;
+      for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = busy || !invoke;
+      for (const fixture of fixtures) fixture.button.disabled = busy || !invoke;
+      $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = busy || !invoke;
       $("previewAssessment").disabled = busy || !invoke || !ready();
+      $("prepareAssessment").disabled = busy || !invoke || prepared || !preparationReady();
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
       const item = document.createElement("li");
       item.textContent = clean(value);
       return item;
     }));
+    const clearPrepared = () => {
+      prepared = false;
+      show("assessmentPreparedResult", false);
+      $("assessmentPreparedRecord").value = "";
+      text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
+    };
     const reset = () => {
+      previewReady = false;
+      fixtures = [];
+      $("assessmentFixtureFields").replaceChildren();
+      clearPrepared();
+      show("assessmentPreparation", false);
       show("assessmentPreviewResult", false);
       setList("assessmentPreviewSteps", []);
       setList("assessmentPreviewBlockers", []);
@@ -58,16 +83,53 @@
         default: return "Review the original project for this operation.";
       }
     };
-    const withControls = async operation => {
+    const conditions = plan => {
+      const mode = plan.mode === "classicAppContainer" ? "Classic AppContainer" : plan.mode === "ordinary" ? "Ordinary" : "Review the requested mode in the project";
+      const user = plan.userContext === "standardUser" ? "Standard user" : "Review the requested user in the project";
+      const network = plan.networkBlocked ? "Blocked networking requested" : "Networking allowed by plan";
+      return `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds ?? plan.settings?.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds ?? plan.settings?.processTimeoutSeconds}s per process`;
+    };
+    const withControls = async (status, operation) => {
       if (busy || !invoke) return;
       busy = true;
       updateControls();
       try { await operation(); }
-      catch (error) { text("assessmentPreviewStatus", errorText(error)); }
+      catch (error) { text(status, errorText(error)); }
       finally { busy = false; updateControls(); }
     };
+    const editPreparation = () => { clearPrepared(); updateControls(); };
+    const fixtureField = (input, index) => {
+      const field = document.createElement("div");
+      field.className = "field";
+      const label = document.createElement("label");
+      const selectedPath = document.createElement("input");
+      selectedPath.id = `assessmentFixturePath${index}`;
+      selectedPath.type = "text";
+      selectedPath.readOnly = true;
+      label.htmlFor = selectedPath.id;
+      label.textContent = clean(`${input.id} · Work/${input.guestPath}`);
+      const controls = document.createElement("div");
+      controls.className = "input-action";
+      const button = document.createElement("button");
+      button.className = "secondary";
+      button.type = "button";
+      button.textContent = "Choose file";
+      button.setAttribute("aria-label", clean(`Choose file for ${input.id}`));
+      const fixture = { id: input.id, path: "", button };
+      fixtures.push(fixture);
+      button.addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
+        const selected = await call("choose_input", { kind: "assessment-input" });
+        if (!selected || selected === fixture.path) return;
+        fixture.path = selected;
+        selectedPath.value = clean(selected);
+        editPreparation();
+      }));
+      controls.replaceChildren(selectedPath, button);
+      field.replaceChildren(label, controls);
+      return field;
+    };
     for (const [button, kind, key, input] of choices) {
-      $(button).addEventListener("click", () => withControls(async () => {
+      $(button).addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
         const selected = await call("choose_input", { kind });
         if (!selected || selected === paths[key]) return;
         paths[key] = selected;
@@ -76,7 +138,17 @@
         text("assessmentPreviewStatus", ready() ? "Inputs selected. Preview the assessment." : "Choose the remaining inputs.");
       }));
     }
-    $("previewAssessment").addEventListener("click", () => withControls(async () => {
+    for (const [button, kind, key, input] of preparationChoices) {
+      $(button).addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
+        const selected = await call("choose_input", { kind });
+        if (!selected || selected === preparation[key]) return;
+        preparation[key] = selected;
+        $(input).value = clean(selected);
+        editPreparation();
+      }));
+    }
+    for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", editPreparation);
+    $("previewAssessment").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       if (!ready()) return;
       reset();
       text("assessmentPreviewStatus", "Checking the assessment inputs…");
@@ -86,18 +158,42 @@
       if (!plan && !blockers.length) throw new Error("The planner did not return a plan or a blocker. Check the selected inputs and try again.");
       text("assessmentPreviewName", preview.applicationDisplayName);
       if (plan) {
-        const mode = plan.mode === "classicAppContainer" ? "Classic AppContainer" : plan.mode === "ordinary" ? "Ordinary" : "Review the requested mode in the project";
-        const user = plan.userContext === "standardUser" ? "Standard user" : "Review the requested user in the project";
-        const network = plan.networkBlocked ? "Blocked networking requested" : "Networking allowed by plan";
-        text("assessmentPreviewConditions", `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds}s per process`);
+        text("assessmentPreviewConditions", conditions(plan));
         setList("assessmentPreviewSteps", plan.steps.map(stepText));
+        $("assessmentFixtureFields").replaceChildren(...(plan.inputs ?? []).map(fixtureField));
+        previewReady = true;
       }
       setList("assessmentPreviewBlockers", blockers);
       show("assessmentPreviewConditions", !!plan);
       show("assessmentPreviewPlan", !!plan);
       show("assessmentPreviewBlockerList", blockers.length > 0);
       show("assessmentPreviewResult", true);
-      text("assessmentPreviewStatus", plan ? "Preview ready. Use the AIW CLI to prepare this assessment." : "This assessment cannot be prepared with the selected inputs.");
+      show("assessmentPreparation", previewReady);
+      text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
+    }));
+    $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
+      if (!preparationReady() || prepared) return;
+      clearPrepared();
+      text("assessmentPreparationStatus", "Verifying and staging the plan…");
+      const record = await call("prepare_application_assessment", {
+        ...paths, ...preparation,
+        inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
+        guestAgentSha256: value("assessmentAgentSha256").toLowerCase(),
+        operator: value("assessmentOperator"),
+      });
+      const { run, recipe, proposedApproval } = record;
+      text("assessmentPreparedName", `${recipe.application} · Prepared plan`);
+      text("assessmentPreparedConditions", conditions(recipe.assessment));
+      setList("assessmentPreparedSteps", recipe.assessment.steps.map(stepText));
+      setList("assessmentPreparedTrust", proposedApproval.trustDeltas);
+      $("assessmentPreparedRunId").value = clean(run.runId);
+      $("assessmentPreparedWorkspace").value = clean(run.workspace);
+      $("assessmentPreparedPlanHash").value = clean(run.planSha256);
+      $("assessmentPreparedRecord").value = clean(JSON.stringify(record, null, 2));
+      prepared = true;
+      show("assessmentPreparedResult", true);
+      text("assessmentPreparationStatus", "Plan staged. Use the AIW CLI for separate approval and Start.");
+      if (document.activeElement === document.body && $("workflowView").getAttribute("aria-pressed") === "true") $("assessmentPreparedName").focus();
     }));
     if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
     updateControls();
@@ -237,10 +333,10 @@
     const phase = snapshot ? snapshot.phase : "idle";
     const editable = ["idle", "cancelled", "failed", "completed"].includes(phase);
     const pending = ["preparing", "review", "approved"].includes(phase);
-    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting", "analyzing", "packaging"].includes(phase);
+    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting", "analyzing", "packaging", "stagingAssessment"].includes(phase);
     ["chooseInstaller", "chooseDocument", "chooseEvidence", "operatorIdentity", "pairedGuestWindows", "prepare"].forEach((id) => { $(id).disabled = locked || !editable; });
     $("chooseWorkspace").disabled = !!busy;
-    $("loadRetained").disabled = !!busy;
+    $("loadRetained").disabled = !!busy || phase === "stagingAssessment";
     $("recoverMsix").disabled = locked || !editable || value("retainedKind") !== "msix";
     document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = locked || !editable; });
     $("approve").disabled = busy || phase !== "review";
@@ -422,7 +518,7 @@
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
-    if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
+    if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging", "stagingAssessment"].includes(phase))) {
       const target = snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
       if (target) { $(target).scrollIntoView({ block: "start" }); $(target).focus?.({ preventScroll: true }); }
     }

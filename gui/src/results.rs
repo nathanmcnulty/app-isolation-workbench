@@ -851,7 +851,7 @@ fn markdown(summary: &Summary) -> String {
     }
     text
 }
-fn contains_path(root: &Path, child: &Path) -> bool {
+pub(crate) fn contains_path(root: &Path, child: &Path) -> bool {
     let root = root.to_string_lossy().trim_end_matches('\\').to_lowercase();
     let child = child
         .to_string_lossy()
@@ -881,6 +881,7 @@ impl LocalChain {
 pub(crate) enum LocalLocationKind {
     Directory,
     File,
+    FileOrDirectory,
 }
 
 pub(crate) fn hold_existing_location(
@@ -919,7 +920,8 @@ pub(crate) fn hold_existing_location(
     }) {
         return Err("Invalid local path component".into());
     }
-    let chain = hold_local_chain_with_leaf_policy(path, matches!(kind, LocalLocationKind::File))?;
+    let chain =
+        hold_local_chain_with_leaf_policy(path, !matches!(kind, LocalLocationKind::Directory))?;
     let metadata = chain
         .files
         .last()
@@ -930,6 +932,9 @@ pub(crate) fn hold_existing_location(
     match kind {
         LocalLocationKind::Directory if !metadata.is_dir() => Err("Expected a folder".into()),
         LocalLocationKind::File if !metadata.is_file() => Err("Expected a regular file".into()),
+        LocalLocationKind::FileOrDirectory if !metadata.is_file() && !metadata.is_dir() => {
+            Err("Expected a regular file or folder".into())
+        }
         _ => Ok(chain),
     }
 }

@@ -84,7 +84,8 @@ async function retainedResultsFixture(invoke) {
     document: {
       body, get activeElement() { return activeElement; },
       getElementById: element,
-      createElement: tag => ({ tag, replaceChildren(...children) { this.children = children; }, set innerHTML(_) { throw new Error("HTML injection"); } }),
+      createElement: tag => ({ tag, handlers: {}, setAttribute() {}, addEventListener(event, handler) { this.handlers[event] = handler; },
+        replaceChildren(...children) { this.children = children; }, set innerHTML(_) { throw new Error("HTML injection"); } }),
       querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [],
     },
     window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
@@ -149,6 +150,72 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   assert.equal(element("assessmentPreviewResult").hidden, true);
   assert.equal(element("assessmentPreviewStatus").textContent, "Settings file is unavailable.");
   assert.ok(calls.every(call => ["get_state", "choose_input", "preview_application_assessment"].includes(call.name)));
+});
+
+test("generic preparation binds each selected file and presents the staged plan without approval or Start", async () => {
+  const project = "C:\\reviews\\app.yaml", settings = "C:\\reviews\\assessment.json", source = "C:\\apps\\control.exe";
+  const guestAgent = "C:\\enrolled\\agent.exe", evidenceParent = "C:\\evidence";
+  const guestAgentSha256 = "ab".repeat(32), operator = "Lab Admin";
+  const selectedInput = "C:\\reviews\\operator's $(notes).txt";
+  const picker = { "assessment-project": project, "assessment-settings": settings, "assessment-exe": source,
+    "assessment-agent": guestAgent, evidence: evidenceParent, "assessment-input": selectedInput };
+  const assessment = { mode: "ordinary", userContext: "standardUser", networkBlocked: true,
+    settings: { totalTimeoutSeconds: 90, processTimeoutSeconds: 30 },
+    steps: [{ type: "stageExe" }, { type: "launch", path: "payload.exe", arguments: ["prepared\u202e"] }] };
+  const run = { runId: "assessment-test", workspace: "C:\\evidence\\assessment-test\\workspace", planSha256: "a".repeat(64) };
+  const record = { run, recipe: { application: "Control <app>", assessment }, plan: { runId: run.runId },
+    proposedApproval: { trustDeltas: ["<source> will be mapped read-only"], planHash: run.planSha256, approvedBy: operator } };
+  let refuse = false;
+  let phase = "idle";
+  const { element, calls, poll } = await retainedResultsFixture(async (name, args) => {
+    if (name === "get_state") return { phase };
+    if (name === "choose_input") return picker[args.kind];
+    if (name === "preview_application_assessment") return { applicationDisplayName: "Preview name", blockers: [],
+      compiled: { ...assessment, steps: [{ type: "stageExe" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
+    assert.equal(name, "prepare_application_assessment");
+    assert.deepEqual(JSON.parse(JSON.stringify(args)), { project, settings, source, guestAgent, evidenceParent,
+      inputs: { notes: selectedInput }, guestAgentSha256, operator });
+    assert.equal(element("previewAssessment").disabled, true);
+    assert.equal(element("prepareAssessment").disabled, true);
+    phase = "stagingAssessment";
+    await poll();
+    assert.equal(element("cancel").hidden, true);
+    assert.equal(element("approve").disabled, true);
+    assert.equal(element("start").disabled, true);
+    phase = "idle";
+    await poll();
+    if (refuse) throw new Error("The selected input differs from the reviewed digest.");
+    return record;
+  });
+  const click = id => element(id).handlers.click();
+  const type = (id, value) => { element(id).value = value; element(id).handlers.input(); };
+  for (const id of ["chooseAssessmentProject", "chooseAssessmentSettings", "chooseAssessmentExe", "previewAssessment",
+    "chooseAssessmentAgent", "chooseAssessmentEvidence"]) await click(id);
+  type("assessmentOperator", ` ${operator} `);
+  type("assessmentAgentSha256", "0".repeat(64));
+  assert.equal(element("prepareAssessment").disabled, true);
+  type("assessmentAgentSha256", guestAgentSha256.toUpperCase());
+  assert.equal(element("prepareAssessment").disabled, true);
+  const [fixtureField] = element("assessmentFixtureFields").children;
+  assert.equal(fixtureField.children[0].textContent, "notes · Work/notes.txt");
+  await fixtureField.children[1].children[1].handlers.click();
+  assert.equal(element("prepareAssessment").disabled, false);
+  await click("prepareAssessment");
+  assert.equal(element("assessmentPreparedResult").hidden, false);
+  assert.equal(element("assessmentPreparedName").textContent, "Control <app> · Prepared plan");
+  assert.equal(element("assessmentPreparedWorkspace").value, run.workspace);
+  assert.match(element("assessmentPreparedSteps").children[1].textContent, /payload\.exe/);
+  assert.deepEqual(JSON.parse(element("assessmentPreparedRecord").value), record);
+  assert.equal(element("prepareAssessment").disabled, true);
+
+  type("assessmentOperator", operator);
+  assert.equal(element("assessmentPreparedResult").hidden, true);
+  assert.equal(element("assessmentPreparedRecord").value, "");
+  refuse = true;
+  await click("prepareAssessment");
+  assert.equal(element("assessmentPreparedResult").hidden, true);
+  assert.match(element("assessmentPreparationStatus").textContent, /differs from the reviewed digest/);
+  assert.deepEqual([...new Set(calls.map(call => call.name))], ["get_state", "choose_input", "preview_application_assessment", "prepare_application_assessment"]);
 });
 
 test("retained comparison shows backend scope and clears the selected pair on edit or refusal", async () => {
