@@ -5,6 +5,7 @@
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
   const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
   let renderedAssessment = { report: null, runId: null };
+  let exportingAssessmentReport = false;
   const clean = window.AiwDisplay.clean;
   const text = (id, value) => { $(id).textContent = clean(value); };
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
@@ -339,6 +340,8 @@
     show("recoverPaired", !!snapshot?.pairedRecoveryRequired && phase !== "running");
     show("pairedRecoveryHint", !!snapshot?.pairedRecoveryRequired && phase !== "running");
     $("export").disabled = busy || phase !== "completed" || !(snapshot && snapshot.result && snapshot.result.canExportDocument);
+    $("exportAssessmentReport").disabled = !invoke || busy || exportingAssessmentReport ||
+      !snapshot?.workflowId || snapshot.result?.canExportAssessmentReport !== true || !editable;
     $("chooseDestination").disabled = busy || phase !== "completed" || !(snapshot && snapshot.result && snapshot.result.canExportDocument);
     ["choosePackageInstaller", "choosePackageOutput", "choosePackageDocument", "packageProduct", "packageProfile", "packageIsolation"].forEach((id) => { $(id).disabled = locked || !editable; });
     $("analyzePackage").disabled = locked || !editable || !value("packageInstaller");
@@ -475,6 +478,7 @@
 
   function renderResult(result, workflowId) {
     show("resultCard", !!result);
+    show("assessmentReportExport", result?.canExportAssessmentReport === true);
     renderRetainedAssessment(result, workflowId);
     if (!result) return;
     const verified = result.outcome === "verified";
@@ -498,7 +502,7 @@
     const active = ["preparing", "review", "approved", "running", "exporting"].includes(snapshot.phase);
     show("progressCard", active || ["completed", "cancelled", "failed"].includes(snapshot.phase));
     show("progressTrack", ["preparing", "running", "exporting"].includes(snapshot.phase));
-    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result below.", cancelled: "The workflow was cancelled; inspect the retained state before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
+    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result below.", cancelled: "The workflow was cancelled; inspect the retained state before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
     text("progressSummary", (["preparing", "running"].includes(snapshot.phase) && snapshot.progress) || messages[snapshot.phase] || "Ready.");
     const editing = snapshot.phase === "running" && snapshot.review && snapshot.review.workflowName === "Interactive Notepad++ document transfer";
     show("editingInstructions", editing);
@@ -522,6 +526,7 @@
     if (!state.current || state.current.workflowId !== snapshot.workflowId) {
       state.startedAt = null;
       text("elapsed", "Elapsed 00:00");
+      text("assessmentReportExportStatus", "");
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
@@ -592,6 +597,23 @@
   });
   $("recoverPaired").addEventListener("click", () => { const snapshot=state.current; if (snapshot?.pairedRecoveryRequired && snapshot.phase!=="running" && !state.busy) action("recover_paired_workflow", {workflowId:snapshot.workflowId}); });
   $("export").addEventListener("click", () => action("export_document", { destination: value("destination") }));
+  $("exportAssessmentReport").addEventListener("click", async () => {
+    if ($("exportAssessmentReport").disabled) return;
+    const workflowId = state.current?.workflowId;
+    if (!workflowId || state.current.result?.canExportAssessmentReport !== true) return;
+    exportingAssessmentReport = true;
+    applyControls(state.current, state.busy);
+    text("assessmentReportExportStatus", "Choose a new JSON file outside the retained evidence folder.");
+    try {
+      const destination = await call("export_generic_assessment_report", { workflowId });
+      if (state.current?.workflowId === workflowId) text("assessmentReportExportStatus", destination ? `Saved to ${destination}` : "Export cancelled.");
+    } catch (error) {
+      if (state.current?.workflowId === workflowId) text("assessmentReportExportStatus", errorText(error));
+    } finally {
+      exportingAssessmentReport = false;
+      applyControls(state.current, state.busy);
+    }
+  });
   $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
   $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
   $("choosePackageInstaller").addEventListener("click", () => choose(value("packageProduct") === "bambu" ? "bambu-installer" : "installer", "packageInstaller"));

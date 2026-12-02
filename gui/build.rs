@@ -4,6 +4,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "open_results",
             "export_results",
+            "export_generic_assessment_report",
             "get_state",
             "choose_input",
             "preview_application_assessment",

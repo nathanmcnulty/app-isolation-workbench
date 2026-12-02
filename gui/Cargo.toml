@@ -32,6 +32,7 @@ uuid = { version = "1", features = ["v4"] }
 aiw-admin-workflow = { path = "../crates/aiw-admin-workflow" }
 aiw-orchestrator = { path = "../crates/aiw-orchestrator" }
 aiw-runner = { path = "../crates/aiw-runner" }
+aiw-windows-platform = { path = "../crates/aiw-windows-platform" }
 tauri = { version = "=2.12.0", features = [] }
 tauri-plugin-dialog = "=2.7.3"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }

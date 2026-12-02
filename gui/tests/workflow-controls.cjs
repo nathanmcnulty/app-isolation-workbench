@@ -271,6 +271,45 @@ test("running generic cancellation sends only the workflow ID and waits for reta
   assert.equal(element("resultBadge").textContent, "Needs review");
 });
 
+test("generic report export sends the current workflow ID and keeps the report on refusal", async () => {
+  const workflowId = "loaded-generic-report";
+  const result = { outcome: "incomplete", runId: retainedRunId, workspace: retainedWorkspace, canExportAssessmentReport: true };
+  let snapshot = { phase: "completed", workflowId, result };
+  let respond;
+  const { element, calls, poll } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return snapshot;
+    assert.equal(name, "export_generic_assessment_report");
+    assert.deepEqual({ ...args }, { workflowId });
+    return new Promise((resolve, reject) => { respond = { resolve, reject }; });
+  });
+  const button = element("exportAssessmentReport");
+  const status = element("assessmentReportExportStatus");
+  assert.equal(element("assessmentReportExport").hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(element("export").disabled, true);
+  const first = button.handlers.click();
+  await button.handlers.click();
+  assert.equal(calls.filter(call => call.name === "export_generic_assessment_report").length, 1);
+  respond.reject(new Error("Choose a file outside the retained evidence folder."));
+  await first;
+  assert.match(status.textContent, /outside the retained evidence folder/);
+  assert.equal(element("resultRun").textContent, retainedRunId);
+  assert.equal(button.disabled, false);
+
+  const second = button.handlers.click();
+  respond.resolve("C:\\reports\\assessment.json");
+  await second;
+  assert.equal(status.textContent, "Saved to C:\\reports\\assessment.json");
+
+  const third = button.handlers.click();
+  snapshot = { phase: "completed", workflowId: "different-workflow", result: { ...result, canExportAssessmentReport: false } };
+  await poll();
+  respond.resolve(null);
+  await third;
+  assert.equal(element("assessmentReportExport").hidden, true);
+  assert.equal(status.textContent, "");
+});
+
 test("retained comparison shows backend scope and clears the selected pair on edit or refusal", async () => {
   const baselineWorkspace = "C:\\retained\\ordinary";
   const candidateWorkspace = "C:\\retained\\appcontainer";

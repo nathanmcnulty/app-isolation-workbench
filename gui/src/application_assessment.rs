@@ -215,11 +215,11 @@ fn assessment_result(
             "Preserve the retained evidence and inspect this exact run's cleanup state before retrying.".into(),
         ),
     };
-    let report_markdown = match report {
-        Ok(report) => serde_json::to_string_pretty(&report)?,
+    let (report_markdown, assessment_report_run) = match report {
+        Ok(report) => (serde_json::to_string_pretty(&report)?, Some(run.clone())),
         Err(error) => {
             summary.push_str(&format!("\n\nReport verification stopped. {error:#}"));
-            String::new()
+            (String::new(), None)
         }
     };
     Ok((
@@ -227,6 +227,7 @@ fn assessment_result(
         ResultView {
             outcome,
             live_generic_assessment: true,
+            assessment_report_run,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),
             evidence_root: run.evidence_root.to_string_lossy().into_owned(),

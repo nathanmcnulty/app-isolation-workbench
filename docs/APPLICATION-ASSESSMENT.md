@@ -617,6 +617,23 @@ including exit codes and timeouts where available.
 A verified workflow badge requires authenticated local Start evidence and
 verified cleanup. Loading the report performs no provider action.
 
+## Export a generic assessment report from the desktop
+
+From a displayed generic assessment result, select **Export assessment report
+JSON…** and choose a new file outside the retained evidence folder. The desktop
+reverifies the same retained run before writing. If its report changed, reopen
+the run to inspect the latest result before exporting. Existing files are
+preserved.
+
+The JSON includes the source and workflow identities, observed results,
+historical cleanup and coverage gaps. A cancelled or incomplete run can still
+have a report. Missing observations remain unmeasured.
+
+A VM107 proof exported the retained round-trip report and matched its exact
+JSON bytes. The export refused changed report data, existing files and
+destinations in the evidence folder. Five source records matched their
+original hashes after the proof.
+
 ## Compare generic retained assessments in the desktop
 
 In **Results → Compare retained application assessments**, choose the workspace
