@@ -538,6 +538,18 @@ including exit codes and timeouts where available.
 A verified workflow badge requires authenticated local Start evidence and
 verified cleanup. Loading the report performs no provider action.
 
+## Compare generic retained assessments in the desktop
+
+In **Results → Compare retained application assessments**, choose the workspace
+and enter the original run ID from each preparation. Put the Ordinary run in
+the baseline and the Classic AppContainer run in the candidate. The same
+verifier as `application compare-assessments` checks whether the two runs can
+be compared. The table shows each declared workflow result and historical
+cleanup. A comparable candidate can still have a failed workflow. The scope
+and gap list explains what the comparison covers and what evidence is missing.
+Comparing retained runs leaves their evidence unchanged and performs no
+provider action.
+
 ## CLI service path
 
 All new commands consume administrator-supplied run data; no application recipe

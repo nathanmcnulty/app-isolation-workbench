@@ -47,9 +47,9 @@ button { min-height: 42px; padding: 9px 16px; border: 0; border-radius: 7px; fon
 .view-nav { display: flex; gap: .75rem; margin: 1rem 0; }
 .view-nav [aria-pressed="true"] { outline: 3px solid #315da8; outline-offset: 2px; }
 .results-scroll { overflow-x: auto; }
-#resultsTable { border-collapse: collapse; width: 100%; font-size: .9rem; }
-#resultsTable th, #resultsTable td { border-bottom: 1px solid #cbd5e1; padding: .75rem; text-align: left; vertical-align: top; min-width: 8rem; overflow-wrap: anywhere; }
-#resultsTable caption { text-align: left; padding: 1rem 0; font-weight: 600; }
+.results-scroll table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+.results-scroll th, .results-scroll td { border-bottom: 1px solid #cbd5e1; padding: .75rem; text-align: left; vertical-align: top; min-width: 8rem; overflow-wrap: anywhere; }
+.results-scroll caption { text-align: left; padding: 1rem 0; font-weight: 600; }
 #resultsTable ul { padding-left: 1.25rem; }
 #resultsTable summary { cursor: pointer; }
 :focus-visible { outline: 3px solid #315da8; outline-offset: 3px; }

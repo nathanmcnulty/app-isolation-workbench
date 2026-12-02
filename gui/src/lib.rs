@@ -845,6 +845,9 @@ mod tests {
 }
 
 #[cfg(windows)]
+pub mod retained_assessments;
+
+#[cfg(windows)]
 pub mod results;
 
 #[cfg(all(test, windows))]

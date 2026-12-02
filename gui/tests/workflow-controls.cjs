@@ -66,11 +66,15 @@ const retainedRunId = "assessment-control", retainedWorkspace = "C:\\owned\\reta
 
 async function retainedResultsFixture(invoke) {
   const elements = new Map(), calls = [], intervals = [];
+  const body = {};
+  let activeElement = body, resultsVisible = false;
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
       value: "", disabled: false, hidden: id === "retainedAssessmentOverview", handlers: {}, children: [],
       classList: { toggle(name, hidden) { if (name === "hidden") element(id).hidden = hidden; } },
       scrollIntoView() {}, replaceChildren(...children) { this.children = children; },
+      focus() { activeElement = this; },
+      getAttribute(name) { if (id === "resultsView" && name === "aria-pressed") return String(resultsVisible); },
       set innerHTML(_) { throw new Error("HTML injection"); },
       addEventListener(event, handler) { this.handlers[event] = handler; },
     });
@@ -78,8 +82,9 @@ async function retainedResultsFixture(invoke) {
   };
   const context = {
     document: {
+      body, get activeElement() { return activeElement; },
       getElementById: element,
-      createElement: tag => ({ tag, set innerHTML(_) { throw new Error("HTML injection"); } }),
+      createElement: tag => ({ tag, replaceChildren(...children) { this.children = children; }, set innerHTML(_) { throw new Error("HTML injection"); } }),
       querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [],
     },
     window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
@@ -93,7 +98,8 @@ async function retainedResultsFixture(invoke) {
   element("retainedKind").value = "genericAssessment";
   element("retainedWorkspace").value = retainedWorkspace;
   element("retainedRunId").value = retainedRunId;
-  return { element, calls, load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
+  return { element, calls, setResultsVisible: visible => { resultsVisible = visible; }, focused: () => activeElement,
+    load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
 }
 
 test("generic assessment preview chooses inputs and renders a plan or blockers without preparing a run", async () => {
@@ -143,6 +149,75 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   assert.equal(element("assessmentPreviewResult").hidden, true);
   assert.equal(element("assessmentPreviewStatus").textContent, "Settings file is unavailable.");
   assert.ok(calls.every(call => ["get_state", "choose_input", "preview_application_assessment"].includes(call.name)));
+});
+
+test("retained comparison shows backend scope and clears the selected pair on edit or refusal", async () => {
+  const baselineWorkspace = "C:\\retained\\ordinary";
+  const candidateWorkspace = "C:\\retained\\appcontainer";
+  const ordinary = { runId: "assessment-ordinary", mode: "ordinary", workflowStatus: "passed", cleanupVerified: true };
+  const appContainer = { runId: "assessment-appcontainer", mode: "classicAppContainer", workflowStatus: "failed", cleanupVerified: true };
+  let chosen = baselineWorkspace;
+  let comparison = { comparable: true, baseline: ordinary, candidate: appContainer, gaps: ["Descendants unmeasured <control>\u202e"] };
+  const { element, calls, setResultsVisible, focused } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") {
+      assert.equal(args.kind, "workspace");
+      return chosen;
+    }
+    assert.equal(name, "compare_retained_assessments");
+    assert.deepEqual({ ...args }, {
+      baselineWorkspace, baselineRunId: ordinary.runId, candidateWorkspace, candidateRunId: appContainer.runId,
+    });
+    assert.equal(element("compareAssessments").disabled, true);
+    if (comparison instanceof Error) throw comparison;
+    return comparison;
+  });
+  const compare = () => element("compareAssessments").handlers.click();
+  const setRunId = (role, runId) => {
+    const input = element(`comparison${role}RunId`);
+    input.value = runId;
+    input.handlers.input();
+  };
+  assert.equal(element("compareAssessments").disabled, true);
+  setResultsVisible(true);
+  await element("chooseComparisonBaseline").handlers.click();
+  assert.equal(focused(), element("chooseComparisonBaseline"));
+  setRunId("Baseline", ordinary.runId);
+  chosen = candidateWorkspace;
+  await element("chooseComparisonCandidate").handlers.click();
+  assert.equal(element("compareAssessments").disabled, true);
+  setRunId("Candidate", ` ${appContainer.runId} `);
+  assert.equal(element("compareAssessments").disabled, false);
+  await compare();
+  assert.match(element("assessmentComparisonStatus").textContent, /^Comparable for the recorded workflow/);
+  assert.equal(element("assessmentComparisonResult").hidden, false);
+  assert.deepEqual(element("assessmentComparisonRuns").children.map(row => row.children.map(cell => cell.textContent)), [
+    ["Baseline", ordinary.runId, "Ordinary", "Passed", "Verified"],
+    ["Candidate", appContainer.runId, "Classic AppContainer", "Failed", "Verified"],
+  ]);
+  assert.equal(element("assessmentComparisonGaps").children[0].textContent, "Descendants unmeasured <control>\\u202e");
+
+  chosen = null;
+  await element("chooseComparisonBaseline").handlers.click();
+  assert.equal(element("assessmentComparisonResult").hidden, false);
+  setRunId("Candidate", "");
+  assert.equal(element("assessmentComparisonResult").hidden, true);
+  assert.equal(element("compareAssessments").disabled, true);
+  setRunId("Candidate", appContainer.runId);
+  comparison = { comparable: false, baseline: ordinary, candidate: { ...appContainer, workflowStatus: null, cleanupVerified: null }, gaps: ["Candidate evidence is missing."] };
+  await compare();
+  assert.match(element("assessmentComparisonStatus").textContent, /^Inconclusive/);
+  assert.deepEqual(element("assessmentComparisonRuns").children[1].children.slice(3).map(cell => cell.textContent), ["Unmeasured", "Unmeasured"]);
+
+  comparison = new Error("Candidate retained assessment could not be opened.");
+  element("resultsHeading").focus();
+  await compare();
+  assert.equal(focused(), element("resultsHeading"));
+  assert.equal(element("assessmentComparisonResult").hidden, true);
+  assert.equal(element("assessmentComparisonRuns").children.length, 0);
+  assert.equal(element("assessmentComparisonGaps").children.length, 0);
+  assert.equal(element("assessmentComparisonStatus").textContent, "Candidate retained assessment could not be opened.");
+  assert.ok(calls.every(call => ["get_state", "choose_input", "compare_retained_assessments"].includes(call.name)));
 });
 
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
