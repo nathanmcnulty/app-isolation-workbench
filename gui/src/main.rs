@@ -211,6 +211,15 @@ mod desktop {
                 "document" => builder
                     .add_filter("UTF-8 text", &["txt"])
                     .blocking_pick_file(),
+                "assessment-project" => builder
+                    .add_filter("Assessment project", &["yaml", "yml", "json"])
+                    .blocking_pick_file(),
+                "assessment-settings" => builder
+                    .add_filter("Assessment settings", &["yaml", "yml", "json"])
+                    .blocking_pick_file(),
+                "assessment-exe" => builder
+                    .add_filter("Standalone EXE", &["exe"])
+                    .blocking_pick_file(),
                 "evidence" | "workspace" | "package-output" => builder.blocking_pick_folder(),
                 "destination" => builder
                     .add_filter("Text document", &["txt"])
@@ -260,6 +269,39 @@ mod desktop {
         }
         returned
     }
+    #[tauri::command]
+    async fn preview_application_assessment(
+        project: String,
+        settings: String,
+        source: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let preview = service::application_assessment::preview_from_files(
+                Path::new(&project),
+                Path::new(&settings),
+                Path::new(&source),
+            )
+            .map_err(|error| format!("{error:#}"))?;
+            let compiled = preview.compiled.map(|plan| {
+                serde_json::json!({
+                    "mode": plan.mode,
+                    "userContext": plan.user_context,
+                    "networkBlocked": plan.network_blocked,
+                    "steps": plan.steps,
+                    "totalTimeoutSeconds": plan.settings.total_timeout_seconds,
+                    "processTimeoutSeconds": plan.settings.process_timeout_seconds,
+                })
+            });
+            Ok(serde_json::json!({
+                "applicationDisplayName": preview.application_display_name,
+                "blockers": preview.blockers,
+                "compiled": compiled,
+            }))
+        })
+        .await
+        .map_err(|_| "The desktop could not finish the assessment preview.".to_owned())?
+    }
+
     #[tauri::command]
     async fn review_replay_packages(
         candidate: PathBuf,
@@ -1075,6 +1117,7 @@ mod desktop {
                 export_results,
                 get_state,
                 choose_input,
+                preview_application_assessment,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,

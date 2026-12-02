@@ -84,7 +84,7 @@ async function retainedResultsFixture(invoke) {
     },
     window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
-      return invoke(name);
+      return invoke(name, args);
     } } } },
     setInterval: callback => intervals.push(callback),
   };
@@ -95,6 +95,55 @@ async function retainedResultsFixture(invoke) {
   element("retainedRunId").value = retainedRunId;
   return { element, calls, load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
 }
+
+test("generic assessment preview chooses inputs and renders a plan or blockers without preparing a run", async () => {
+  const project = "C:\\reviews\\app.aiw.yaml";
+  const settings = "C:\\reviews\\ordinary.json";
+  const folder = "C:\\apps\\portable app";
+  const exe = "C:\\apps\\control.exe";
+  let chosenExe = null;
+  let preview = {
+    applicationDisplayName: "File workflow <control>", blockers: [],
+    compiled: { mode: "ordinary", userContext: "standardUser", networkBlocked: true, totalTimeoutSeconds: 90, processTimeoutSeconds: 30,
+      steps: [{ type: "stagePortable" }, { type: "launch", path: "control.exe", arguments: ["a b"] }, { type: "expectExitCode", value: 0 }] },
+  };
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") return { "assessment-project": project, "assessment-settings": settings, workspace: folder, "assessment-exe": chosenExe }[args.kind];
+    assert.equal(name, "preview_application_assessment");
+    assert.equal(args.project, project);
+    assert.equal(args.settings, settings);
+    assert.equal(args.source, chosenExe || folder);
+    if (preview instanceof Error) throw preview;
+    return preview;
+  });
+  assert.equal(element("previewAssessment").disabled, true);
+  await element("chooseAssessmentProject").handlers.click();
+  await element("chooseAssessmentSettings").handlers.click();
+  await element("chooseAssessmentFolder").handlers.click();
+  assert.equal(element("previewAssessment").disabled, false);
+  await element("previewAssessment").handlers.click();
+  assert.equal(element("assessmentPreviewName").textContent, "File workflow <control>");
+  assert.match(element("assessmentPreviewConditions").textContent, /Ordinary · Standard user · Blocked networking requested/);
+  assert.deepEqual(element("assessmentPreviewSteps").children.map(item => item.textContent),
+    ["Stage portable app", 'Launch control.exe with arguments ["a b"]', "Check for exit code 0"]);
+
+  await element("chooseAssessmentExe").handlers.click();
+  assert.equal(element("assessmentPreviewResult").hidden, false);
+  chosenExe = exe;
+  await element("chooseAssessmentExe").handlers.click();
+  assert.equal(element("assessmentPreviewResult").hidden, true);
+  preview = { applicationDisplayName: "File workflow", compiled: null, blockers: [{ field: "source", message: "Select a portable folder." }] };
+  await element("previewAssessment").handlers.click();
+  assert.equal(element("assessmentPreviewPlan").hidden, true);
+  assert.equal(element("assessmentPreviewBlockers").children[0].textContent, "source · Select a portable folder.");
+
+  preview = new Error("Settings file is unavailable.");
+  await element("previewAssessment").handlers.click();
+  assert.equal(element("assessmentPreviewResult").hidden, true);
+  assert.equal(element("assessmentPreviewStatus").textContent, "Settings file is unavailable.");
+  assert.ok(calls.every(call => ["get_state", "choose_input", "preview_application_assessment"].includes(call.name)));
+});
 
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
   return {
