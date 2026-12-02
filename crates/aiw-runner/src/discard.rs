@@ -30,17 +30,18 @@ use aiw_windows_platform::{
     HeldDispositionProgressPublication, LocatedDepublishCommit, ReopenedCleanupReceipt,
     ReopenedDepublishCommit, ReopenedDiscardCheckpoint, ReopenedDiscardIntent,
     ReopenedDispositionProgress, RunCoordinationKey, RunCoordinationLease, RunCoordinationMode,
-    WsbRootDepublishObservation, WsbRootNamespaceState, classify_checkpoint_bound_wsb_root,
-    classify_cleanup_receipt_slot, classify_disposition_progress_slot,
-    hold_fixed_wsb_tree_for_checkpoint, locate_depublish_commit_from_persisted_root,
-    reopen_checkpoint_bound_wsb_disposition, reopen_checkpoint_bound_wsb_root,
-    reopen_existing_cleanup_receipt, reopen_existing_depublish_commit,
-    reopen_existing_discard_checkpoint, reopen_existing_disposition_progress,
-    reopen_prepared_cleanup_receipt, reopen_prepared_depublish_commit,
-    reopen_prepared_discard_checkpoint, reopen_prepared_discard_intent,
-    reopen_prepared_disposition_progress, reopen_published_discard_intent, reserve_cleanup_receipt,
-    reserve_depublish_commit, reserve_discard_checkpoint, reserve_disposition_progress,
-    stage_discard_intent, try_acquire_run_coordination,
+    WsbRootDepublishObservation, WsbRootNamespaceState, classify_checkpoint_bound_wsb_namespace,
+    classify_checkpoint_bound_wsb_root, classify_cleanup_receipt_slot,
+    classify_disposition_progress_slot, hold_fixed_wsb_tree_for_checkpoint,
+    locate_depublish_commit_from_persisted_root, reopen_checkpoint_bound_wsb_disposition,
+    reopen_checkpoint_bound_wsb_root, reopen_existing_cleanup_receipt,
+    reopen_existing_depublish_commit, reopen_existing_discard_checkpoint,
+    reopen_existing_disposition_progress, reopen_prepared_cleanup_receipt,
+    reopen_prepared_depublish_commit, reopen_prepared_discard_checkpoint,
+    reopen_prepared_discard_intent, reopen_prepared_disposition_progress,
+    reopen_published_discard_intent, reserve_cleanup_receipt, reserve_depublish_commit,
+    reserve_discard_checkpoint, reserve_disposition_progress, stage_discard_intent,
+    try_acquire_run_coordination,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -586,7 +587,7 @@ where
 {
     authority.revalidate_tombstone_authority()?;
     let checkpoint = authority.checkpoint();
-    let initial_root_state = classify_checkpoint_bound_wsb_root(&checkpoint.inventory)?;
+    let initial_root_state = classify_checkpoint_bound_wsb_namespace(&checkpoint.inventory)?;
     let workspace = &checkpoint.inventory.workspace;
     let run_id = &checkpoint.run_id;
     let store_key = &checkpoint.revocation.discard_intent_binding.store_key;
@@ -1407,7 +1408,13 @@ fn reopen_windows_sandbox_depublish_authority(
     intent_publication.revalidate()?;
     checkpoint_publication.revalidate()?;
 
-    let state = classify_checkpoint_bound_wsb_root(&checkpoint.inventory)?;
+    let classify_root = match mode {
+        DepublishRecoveryMode::CompleteDepublish => classify_checkpoint_bound_wsb_root,
+        DepublishRecoveryMode::ResumeDiscard | DepublishRecoveryMode::DispositionOnly => {
+            classify_checkpoint_bound_wsb_namespace
+        }
+    };
+    let state = classify_root(&checkpoint.inventory)?;
     if let Some(request) = request {
         let intent = validate_discard_retry(request, &intent_publication, &checkpoint)?;
         if state == WsbRootNamespaceState::Original {
@@ -1477,7 +1484,7 @@ fn reopen_windows_sandbox_depublish_authority(
             (publication, observation)
         }
     };
-    let recovered_state = classify_checkpoint_bound_wsb_root(&checkpoint.inventory)?;
+    let recovered_state = classify_root(&checkpoint.inventory)?;
     let state_is_valid = match mode {
         DepublishRecoveryMode::CompleteDepublish => {
             recovered_state == WsbRootNamespaceState::Tombstone
@@ -2810,6 +2817,20 @@ mod tests {
     #[test]
     #[ignore = "requires a supported Windows Sandbox provider with an empty session list on a disposable worker"]
     fn native_public_discard_resumes_checkpoint_commit_and_disposition_prefixes() {
+        run_native_public_discard_prefixes(&[
+            "after-checkpoint",
+            "after-commit",
+            "after-disposition",
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires a supported Windows Sandbox provider with an empty session list on a disposable worker"]
+    fn native_public_discard_resumes_first_disposition() {
+        run_native_public_discard_prefixes(&["after-disposition"]);
+    }
+
+    fn run_native_public_discard_prefixes(run_ids: &[&str]) {
         use crate::preparation::{
             import_windows_sandbox_preparation, prepare_windows_sandbox_bundle,
         };
@@ -2834,7 +2855,7 @@ mod tests {
         let sentinel = parent_path.join("keep.txt");
         fs::write(&sentinel, b"unrelated sibling").unwrap();
 
-        for run_id in ["after-checkpoint", "after-commit", "after-disposition"] {
+        for &run_id in run_ids {
             let root = parent_path.join(run_id);
             prepare_windows_sandbox_bundle(
                 run_id,
