@@ -100,6 +100,28 @@ It establishes agreement with the reviewed inventory. Release acceptance still
 requires build provenance, dependency notice review, signature and archive
 verification, and clean-environment operation. The candidate workflow stays paused.
 
+### Generate a candidate inventory
+
+Use the [inventory generator](../scripts/new-assessment-distribution-inventory.ps1)
+with the reviewed core, desktop and text directories described below. Keep the
+input directories and output parent stationary on fixed local volumes. Supply
+the exact build revision and a fresh output path.
+
+```powershell
+$inventory = @{
+    CoreDirectory = $reviewedCoreOutput
+    DesktopDirectory = $reviewedDesktopOutput
+    TextDirectory = $reviewedDistributionText
+    SourceRevision = $reviewedSourceRevision
+    ManifestPath = $freshCandidateInventory
+}
+./scripts/new-assessment-distribution-inventory.ps1 @inventory
+```
+
+The command emits the new inventory path. An independent reviewer verifies the
+build and notice provenance, checks the inventory against the inputs, and supplies
+its SHA-256 and source revision for assembly.
+
 ### Assemble an offline staging handoff
 
 Use the [assembler](../scripts/assemble-assessment-distribution.ps1) with
