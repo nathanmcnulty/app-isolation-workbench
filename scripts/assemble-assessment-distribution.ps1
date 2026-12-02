@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)] [string]$ManifestPath,
     [Parameter(Mandatory)] [string]$ManifestSha256,
     [Parameter(Mandatory)] [string]$SourceRevision,
-    [Parameter(Mandatory)] [string]$OutputDirectory
+    [Parameter(Mandatory)] [string]$OutputDirectory,
+    [switch]$IncludeArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -163,19 +164,50 @@ function Open-AssemblyInput([string]$Path, [long]$MaximumBytes) {
     }
 }
 
+function Copy-AssemblyStream([IO.FileStream]$InputFile, [IO.Stream]$Destination) {
+    $remaining = $InputFile.Length
+    $buffer = [byte[]]::new(65536)
+    while ($remaining -gt 0) {
+        $count = [int][Math]::Min($remaining, $buffer.Length)
+        $InputFile.ReadExactly($buffer, 0, $count)
+        $Destination.Write($buffer, 0, $count)
+        $remaining -= $count
+    }
+    if ($InputFile.ReadByte() -ne -1) { throw 'Assembly input grew during the bounded copy' }
+}
+
 function Copy-AssemblyInput([IO.FileStream]$InputFile, [string]$Destination) {
     $outputFile = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
     try {
         $createdFiles.Add($Destination)
-        $remaining = $InputFile.Length
-        $buffer = [byte[]]::new(65536)
-        while ($remaining -gt 0) {
-            $count = [int][Math]::Min($remaining, $buffer.Length)
-            $InputFile.ReadExactly($buffer, 0, $count)
-            $outputFile.Write($buffer, 0, $count)
-            $remaining -= $count
+        Copy-AssemblyStream $InputFile $outputFile
+        $outputFile.Flush($true)
+    } finally {
+        $outputFile.Dispose()
+    }
+}
+
+function Write-AssemblyArchive([string]$PackageRoot, [string]$Destination, [string[]]$Names) {
+    $outputFile = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
+    try {
+        $createdFiles.Add($Destination)
+        $archive = [IO.Compression.ZipArchive]::new($outputFile, [IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            foreach ($name in $Names) {
+                $inputFile = Open-AssemblyInput (Join-Path $PackageRoot $name) 128MB
+                try {
+                    $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+                    $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                    $entryStream = $entry.Open()
+                    try { Copy-AssemblyStream $inputFile $entryStream }
+                    finally { $entryStream.Dispose() }
+                } finally {
+                    $inputFile.Dispose()
+                }
+            }
+        } finally {
+            $archive.Dispose()
         }
-        if ($InputFile.ReadByte() -ne -1) { throw 'Assembly input grew during the bounded copy' }
         $outputFile.Flush($true)
     } finally {
         $outputFile.Dispose()
@@ -247,9 +279,7 @@ try {
     if ($verification.exactInventory -ne $true -or $verification.filesVerified -ne $sources.Count) {
         throw 'The staged distribution did not verify'
     }
-    [IO.Directory]::Move($stage, $output)
-    $stageCreated = $false
-    [ordered]@{
+    $result = [ordered]@{
         schemaVersion = 'aiw.dev/assessment-distribution-assembly/v0alpha1'
         packageRoot = Join-Path $output 'package'
         manifestPath = Join-Path $output 'inventory.json'
@@ -258,7 +288,29 @@ try {
         target = $verification.target
         filesVerified = $verification.filesVerified
         exactInventory = $true
-    } | ConvertTo-Json -Compress
+    }
+    if ($IncludeArchive) {
+        $archiveName = 'aiw-assessment.zip'
+        $stagedArchive = Join-Path $stage $archiveName
+        Write-AssemblyArchive $package $stagedArchive $sources.Keys
+        $archiveFile = Open-AssemblyInput $stagedArchive ($sources.Count * 128MB + 1MB)
+        try {
+            $archiveHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($archiveFile)).ToLowerInvariant()
+            $archiveVerification = & $verifier -ArchivePath $stagedArchive -ArchiveSha256 $archiveHash `
+                -ManifestPath $stagedInventory -ManifestSha256 $ManifestSha256 -SourceRevision $SourceRevision | ConvertFrom-Json
+            if ($archiveVerification.exactInventory -ne $true -or $archiveVerification.filesVerified -ne $sources.Count -or
+                $archiveVerification.archiveSha256 -cne $archiveHash) {
+                throw 'The staged distribution archive did not verify'
+            }
+        } finally {
+            $archiveFile.Dispose()
+        }
+        $result.archivePath = Join-Path $output $archiveName
+        $result.archiveSha256 = $archiveHash
+    }
+    [IO.Directory]::Move($stage, $output)
+    $stageCreated = $false
+    $result | ConvertTo-Json -Compress
 } finally {
     try {
         foreach ($inputFile in $inputs.Values) { $inputFile.Dispose() }

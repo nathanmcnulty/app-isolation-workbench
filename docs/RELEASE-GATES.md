@@ -183,8 +183,16 @@ source checkout, and have at least 10 GiB free. Success publishes a new handoff 
 the seven files under `package/` and a byte-for-byte copy of the reviewed
 inventory as `inventory.json` beside it. The JSON output identifies the
 package and inventory paths. Use the separately supplied revision and
-inventory hash for independent verification. Archive, signature and native
-release evidence remain separate gates.
+inventory hash for independent verification.
+
+Add `-IncludeArchive` to also create `aiw-assessment.zip` beside `package/` and
+`inventory.json`. The assembler writes the same seven files as flat entries in
+a fixed order. Before publishing the handoff, it runs the [ZIP verifier](#verify-a-flat-aiw-only-zip)
+in place against the reviewed inventory and the newly computed ZIP hash.
+The JSON result then includes `archivePath` and `archiveSha256`. Review the
+published candidate independently and supply its ZIP hash separately when
+verifying a handoff. Signing, provenance, and clean-environment operation
+require separate evidence.
 
 ## Optional replay and package gate
 
