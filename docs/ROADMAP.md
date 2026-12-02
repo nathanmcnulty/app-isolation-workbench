@@ -358,10 +358,10 @@ Windows-only, native and hosted results distinct. Independent review and require
 CI must cover the exact integration head. No new live trial is needed to reword
 unchanged historical evidence. See [development workflow](DEVELOPMENT-WORKFLOW.md).
 
-Public prepared discard and staged recovery still need native proof on a
-trusted 0.8.107.0 worker. The private 19-object proof retains its original scope.
-General retained workspace deletion, evidence retention and recovery need
-explicit scopes. [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
+Public prepared discard and staged recovery passed on Windows Sandbox
+0.8.114.0 for the fixed 19-object golden-probe tree. General retained workspace
+deletion, evidence retention and recovery need explicit scopes.
+[Public discard evidence](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 
 ## Not on the critical path
 
