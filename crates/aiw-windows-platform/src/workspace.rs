@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::FileExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -34,13 +34,14 @@ use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE,
     FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_REMOTE_PROTOCOL_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
-    FILE_WRITE_DATA, FILE_WRITE_EA, FileIdInfo, FileRemoteProtocolInfo, GetDriveTypeW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
-    SYNCHRONIZE, SetFileShortNameW,
+    FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
+    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileIdInfo,
+    FileRemoteProtocolInfo, GetDriveTypeW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL, SYNCHRONIZE,
+    SetFileShortNameW,
 };
 use windows::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
@@ -1624,6 +1625,52 @@ pub(crate) fn validate_new_child_leaf(leaf: &str) -> Result<(), WorkspaceError> 
     Ok(())
 }
 
+/// Create a new regular file under a caller-held ordinary directory. The
+/// file inherits the directory's permissions and is held against replacement
+/// or competing writers. Only one ordinary Unicode filename is accepted.
+pub fn create_new_file_relative(parent: &File, leaf: &str) -> Result<File, WorkspaceError> {
+    let stem = leaf
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if leaf.is_empty()
+        || leaf.encode_utf16().count() > 255
+        || leaf.ends_with(['.', ' '])
+        || leaf
+            .chars()
+            .any(|character| character.is_control() || "<>:\"/\\|?*".contains(character))
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    {
+        return Err(WorkspaceError::InvalidLeaf);
+    }
+    ensure_directory_handle(parent)?;
+    open_child_handle(
+        parent,
+        leaf,
+        None,
+        FILE_GENERIC_WRITE.0,
+        FILE_SHARE_READ.0,
+        FILE_CREATE_DISPOSITION,
+        FILE_NON_DIRECTORY_CREATE_OPTION
+            | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
+            | FILE_FLAG_OPEN_REPARSE_POINT.0,
+    )
+}
+
 #[cfg(test)]
 fn create_directory(path: &Path, descriptor: &SecurityDescriptor) -> Result<(), WorkspaceError> {
     let wide = wide_path(path)?;
@@ -2014,20 +2061,6 @@ fn create_child_handle(
     writable: bool,
 ) -> Result<File, WorkspaceError> {
     validate_new_child_leaf(leaf)?;
-    let mut name: Vec<u16> = leaf.encode_utf16().collect();
-    let mut unicode = NtUnicodeString {
-        length: u16::try_from(name.len() * 2).map_err(|_| WorkspaceError::InvalidLeaf)?,
-        maximum_length: u16::try_from(name.len() * 2).map_err(|_| WorkspaceError::InvalidLeaf)?,
-        buffer: name.as_mut_ptr(),
-    };
-    let mut attributes = NtObjectAttributes {
-        length: size_of::<NtObjectAttributes>() as u32,
-        root_directory: raw_handle(parent).0,
-        object_name: &mut unicode,
-        attributes: OBJ_CASE_INSENSITIVE,
-        security_descriptor: descriptor.map_or(std::ptr::null_mut(), |value| value.0.0),
-        security_quality_of_service: std::ptr::null_mut(),
-    };
     let desired_access = if !mutating && directory {
         FILE_LIST_DIRECTORY.0
             | FILE_READ_ATTRIBUTES.0
@@ -2076,6 +2109,41 @@ fn create_child_handle(
     } | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
         | FILE_WRITE_THROUGH_OPTION
         | FILE_FLAG_OPEN_REPARSE_POINT.0;
+    open_child_handle(
+        parent,
+        leaf,
+        descriptor,
+        desired_access,
+        share_access,
+        disposition,
+        create_options,
+    )
+}
+
+fn open_child_handle(
+    parent: &File,
+    leaf: &str,
+    descriptor: Option<&SecurityDescriptor>,
+    desired_access: u32,
+    share_access: u32,
+    disposition: u32,
+    create_options: u32,
+) -> Result<File, WorkspaceError> {
+    let mut name: Vec<u16> = leaf.encode_utf16().collect();
+    let length = u16::try_from(name.len() * 2).map_err(|_| WorkspaceError::InvalidLeaf)?;
+    let mut unicode = NtUnicodeString {
+        length,
+        maximum_length: length,
+        buffer: name.as_mut_ptr(),
+    };
+    let mut attributes = NtObjectAttributes {
+        length: size_of::<NtObjectAttributes>() as u32,
+        root_directory: raw_handle(parent).0,
+        object_name: &mut unicode,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: descriptor.map_or(std::ptr::null_mut(), |value| value.0.0),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
     let mut handle = std::ptr::null_mut();
     let mut io_status = NtIoStatusBlock {
         status: 0,
@@ -2557,6 +2625,18 @@ pub(crate) fn is_fixed_volume(path: &Path) -> Result<bool, WorkspaceError> {
 }
 
 pub(crate) fn final_path(file: &File) -> Result<PathBuf, WorkspaceError> {
+    let value = held_file_final_path(file)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| WorkspaceError::IdentityRejected)?;
+    Ok(PathBuf::from(
+        value.strip_prefix("\\\\?\\").unwrap_or(&value),
+    ))
+}
+
+/// Resolve the canonical path from an existing handle, preserving verbatim
+/// Windows path syntax. Callers should retain the handle during its use.
+pub fn held_file_final_path(file: &File) -> Result<PathBuf, WorkspaceError> {
     let mut buffer = vec![0_u16; MAX_FINAL_PATH];
     // SAFETY: the handle is valid and buffer is writable for its full length.
     let count =
@@ -2564,11 +2644,9 @@ pub(crate) fn final_path(file: &File) -> Result<PathBuf, WorkspaceError> {
     if count == 0 || count as usize >= buffer.len() {
         return Err(WorkspaceError::IdentityRejected);
     }
-    let value = String::from_utf16(&buffer[..count as usize])
-        .map_err(|_| WorkspaceError::IdentityRejected)?;
-    Ok(PathBuf::from(
-        value.strip_prefix("\\\\?\\").unwrap_or(&value),
-    ))
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..count as usize],
+    )))
 }
 
 pub(crate) fn same_path(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {

@@ -55,6 +55,7 @@ dependencies = [
  "aiw-admin-workflow",
  "aiw-orchestrator",
  "aiw-runner",
+ "aiw-windows-platform",
  "anyhow",
  "serde",
  "serde_json",

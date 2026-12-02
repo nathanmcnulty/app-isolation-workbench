@@ -189,6 +189,37 @@ mod desktop {
         .map_err(|_| "Summary export stopped".to_string())?
     }
     #[tauri::command]
+    async fn export_generic_assessment_report(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        workflow_id: String,
+    ) -> std::result::Result<Option<String>, String> {
+        let controller = c.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            controller.with_assessment_report_export(&workflow_id, |run, displayed| {
+                let Some(path) = app
+                    .dialog()
+                    .file()
+                    .add_filter("Assessment report JSON", &["json"])
+                    .set_file_name("application-assessment-report.json")
+                    .blocking_save_file()
+                else {
+                    return Ok(None);
+                };
+                let destination = path
+                    .into_path()
+                    .map_err(|_| "Export must be a local file.")?;
+                let destination_text =
+                    path_text(&destination).map_err(|error| error.to_string())?;
+                aiw_desktop::retained_assessments::export_report(run, displayed, &destination)?;
+                Ok(Some(destination_text))
+            })
+        })
+        .await
+        .map_err(|_| "The desktop could not finish the assessment report export.".to_owned())?
+    }
+
+    #[tauri::command]
     fn get_state(c: State<'_, Controller>) -> Snapshot {
         c.snapshot()
     }
@@ -596,6 +627,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
                         } else {
@@ -639,6 +671,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
                         } else {
@@ -683,6 +716,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: if verified {
                             ResultOutcome::Verified
                         } else if result.execution_started {
@@ -763,6 +797,7 @@ mod desktop {
                     phase,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: bambu_report_outcome(&report),
                         run_id: result.run_id.clone(),
                         workspace: path_text(&result.workspace)?,
@@ -787,6 +822,7 @@ mod desktop {
                     phase,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: ResultOutcome::NotRun,
                         run_id: result.run_id.clone(),
                         workspace: path_text(&result.workspace)?,
@@ -802,6 +838,7 @@ mod desktop {
                 phase,
                 ResultView {
                     live_generic_assessment: false,
+                    assessment_report_run: None,
                     outcome: report_outcome(&report),
                     run_id: result.run_id.clone(),
                     workspace: path_text(&result.workspace)?,
@@ -935,6 +972,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id: run.run_id.clone(),
                         workspace: path_text(&run.workspace)?,
@@ -960,6 +998,7 @@ mod desktop {
                 Phase::Completed,
                 ResultView {
                     live_generic_assessment: false,
+                    assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id: run.run_id.clone(),
                     workspace: path_text(&run.workspace)?,
@@ -1046,6 +1085,7 @@ mod desktop {
                 Phase::Completed,
                 ResultView {
                     live_generic_assessment: false,
+                    assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id,
                     workspace,
@@ -1086,9 +1126,9 @@ mod desktop {
         let paired_id = id.clone();
         spawn_work(app, c, id, move || {
             if kind == "genericAssessment" {
-                let run =
-                    service::application_assessment::open_retained(Path::new(&workspace), &run_id)?;
-                let report = service::application_assessment::report(&run)?;
+                let (run, report) =
+                    aiw_desktop::retained_assessments::load_report(Path::new(&workspace), &run_id)
+                        .map_err(anyhow::Error::msg)?;
                 let (outcome, summary) = if report.has_verified_workflow() {
                     (
                         ResultOutcome::Verified,
@@ -1100,14 +1140,16 @@ mod desktop {
                         "Review the recorded workflow state, cleanup and coverage gaps.",
                     )
                 };
+                let evidence_root = path_text(&run.evidence_root)?;
                 return Ok((
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: Some(run),
                         outcome,
                         run_id,
                         workspace,
-                        evidence_root: path_text(&run.evidence_root)?,
+                        evidence_root,
                         summary: summary.into(),
                         can_export_document: false,
                         report_markdown: serde_json::to_string_pretty(&report)?,
@@ -1130,6 +1172,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
                         workspace,
@@ -1156,6 +1199,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
                         workspace,
@@ -1176,6 +1220,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        assessment_report_run: None,
                         outcome: if report["workflowVerified"] == true {
                             ResultOutcome::Verified
                         } else {
@@ -1194,6 +1239,7 @@ mod desktop {
                 let report = service::report_bambu(Path::new(&workspace), &run_id)?;
                 return Ok((Phase::Completed, ResultView {
                     live_generic_assessment: false,
+                    assessment_report_run: None,
                     outcome: bambu_report_outcome(&report),
                     run_id,
                     evidence_root: "Not recorded by this retained-report selection".into(),
@@ -1209,7 +1255,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { live_generic_assessment: false, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { live_generic_assessment: false, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
@@ -1229,6 +1275,7 @@ mod desktop {
             .invoke_handler(tauri::generate_handler![
                 open_results,
                 export_results,
+                export_generic_assessment_report,
                 get_state,
                 choose_input,
                 preview_application_assessment,

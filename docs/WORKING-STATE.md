@@ -43,7 +43,7 @@ records merged revisions, checks and issue dispositions.
 
 ## Remaining scope
 
-- The desktop can prepare, approve, start, and cancel generic assessments. It can reopen retained runs and
+- The desktop can prepare, approve, start, and cancel generic assessments. It can reopen and export retained reports and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
 

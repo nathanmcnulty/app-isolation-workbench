@@ -57,12 +57,27 @@ pub struct ResultView {
     pub outcome: ResultOutcome,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live_generic_assessment: bool,
+    #[cfg(windows)]
+    #[serde(
+        rename = "canExportAssessmentReport",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_assessment_export_availability"
+    )]
+    pub assessment_report_run: Option<ApplicationAssessmentRun>,
     pub run_id: String,
     pub workspace: String,
     pub evidence_root: String,
     pub summary: String,
     pub can_export_document: bool,
     pub report_markdown: String,
+}
+
+#[cfg(windows)]
+fn serialize_assessment_export_availability<S: serde::Serializer>(
+    run: &Option<ApplicationAssessmentRun>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(run.is_some())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -134,6 +149,27 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct Controller(Arc<Mutex<Inner>>);
+
+#[cfg(windows)]
+struct AssessmentReportExport<'a> {
+    controller: &'a Controller,
+    workflow_id: &'a str,
+    previous_phase: Phase,
+}
+
+#[cfg(windows)]
+impl Drop for AssessmentReportExport<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut i) = self.controller.0.lock()
+            && i.snapshot.workflow_id.as_deref() == Some(self.workflow_id)
+            && i.snapshot.phase == Phase::Exporting
+        {
+            i.snapshot.phase = self.previous_phase;
+            i.worker_active = false;
+            i.snapshot.close_refused = false;
+        }
+    }
+}
 
 impl Controller {
     pub fn new(evidence: String) -> Self {
@@ -638,11 +674,127 @@ impl Controller {
         i.snapshot.error = None;
         Ok((id, result))
     }
+
+    #[cfg(windows)]
+    pub fn with_assessment_report_export<T>(
+        &self,
+        workflow_id: &str,
+        export: impl FnOnce(&ApplicationAssessmentRun, &str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (run, displayed, _export) = {
+            let mut i = self.0.lock().map_err(|_| "controller unavailable")?;
+            if i.snapshot.workflow_id.as_deref() != Some(workflow_id)
+                || i.worker_active
+                || i.closing
+                || !matches!(
+                    i.snapshot.phase,
+                    Phase::Completed | Phase::Cancelled | Phase::Failed
+                )
+            {
+                return Err("The current assessment result is unavailable for export.".into());
+            }
+            let result = i.snapshot.result.as_ref().ok_or("No retained result.")?;
+            let run = result
+                .assessment_report_run
+                .clone()
+                .ok_or("No readable generic assessment report is available for export.")?;
+            let displayed = result.report_markdown.clone();
+            let reservation = AssessmentReportExport {
+                controller: self,
+                workflow_id,
+                previous_phase: i.snapshot.phase,
+            };
+            i.snapshot.phase = Phase::Exporting;
+            i.worker_active = true;
+            (run, displayed, reservation)
+        };
+        export(&run, &displayed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn assessment_report_export_binds_terminal_result_and_restores_snapshot() {
+        let c = Controller::new("test".into());
+        let run = ApplicationAssessmentRun {
+            schema_version: aiw_admin_workflow::application_assessment::APPLICATION_RUN_SCHEMA
+                .into(),
+            run_id: "retained-run".into(),
+            workspace: "retained-workspace".into(),
+            evidence_root: "retained-evidence".into(),
+            project_path: "private-backend-project".into(),
+            project_revision_sha256: "a".repeat(64),
+            plan_sha256: "a".repeat(64),
+            assessment_sha256: "b".repeat(64),
+            agent_sha256: "c".repeat(64),
+        };
+        let stale = c.begin().unwrap();
+        let mut result = ResultView {
+            outcome: ResultOutcome::Incomplete,
+            live_generic_assessment: true,
+            assessment_report_run: None,
+            run_id: run.run_id.clone(),
+            workspace: "retained-workspace".into(),
+            evidence_root: "retained-evidence".into(),
+            summary: "Read the retained result".into(),
+            can_export_document: false,
+            report_markdown: "{}".into(),
+        };
+        c.finish(&stale, Phase::Cancelled, Some(result.clone()), None);
+        assert!(
+            serde_json::to_value(&result)
+                .unwrap()
+                .get("canExportAssessmentReport")
+                .is_none()
+        );
+        let should_not_export = |_: &ApplicationAssessmentRun, _: &str| -> Result<(), String> {
+            panic!("unavailable report was used")
+        };
+        assert!(
+            c.with_assessment_report_export(&stale, should_not_export)
+                .is_err()
+        );
+        let current = c.begin().unwrap();
+        assert!(
+            c.with_assessment_report_export(&current, should_not_export)
+                .is_err()
+        );
+        result.assessment_report_run = Some(run.clone());
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["canExportAssessmentReport"], true);
+        assert!(!wire.to_string().contains("private-backend-project"));
+        c.finish(&current, Phase::Failed, Some(result), None);
+        assert!(
+            c.with_assessment_report_export(&stale, should_not_export)
+                .is_err()
+        );
+        let exported = c.with_assessment_report_export(&current, |owned, displayed| {
+            assert_eq!(owned, &run);
+            assert_eq!(displayed, "{}");
+            assert_eq!(c.snapshot().phase, Phase::Exporting);
+            assert!(
+                c.with_assessment_report_export(&current, should_not_export)
+                    .is_err()
+            );
+            assert!(c.begin().is_err());
+            assert!(!c.request_close());
+            Ok(None::<String>)
+        });
+        assert_eq!(exported, Ok(None));
+        assert_eq!(c.snapshot().phase, Phase::Failed);
+        assert_eq!(serde_json::to_value(c.snapshot().result).unwrap(), wire);
+        let simulated_failure = Err::<(), _>("write failed".into());
+        assert_eq!(
+            c.with_assessment_report_export(&current, |_, _| simulated_failure.clone()),
+            simulated_failure
+        );
+        assert_eq!(c.snapshot().phase, Phase::Failed);
+        assert!(c.request_close());
+    }
 
     #[cfg(windows)]
     #[test]
@@ -900,6 +1052,8 @@ mod tests {
         let id = c.begin().unwrap();
         let result = ResultView {
             live_generic_assessment: false,
+            #[cfg(windows)]
+            assessment_report_run: None,
             outcome: ResultOutcome::Verified,
             run_id: "retained-run".into(),
             workspace: "retained-workspace".into(),

@@ -1,5 +1,6 @@
 //! Read-only Results Explorer. Projection only: all authority remains in aiw-runner.
 use aiw_runner::{ApplicationAssessmentInput, report_application_assessment};
+use aiw_windows_platform::{WorkspaceError, create_new_file_relative, held_file_final_path};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -971,7 +972,6 @@ fn hold_local_chain_with_leaf_policy(
         return Err("Results requires a local disk; network drives are unavailable".into());
     }
     let mut held = vec![];
-    let mut deepest = root.to_path_buf();
     let mut complete = true;
     for ancestor in path
         .ancestors()
@@ -1007,10 +1007,8 @@ fn hold_local_chain_with_leaf_policy(
             return Err("Results does not follow reparse points".into());
         }
         held.push(file);
-        deepest = ancestor.to_path_buf();
     }
-    let deepest = deepest
-        .canonicalize()
+    let deepest = held_file_final_path(held.last().ok_or("Pinned local location unavailable")?)
         .map_err(|_| "Pinned local location unavailable")?;
     Ok(LocalChain {
         files: held,
@@ -1021,7 +1019,11 @@ fn hold_local_chain_with_leaf_policy(
 fn write_bytes(writer: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
     writer.write_all(bytes)
 }
-fn write_new(destination: &Path, excluded: &[PathBuf], bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_new(
+    destination: &Path,
+    excluded: &[PathBuf],
+    bytes: &[u8],
+) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     if !destination.is_absolute() || destination.as_os_str().encode_wide().count() > 32767 {
         return Err("Export requires a bounded absolute file path".into());
@@ -1030,32 +1032,23 @@ fn write_new(destination: &Path, excluded: &[PathBuf], bytes: &[u8]) -> Result<(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid export filename")?;
-    if leaf
-        .chars()
-        .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
-        || leaf.ends_with(['.', ' '])
-    {
-        return Err("Invalid export filename".into());
-    }
     let parent_path = destination.parent().ok_or("Export parent unavailable")?;
-    let _held = hold_local_chain(parent_path)?;
-    if !_held.complete {
+    let held = hold_local_chain(parent_path)?;
+    if !held.complete {
         return Err("Export parent unavailable".into());
     }
-    let parent = parent_path
-        .canonicalize()
-        .map_err(|_| "Export parent unavailable")?;
-    if !local_drive_path(&parent) {
+    let parent = held.resolved_path();
+    if !local_drive_path(parent) {
         return Err("Export requires a local drive destination".into());
     }
-    if excluded.iter().any(|p| contains_path(p, &parent)) {
+    if excluded.iter().any(|p| contains_path(p, parent)) {
         return Err("Export must be outside all selected retained locations".into());
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(parent.join(leaf))
-        .map_err(|_| "Cannot create export: destination exists or is unavailable")?;
+    let directory = held.files.last().ok_or("Export parent unavailable")?;
+    let mut file = create_new_file_relative(directory, leaf).map_err(|error| match error {
+        WorkspaceError::InvalidLeaf => "Invalid export filename",
+        _ => "Cannot create export: destination exists or is unavailable",
+    })?;
     write_bytes(&mut file, bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| {

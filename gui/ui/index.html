@@ -231,6 +231,10 @@
         <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
         <p id="retainedAssessmentNextStep"></p>
       </section>
+      <div id="assessmentReportExport" class="advanced hidden">
+        <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>
+        <p id="assessmentReportExportStatus" role="status"></p>
+      </div>
       <div class="export-row"><label class="field"><span>Export verified document to a new file</span><div class="input-action"><input id="destination" type="text" readonly placeholder="Choose a new destination"><button id="chooseDestination" class="secondary" type="button">Choose destination</button></div></label><button id="export" class="primary" type="button" disabled>Export document</button></div>
       <details class="advanced"><summary>Retained report</summary><pre id="reportMarkdown"></pre></details>
     </section>
