@@ -153,6 +153,7 @@ fn demonstrate_paired_workflow() {
         &id,
         Phase::Completed,
         Some(ResultView {
+            live_generic_assessment: false,
             outcome: ResultOutcome::Incomplete,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),

@@ -10,7 +10,7 @@
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
   const value = (id) => $(id).value.trim();
   const kind = () => document.querySelector("input[name=workflowKind]:checked").value;
-  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package", stagingAssessment: "Staging assessment" }[phase] || "Loading state");
+  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package" }[phase] || "Loading state");
 
   function errorText(error) {
     if (!error) return "The backend did not provide an error.";
@@ -22,6 +22,24 @@
   async function call(name, args) {
     if (!invoke) throw new Error("The desktop backend is unavailable. Open this page from the packaged application.");
     try { return await invoke(name, args); } catch (error) { throw new Error(errorText(error)); }
+  }
+
+  function assessmentStep(step) {
+    switch (step.type) {
+      case "stagePortable": return "Stage portable app";
+      case "stageExe": return "Stage standalone executable";
+      case "launch": return `Launch ${step.path}${step.arguments?.length ? ` with arguments ${JSON.stringify(step.arguments)}` : ""}`;
+      case "expectExitCode": return `Check for exit code ${step.value}`;
+      case "observeFile": return `Check output file ${step.path}`;
+      default: return "Review the full plan for this operation.";
+    }
+  }
+
+  function assessmentConditions(plan) {
+    const mode = plan.mode === "classicAppContainer" ? "Classic AppContainer" : plan.mode === "ordinary" ? "Ordinary" : "Review the requested mode in the project";
+    const user = plan.userContext === "standardUser" ? "Standard user" : "Review the requested user in the project";
+    const network = plan.networkBlocked ? "Blocked networking requested" : "Networking allowed by plan";
+    return `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds ?? plan.settings?.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds ?? plan.settings?.processTimeoutSeconds}s per process`;
   }
 
   function setupAssessmentPreview() {
@@ -39,65 +57,48 @@
     ];
     let busy = false;
     let previewReady = false;
-    let prepared = false;
     let fixtures = [];
     const ready = () => Object.values(paths).every(Boolean);
+    const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
+      !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
     const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
     const updateControls = () => {
-      for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = busy || !invoke;
-      for (const fixture of fixtures) fixture.button.disabled = busy || !invoke;
-      $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = busy || !invoke;
-      $("previewAssessment").disabled = busy || !invoke || !ready();
-      $("prepareAssessment").disabled = busy || !invoke || prepared || !preparationReady();
+      const disabled = busy || !invoke || locked();
+      for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
+      for (const fixture of fixtures) fixture.button.disabled = disabled;
+      $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
+      $("previewAssessment").disabled = disabled || !ready();
+      $("prepareAssessment").disabled = disabled || !preparationReady();
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
       const item = document.createElement("li");
       item.textContent = clean(value);
       return item;
     }));
-    const clearPrepared = () => {
-      prepared = false;
-      show("assessmentPreparedResult", false);
-      $("assessmentPreparedRecord").value = "";
-      text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
-    };
     const reset = () => {
       previewReady = false;
       fixtures = [];
       $("assessmentFixtureFields").replaceChildren();
-      clearPrepared();
+      text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
       show("assessmentPreparation", false);
       show("assessmentPreviewResult", false);
       setList("assessmentPreviewSteps", []);
       setList("assessmentPreviewBlockers", []);
     };
-    const stepText = step => {
-      switch (step.type) {
-        case "stagePortable": return "Stage portable app";
-        case "stageExe": return "Stage standalone executable";
-        case "launch": return `Launch ${step.path}${step.arguments?.length ? ` with arguments ${JSON.stringify(step.arguments)}` : ""}`;
-        case "expectExitCode": return `Check for exit code ${step.value}`;
-        case "observeFile": return `Check output file ${step.path}`;
-        default: return "Review the original project for this operation.";
-      }
-    };
-    const conditions = plan => {
-      const mode = plan.mode === "classicAppContainer" ? "Classic AppContainer" : plan.mode === "ordinary" ? "Ordinary" : "Review the requested mode in the project";
-      const user = plan.userContext === "standardUser" ? "Standard user" : "Review the requested user in the project";
-      const network = plan.networkBlocked ? "Blocked networking requested" : "Networking allowed by plan";
-      return `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds ?? plan.settings?.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds ?? plan.settings?.processTimeoutSeconds}s per process`;
-    };
     const withControls = async (status, operation) => {
-      if (busy || !invoke) return;
+      if (busy || !invoke || locked()) return;
       busy = true;
       updateControls();
       try { await operation(); }
       catch (error) { text(status, errorText(error)); }
       finally { busy = false; updateControls(); }
     };
-    const editPreparation = () => { clearPrepared(); updateControls(); };
+    const editPreparation = () => {
+      text("assessmentPreparationStatus", preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.");
+      updateControls();
+    };
     const fixtureField = (input, index) => {
       const field = document.createElement("div");
       field.className = "field";
@@ -158,8 +159,8 @@
       if (!plan && !blockers.length) throw new Error("The planner did not return a plan or a blocker. Check the selected inputs and try again.");
       text("assessmentPreviewName", preview.applicationDisplayName);
       if (plan) {
-        text("assessmentPreviewConditions", conditions(plan));
-        setList("assessmentPreviewSteps", plan.steps.map(stepText));
+        text("assessmentPreviewConditions", assessmentConditions(plan));
+        setList("assessmentPreviewSteps", plan.steps.map(assessmentStep));
         $("assessmentFixtureFields").replaceChildren(...(plan.inputs ?? []).map(fixtureField));
         previewReady = true;
       }
@@ -172,31 +173,18 @@
       text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
     }));
     $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
-      if (!preparationReady() || prepared) return;
-      clearPrepared();
+      if (!preparationReady()) return;
       text("assessmentPreparationStatus", "Verifying and staging the plan…");
-      const record = await call("prepare_application_assessment", {
+      if (await action("prepare_application_assessment", {
         ...paths, ...preparation,
         inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
         guestAgentSha256: value("assessmentAgentSha256").toLowerCase(),
         operator: value("assessmentOperator"),
-      });
-      const { run, recipe, proposedApproval } = record;
-      text("assessmentPreparedName", `${recipe.application} · Prepared plan`);
-      text("assessmentPreparedConditions", conditions(recipe.assessment));
-      setList("assessmentPreparedSteps", recipe.assessment.steps.map(stepText));
-      setList("assessmentPreparedTrust", proposedApproval.trustDeltas);
-      $("assessmentPreparedRunId").value = clean(run.runId);
-      $("assessmentPreparedWorkspace").value = clean(run.workspace);
-      $("assessmentPreparedPlanHash").value = clean(run.planSha256);
-      $("assessmentPreparedRecord").value = clean(JSON.stringify(record, null, 2));
-      prepared = true;
-      show("assessmentPreparedResult", true);
-      text("assessmentPreparationStatus", "Plan staged. Use the AIW CLI for separate approval and Start.");
-      if (document.activeElement === document.body && $("workflowView").getAttribute("aria-pressed") === "true") $("assessmentPreparedName").focus();
+      }, "assessmentPreparationStatus")) text("assessmentPreparationStatus", "Follow the review and status below.");
     }));
     if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
     updateControls();
+    return updateControls;
   }
 
   function setupAssessmentComparison() {
@@ -330,13 +318,14 @@
   }
 
   function applyControls(snapshot, busy) {
+    updateAssessmentControls();
     const phase = snapshot ? snapshot.phase : "idle";
     const editable = ["idle", "cancelled", "failed", "completed"].includes(phase);
     const pending = ["preparing", "review", "approved"].includes(phase);
-    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting", "analyzing", "packaging", "stagingAssessment"].includes(phase);
+    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting", "analyzing", "packaging"].includes(phase);
     ["chooseInstaller", "chooseDocument", "chooseEvidence", "operatorIdentity", "pairedGuestWindows", "prepare"].forEach((id) => { $(id).disabled = locked || !editable; });
     $("chooseWorkspace").disabled = !!busy;
-    $("loadRetained").disabled = !!busy || phase === "stagingAssessment";
+    $("loadRetained").disabled = !!busy;
     $("recoverMsix").disabled = locked || !editable || value("retainedKind") !== "msix";
     document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = locked || !editable; });
     $("approve").disabled = busy || phase !== "review";
@@ -415,7 +404,7 @@
     if (!review) { state.reviewChallenge = null; return; }
     const newReview = state.reviewChallenge !== review.challengeId;
     if (newReview) { $("confirmation").value = ""; state.reviewChallenge = review.challengeId; }
-    const summary = window.AiwDisplay.reviewSummary(review.recipeJson);
+    const summary = genericReviewSummary(review) ?? window.AiwDisplay.reviewSummary(review.recipeJson);
     show("reviewSummary", !!summary);
     show("reviewSummaryUnavailable", !summary);
     text("reviewExecution", summary ? summary.execution : "");
@@ -432,6 +421,22 @@
     text("recipeJson", pretty(review.recipeJson)); text("planJson", pretty(review.planJson)); text("approvalJson", pretty(review.approvalJson));
   }
 
+  function genericReviewSummary(review) {
+    let recipe, approval;
+    try { recipe = JSON.parse(review.recipeJson); approval = JSON.parse(review.approvalJson); } catch (_) { return null; }
+    const plan = recipe?.assessment;
+    if (recipe?.schemaVersion !== "aiw.dev/application-assessment-review/v0alpha2" ||
+        typeof recipe.application !== "string" || typeof recipe.scope !== "string" ||
+        !Array.isArray(plan?.steps) || !plan.steps.every(step => step && typeof step.type === "string") ||
+        !Array.isArray(approval?.trustDeltas) || !approval.trustDeltas.every(delta => typeof delta === "string")) return null;
+    return {
+      execution: [`${recipe.application} in a disposable Windows Sandbox`, assessmentConditions(plan),
+        ...plan.steps.map((step, index) => `${index + 1}. ${assessmentStep(step)}`)].join("\n"),
+      changes: approval.trustDeltas.join("\n\n"),
+      lifetime: `The Sandbox session is temporary. Evidence stays under the displayed evidence root.\n\n${recipe.scope}`,
+    };
+  }
+
   function pretty(input) {
     if (input == null) return "(not provided)";
     if (typeof input === "string") { try { return clean(JSON.stringify(JSON.parse(input), null, 2)); } catch (_) { return clean(input); } }
@@ -440,8 +445,8 @@
 
   function renderRetainedAssessment(result, workflowId) {
     const selection = state.retainedSelection;
-    const matches = selection && result && workflowId && workflowId !== selection.previousWorkflowId &&
-      result.workspace === selection.workspace && result.runId === selection.runId;
+    const matches = result && workflowId && (result.liveGenericAssessment === true ||
+      (selection && workflowId !== selection.previousWorkflowId && result.workspace === selection.workspace && result.runId === selection.runId));
     const report = matches ? result.reportMarkdown : null;
     const runId = matches ? result.runId : null;
     if (report === renderedAssessment.report && runId === renderedAssessment.runId) return;
@@ -473,7 +478,8 @@
     if (!result) return;
     const verified = result.outcome === "verified";
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
-    text("result-title", verified ? "Supported workflow verified" : result.outcome === "notRun" ? "Worker was not started" : "Workflow not fully verified");
+    const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
+    text("result-title", verified ? "Supported workflow verified" : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);
     text("resultRun", result.runId); text("resultWorkspace", result.workspace); text("resultEvidence", result.evidenceRoot); text("resultSummary", result.summary); text("reportMarkdown", result.reportMarkdown || "(report not included in this state)");
@@ -518,7 +524,7 @@
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
-    if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging", "stagingAssessment"].includes(phase))) {
+    if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
       const target = snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
       if (target) { $(target).scrollIntoView({ block: "start" }); $(target).focus?.({ preventScroll: true }); }
     }
@@ -537,25 +543,31 @@
     return state.pollPromise;
   }
 
-  async function action(name, args) {
-    if (state.busy) return;
+  async function action(name, args, errorStatus) {
+    if (state.busy) return false;
     const loadsRetained = name === "load_retained_report";
     const retainedSelection = loadsRetained && args.kind === "genericAssessment"
       ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId }
       : null;
     if (loadsRetained) {
       state.retainedSelection = null;
-      renderRetainedAssessment(null);
+      if (!state.current?.result?.liveGenericAssessment) renderRetainedAssessment(null);
     }
     state.epoch += 1;
     state.localError = null; state.busy = true; setBusy(true);
+    updateAssessmentControls();
     try {
       await call(name, args);
       if (state.polling) await state.pollPromise;
       if (retainedSelection) state.retainedSelection = retainedSelection;
       await poll();
+      return true;
     }
-    catch (error) { displayLocalError(error); }
+    catch (error) {
+      if (errorStatus) text(errorStatus, errorText(error));
+      else displayLocalError(error);
+      return false;
+    }
     finally { state.busy = false; applyControls(state.current, false); }
   }
 
@@ -567,8 +579,8 @@
   $("chooseDestination").addEventListener("click", () => choose("destination", "destination"));
   $("chooseWorkspace").addEventListener("click", () => choose("workspace", "retainedWorkspace"));
   $("prepare").addEventListener("click", () => action("prepare_workflow", { kind: kind(), installer: ["paired", "sevenzip"].includes(kind()) ? "" : value("installer"), documentInput: ["paired", "sevenzip"].includes(kind()) ? null : value("documentInput") || null, evidence: value("evidence"), operatorIdentity: value("operatorIdentity"), pairedGuestWindows: ["paired", "sevenzip"].includes(kind()) ? value("pairedGuestWindows") || null : null }));
-  $("approve").addEventListener("click", () => { const review = state.current && state.current.review; if (review) action("submit_approval", { workflowId: state.current.workflowId, challengeId: review.challengeId, confirmation: value("confirmation") }); });
-  $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot) action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
+  $("approve").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "review" && snapshot.review) return action("submit_approval", { workflowId: snapshot.workflowId, challengeId: snapshot.review.challengeId, confirmation: value("confirmation") }); });
+  $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "approved") return action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
   $("cancel").addEventListener("click", () => { const snapshot = state.current; if (!snapshot || state.busy) return; if (["preparing", "review", "approved"].includes(snapshot.phase)) action("cancel_pending", { workflowId: snapshot.workflowId }); else if (snapshot.phase === "running" && snapshot.pairedCancelAvailable) action("cancel_paired_workflow", { workflowId: snapshot.workflowId }); });
   $("recoverPaired").addEventListener("click", () => { const snapshot=state.current; if (snapshot?.pairedRecoveryRequired && snapshot.phase!=="running" && !state.busy) action("recover_paired_workflow", {workflowId:snapshot.workflowId}); });
   $("export").addEventListener("click", () => action("export_document", { destination: value("destination") }));
@@ -597,7 +609,7 @@
   ["packageProfile", "packageIsolation"].forEach((id) => $(id).addEventListener("change", () => { renderPackage(); applyControls(state.current, state.busy); }));
   document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
   renderMode();
-  setupAssessmentPreview();
+  const updateAssessmentControls = setupAssessmentPreview();
   setupAssessmentComparison();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());

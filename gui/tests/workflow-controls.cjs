@@ -152,7 +152,7 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   assert.ok(calls.every(call => ["get_state", "choose_input", "preview_application_assessment"].includes(call.name)));
 });
 
-test("generic preparation binds each selected file and presents the staged plan without approval or Start", async () => {
+test("generic assessment prepares selected files, then requires separate approval and Start", async () => {
   const project = "C:\\reviews\\app.yaml", settings = "C:\\reviews\\assessment.json", source = "C:\\apps\\control.exe";
   const guestAgent = "C:\\enrolled\\agent.exe", evidenceParent = "C:\\evidence";
   const guestAgentSha256 = "ab".repeat(32), operator = "Lab Admin";
@@ -163,29 +163,37 @@ test("generic preparation binds each selected file and presents the staged plan 
     settings: { totalTimeoutSeconds: 90, processTimeoutSeconds: 30 },
     steps: [{ type: "stageExe" }, { type: "launch", path: "payload.exe", arguments: ["prepared\u202e"] }] };
   const run = { runId: "assessment-test", workspace: "C:\\evidence\\assessment-test\\workspace", planSha256: "a".repeat(64) };
-  const record = { run, recipe: { application: "Control <app>", assessment }, plan: { runId: run.runId },
-    proposedApproval: { trustDeltas: ["<source> will be mapped read-only"], planHash: run.planSha256, approvedBy: operator } };
+  const review = { challengeId: "approve-once", exactConfirmation: `approve ${run.planSha256}`, planHash: run.planSha256,
+    recipeJson: JSON.stringify({ schemaVersion: "aiw.dev/application-assessment-review/v0alpha2", application: "Control <app>", assessment, scope: "Root policy only" }),
+    approvalJson: JSON.stringify({ trustDeltas: ["<source> will be mapped read-only"], planHash: run.planSha256, approvedBy: operator }) };
+  const workflowId = "generic-workflow-a";
   let refuse = false;
-  let phase = "idle";
-  const { element, calls, poll } = await retainedResultsFixture(async (name, args) => {
-    if (name === "get_state") return { phase };
+  let snapshot = { phase: "idle" };
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return snapshot;
     if (name === "choose_input") return picker[args.kind];
     if (name === "preview_application_assessment") return { applicationDisplayName: "Preview name", blockers: [],
       compiled: { ...assessment, steps: [{ type: "stageExe" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
-    assert.equal(name, "prepare_application_assessment");
-    assert.deepEqual(JSON.parse(JSON.stringify(args)), { project, settings, source, guestAgent, evidenceParent,
-      inputs: { notes: selectedInput }, guestAgentSha256, operator });
-    assert.equal(element("previewAssessment").disabled, true);
-    assert.equal(element("prepareAssessment").disabled, true);
-    phase = "stagingAssessment";
-    await poll();
-    assert.equal(element("cancel").hidden, true);
-    assert.equal(element("approve").disabled, true);
-    assert.equal(element("start").disabled, true);
-    phase = "idle";
-    await poll();
-    if (refuse) throw new Error("The selected input differs from the reviewed digest.");
-    return record;
+    if (name === "prepare_application_assessment") {
+      assert.deepEqual(JSON.parse(JSON.stringify(args)), { project, settings, source, guestAgent, evidenceParent,
+        inputs: { notes: selectedInput }, guestAgentSha256, operator });
+      assert.equal(element("previewAssessment").disabled, true);
+      assert.equal(element("prepareAssessment").disabled, true);
+      if (refuse) throw new Error("The assessment could not be queued.");
+      snapshot = { phase: "review", review, workflowId };
+      return;
+    }
+    if (name === "submit_approval") {
+      assert.deepEqual({ ...args }, { workflowId, challengeId: review.challengeId, confirmation: review.exactConfirmation });
+      snapshot = { ...snapshot, phase: "approved", startChallengeId: "start-once" };
+      return;
+    }
+    if (name === "load_retained_report") throw new Error("Choose a retained workspace.");
+    assert.equal(name, "start_approved_workflow");
+    assert.deepEqual({ ...args }, { workflowId, challengeId: "start-once" });
+    snapshot = { phase: "completed", workflowId, result: { ...run, outcome: "verified", canExportDocument: false, liveGenericAssessment: true,
+      reportMarkdown: JSON.stringify({ schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: run.runId,
+        evidenceStatus: "authenticatedLocalStart", recordedCleanupVerified: true, evidence: { workflowStatus: "passed" }, gaps: ["Descendants unmeasured"] }) } };
   });
   const click = id => element(id).handlers.click();
   const type = (id, value) => { element(id).value = value; element(id).handlers.input(); };
@@ -201,21 +209,34 @@ test("generic preparation binds each selected file and presents the staged plan 
   await fixtureField.children[1].children[1].handlers.click();
   assert.equal(element("prepareAssessment").disabled, false);
   await click("prepareAssessment");
-  assert.equal(element("assessmentPreparedResult").hidden, false);
-  assert.equal(element("assessmentPreparedName").textContent, "Control <app> · Prepared plan");
-  assert.equal(element("assessmentPreparedWorkspace").value, run.workspace);
-  assert.match(element("assessmentPreparedSteps").children[1].textContent, /payload\.exe/);
-  assert.deepEqual(JSON.parse(element("assessmentPreparedRecord").value), record);
+  assert.match(element("reviewExecution").textContent, /Control <app>[\s\S]*Launch payload\.exe/);
+  assert.equal(element("reviewChanges").textContent, "<source> will be mapped read-only");
   assert.equal(element("prepareAssessment").disabled, true);
+  assert.equal(element("approve").disabled, false);
+  assert.equal(element("start").disabled, true);
+  assert.ok(!calls.some(call => call.name === "submit_approval" || call.name === "start_approved_workflow"));
 
-  type("assessmentOperator", operator);
-  assert.equal(element("assessmentPreparedResult").hidden, true);
-  assert.equal(element("assessmentPreparedRecord").value, "");
+  element("confirmation").value = review.exactConfirmation;
+  await click("approve");
+  assert.equal(element("start").disabled, false);
+  assert.ok(!calls.some(call => call.name === "start_approved_workflow"));
+  await click("start");
+  assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
+  assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("resultRun").textContent, run.runId);
+
   refuse = true;
   await click("prepareAssessment");
-  assert.equal(element("assessmentPreparedResult").hidden, true);
-  assert.match(element("assessmentPreparationStatus").textContent, /differs from the reviewed digest/);
-  assert.deepEqual([...new Set(calls.map(call => call.name))], ["get_state", "choose_input", "preview_application_assessment", "prepare_application_assessment"]);
+  assert.match(element("assessmentPreparationStatus").textContent, /could not be queued/);
+  await click("loadRetained");
+  assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
+  const reloaded = await retainedResultsFixture(name => {
+    assert.equal(name, "get_state");
+    return snapshot;
+  });
+  assert.equal(reloaded.element("retainedAssessmentWorkflowStatus").textContent, "Passed");
+  assert.deepEqual([...new Set(calls.map(call => call.name))], ["get_state", "choose_input", "preview_application_assessment",
+    "prepare_application_assessment", "submit_approval", "start_approved_workflow", "load_retained_report"]);
 });
 
 test("retained comparison shows backend scope and clears the selected pair on edit or refusal", async () => {

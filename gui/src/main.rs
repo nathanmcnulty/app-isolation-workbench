@@ -323,7 +323,7 @@ mod desktop {
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
-    async fn prepare_application_assessment(
+    fn prepare_application_assessment(
         app: tauri::AppHandle,
         c: State<'_, Controller>,
         project: PathBuf,
@@ -334,28 +334,29 @@ mod desktop {
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
         operator: String,
-    ) -> std::result::Result<serde_json::Value, String> {
+    ) -> std::result::Result<(), String> {
         let c = c.inner().clone();
-        let id = c.begin_assessment_preparation()?;
-        background_action(
-            app,
-            c,
-            id,
-            "Assessment preparation stopped unexpectedly. Preserve any evidence before retrying.",
-            move || {
-                aiw_desktop::application_assessment::prepare(
-                    &project,
-                    &settings,
-                    &source,
-                    &inputs,
-                    &guest_agent,
-                    &guest_agent_sha256,
-                    &evidence_parent,
-                    &operator,
-                )
-            },
-        )
-        .await
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Generic application assessment".into(),
+        };
+        spawn_work(app, c, id, move || {
+            gate.progress("Staging the protected application assessment for review.");
+            let prepared = aiw_desktop::application_assessment::prepare(
+                &project,
+                &settings,
+                &source,
+                &inputs,
+                &guest_agent,
+                &guest_agent_sha256,
+                &evidence_parent,
+                &operator,
+            )?;
+            aiw_desktop::application_assessment::run_with_gate(prepared, &gate)
+        });
+        Ok(())
     }
 
     #[tauri::command]
@@ -591,6 +592,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
                         } else {
@@ -633,6 +635,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
                         } else {
@@ -676,6 +679,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: if verified {
                             ResultOutcome::Verified
                         } else if result.execution_started {
@@ -755,6 +759,7 @@ mod desktop {
                 return Ok((
                     phase,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: bambu_report_outcome(&report),
                         run_id: result.run_id.clone(),
                         workspace: path_text(&result.workspace)?,
@@ -778,6 +783,7 @@ mod desktop {
                 return Ok((
                     phase,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: ResultOutcome::NotRun,
                         run_id: result.run_id.clone(),
                         workspace: path_text(&result.workspace)?,
@@ -792,6 +798,7 @@ mod desktop {
             Ok((
                 phase,
                 ResultView {
+                    live_generic_assessment: false,
                     outcome: report_outcome(&report),
                     run_id: result.run_id.clone(),
                     workspace: path_text(&result.workspace)?,
@@ -911,6 +918,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: ResultOutcome::Incomplete,
                         run_id: run.run_id.clone(),
                         workspace: path_text(&run.workspace)?,
@@ -935,6 +943,7 @@ mod desktop {
             Ok((
                 Phase::Completed,
                 ResultView {
+                    live_generic_assessment: false,
                     outcome: ResultOutcome::Incomplete,
                     run_id: run.run_id.clone(),
                     workspace: path_text(&run.workspace)?,
@@ -1020,6 +1029,7 @@ mod desktop {
             Ok((
                 Phase::Completed,
                 ResultView {
+                    live_generic_assessment: false,
                     outcome: ResultOutcome::Incomplete,
                     run_id,
                     workspace,
@@ -1077,6 +1087,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome,
                         run_id,
                         workspace,
@@ -1102,6 +1113,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
                         workspace,
@@ -1127,6 +1139,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
                         workspace,
@@ -1146,6 +1159,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        live_generic_assessment: false,
                         outcome: if report["workflowVerified"] == true {
                             ResultOutcome::Verified
                         } else {
@@ -1163,6 +1177,7 @@ mod desktop {
             if kind == "bambu" {
                 let report = service::report_bambu(Path::new(&workspace), &run_id)?;
                 return Ok((Phase::Completed, ResultView {
+                    live_generic_assessment: false,
                     outcome: bambu_report_outcome(&report),
                     run_id,
                     evidence_root: "Not recorded by this retained-report selection".into(),
@@ -1178,7 +1193,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { live_generic_assessment: false, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
