@@ -66,10 +66,10 @@
       <strong>Two deliberate gates</strong>
       <span>Prepare creates a reviewable plan. Approval records your exact confirmation. Start is a separate action that begins the Sandbox run.</span>
     </section>
-    <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Run in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
+    <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Operation in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
 
     <section class="card" aria-labelledby="assessment-preview-title">
-      <h2 id="assessment-preview-title">Preview an application assessment</h2>
+      <h2 id="assessment-preview-title">Prepare an application assessment</h2>
       <p class="section-intro">Check a project and its assessment settings against a portable app folder or standalone EXE before preparing a run.</p>
       <div class="field-grid">
         <div class="field"><label for="assessmentProject">Project file</label><div class="input-action"><input id="assessmentProject" type="text" readonly><button id="chooseAssessmentProject" class="secondary" type="button">Choose project</button></div></div>
@@ -84,6 +84,30 @@
         <div id="assessmentPreviewPlan" class="hidden"><h4>Planned steps</h4><ol id="assessmentPreviewSteps"></ol></div>
         <div id="assessmentPreviewBlockerList" class="hidden"><h4>Changes needed</h4><ul id="assessmentPreviewBlockers"></ul></div>
       </div>
+      <section id="assessmentPreparation" class="advanced hidden" aria-labelledby="assessment-preparation-title">
+        <h3 id="assessment-preparation-title">Stage a plan for review</h3>
+        <div id="assessmentFixtureFields" class="field-grid"></div>
+        <div class="field-grid">
+          <div class="field"><label for="assessmentAgent">Enrolled guest agent</label><div class="input-action"><input id="assessmentAgent" type="text" readonly><button id="chooseAssessmentAgent" class="secondary" type="button">Choose EXE</button></div></div>
+          <label class="field">Independently recorded guest agent SHA-256<input id="assessmentAgentSha256" class="mono" type="text" spellcheck="false" maxlength="64"></label>
+          <div class="field"><label for="assessmentEvidence">Evidence parent</label><div class="input-action"><input id="assessmentEvidence" type="text" readonly><button id="chooseAssessmentEvidence" class="secondary" type="button">Choose folder</button></div></div>
+          <label class="field">Operator identity<input id="assessmentOperator" type="text"></label>
+        </div>
+        <button id="prepareAssessment" class="primary" type="button" disabled>Prepare for review</button>
+        <p id="assessmentPreparationStatus" role="status">Choose the required files and enter the operator identity.</p>
+        <div id="assessmentPreparedResult" class="hidden">
+          <h4 id="assessmentPreparedName" tabindex="-1"></h4>
+          <p id="assessmentPreparedConditions"></p>
+          <ol id="assessmentPreparedSteps"></ol>
+          <div class="field-grid">
+            <label class="field">Run ID<input id="assessmentPreparedRunId" type="text" readonly></label>
+            <label class="field">Workspace<input id="assessmentPreparedWorkspace" type="text" readonly></label>
+            <label class="field">Plan SHA-256<input id="assessmentPreparedPlanHash" class="mono" type="text" readonly></label>
+          </div>
+          <h4>Trust changes for approval</h4><ul id="assessmentPreparedTrust"></ul>
+          <details class="advanced"><summary>Prepared review record</summary><label class="field">Copy the record for the CLI handoff<textarea id="assessmentPreparedRecord" class="mono" rows="8" readonly spellcheck="false"></textarea></label></details>
+        </div>
+      </section>
     </section>
 
     <section class="card" aria-labelledby="replay-review-title">

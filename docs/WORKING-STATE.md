@@ -43,8 +43,9 @@ records merged revisions, checks and issue dispositions.
 
 ## Remaining scope
 
-- The desktop can preview generic assessments, reopen retained runs, and
+- The desktop can prepare and review generic assessments, reopen retained runs, and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
+  [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
 
 - Broader normal-use workflows, effective descendant and policy measurements,
   full desktop execution, the fixture matrix and independent holdout, and

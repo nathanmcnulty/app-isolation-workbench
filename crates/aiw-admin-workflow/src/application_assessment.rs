@@ -106,10 +106,7 @@ pub fn preview_from_files(
     if !is_local_disk_path(source) {
         bail!("Choose a portable application folder or standalone EXE on a local drive.");
     }
-    let project =
-        read_preview_document(project).context("Could not read the assessment project")?;
-    let settings =
-        read_preview_document(settings).context("Could not read the assessment settings")?;
+    let (project, settings) = read_assessment_configuration(project, settings)?;
     preview(&project, &settings, source).context("Could not inspect the selected application")
 }
 
@@ -124,7 +121,20 @@ fn is_local_disk_path(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn read_preview_document<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read_assessment_configuration(
+    project: &Path,
+    settings: &Path,
+) -> Result<(Project, AssessmentSettings)> {
+    use anyhow::Context;
+
+    Ok((
+        read_assessment_document(project).context("Could not read the assessment project")?,
+        read_assessment_document(settings).context("Could not read the assessment settings")?,
+    ))
+}
+
+#[cfg(windows)]
+fn read_assessment_document<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     use aiw_windows_platform::{HeldApplicationFile, SourceInspectionError};
 
     if !is_local_disk_path(path) {
@@ -380,6 +390,39 @@ impl PreparedApplicationAssessment {
             );
         self
     }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_from_files(
+    project: &Path,
+    settings: &Path,
+    source: &Path,
+    inputs: &std::collections::BTreeMap<String, PathBuf>,
+    agent_source: &Path,
+    agent_sha256: &str,
+    evidence_parent: &Path,
+    identity: &str,
+) -> Result<PreparedApplicationAssessment> {
+    if !is_local_disk_path(source) {
+        bail!("Choose a portable application folder or standalone EXE on a local drive.");
+    }
+    for (id, path) in inputs {
+        if !is_local_disk_path(path) {
+            bail!("Choose a source file on a local drive for assessment input {id}.");
+        }
+    }
+    let (project, settings) = read_assessment_configuration(project, settings)?;
+    prepare_for_review(
+        &project,
+        &settings,
+        source,
+        inputs,
+        agent_source,
+        agent_sha256,
+        evidence_parent,
+        identity,
+    )
 }
 
 #[cfg(windows)]
@@ -969,6 +1012,38 @@ mod comparison_tests {
 #[cfg(test)]
 mod locator_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn preparation_refuses_unqualified_input_paths_before_creating_evidence() {
+        use std::{collections::BTreeMap, fs};
+
+        let root = std::env::temp_dir().join(format!("aiw-assessment-input-{}", nonce()));
+        fs::create_dir(&root).unwrap();
+        let owned_root = FixtureRoot(root);
+        for input_path in [
+            PathBuf::from("relative.txt"),
+            PathBuf::from(r"\\example\share\input.txt"),
+            owned_root.0.join("local.txt:attachment"),
+        ] {
+            let result = prepare_from_files(
+                &owned_root.0.join("project.json"),
+                &owned_root.0.join("settings.json"),
+                &owned_root.0.join("source.exe"),
+                &BTreeMap::from([("fixture".into(), input_path)]),
+                &owned_root.0.join("guest-agent.exe"),
+                &"a".repeat(64),
+                &owned_root.0,
+                "local",
+            );
+            assert!(result.is_err_and(|error| {
+                error
+                    .to_string()
+                    .contains("local drive for assessment input fixture")
+            }));
+        }
+        assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 0);
+    }
 
     #[cfg(windows)]
     #[test]

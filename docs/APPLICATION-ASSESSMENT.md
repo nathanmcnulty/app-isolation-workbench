@@ -519,13 +519,65 @@ unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-i
 
 ## Preview a generic assessment in the desktop
 
-In **Preview an application assessment**, choose a project file, its assessment
-settings, and the portable app folder or standalone EXE. The preview uses the
-same planner as `application plan-assessment`. It shows the planned conditions
+In **Prepare an application assessment**, choose a project file, its assessment
+settings, and the portable app folder or standalone EXE. **Preview assessment**
+uses the same planner as `application plan-assessment`. It shows the planned conditions
 and steps, or lists the fields that need attention. Paths and arguments are the
 requested values for a future worker run. The preview reads the selected inputs.
-Preparation, approval, and Start remain separate in
-the [CLI workflow](#cli-service-path).
+
+## Prepare and review a generic assessment in the desktop
+
+After a successful preview, choose the exact file for each declared Work input,
+the enrolled guest agent EXE, and an existing evidence parent on a local drive
+outside the selected application folder.
+Enter the agent's independently recorded SHA-256 and your operator identity.
+**Prepare for review** rechecks the selected configuration and stages a fresh
+protected workspace. Review the prepared steps, run conditions, plan SHA-256,
+and trust changes. If preparation fails, retain any output under the chosen
+evidence parent and read the error before trying again.
+
+A preparation-only test on disposable VM107 staged the first-party EXE control
+through the desktop service and verified the retained plan and enrolled agent
+hash. The run stayed pending approval with no approval, Start intent, or result
+record. The before-and-after process inventories showed the same Sandbox server.
+
+For the CLI handoff, expand **Prepared review record**, select the whole JSON
+value, and copy it. In an interactive PowerShell 7.6 or later terminal on the same
+host, load that record and supply the trusted `aiw.exe` from your measured build
+or verified desktop package. Enter its independently verified SHA-256 from that
+build or package record.
+
+```powershell
+$prepared = Get-Clipboard -Raw | ConvertFrom-Json -ErrorAction Stop
+$run = $prepared.run
+$aiwCli = (Get-Item -LiteralPath (Read-Host 'Enter the full path to your verified aiw.exe') -ErrorAction Stop).FullName
+$aiwCliSha256 = (Read-Host 'Enter the independently verified aiw.exe SHA-256').Trim()
+if ($aiwCliSha256 -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $aiwCli -Algorithm SHA256).Hash -ine $aiwCliSha256) {
+    throw 'The selected AIW CLI differs from its recorded digest.'
+}
+if ($run.planSha256 -cne $prepared.proposedApproval.planHash) { throw 'Copy the complete prepared review record again.' }
+& $aiwCli run status --root $run.workspace --run-id $run.runId
+```
+
+Confirm `core.status` is `pendingApproval` with the displayed plan SHA-256.
+Run the following review command to see the persisted plan and trust changes.
+Type `approve <printed-plan-hash>` only if the printed hash and scope match
+your review. Cancel the prompt to leave the run pending.
+
+```powershell
+& $aiwCli run review-approval --root $run.workspace --run-id $run.runId "--approved-by=$($prepared.proposedApproval.approvedBy)" --approved-at ([DateTimeOffset]::UtcNow.ToString('o'))
+```
+
+For an authorized run, enter the independently enrolled agent hash again and
+issue Start as a separate action. The application runs in the disposable Sandbox.
+When the operation finishes, open the generic retained assessment with the same
+workspace and run ID to review the observations and cleanup.
+
+```powershell
+$aiwAgentSha256 = (Read-Host 'Enter the independently enrolled guest agent SHA-256').Trim().ToLowerInvariant()
+if ($aiwAgentSha256 -cne $run.agentSha256) { throw 'The enrolled agent digest differs from the prepared run.' }
+& $aiwCli run start --root $run.workspace --run-id $run.runId --project $run.projectPath --guest-agent-sha256 $aiwAgentSha256 --timeout-seconds 3600
+```
 
 ## Open a generic retained assessment in the desktop
 
@@ -688,6 +740,6 @@ failed requirement, not its native cause or whether cleanup completed.
 The monotonic workflow budget includes setup and prevents late application
 dispatch. Synchronous filesystem/profile/native calls can overrun that budget;
 the separate outer Sandbox watchdog bounds worker lifetime. This is not a hard
-real-time I/O cancellation guarantee. In-desktop preparation and approval,
+real-time I/O cancellation guarantee. In-desktop approval and Start,
 general installer/GUI automation, broad native acceptance, Benchmark 2 and
 W4/W5 remain open.

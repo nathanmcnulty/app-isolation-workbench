@@ -11,6 +11,7 @@ mod desktop {
     use aiw_desktop::{Controller, ErrorView, Phase, ResultOutcome, ResultView, Review, Snapshot};
     use anyhow::{Context, Result};
     use std::{
+        collections::BTreeMap,
         path::{Path, PathBuf},
         time::Duration,
     };
@@ -220,6 +221,10 @@ mod desktop {
                 "assessment-exe" => builder
                     .add_filter("Standalone EXE", &["exe"])
                     .blocking_pick_file(),
+                "assessment-input" => builder.blocking_pick_file(),
+                "assessment-agent" => builder
+                    .add_filter("Workbench guest agent", &["exe"])
+                    .blocking_pick_file(),
                 "evidence" | "workspace" | "package-output" => builder.blocking_pick_folder(),
                 "destination" => builder
                     .add_filter("Text document", &["txt"])
@@ -237,24 +242,31 @@ mod desktop {
         .await
         .map_err(|e| e.to_string())?
     }
-    async fn package_action<T: Send + 'static>(
+    async fn background_action<T: Send + 'static>(
         app: tauri::AppHandle,
         c: Controller,
         id: String,
+        panic_message: &'static str,
         work: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> std::result::Result<T, String> {
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Packaging worker panicked. Preserve evidence and partial output before retrying.")))
-        }).await.map_err(|error| anyhow::anyhow!(error)).and_then(|result| result);
+                .unwrap_or_else(|_| Err(anyhow::anyhow!(panic_message)))
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!(error))
+        .and_then(|result| result);
         let (returned, error) = match outcome {
             Ok(value) => (Ok(value), None),
             Err(error) => {
+                let has_specific_remediation = error.is::<aiw_orchestrator::AiwError>();
                 let view = public_error(error);
-                (
-                    Err(format!("{}: {}", view.summary, view.detail)),
-                    Some(view),
-                )
+                let mut message = format!("{}: {}", view.summary, view.detail);
+                if has_specific_remediation && !view.remediation.is_empty() {
+                    message.push(' ');
+                    message.push_str(&view.remediation);
+                }
+                (Err(message), Some(view))
             }
         };
         let phase = if returned.is_ok() {
@@ -283,11 +295,18 @@ mod desktop {
             )
             .map_err(|error| format!("{error:#}"))?;
             let compiled = preview.compiled.map(|plan| {
+                let inputs: Vec<_> = plan
+                    .settings
+                    .inputs
+                    .iter()
+                    .map(|input| serde_json::json!({"id": input.id, "guestPath": input.path}))
+                    .collect();
                 serde_json::json!({
                     "mode": plan.mode,
                     "userContext": plan.user_context,
                     "networkBlocked": plan.network_blocked,
                     "steps": plan.steps,
+                    "inputs": inputs,
                     "totalTimeoutSeconds": plan.settings.total_timeout_seconds,
                     "processTimeoutSeconds": plan.settings.process_timeout_seconds,
                 })
@@ -300,6 +319,43 @@ mod desktop {
         })
         .await
         .map_err(|_| "The desktop could not finish the assessment preview.".to_owned())?
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_application_assessment(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        project: PathBuf,
+        settings: PathBuf,
+        source: PathBuf,
+        inputs: BTreeMap<String, PathBuf>,
+        guest_agent: PathBuf,
+        guest_agent_sha256: String,
+        evidence_parent: PathBuf,
+        operator: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        let c = c.inner().clone();
+        let id = c.begin_assessment_preparation()?;
+        background_action(
+            app,
+            c,
+            id,
+            "Assessment preparation stopped unexpectedly. Preserve any evidence before retrying.",
+            move || {
+                aiw_desktop::application_assessment::prepare(
+                    &project,
+                    &settings,
+                    &source,
+                    &inputs,
+                    &guest_agent,
+                    &guest_agent_sha256,
+                    &evidence_parent,
+                    &operator,
+                )
+            },
+        )
+        .await
     }
 
     #[tauri::command]
@@ -380,16 +436,20 @@ mod desktop {
     ) -> std::result::Result<service::packaging::SandboxPackageAnalysis, String> {
         let c = c.inner().clone();
         let id = c.begin_analysis()?;
-        package_action(app, c, id, move || {
-            match product.unwrap_or(PackageApplication::Notepad) {
+        background_action(
+            app,
+            c,
+            id,
+            "Packaging worker panicked. Preserve evidence and partial output before retrying.",
+            move || match product.unwrap_or(PackageApplication::Notepad) {
                 PackageApplication::Notepad => {
                     service::packaging::analyze_notepad_sandbox_installer(Path::new(&installer))
                 }
                 PackageApplication::Bambu => {
                     service::packaging::analyze_bambu_installer(Path::new(&installer))
                 }
-            }
-        })
+            },
+        )
         .await
     }
     #[tauri::command]
@@ -400,9 +460,13 @@ mod desktop {
     ) -> std::result::Result<service::packaging::SandboxPackageResult, String> {
         let c = c.inner().clone();
         let id = c.begin_packaging()?;
-        package_action(app, c, id, move || {
-            service::packaging::create_sandbox_package(&request)
-        })
+        background_action(
+            app,
+            c,
+            id,
+            "Packaging worker panicked. Preserve evidence and partial output before retrying.",
+            move || service::packaging::create_sandbox_package(&request),
+        )
         .await
     }
     #[derive(serde::Deserialize)]
@@ -1137,6 +1201,7 @@ mod desktop {
                 get_state,
                 choose_input,
                 preview_application_assessment,
+                prepare_application_assessment,
                 compare_retained_assessments,
                 review_replay_packages,
                 review_msi_replay_package,
