@@ -13,7 +13,7 @@
       <div>
         <p class="eyebrow">Application Isolation Workbench</p>
         <h1>Administrator assessment</h1>
-        <p class="lede">Run a fixed supported application workflow with a clear review and approval boundary.</p>
+        <p class="lede">Preview an assessment, review its plan, and inspect the results from completed runs.</p>
       </div>
       <div id="phaseBadge" class="phase-badge" aria-live="polite">Loading state</div>
     </header>
@@ -46,6 +46,24 @@
       <span>Prepare creates a reviewable plan. Approval records your exact confirmation. Start is a separate action that begins the Sandbox run.</span>
     </section>
     <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Run in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
+
+    <section class="card" aria-labelledby="assessment-preview-title">
+      <h2 id="assessment-preview-title">Preview an application assessment</h2>
+      <p class="section-intro">Check a project and its assessment settings against a portable app folder or standalone EXE before preparing a run.</p>
+      <div class="field-grid">
+        <div class="field"><label for="assessmentProject">Project file</label><div class="input-action"><input id="assessmentProject" type="text" readonly><button id="chooseAssessmentProject" class="secondary" type="button">Choose project</button></div></div>
+        <div class="field"><label for="assessmentSettings">Assessment settings</label><div class="input-action"><input id="assessmentSettings" type="text" readonly><button id="chooseAssessmentSettings" class="secondary" type="button">Choose settings</button></div></div>
+        <div class="field"><label for="assessmentSource">Application source</label><input id="assessmentSource" type="text" readonly><div class="input-action"><button id="chooseAssessmentFolder" class="secondary" type="button">Choose folder</button><button id="chooseAssessmentExe" class="secondary" type="button">Choose EXE</button></div></div>
+      </div>
+      <button id="previewAssessment" class="primary" type="button" disabled>Preview assessment</button>
+      <p id="assessmentPreviewStatus" role="status">Choose the project, settings, and application source.</p>
+      <div id="assessmentPreviewResult" class="hidden">
+        <h3 id="assessmentPreviewName"></h3>
+        <p id="assessmentPreviewConditions" class="hidden"></p>
+        <div id="assessmentPreviewPlan" class="hidden"><h4>Planned steps</h4><ol id="assessmentPreviewSteps"></ol></div>
+        <div id="assessmentPreviewBlockerList" class="hidden"><h4>Changes needed</h4><ul id="assessmentPreviewBlockers"></ul></div>
+      </div>
+    </section>
 
     <section class="card" aria-labelledby="replay-review-title">
       <h2 id="replay-review-title">Review a replay package</h2>

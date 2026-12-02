@@ -517,6 +517,16 @@ staging, root policy, exit and captures, and exact cleanup. Descendant policy,
 network denial, general compatibility, and effective isolation remain
 unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-isolation-workbench/pull/154).
 
+## Preview a generic assessment in the desktop
+
+In **Preview an application assessment**, choose a project file, its assessment
+settings, and the portable app folder or standalone EXE. The preview uses the
+same planner as `application plan-assessment`. It shows the planned conditions
+and steps, or lists the fields that need attention. Paths and arguments are the
+requested values for a future worker run. The preview reads the selected inputs.
+Preparation, approval, and Start remain separate in
+the [CLI workflow](#cli-service-path).
+
 ## Open a generic retained assessment in the desktop
 
 In **Open a retained report (read-only)**, choose **Generic application

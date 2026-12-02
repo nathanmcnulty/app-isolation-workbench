@@ -94,6 +94,68 @@ pub fn preview(
     }
 }
 
+/// Read the selected configuration files and inspect the source without preparing a run.
+#[cfg(windows)]
+pub fn preview_from_files(
+    project: &Path,
+    settings: &Path,
+    source: &Path,
+) -> Result<ApplicationAssessmentPreview> {
+    use anyhow::Context;
+
+    if !is_local_disk_path(source) {
+        bail!("Choose a portable application folder or standalone EXE on a local drive.");
+    }
+    let project =
+        read_preview_document(project).context("Could not read the assessment project")?;
+    let settings =
+        read_preview_document(settings).context("Could not read the assessment settings")?;
+    preview(&project, &settings, source).context("Could not inspect the selected application")
+}
+
+#[cfg(windows)]
+fn is_local_disk_path(path: &Path) -> bool {
+    use std::path::Prefix;
+
+    let mut components = path.components();
+    path.is_absolute()
+        && matches!(components.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && components.all(|part| !part.as_os_str().to_string_lossy().contains(':'))
+}
+
+#[cfg(windows)]
+fn read_preview_document<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    use aiw_windows_platform::{HeldApplicationFile, SourceInspectionError};
+
+    if !is_local_disk_path(path) {
+        bail!("Choose a configuration file on a local drive.");
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let json = match extension.as_deref() {
+        Some("json" | "jsn") => true,
+        Some("yaml" | "yml") => false,
+        _ => bail!("Choose a JSON or YAML configuration file."),
+    };
+    let held = match HeldApplicationFile::open_bounded(path, MAX_CONFIG_BYTES) {
+        Err(SourceInspectionError::StreamPolicy(_)) => {
+            bail!("Choose a local configuration file that contains only its main data stream.");
+        }
+        result => result?,
+    };
+    let bytes = held.read_bounded(MAX_CONFIG_BYTES)?;
+    // Preserve duplicate-key errors in both formats before Project's migration
+    // deserializer converts its wire representation to a JSON value.
+    let document = if json {
+        serde_json::from_slice(&bytes)?
+    } else {
+        serde_yaml::from_slice(&bytes)?
+    };
+    Ok(serde_yaml::from_value(document)?)
+}
+
 #[cfg(windows)]
 fn preview_checked_source<'a>(
     project: &Project,
@@ -889,13 +951,24 @@ mod locator_tests {
             "totalTimeoutSeconds":60,"processTimeoutSeconds":20,
             "stdoutMaxBytes":4096,"stderrMaxBytes":4096,"fileMaxBytes":8192
         })).unwrap();
-        let result = preview(&project, &settings, &source).unwrap();
+        let project_file = owned_root.0.join("project.yaml");
+        let settings_file = owned_root.0.join("settings.json");
+        fs::write(&project_file, serde_yaml::to_string(&project).unwrap()).unwrap();
+        fs::write(&settings_file, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let result = preview_from_files(&project_file, &settings_file, &source).unwrap();
         assert!(result.compiled.unwrap().is_standalone_exe());
         assert!(result.blockers.is_empty());
         assert_eq!(
             (result.provider_calls, result.application_executions),
             (0, 0)
         );
+        fs::write(
+            format!("{}:Zone.Identifier", settings_file.display()),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        let refused = preview_from_files(&project_file, &settings_file, &source).unwrap_err();
+        assert!(format!("{refused:#}").contains("only its main data stream"));
         fs::write(&source, b"changed preview bytes").unwrap();
         let changed = preview(&project, &settings, &source).unwrap();
         assert!(changed.compiled.is_none());
@@ -903,7 +976,7 @@ mod locator_tests {
             changed.blockers[0].code,
             aiw_provider_wsb::assessment::AssessmentBlockerCode::InvalidManifest
         );
-        assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&owned_root.0).unwrap().count(), 3);
         let renamed = owned_root.0.join("control.exebak");
         fs::rename(&source, &renamed).unwrap();
         let wrong_extension = preview(&project, &settings, &renamed).unwrap();

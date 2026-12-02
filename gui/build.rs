@@ -6,6 +6,7 @@ fn main() {
             "export_results",
             "get_state",
             "choose_input",
+            "preview_application_assessment",
             "review_replay_packages",
             "review_msi_replay_package",
             "analyze_package",

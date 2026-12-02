@@ -24,6 +24,85 @@
     try { return await invoke(name, args); } catch (error) { throw new Error(errorText(error)); }
   }
 
+  function setupAssessmentPreview() {
+    const paths = { project: "", settings: "", source: "" };
+    const choices = [
+      ["chooseAssessmentProject", "assessment-project", "project", "assessmentProject"],
+      ["chooseAssessmentSettings", "assessment-settings", "settings", "assessmentSettings"],
+      ["chooseAssessmentFolder", "workspace", "source", "assessmentSource"],
+      ["chooseAssessmentExe", "assessment-exe", "source", "assessmentSource"],
+    ];
+    let busy = false;
+    const ready = () => Object.values(paths).every(Boolean);
+    const updateControls = () => {
+      for (const [button] of choices) $(button).disabled = busy || !invoke;
+      $("previewAssessment").disabled = busy || !invoke || !ready();
+    };
+    const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
+      const item = document.createElement("li");
+      item.textContent = clean(value);
+      return item;
+    }));
+    const reset = () => {
+      show("assessmentPreviewResult", false);
+      setList("assessmentPreviewSteps", []);
+      setList("assessmentPreviewBlockers", []);
+    };
+    const stepText = step => {
+      switch (step.type) {
+        case "stagePortable": return "Stage portable app";
+        case "stageExe": return "Stage standalone executable";
+        case "launch": return `Launch ${step.path}${step.arguments?.length ? ` with arguments ${JSON.stringify(step.arguments)}` : ""}`;
+        case "expectExitCode": return `Check for exit code ${step.value}`;
+        case "observeFile": return `Check output file ${step.path}`;
+        default: return "Review the original project for this operation.";
+      }
+    };
+    const withControls = async operation => {
+      if (busy || !invoke) return;
+      busy = true;
+      updateControls();
+      try { await operation(); }
+      catch (error) { text("assessmentPreviewStatus", errorText(error)); }
+      finally { busy = false; updateControls(); }
+    };
+    for (const [button, kind, key, input] of choices) {
+      $(button).addEventListener("click", () => withControls(async () => {
+        const selected = await call("choose_input", { kind });
+        if (!selected || selected === paths[key]) return;
+        paths[key] = selected;
+        $(input).value = clean(selected);
+        reset();
+        text("assessmentPreviewStatus", ready() ? "Inputs selected. Preview the assessment." : "Choose the remaining inputs.");
+      }));
+    }
+    $("previewAssessment").addEventListener("click", () => withControls(async () => {
+      if (!ready()) return;
+      reset();
+      text("assessmentPreviewStatus", "Checking the assessment inputs…");
+      const preview = await call("preview_application_assessment", { ...paths });
+      const blockers = (preview?.blockers ?? []).map(blocker => `${blocker.field} · ${blocker.message}`);
+      const plan = blockers.length ? null : preview?.compiled;
+      if (!plan && !blockers.length) throw new Error("The planner did not return a plan or a blocker. Check the selected inputs and try again.");
+      text("assessmentPreviewName", preview.applicationDisplayName);
+      if (plan) {
+        const mode = plan.mode === "classicAppContainer" ? "Classic AppContainer" : plan.mode === "ordinary" ? "Ordinary" : "Review the requested mode in the project";
+        const user = plan.userContext === "standardUser" ? "Standard user" : "Review the requested user in the project";
+        const network = plan.networkBlocked ? "Blocked networking requested" : "Networking allowed by plan";
+        text("assessmentPreviewConditions", `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds}s per process`);
+        setList("assessmentPreviewSteps", plan.steps.map(stepText));
+      }
+      setList("assessmentPreviewBlockers", blockers);
+      show("assessmentPreviewConditions", !!plan);
+      show("assessmentPreviewPlan", !!plan);
+      show("assessmentPreviewBlockerList", blockers.length > 0);
+      show("assessmentPreviewResult", true);
+      text("assessmentPreviewStatus", plan ? "Preview ready. Use the AIW CLI to prepare this assessment." : "This assessment cannot be prepared with the selected inputs.");
+    }));
+    if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
+    updateControls();
+  }
+
   async function choose(target, inputId) {
     try {
       const selected = await call("choose_input", { kind: target });
@@ -340,5 +419,6 @@
   ["packageProfile", "packageIsolation"].forEach((id) => $(id).addEventListener("change", () => { renderPackage(); applyControls(state.current, state.busy); }));
   document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
   renderMode();
+  setupAssessmentPreview();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());
