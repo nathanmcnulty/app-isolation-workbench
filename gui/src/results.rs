@@ -866,12 +866,82 @@ fn local_drive_path(path: &Path) -> bool {
 /// Open from the drive root down, without following reparse points or sharing
 /// deletion. No enumeration: only explicit path ancestors. Keep these handles
 /// through the snapshot lifetime (sources) or exclusive output creation (export).
-struct LocalChain {
+pub(crate) struct LocalChain {
     files: Vec<File>,
     deepest: PathBuf,
     complete: bool,
 }
+
+impl LocalChain {
+    pub(crate) fn resolved_path(&self) -> &Path {
+        &self.deepest
+    }
+}
+
+pub(crate) enum LocalLocationKind {
+    Directory,
+    File,
+}
+
+pub(crate) fn hold_existing_location(
+    path: &Path,
+    kind: LocalLocationKind,
+) -> Result<LocalChain, String> {
+    use std::path::Component;
+
+    if path.components().any(|component| match component {
+        Component::ParentDir | Component::CurDir => true,
+        Component::Normal(name) => name.to_str().is_none_or(|name| {
+            let stem = name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
+            name.chars()
+                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+                || name.ends_with(['.', ' '])
+                || matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                || stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|suffix| {
+                        matches!(
+                            suffix,
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                        )
+                    })
+        }),
+        _ => false,
+    }) {
+        return Err("Invalid local path component".into());
+    }
+    let chain = hold_local_chain_with_leaf_policy(path, matches!(kind, LocalLocationKind::File))?;
+    let metadata = chain
+        .files
+        .last()
+        .filter(|_| chain.complete)
+        .ok_or("Selected local location unavailable")?
+        .metadata()
+        .map_err(|_| "Cannot inspect selected location")?;
+    match kind {
+        LocalLocationKind::Directory if !metadata.is_dir() => Err("Expected a folder".into()),
+        LocalLocationKind::File if !metadata.is_file() => Err("Expected a regular file".into()),
+        _ => Ok(chain),
+    }
+}
+
 fn hold_local_chain(path: &Path) -> Result<LocalChain, String> {
+    hold_local_chain_with_leaf_policy(path, false)
+}
+
+fn hold_local_chain_with_leaf_policy(
+    path: &Path,
+    leaf_read_only: bool,
+) -> Result<LocalChain, String> {
     use std::os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -907,7 +977,11 @@ fn hold_local_chain(path: &Path) -> Result<LocalChain, String> {
     {
         let file = match OpenOptions::new()
             .read(true)
-            .share_mode(3)
+            .share_mode(if leaf_read_only && ancestor == path {
+                1
+            } else {
+                3
+            })
             .custom_flags(0x02000000 | 0x00200000)
             .open(ancestor)
         {

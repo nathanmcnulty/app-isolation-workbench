@@ -21,6 +21,27 @@
     <nav aria-label="Workbench views" class="view-nav"><button id="workflowView" type="button" aria-pressed="true">Workflow</button><button id="resultsView" type="button" aria-pressed="false">Results</button></nav>
     <section id="resultsPanel" class="card hidden" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
+      <section aria-labelledby="assessment-comparison-title">
+        <h3 id="assessment-comparison-title">Compare retained application assessments</h3>
+        <p>Use the workspace and run ID from each preparation. Select an Ordinary baseline and a Classic AppContainer candidate for the same workflow.</p>
+        <div class="field-grid">
+          <div class="field"><label for="comparisonBaselineWorkspace">Baseline workspace</label><div class="input-action"><input id="comparisonBaselineWorkspace" type="text" readonly><button id="chooseComparisonBaseline" class="secondary" type="button" disabled>Choose baseline folder</button></div></div>
+          <label class="field">Baseline run ID<input id="comparisonBaselineRunId" type="text" spellcheck="false"></label>
+          <div class="field"><label for="comparisonCandidateWorkspace">Candidate workspace</label><div class="input-action"><input id="comparisonCandidateWorkspace" type="text" readonly><button id="chooseComparisonCandidate" class="secondary" type="button" disabled>Choose candidate folder</button></div></div>
+          <label class="field">Candidate run ID<input id="comparisonCandidateRunId" type="text" spellcheck="false"></label>
+        </div>
+        <button id="compareAssessments" class="primary" type="button" disabled>Compare retained runs</button>
+        <p id="assessmentComparisonStatus" role="status">Choose both workspaces and enter their run IDs.</p>
+        <div id="assessmentComparisonResult" class="hidden">
+          <div class="results-scroll" tabindex="0" aria-label="Scrollable generic assessment comparison"><table>
+            <caption>Recorded results for the selected runs</caption>
+            <thead><tr><th scope="col">Run</th><th scope="col">Run ID</th><th scope="col">Mode</th><th scope="col">Declared workflow</th><th scope="col">Historical cleanup</th></tr></thead>
+            <tbody id="assessmentComparisonRuns"></tbody>
+          </table></div>
+          <h4>Scope and comparison gaps</h4><ul id="assessmentComparisonGaps"></ul>
+        </div>
+      </section>
+      <h3>Fixed workflow selections</h3>
       <p>Open an explicit assessment selection JSON: 1 MiB maximum, 1–32 entries. Uses existing retained verifiers. Viewing never starts or modifies a run.</p>
       <p class="notice">Fixed workflow observations only. General compatibility and isolation are unmeasured. Cleanup is historical. Failed, not reached and unmeasured are distinct; a completed stage alone does not pass a function.</p>
       <button id="openResults" type="button">Open selection…</button>

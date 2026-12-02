@@ -244,6 +244,11 @@ impl ApplicationAssessmentRun {
     }
 
     fn validate_with_plan(&self) -> Result<(RunLayout, aiw_orchestrator::RunPlan)> {
+        self.validate_locator()?;
+        self.validate_retained_plan()
+    }
+
+    fn validate_locator(&self) -> Result<()> {
         if self.schema_version != APPLICATION_RUN_SCHEMA
             || !self.workspace.is_absolute()
             || !self.evidence_root.is_absolute()
@@ -255,6 +260,10 @@ impl ApplicationAssessmentRun {
         {
             bail!("generic assessment run locator is invalid");
         }
+        Ok(())
+    }
+
+    fn validate_retained_plan(&self) -> Result<(RunLayout, aiw_orchestrator::RunPlan)> {
         let layout = RunLayout::new(&self.workspace, &self.run_id)?;
         let snapshot = layout.retained_snapshot()?;
         if snapshot.plan.hash()? != self.plan_sha256
@@ -491,6 +500,16 @@ pub fn start(run: &ApplicationAssessmentRun) -> Result<aiw_runner::WsbApprovedEx
 }
 
 pub fn open_retained(workspace: &Path, run_id: &str) -> Result<ApplicationAssessmentRun> {
+    open_retained_with_guard(workspace, run_id, |_| Ok(())).map(|(run, ())| run)
+}
+
+/// Let callers hold and bind the locator's paths before the retained plan is opened.
+/// The caller must already have guarded the ordinary path used to read the locator.
+pub fn open_retained_with_guard<T>(
+    workspace: &Path,
+    run_id: &str,
+    guard: impl FnOnce(&ApplicationAssessmentRun) -> Result<T>,
+) -> Result<(ApplicationAssessmentRun, T)> {
     let parent = workspace
         .parent()
         .ok_or_else(|| anyhow!("assessment parent is absent"))?;
@@ -504,8 +523,10 @@ pub fn open_retained(workspace: &Path, run_id: &str) -> Result<ApplicationAssess
     {
         bail!("retained locator does not identify this assessment");
     }
-    run.validate()?;
-    Ok(run)
+    run.validate_locator()?;
+    let held = guard(&run)?;
+    run.validate_retained_plan()?;
+    Ok((run, held))
 }
 
 #[cfg(windows)]
@@ -700,7 +721,12 @@ pub fn compare_retained(
     baseline: &ApplicationAssessmentRun,
     candidate: &ApplicationAssessmentRun,
 ) -> Result<ApplicationWorkflowComparison> {
-    Ok(compare_reports(report(baseline)?, report(candidate)?))
+    use anyhow::Context;
+
+    let baseline = report(baseline).context("Baseline assessment report could not be verified")?;
+    let candidate =
+        report(candidate).context("Candidate assessment report could not be verified")?;
+    Ok(compare_reports(baseline, candidate))
 }
 
 #[cfg(any(windows, test))]
@@ -740,7 +766,7 @@ fn compare_reports(
             "both runs require evidence authenticated against their local approved Start".into(),
         );
     }
-    for row in [&baseline, &candidate] {
+    for (side, row) in [("Baseline", &baseline), ("Candidate", &candidate)] {
         if row.recorded_outcome != Some(aiw_orchestrator::RunOutcome::InsufficientEvidence)
             || row.recorded_cleanup_verified != Some(true)
             || row.evidence.as_ref().is_none_or(|e| {
@@ -750,7 +776,7 @@ fn compare_reports(
                     || e.coverage.complete_captures != e.coverage.process_records * 2
             })
         {
-            gaps.push("both runs require completed outer transactions, complete admitted driver evidence, root observations, captures and recorded cleanup".into());
+            gaps.push(format!("{side} requires a completed outer transaction, complete admitted driver evidence, root observations, captures and recorded cleanup"));
         }
     }
     if baseline
@@ -915,6 +941,28 @@ mod comparison_tests {
             assert!(comparison.baseline.evidence.is_some());
             assert!(comparison.candidate.evidence.is_some());
         }
+    }
+
+    #[test]
+    fn comparison_labels_candidate_only_incomplete_capture() {
+        let baseline = completed_report("ordinary", AssessmentMode::Ordinary);
+        let mut candidate = completed_report("classic", AssessmentMode::ClassicAppContainer);
+        candidate
+            .evidence
+            .as_mut()
+            .unwrap()
+            .coverage
+            .complete_captures = 1;
+
+        let comparison = compare_reports(baseline, candidate);
+        assert!(!comparison.comparable);
+        let capture_gaps: Vec<_> = comparison
+            .gaps
+            .iter()
+            .filter(|gap| gap.contains("captures and recorded cleanup"))
+            .collect();
+        assert_eq!(capture_gaps.len(), 1);
+        assert!(capture_gaps[0].starts_with("Candidate "));
     }
 }
 

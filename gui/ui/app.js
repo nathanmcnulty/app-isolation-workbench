@@ -103,6 +103,88 @@
     updateControls();
   }
 
+  function setupAssessmentComparison() {
+    const workspaces = { baseline: "", candidate: "" };
+    const inputs = [
+      ["baseline", "chooseComparisonBaseline", "comparisonBaselineWorkspace", "comparisonBaselineRunId"],
+      ["candidate", "chooseComparisonCandidate", "comparisonCandidateWorkspace", "comparisonCandidateRunId"],
+    ];
+    let busy = false;
+    const ready = () => inputs.every(([role, , , runId]) => workspaces[role] && value(runId));
+    const updateControls = () => {
+      for (const [, button, , runId] of inputs) {
+        $(button).disabled = busy || !invoke;
+        $(runId).disabled = busy || !invoke;
+      }
+      $("compareAssessments").disabled = busy || !invoke || !ready();
+    };
+    const reset = () => {
+      show("assessmentComparisonResult", false);
+      $("assessmentComparisonRuns").replaceChildren();
+      $("assessmentComparisonGaps").replaceChildren();
+    };
+    const edit = () => {
+      reset();
+      text("assessmentComparisonStatus", ready() ? "The selected runs are ready to compare." : "Choose both workspaces and enter their run IDs.");
+      updateControls();
+    };
+    const withControls = async (button, operation) => {
+      if (busy || !invoke) return;
+      busy = true;
+      updateControls();
+      try { await operation(); }
+      catch (error) { text("assessmentComparisonStatus", errorText(error)); }
+      finally {
+        busy = false;
+        updateControls();
+        if (document.activeElement === document.body && $("resultsView").getAttribute("aria-pressed") === "true") button.focus();
+      }
+    };
+    const element = (tag, content) => {
+      const node = document.createElement(tag);
+      node.textContent = clean(content);
+      return node;
+    };
+    const row = (role, run) => {
+      const mode = run.mode === "ordinary" ? "Ordinary" : run.mode === "classicAppContainer" ? "Classic AppContainer" : "Unknown";
+      const workflow = { passed: "Passed", failed: "Failed", notRun: "Not run", unmeasured: "Unmeasured" };
+      const cleanup = run.cleanupVerified === true ? "Verified" : run.cleanupVerified === false ? "Unverified" : "Unmeasured";
+      const title = element("th", role);
+      title.scope = "row";
+      const result = document.createElement("tr");
+      result.replaceChildren(title, element("td", run.runId), element("td", mode),
+        element("td", Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured"), element("td", cleanup));
+      return result;
+    };
+    for (const [role, button, workspaceId, runId] of inputs) {
+      $(button).addEventListener("click", () => withControls($(button), async () => {
+        const selected = await call("choose_input", { kind: "workspace" });
+        if (!selected || selected === workspaces[role]) return;
+        workspaces[role] = selected;
+        $(workspaceId).value = clean(selected);
+        edit();
+      }));
+      $(runId).addEventListener("input", edit);
+    }
+    $("compareAssessments").addEventListener("click", () => withControls($("compareAssessments"), async () => {
+      if (!ready()) return;
+      reset();
+      text("assessmentComparisonStatus", "Verifying the retained runs…");
+      const comparison = await call("compare_retained_assessments", {
+        baselineWorkspace: workspaces.baseline,
+        baselineRunId: value("comparisonBaselineRunId"),
+        candidateWorkspace: workspaces.candidate,
+        candidateRunId: value("comparisonCandidateRunId"),
+      });
+      $("assessmentComparisonRuns").replaceChildren(row("Baseline", comparison.baseline), row("Candidate", comparison.candidate));
+      $("assessmentComparisonGaps").replaceChildren(...comparison.gaps.map(gap => element("li", gap)));
+      show("assessmentComparisonResult", true);
+      text("assessmentComparisonStatus", comparison.comparable === true ? "Comparable for the recorded workflow and root-token observations." : "Inconclusive. Review the comparison gaps below.");
+    }));
+    if (!invoke) text("assessmentComparisonStatus", "Open the desktop application to compare retained runs.");
+    updateControls();
+  }
+
   async function choose(target, inputId) {
     try {
       const selected = await call("choose_input", { kind: target });
@@ -420,5 +502,6 @@
   document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
   renderMode();
   setupAssessmentPreview();
+  setupAssessmentComparison();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());

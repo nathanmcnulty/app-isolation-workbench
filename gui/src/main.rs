@@ -303,6 +303,25 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn compare_retained_assessments(
+        baseline_workspace: PathBuf,
+        baseline_run_id: String,
+        candidate_workspace: PathBuf,
+        candidate_run_id: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::compare(
+                &baseline_workspace,
+                &baseline_run_id,
+                &candidate_workspace,
+                &candidate_run_id,
+            )
+        })
+        .await
+        .map_err(|_| "The desktop could not finish retained assessment comparison.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn review_replay_packages(
         candidate: PathBuf,
         baseline: Option<PathBuf>,
@@ -1118,6 +1137,7 @@ mod desktop {
                 get_state,
                 choose_input,
                 preview_application_assessment,
+                compare_retained_assessments,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,
