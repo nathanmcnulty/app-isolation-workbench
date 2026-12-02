@@ -1992,32 +1992,50 @@ pub use paired_controls::{
     PairedControlProfile,
 };
 
-/// Exact version-specific protocol expectations, not lifecycle qualification.
-/// Selection is exact, never a range or fallback. Native qualification is separate.
-#[allow(non_camel_case_types)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowsSandboxCliAdapter {
-    V0_8_107_0,
-    V0_8_114_0,
-}
+/// Canonical Windows Sandbox CLI version admitted to the shared wire contract.
+/// The exact observed version still binds the protocol tuple for a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WindowsSandboxCliAdapter([u16; 4]);
+
 impl WindowsSandboxCliAdapter {
+    pub const V0_8_107_0: Self = Self([0, 8, 107, 0]);
+    pub const V0_8_114_0: Self = Self([0, 8, 114, 0]);
+
     pub fn from_version(version: &str) -> Result<Self, &'static str> {
-        match version {
-            "0.8.107.0" => Ok(Self::V0_8_107_0),
-            "0.8.114.0" => Ok(Self::V0_8_114_0),
-            _ => Err("Windows Sandbox CLI version is not a known exact contract"),
+        const INVALID_VERSION: &str =
+            "Windows Sandbox CLI version must have four canonical unsigned 16-bit components";
+        let mut parts = version.split('.');
+        let mut components = [0; 4];
+        for component in &mut components {
+            let part = parts.next().ok_or(INVALID_VERSION)?;
+            if part.is_empty()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err(INVALID_VERSION);
+            }
+            *component = part.parse().map_err(|_| INVALID_VERSION)?;
         }
-    }
-    pub fn version(self) -> &'static str {
-        match self {
-            Self::V0_8_107_0 => "0.8.107.0",
-            Self::V0_8_114_0 => "0.8.114.0",
+        if parts.next().is_some() {
+            return Err(INVALID_VERSION);
         }
+        let adapter = Self(components);
+        if adapter < Self::V0_8_107_0 {
+            return Err("Windows Sandbox CLI version is below the minimum 0.8.107.0");
+        }
+        Ok(adapter)
     }
+
+    pub fn version(self) -> String {
+        let [major, minor, build, revision] = self.0;
+        format!("{major}.{minor}.{build}.{revision}")
+    }
+
     pub fn protocol(self) -> WindowsSandboxCliProtocol {
+        let version = self.version();
         WindowsSandboxCliProtocol {
-            cli_version: self.version().into(),
-            protocol: format!("windowsSandboxCli/v{}", self.version()),
+            protocol: format!("windowsSandboxCli/v{version}"),
+            cli_version: version,
             list_schema: "WindowsSandboxEnvironments/Id".into(),
         }
     }
@@ -2037,18 +2055,54 @@ impl WindowsSandboxCliProtocol {
 mod versioned_sandbox_protocol_tests {
     use super::*;
     #[test]
-    fn exact_versions_and_mixed_fields_fail_closed() {
-        for version in ["0.8.107.0", "0.8.114.0"] {
-            let a = WindowsSandboxCliAdapter::from_version(version).unwrap();
-            assert_eq!(a.protocol().adapter(), Ok(a));
+    fn canonical_versions_at_or_above_the_floor_form_exact_tuples() {
+        for version in [
+            "0.8.107.0",
+            "0.8.107.1",
+            "0.8.114.0",
+            "0.8.115.0",
+            "0.9.0.0",
+        ] {
+            let adapter = WindowsSandboxCliAdapter::from_version(version).unwrap();
+            let protocol = adapter.protocol();
+            assert_eq!(protocol.cli_version, version);
+            assert_eq!(protocol.protocol, format!("windowsSandboxCli/v{version}"));
+            assert_eq!(protocol.adapter(), Ok(adapter));
         }
-        for version in ["0.8.115.0", "0.8.114", "v0.8.114.0", "0.8.0114.0", ""] {
-            assert!(WindowsSandboxCliAdapter::from_version(version).is_err());
+        for version in ["0.8.106.65535", "0.8.9.0", "0.7.65535.65535"] {
+            assert!(
+                WindowsSandboxCliAdapter::from_version(version)
+                    .unwrap_err()
+                    .contains("below the minimum")
+            );
         }
-        let mut mixed = WindowsSandboxCliAdapter::V0_8_114_0.protocol();
+    }
+
+    #[test]
+    fn malformed_versions_and_mixed_tuples_fail_closed() {
+        for version in [
+            "",
+            "0.8.114",
+            "0.8.114.0.0",
+            "v0.8.114.0",
+            "0.8.0114.0",
+            "0.8.+114.0",
+            "0.8.65536.0",
+            "0.8.114.0 ",
+        ] {
+            assert!(
+                WindowsSandboxCliAdapter::from_version(version)
+                    .unwrap_err()
+                    .contains("canonical")
+            );
+        }
+        let mut mixed = WindowsSandboxCliAdapter::from_version("0.8.115.0")
+            .unwrap()
+            .protocol();
         mixed.protocol = "windowsSandboxCli/v0.8.107.0".into();
         assert!(mixed.adapter().is_err());
     }
+
     #[test]
     fn historic_107_tuple_serialization_is_unchanged() {
         let p = WindowsSandboxCliAdapter::V0_8_107_0.protocol();

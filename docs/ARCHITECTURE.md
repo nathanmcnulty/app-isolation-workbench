@@ -142,15 +142,19 @@ coordination. Preserve lock/lease ordering and persisted provider transactions.
 Read-only `run status`/reporting must not repair state; `run recover` is explicit.
 Legacy recovery remains limited to the authority its original version recorded.
 
-The private discard proof covers an exact 19-object tree with a protected
-external checkpoint, immutable depublish commit, exact non-replacing rename,
-hash-chained pre-disposition records, handle-only deletion and terminal receipt.
-Foreign or ambiguous state is preserved. Root absence alone cannot verify cleanup,
-and power-loss durability remains unmeasured. Public discard remains pending.
-The draft stopped at golden-probe preparation because the available Sandbox
-0.8.114.0 worker correctly refused the legacy path's exact 0.8.107.0 requirement.
-Public native discard and staged-recovery proof require a trusted matching
-worker. General retained workspace shapes need their own design and verification.
+Administrator [prepared discard](WINDOWS-SANDBOX-AUTOMATION.md#discard-an-imported-golden-probe-preparation)
+uses the exact 19-object golden-probe tree. It uses a protected external
+checkpoint, an immutable depublish commit, an exact non-replacing rename,
+hash-chained pre-disposition records, held-handle deletion and a terminal receipt.
+Recovery preserves foreign or ambiguous state. Completion requires both the
+exact disposition chain and physical absence. The private proof covers strict
+reopen recovery after process interruption. Parent-directory and power-loss
+durability remain unmeasured.
+
+The public discard PR records native validation for the administrator command
+and staged recovery. AIW admits 0.8.107.0 and newer, and discard continues to bind
+the exact prepared provider identity. General retained workspace shapes require
+their own design and verification.
 [Private proof](https://github.com/nathanmcnulty/app-isolation-workbench/pull/48),
 [Public discard draft](https://github.com/nathanmcnulty/app-isolation-workbench/pull/150).
 

@@ -111,6 +111,9 @@ struct AdminArgs {
 
 #[derive(Debug, Subcommand)]
 enum AdminCommand {
+    /// Revoke and discard an imported, never-approved Windows Sandbox golden probe.
+    /// To resume an interrupted discard, repeat the same command with all original values.
+    DiscardPreparedWsb(DiscardPreparedWsbArgs),
     /// Prepare the pinned 7-Zip archive comparison for review; never approve or Start.
     PrepareSevenzip {
         #[arg(long)]
@@ -171,6 +174,30 @@ enum AdminCommand {
         #[arg(long, value_enum, default_value_t = AdminOutputFormat::Summary)]
         format: AdminOutputFormat,
     },
+}
+
+#[derive(Debug, Args)]
+struct DiscardPreparedWsbArgs {
+    /// Exact original workspace root, even if depublished.
+    #[arg(long)]
+    root: PathBuf,
+    #[arg(long)]
+    run_id: String,
+    /// Independently supplied project revision used to prepare the run.
+    #[arg(long)]
+    project: PathBuf,
+    /// Independently supplied lowercase SHA-256 for the staged guest agent.
+    #[arg(long)]
+    guest_agent_sha256: String,
+    /// Operator label recorded in the revocation.
+    #[arg(long)]
+    requested_by: String,
+    /// Request timestamp in UTC (YYYY-MM-DDTHH:MM:SSZ).
+    #[arg(long)]
+    requested_at: String,
+    /// Operator-supplied terminal receipt timestamp in the same UTC format.
+    #[arg(long)]
+    completed_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1549,6 +1576,9 @@ fn run(command: Command) -> Result<()> {
         Command::Run(RunArgs {
             command: RunCommand::PrepareWsbMsi(args),
         }) => prepare_wsb_msi(*args),
+        Command::Admin(AdminArgs {
+            command: AdminCommand::DiscardPreparedWsb(args),
+        }) => discard_prepared_wsb(args),
         other => run_general(other),
     }
 }
@@ -1737,9 +1767,57 @@ fn import_prepared_wsb(
     }
 }
 
+fn discard_prepared_wsb(args: DiscardPreparedWsbArgs) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let project = read_project(&args.project)?;
+        let result = aiw_runner::discard_prepared_windows_sandbox(
+            aiw_runner::WsbPreparedDiscardRequest {
+                original_root: &args.root,
+                run_id: &args.run_id,
+                project: &project.project,
+                expected_guest_agent_sha256: &args.guest_agent_sha256,
+                requested_by: &args.requested_by,
+                requested_at: &args.requested_at,
+                completed_at: &args.completed_at,
+            },
+        )
+        .map_err(|error| AiwError {
+            code: "AIW_WSB_PREPARED_DISCARD_REFUSED".into(),
+            summary: "Windows Sandbox prepared discard did not return a terminal receipt".into(),
+            stage: "wsbPreparedDiscard".into(),
+            remediation: "For an interrupted discard, retry with the same original inputs. Preserve conflicting state for review.".into(),
+            detail: error.to_string().into(),
+            run_id: Some(args.run_id.into()),
+            retryable: false,
+        })?;
+        write_json(&result)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            args.root,
+            args.project,
+            args.guest_agent_sha256,
+            args.requested_by,
+            args.requested_at,
+            args.completed_at,
+        );
+        Err(anyhow!(RunOperationUnavailable {
+            code: "AIW_WINDOWS_REQUIRED",
+            summary: "Windows Sandbox prepared discard requires Windows",
+            stage: "wsbPreparedDiscard",
+            remediation: "Use the original supported Windows host and workspace owner account.",
+            detail: "No workspace or provider state was changed.",
+            run_id: args.run_id,
+        }))
+    }
+}
+
 fn run_general(command: Command) -> Result<()> {
     match command {
         Command::Admin(args) => match args.command {
+            AdminCommand::DiscardPreparedWsb(args) => discard_prepared_wsb(args),
             AdminCommand::PrepareSevenzip {
                 evidence,
                 identity,

@@ -36,8 +36,9 @@ preview creates no run, approval, installer invocation or provider session.
 
 A project can declare one `install` step for an x64 MSI and ask
 `aiw run prepare-wsb-msi` to bind protected intake to a fresh plan. The
-install-discovery profile requires the measured Windows Sandbox 0.8.114.0
-protocol. Its plan discloses machine installation with an elevated worker
+install-discovery profile was measured with Windows Sandbox 0.8.114.0.
+It uses the same minimum version and protocol checks as other Sandbox workflows.
+Its plan discloses machine installation with an elevated worker
 installer, an offline disposable Sandbox, buffered verbose logging and a
 300-second installer deadline. The plan binds the source hash, receipt,
 agent, provider, workspace and compiled scenario. Use
@@ -350,9 +351,10 @@ native acceptance remains open.
 Their exact typed Sandbox CLI protocol is part of plan hashing and approval;
 preparation selects it from the verified Store package without claiming a live
 version observation. Start must observe the same held provider version before
-listing or starting sessions. The exact adapters are `0.8.107.0` and
-`0.8.114.0`; ranges, mixed tuples and fallback are rejected. Protocol selection
-does not establish native lifecycle qualification. Recovery additionally
+listing or starting sessions. AIW admits canonical four-part versions at or
+above `0.8.107.0` and requires the supported wire format. Mixed tuples and
+unexpected responses are refused. Native lifecycle qualification comes from
+recorded worker tests for the specific provider version. Recovery additionally
 requires committed approval and the same persisted plan/session protocol before
 querying or stopping anything. Historical generic version-1/version-2/version-3 plans remain
 readable with their original hashes but cannot acquire mutation authority,
@@ -591,10 +593,9 @@ with a new pin.
 
 AIW preparation requires x64 Windows build 26100 or later, available
 virtualization, and one trusted x64 `MicrosoftWindows.WindowsSandbox` Store
-registration for the same Windows account that will run AIW. The generic
-portable assessment accepts CLI versions `0.8.107.0` and `0.8.114.0`.
-The MSI discovery profile requires `0.8.114.0`. AIW verifies the exact
-provider file and its Store catalog. Supply the measured AIW CLI, the
+registration for the same Windows account that will run AIW. Windows Sandbox
+`0.8.107.0` is the minimum. AIW verifies the provider file and Store catalog
+and binds the exact provider version into the run. Supply the measured AIW CLI, the
 independently enrolled guest agent and its recorded SHA-256, the reviewed
 package, and an existing local evidence parent.
 
@@ -607,8 +608,8 @@ Get-AppxPackage -Name MicrosoftWindows.WindowsSandbox |
 
 If the registration is missing, use Microsoft's documented optional-feature
 installation and Store upgrade process on an authorized lab host. Check the
-resulting version against the AIW versions above before preparing. A newer
-Store version needs explicit AIW support before use.
+resulting version against the minimum before preparing. An update after
+preparation requires a fresh plan and approval for the updated provider.
 [Microsoft installation guidance](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install) ·
 [Microsoft Store upgrade guidance](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-versions)
 

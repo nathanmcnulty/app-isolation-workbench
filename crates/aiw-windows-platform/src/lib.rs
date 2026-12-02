@@ -183,7 +183,8 @@ pub use cleanup_receipt::{
 pub use exact_dispose::{
     ExactDisposeError, HeldCheckpointBoundWsbDisposition, HeldCheckpointBoundWsbRoot,
     HeldFixedWsbCheckpointSnapshot, WsbDispositionStep, WsbRootDepublishObservation,
-    WsbRootNamespaceState, classify_checkpoint_bound_wsb_root, hold_fixed_wsb_tree_for_checkpoint,
+    WsbRootNamespaceState, classify_checkpoint_bound_wsb_namespace,
+    classify_checkpoint_bound_wsb_root, hold_fixed_wsb_tree_for_checkpoint,
     observe_fixed_wsb_tree_for_checkpoint, reopen_checkpoint_bound_wsb_disposition,
     reopen_checkpoint_bound_wsb_root, verify_fixed_wsb_tree_inventory,
 };

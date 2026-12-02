@@ -307,7 +307,7 @@ try {
             minimumBuild = 26100
             architecture = 'x64'
             provider = 'Microsoft Windows Sandbox Store package'
-            providerProtocol = 'windowsSandboxCli/v0.8.107.0'
+            minimumProviderVersion = '0.8.107.0'
         }
         signingStatus = 'unsignedDevelopmentPreview'
     }

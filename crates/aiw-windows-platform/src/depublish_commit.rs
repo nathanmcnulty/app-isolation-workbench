@@ -116,6 +116,8 @@ pub enum DepublishCommitError {
     FinalConflict,
     #[error("depublish-commit pending namespace conflicts with an existing object")]
     PendingConflict,
+    #[error("neither pending nor final depublish-commit object is present")]
+    Missing,
 }
 
 #[must_use]
@@ -539,9 +541,7 @@ pub fn locate_depublish_commit_from_persisted_root(
             ));
         }
         (false, false) => {
-            return Err(DepublishCommitError::Rejected(
-                "neither pending nor final depublish-commit object is present".to_owned(),
-            ));
+            return Err(DepublishCommitError::Missing);
         }
     };
     let file = open_commit(&path, false)?;
@@ -1114,6 +1114,49 @@ mod tests {
         assert!(validate_bytes(bytes, &hash).is_ok());
         assert!(validate_bytes(bytes, &"0".repeat(64)).is_err());
         assert!(validate_bytes(&[], &hash).is_err());
+    }
+
+    #[test]
+    fn native_locator_distinguishes_absent_and_conflicting_commit_slots() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!(
+            "aiw-depublish-locator-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&parent).unwrap();
+        let fixture = Fixture(parent);
+        let parent = fixture.0.canonicalize().unwrap();
+        let root = parent.join("original");
+        let key = RunCoordinationKey::binding_from_persisted_root(&root, RUN_ID).unwrap();
+        assert!(matches!(
+            locate_depublish_commit_from_persisted_root(&root, RUN_ID),
+            Err(DepublishCommitError::Missing)
+        ));
+
+        let pending = parent.join(format!("{PENDING_PREFIX}{key}.json"));
+        let final_path = parent.join(format!("{FINAL_PREFIX}{key}.json"));
+        fs::write(&pending, []).unwrap();
+        assert!(matches!(
+            locate_depublish_commit_from_persisted_root(&root, RUN_ID),
+            Err(DepublishCommitError::Rejected(_))
+        ));
+        fs::write(&final_path, b"unrelated").unwrap();
+        assert!(matches!(
+            locate_depublish_commit_from_persisted_root(&root, RUN_ID),
+            Err(DepublishCommitError::Rejected(_))
+        ));
+        assert_eq!(fs::read(&pending).unwrap(), b"");
+        assert_eq!(fs::read(&final_path).unwrap(), b"unrelated");
+        assert!(!root.exists());
     }
 
     #[test]

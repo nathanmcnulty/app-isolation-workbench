@@ -511,6 +511,21 @@ fn static_package_selects_required_protocol_without_claiming_runtime_observation
     );
 
     serviced.package.version = "0.8.115.0".into();
+    serviced.package.full_name = "MicrosoftWindows.WindowsSandbox_0.8.115.0_x64".into();
+    let newer = build(&project, assessment.clone(), &serviced).unwrap();
+    assert_eq!(newer.receipt.provider_protocol.cli_version, "0.8.115.0");
+    assert_eq!(
+        newer.run_plan.windows_sandbox_protocol(),
+        Some(&newer.receipt.provider_protocol)
+    );
+    assert!(newer.receipt.provider.version.is_none());
+    assert_ne!(
+        newer.run_plan.hash().unwrap(),
+        current.run_plan.hash().unwrap()
+    );
+
+    serviced.package.version = "0.8.106.65535".into();
+    serviced.package.full_name = "MicrosoftWindows.WindowsSandbox_0.8.106.65535_x64".into();
     assert!(matches!(
         build(&project, assessment, &serviced),
         Err(WsbPreparationError::Readiness(_))

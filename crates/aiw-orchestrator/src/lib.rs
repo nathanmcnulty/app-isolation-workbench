@@ -291,6 +291,9 @@ pub struct RunPlan {
     pub lifecycle: RunLifecycleKind,
     pub created_at: String,
     pub actions: Vec<PlannedAction>,
+    /// Exact provider tuple for plans whose action predates an explicit protocol field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_protocol: Option<aiw_probe::WindowsSandboxCliProtocol>,
     #[serde(default)]
     pub trust_deltas: Vec<String>,
 }
@@ -411,10 +414,40 @@ impl RunPlan {
             lifecycle,
             created_at: created_at.into(),
             actions,
+            provider_protocol: None,
             trust_deltas,
         };
         validate_plan(&value)?;
         Ok(value)
+    }
+
+    pub fn bind_windows_sandbox_protocol(
+        &mut self,
+        protocol: aiw_probe::WindowsSandboxCliProtocol,
+    ) -> Result<(), AiwError> {
+        let previous = self.provider_protocol.replace(protocol);
+        if let Err(error) = self.ensure_current() {
+            self.provider_protocol = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn action_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
+        self.actions.iter().find_map(|action| match action {
+            PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
+                provider_protocol, ..
+            }
+            | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                provider_protocol, ..
+            } => provider_protocol.as_ref(),
+            _ => None,
+        })
+    }
+
+    pub fn windows_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
+        self.action_sandbox_protocol()
+            .or(self.provider_protocol.as_ref())
     }
 
     pub fn hash(&self) -> Result<String, AiwError> {
@@ -865,6 +898,8 @@ struct RunLock {
 enum RunLockPurpose {
     Ordinary,
     InspectDiscardState,
+    #[cfg(windows)]
+    ExistingDiscard,
 }
 
 /// Opaque authority that keeps the run lock held across external discard-
@@ -1185,20 +1220,30 @@ impl RunLayout {
             self.reject_if_discard_control_present(stage)?;
         }
         self.revalidate_root()?;
+        #[cfg(windows)]
+        let existing_only = matches!(purpose, RunLockPurpose::ExistingDiscard);
+        #[cfg(not(windows))]
+        let existing_only = false;
         let runs = self.root.join("runs");
-        fs::create_dir_all(&runs).map_err(|error| storage_error("lock", &self.run_id, error))?;
+        if !existing_only {
+            fs::create_dir_all(&runs)
+                .map_err(|error| storage_error("lock", &self.run_id, error))?;
+        }
         ensure_directory(&runs, &self.run_id, "lock")?;
         let locks = runs.join(".locks");
-        fs::create_dir_all(&locks).map_err(|error| storage_error("lock", &self.run_id, error))?;
+        if !existing_only {
+            fs::create_dir_all(&locks)
+                .map_err(|error| storage_error("lock", &self.run_id, error))?;
+        }
         ensure_directory(&locks, &self.run_id, "lock")?;
         let path = self.lock_path();
-        if path.exists() {
+        if existing_only || path.exists() {
             ensure_file(&path, &self.run_id, "lock")?;
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(!existing_only)
             .truncate(false)
             .open(&path)
             .map_err(|error| storage_error("lock", &self.run_id, error))?;
@@ -2519,7 +2564,7 @@ impl RunLayout {
     #[cfg(windows)]
     #[doc(hidden)]
     pub fn acquire_wsb_revocation_lease(&self) -> Result<WsbRevocationLease<'_>, AiwError> {
-        let lock = self.acquire_discard_inspection_lock("revocation")?;
+        let lock = self.acquire_lock_for(RunLockPurpose::ExistingDiscard, "revocation")?;
         Ok(WsbRevocationLease { layout: self, lock })
     }
 
@@ -2941,6 +2986,23 @@ impl RunLayout {
         let has_pending = optional_non_reparse_file(&pending, &self.run_id, "revocation")?;
         let has_partial_pending =
             optional_non_reparse_file(&pending_pending, &self.run_id, "revocation")?;
+
+        if has_target && !has_pending && !has_partial_pending {
+            // A completed revocation can already be bound by a discard
+            // checkpoint. Replacing it would change its file identity.
+            let bytes = json_file_bytes(revocation, &self.run_id)?;
+            if !self.bound_revocation_file_matches(run, "wsb-revocation.json", &bytes)?
+                || hash_value(revocation)? != expected_hash
+            {
+                return Err(run_error(
+                    "AIW_WSB_REVOCATION_CONFLICT",
+                    "persisted revocation binding differs from this request",
+                    "revocation",
+                    &self.run_id,
+                ));
+            }
+            return Ok(());
+        }
 
         if has_pending {
             self.verify_revocation_file_locked(&pending, revocation, expected_hash)?;
@@ -3501,14 +3563,46 @@ impl RunLayout {
                 hash: record.hash.clone(),
             };
             let head_bytes = json_file_bytes(&head, &self.run_id)?;
-            reconcile_bound_wsb_file(
-                &heads,
-                &head_name(record.sequence),
-                &head_bytes,
-                &self.run_id,
-            )?;
+            let leaf = head_name(record.sequence);
+            let target = heads.final_path().join(&leaf);
+            let pending = self.pending_path(&target);
+            if optional_non_reparse_file(&target, &self.run_id, "revocation")?
+                && !optional_non_reparse_file(&pending, &self.run_id, "revocation")?
+            {
+                // A complete checkpoint binds these journal heads by file ID.
+                if !self.bound_revocation_file_matches(&heads, &leaf, &head_bytes)? {
+                    return Err(run_error(
+                        "AIW_JOURNAL_TAMPERED",
+                        "committed revocation journal head differs from its exact expected bytes",
+                        "revocation",
+                        &self.run_id,
+                    ));
+                }
+            } else {
+                reconcile_bound_wsb_file(&heads, &leaf, &head_bytes, &self.run_id)?;
+            }
         }
         Ok(records)
+    }
+
+    #[cfg(windows)]
+    fn bound_revocation_file_matches(
+        &self,
+        parent: &BoundWorkspaceDirectory,
+        leaf: &str,
+        expected: &[u8],
+    ) -> Result<bool, AiwError> {
+        let file = parent
+            .reopen_file_readonly(leaf)
+            .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
+        let mut observed = Vec::new();
+        file.as_file()
+            .take(MAX_ARTIFACT + 1)
+            .read_to_end(&mut observed)
+            .map_err(|error| storage_error("revocation", &self.run_id, error))?;
+        file.revalidate()
+            .map_err(|error| workspace_storage_error("revocation", &self.run_id, error))?;
+        Ok(observed == expected)
     }
 
     fn preflight_revocation_head_repair_locked(
@@ -4015,6 +4109,27 @@ fn validate_plan_historical(plan: &RunPlan) -> Result<(), AiwError> {
     validate_plan_for_read(plan, true)
 }
 fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwError> {
+    if let Some(protocol) = &plan.provider_protocol
+        && (protocol.adapter().is_err()
+            || plan.action_sandbox_protocol().is_some()
+            || plan.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                )
+            })
+            || !plan
+                .actions
+                .iter()
+                .any(|action| action.windows_sandbox_binding().is_some()))
+    {
+        return Err(run_error(
+            "AIW_PLAN_BINDING_INVALID",
+            "Plan-level Windows Sandbox provider protocol is invalid or duplicates an action binding",
+            "providerProtocol",
+            &plan.run_id,
+        ));
+    }
     let has_application_assessment = plan.actions.iter().any(|action| {
         matches!(
             action,
@@ -4327,9 +4442,10 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 scenario_sha256,
                 provider_protocol,
             } => {
-                if provider_protocol.as_ref().is_some_and(|protocol| {
-                    protocol != &aiw_probe::WindowsSandboxCliAdapter::V0_8_114_0.protocol()
-                }) {
+                if provider_protocol
+                    .as_ref()
+                    .is_some_and(|protocol| protocol.adapter().is_err())
+                {
                     return Err(run_error(
                         "AIW_PLAN_BINDING_INVALID",
                         "Install-discovery provider protocol is invalid",
@@ -8292,6 +8408,61 @@ mod tests {
             assert_eq!(records.len(), 3);
             assert_eq!(records[1].event.kind, RunEventKind::RevocationIntent);
             assert_eq!(records[2].event.kind, RunEventKind::RevocationRecorded);
+
+            let (run, heads) = layout
+                .bind_wsb_revocation_run_directories(&workspace)
+                .unwrap();
+            let original_revocation = run
+                .reopen_file_readonly("wsb-revocation.json")
+                .unwrap()
+                .identity()
+                .clone();
+            let head_identities = || {
+                records
+                    .iter()
+                    .map(|record| {
+                        heads
+                            .reopen_file_readonly(&head_name(record.sequence))
+                            .unwrap()
+                            .identity()
+                            .clone()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let original_heads = head_identities();
+            let lease = layout.acquire_wsb_revocation_lease().unwrap();
+            let mut wrong_retry = lease.begin_bound(&workspace).unwrap();
+            let mut changed = revocation.clone();
+            changed.requested_at = "later".to_owned();
+            assert_eq!(
+                wrong_retry
+                    .persist_staged_revocation_bound(&workspace, &changed)
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "AIW_WSB_REVOCATION_CONFLICT"
+            );
+            drop(wrong_retry);
+            assert_eq!(head_identities(), original_heads);
+
+            let lease = layout.acquire_wsb_revocation_lease().unwrap();
+            let mut exact_retry = lease.begin_bound(&workspace).unwrap();
+            exact_retry
+                .persist_staged_revocation_bound(&workspace, &revocation)
+                .unwrap();
+            assert_eq!(exact_retry.committed_revocation(), Some(&revocation));
+            drop(exact_retry);
+            assert_eq!(
+                run.reopen_file_readonly("wsb-revocation.json")
+                    .unwrap()
+                    .identity(),
+                &original_revocation
+            );
+            assert_eq!(head_identities(), original_heads);
+            assert_eq!(layout.load_records(false).unwrap(), records);
+            drop(heads);
+            drop(run);
+
             drop(workspace);
             fs::remove_dir_all(base).unwrap();
         }

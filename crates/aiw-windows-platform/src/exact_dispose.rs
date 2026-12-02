@@ -531,6 +531,33 @@ pub fn classify_checkpoint_bound_wsb_root(
     expected: &WsbFixedTreeInventoryEvidence,
 ) -> Result<WsbRootNamespaceState, ExactDisposeError> {
     let inventory = portable_inventory(expected)?;
+    let state = classify_fixed_wsb_namespace(&inventory)?;
+    match state {
+        WsbRootNamespaceState::Original => {
+            HeldFixedWsbTree::reopen_exact(&inventory, FixedWsbTreeLocation::Original)?;
+        }
+        WsbRootNamespaceState::Tombstone => {
+            HeldFixedWsbTree::reopen_exact(&inventory, FixedWsbTreeLocation::Tombstone)?;
+        }
+        _ => {}
+    }
+    Ok(state)
+}
+
+/// Observes only the checkpoint-bound root and tombstone names and identities.
+/// The caller must verify persisted disposition progress and hold the exact
+/// remaining tree before authorizing any disposition.
+#[doc(hidden)]
+pub fn classify_checkpoint_bound_wsb_namespace(
+    expected: &WsbFixedTreeInventoryEvidence,
+) -> Result<WsbRootNamespaceState, ExactDisposeError> {
+    let inventory = portable_inventory(expected)?;
+    classify_fixed_wsb_namespace(&inventory)
+}
+
+fn classify_fixed_wsb_namespace(
+    inventory: &FixedWsbTreeInventory,
+) -> Result<WsbRootNamespaceState, ExactDisposeError> {
     let parent_path = inventory.original_root.parent().ok_or_else(|| {
         ExactDisposeError::Contract("workspace root has no parent directory".into())
     })?;
@@ -544,7 +571,7 @@ pub fn classify_checkpoint_bound_wsb_root(
     let expected_root = &inventory.objects[0].id;
     let original = path_identity_if_present(&inventory.original_root)?;
     let tombstone = path_identity_if_present(&parent_path.join(&inventory.tombstone_leaf))?;
-    let state = match (&original, &tombstone) {
+    Ok(match (&original, &tombstone) {
         (Some(original), None) if original == expected_root => WsbRootNamespaceState::Original,
         (original, Some(tombstone))
             if tombstone == expected_root && original.as_ref() != Some(expected_root) =>
@@ -557,17 +584,7 @@ pub fn classify_checkpoint_bound_wsb_root(
         (None, None) => WsbRootNamespaceState::Absent,
         (Some(_), Some(_)) => WsbRootNamespaceState::Ambiguous,
         _ => WsbRootNamespaceState::Foreign,
-    };
-    match state {
-        WsbRootNamespaceState::Original => {
-            HeldFixedWsbTree::reopen_exact(&inventory, FixedWsbTreeLocation::Original)?;
-        }
-        WsbRootNamespaceState::Tombstone => {
-            HeldFixedWsbTree::reopen_exact(&inventory, FixedWsbTreeLocation::Tombstone)?;
-        }
-        _ => {}
-    }
-    Ok(state)
+    })
 }
 
 #[doc(hidden)]
@@ -3751,6 +3768,32 @@ mod tests {
                 fs::remove_dir(&fixture.tombstone).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn partial_disposition_namespace_uses_the_exact_remaining_prefix() {
+        let fixture = Fixture::new();
+        let tombstone = tombstone_leaf(&fixture.workspace);
+        let inventory =
+            observe_fixed_wsb_tree_for_checkpoint(&fixture.workspace, RUN_ID, &tombstone).unwrap();
+        reopen_checkpoint_bound_wsb_root(&inventory, WsbRootNamespaceState::Original)
+            .unwrap()
+            .depublish_and_release()
+            .unwrap();
+        let mut initial = reopen_checkpoint_bound_wsb_disposition(&inventory, 0).unwrap();
+        assert_eq!(initial.dispose_next().unwrap().sequence, 0);
+        drop(initial);
+
+        assert_eq!(
+            classify_checkpoint_bound_wsb_namespace(&inventory).unwrap(),
+            WsbRootNamespaceState::Tombstone
+        );
+        assert!(classify_checkpoint_bound_wsb_root(&inventory).is_err());
+        assert!(reopen_checkpoint_bound_wsb_disposition(&inventory, 0).is_err());
+        assert!(reopen_checkpoint_bound_wsb_disposition(&inventory, 2).is_err());
+        let resumed = reopen_checkpoint_bound_wsb_disposition(&inventory, 1).unwrap();
+        assert_eq!(resumed.completed_count(), 1);
+        assert_eq!(resumed.next_step().unwrap().unwrap().sequence, 1);
     }
 
     #[test]
