@@ -1,4 +1,6 @@
 //! Backend-owned, single-use approval and Start gates. No UI field is authority.
+#[cfg(windows)]
+use aiw_admin_workflow::application_assessment::ApplicationAssessmentRun;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, mpsc};
 use uuid::Uuid;
@@ -98,6 +100,8 @@ pub struct Snapshot {
     pub error: Option<ErrorView>,
     pub defaults: Defaults,
     pub close_refused: bool,
+    pub assessment_cancel_available: bool,
+    pub assessment_cancel_requested: bool,
     pub paired_cancel_available: bool,
     pub paired_cancel_requested: bool,
     pub paired_recovery_required: bool,
@@ -107,6 +111,13 @@ enum Pending {
     Approval(mpsc::Sender<Option<String>>),
     Start(mpsc::Sender<bool>),
 }
+
+#[cfg(windows)]
+struct ActiveAssessment {
+    run: ApplicationAssessmentRun,
+    persistence: Mutex<()>,
+}
+
 struct Inner {
     snapshot: Snapshot,
     auxiliary_snapshot: Option<Snapshot>,
@@ -114,6 +125,8 @@ struct Inner {
     cancelled: bool,
     closing: bool,
     worker_active: bool,
+    #[cfg(windows)]
+    active_assessment: Option<Arc<ActiveAssessment>>,
     paired_settled: bool,
     paired_recovering: bool,
     paired_run: Option<(String, String)>, // plan hash and backend-created typed run JSON; never IPC input.
@@ -135,6 +148,8 @@ impl Controller {
                 error: None,
                 defaults: Defaults { evidence },
                 close_refused: false,
+                assessment_cancel_available: false,
+                assessment_cancel_requested: false,
                 paired_cancel_available: false,
                 paired_cancel_requested: false,
                 paired_recovery_required: false,
@@ -144,6 +159,8 @@ impl Controller {
             cancelled: false,
             closing: false,
             worker_active: false,
+            #[cfg(windows)]
+            active_assessment: None,
             paired_settled: false,
             paired_recovering: false,
             paired_run: None,
@@ -196,6 +213,8 @@ impl Controller {
         i.snapshot.result = None;
         i.snapshot.error = None;
         i.snapshot.close_refused = false;
+        i.snapshot.assessment_cancel_available = false;
+        i.snapshot.assessment_cancel_requested = false;
         i.pending = None;
         i.paired_settled = false;
         i.paired_recovering = false;
@@ -310,6 +329,99 @@ impl Controller {
         i.snapshot.start_challenge_id = None;
         i.snapshot.error = Some(ErrorView { code: "AIW_DESKTOP_GATE_UNAVAILABLE".into(), summary: "The workflow worker is no longer available".into(), remediation: "Preserve the retained workspace. Inspect its exact status before retrying; no completed result is established.".into(), detail, run_id: None });
     }
+
+    /// Called by the worker inside the lifetime of its held workspace and plan.
+    #[cfg(windows)]
+    pub fn observe_assessment_wait(&self, id: &str, run: &ApplicationAssessmentRun, waiting: bool) {
+        let Ok(mut i) = self.0.lock() else {
+            return;
+        };
+        if i.snapshot.workflow_id.as_deref() != Some(id)
+            || i.snapshot.phase != Phase::Running
+            || !i.worker_active
+            || i.paired_run.is_some()
+            || !i
+                .snapshot
+                .review
+                .as_ref()
+                .is_some_and(|review| review.plan_hash == run.plan_sha256)
+        {
+            return;
+        }
+        if waiting && i.active_assessment.is_none() && !i.snapshot.assessment_cancel_requested {
+            i.active_assessment = Some(Arc::new(ActiveAssessment {
+                run: run.clone(),
+                persistence: Mutex::new(()),
+            }));
+            i.snapshot.assessment_cancel_available = true;
+            i.snapshot.progress = Some(
+                "Waiting for authenticated guest collector evidence. Cancellation is available for this run.".into(),
+            );
+        } else if !waiting
+            && let Some(active) = i.active_assessment.take_if(|active| active.run == *run)
+        {
+            i.snapshot.assessment_cancel_available = false;
+            if !i.snapshot.assessment_cancel_requested {
+                i.snapshot.progress =
+                    Some("The collector wait ended. Verifying cleanup for this session.".into());
+            }
+            // Stop taking new requests before waiting on a persistence already
+            // using this worker's held workspace. Snapshot and close remain readable.
+            drop(i);
+            drop(active.persistence.lock());
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn cancel_application_assessment(&self, id: &str) -> Result<(), String> {
+        self.persist_assessment_cancel(id, |run| {
+            aiw_admin_workflow::application_assessment::request_cancellation(run)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    #[cfg(windows)]
+    fn persist_assessment_cancel(
+        &self,
+        id: &str,
+        persist: impl FnOnce(&ApplicationAssessmentRun) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let unavailable = "No cancellable owned application assessment.";
+        let active = {
+            let i = self.0.lock().map_err(|_| "controller unavailable")?;
+            if i.snapshot.workflow_id.as_deref() != Some(id)
+                || !i.snapshot.assessment_cancel_available
+            {
+                return Err(unavailable.into());
+            }
+            i.active_assessment.as_ref().ok_or(unavailable)?.clone()
+        };
+        let _persistence = active.persistence.try_lock().map_err(|_| unavailable)?;
+        {
+            // The worker may have withdrawn the context between acquiring the
+            // snapshot and the per-run lease. Verify that it is still current.
+            let i = self.0.lock().map_err(|_| "controller unavailable")?;
+            if !i.snapshot.assessment_cancel_available
+                || !i
+                    .active_assessment
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &active))
+            {
+                return Err(unavailable.into());
+            }
+        }
+        persist(&active.run)?;
+        // The worker waits for this lease before continuing to cleanup.
+        let mut i = self.0.lock().map_err(|_| "controller unavailable")?;
+        i.snapshot.assessment_cancel_requested = true;
+        i.snapshot.assessment_cancel_available = false;
+        i.snapshot.progress = Some(
+            "Cancellation recorded. Waiting for the runner to verify cleanup for this session."
+                .into(),
+        );
+        Ok(())
+    }
+
     /// Called only by the backend service after immutable preparation/import.
     pub fn register_paired(
         &self,
@@ -491,6 +603,12 @@ impl Controller {
             return i.closing && !i.snapshot.paired_recovery_required;
         }
         i.snapshot.phase = phase;
+        #[cfg(windows)]
+        {
+            i.active_assessment = None;
+        }
+        i.snapshot.assessment_cancel_available = false;
+        i.snapshot.assessment_cancel_requested = false;
         i.snapshot.paired_cancel_available = false;
         i.worker_active = false;
         i.snapshot.close_refused = false;
@@ -525,6 +643,114 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn assessment_cancellation_uses_only_the_active_owned_run() {
+        let c = Controller::new("test".into());
+        let id = c.begin().unwrap();
+        let run = ApplicationAssessmentRun {
+            schema_version: aiw_admin_workflow::application_assessment::APPLICATION_RUN_SCHEMA
+                .into(),
+            run_id: "retained-run".into(),
+            workspace: "retained-workspace".into(),
+            evidence_root: "retained-evidence".into(),
+            project_path: "retained-project".into(),
+            project_revision_sha256: "a".repeat(64),
+            plan_sha256: "a".repeat(64),
+            assessment_sha256: "b".repeat(64),
+            agent_sha256: "c".repeat(64),
+        };
+        let unavailable = |id| {
+            assert!(
+                c.persist_assessment_cancel(id, |_| panic!("unavailable run was used"))
+                    .is_err()
+            );
+            assert!(!c.snapshot().assessment_cancel_available);
+        };
+        c.observe_assessment_wait(&id, &run, true);
+        unavailable(&id);
+
+        let approval = c.offer_review(&id, review()).unwrap();
+        let shown = c.snapshot().review.unwrap();
+        c.approve(&id, &shown.challenge_id, &shown.exact_confirmation)
+            .unwrap();
+        approval.recv().unwrap();
+        let start = c.offer_start(&id).unwrap();
+        c.observe_assessment_wait(&id, &run, true);
+        unavailable(&id);
+        c.start(&id, &c.snapshot().start_challenge_id.unwrap())
+            .unwrap();
+        assert!(start.recv().unwrap());
+        unavailable(&id);
+        c.observe_assessment_wait("other-workflow", &run, true);
+        unavailable(&id);
+        let mut wrong_plan = run.clone();
+        wrong_plan.plan_sha256 = "d".repeat(64);
+        c.observe_assessment_wait(&id, &wrong_plan, true);
+        unavailable(&id);
+
+        c.observe_assessment_wait(&id, &run, true);
+        assert!(c.snapshot().assessment_cancel_available);
+        assert!(!c.snapshot().paired_cancel_available);
+        assert!(c.claim_paired_cancel(&id).is_err());
+        assert!(
+            c.persist_assessment_cancel("other-workflow", |_| panic!("stale ID was used"))
+                .is_err()
+        );
+        assert!(
+            c.persist_assessment_cancel(&id, |_| Err("write failed".into()))
+                .is_err()
+        );
+        assert!(c.snapshot().assessment_cancel_available);
+        assert!(!c.snapshot().assessment_cancel_requested);
+        std::thread::scope(|scope| {
+            use std::time::{Duration, Instant};
+
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let (controller, workflow, expected) = (&c, id.as_str(), &run);
+            let persistence = scope.spawn(move || {
+                controller.persist_assessment_cancel(workflow, |owned| {
+                    assert_eq!(owned, expected);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    Ok(())
+                })
+            });
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(
+                c.persist_assessment_cancel(&id, |_| panic!("duplicate request ran"))
+                    .is_err()
+            );
+
+            let withdrawal = scope.spawn(|| c.observe_assessment_wait(&id, &run, false));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while c.snapshot().assessment_cancel_available {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!withdrawal.is_finished());
+            assert!(!c.snapshot().assessment_cancel_requested);
+            assert!(!c.request_close());
+            unavailable(&id);
+            release_tx.send(()).unwrap();
+            persistence.join().unwrap().unwrap();
+            withdrawal.join().unwrap();
+        });
+        unavailable(&id);
+        assert!(c.snapshot().assessment_cancel_requested);
+        assert_eq!(c.snapshot().phase, Phase::Running);
+        assert!(!c.request_close());
+        assert!(!c.finish(&id, Phase::Cancelled, None, None));
+        assert!(!c.snapshot().assessment_cancel_requested);
+        assert!(c.request_close());
+
+        let fresh = c.begin_recovery().unwrap();
+        c.observe_assessment_wait(&id, &run, true);
+        unavailable(&id);
+        unavailable(&fresh);
+    }
 
     fn running_pair() -> (Controller, String) {
         let c = Controller::new("test".into());

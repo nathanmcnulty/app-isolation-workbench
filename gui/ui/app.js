@@ -330,10 +330,11 @@
     document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = locked || !editable; });
     $("approve").disabled = busy || phase !== "review";
     $("start").disabled = busy || phase !== "approved";
-    const liveCancel = phase === "running" && !!snapshot?.pairedCancelAvailable;
-    $("cancel").disabled = busy || (!pending && !liveCancel);
-    show("cancel", pending || liveCancel || !!snapshot?.pairedCancelRequested);
-    text("cancel", snapshot?.pairedCancelRequested ? "Cancellation requested; waiting for cleanup" : liveCancel ? "Cancel owned run" : "Cancel pending workflow");
+    const liveCancel = phase === "running" && !!(snapshot?.pairedCancelAvailable || snapshot?.assessmentCancelAvailable);
+    const cancellationRequested = !!(snapshot?.pairedCancelRequested || (phase === "running" && snapshot?.assessmentCancelRequested));
+    $("cancel").disabled = busy || cancellationRequested || (!pending && !liveCancel);
+    show("cancel", pending || liveCancel || cancellationRequested);
+    text("cancel", cancellationRequested ? "Cancellation requested · waiting for cleanup" : liveCancel ? "Cancel owned run" : "Cancel pending workflow");
     $("recoverPaired").disabled = !!busy || phase === "running" || !snapshot?.pairedRecoveryRequired;
     show("recoverPaired", !!snapshot?.pairedRecoveryRequired && phase !== "running");
     show("pairedRecoveryHint", !!snapshot?.pairedRecoveryRequired && phase !== "running");
@@ -581,7 +582,14 @@
   $("prepare").addEventListener("click", () => action("prepare_workflow", { kind: kind(), installer: ["paired", "sevenzip"].includes(kind()) ? "" : value("installer"), documentInput: ["paired", "sevenzip"].includes(kind()) ? null : value("documentInput") || null, evidence: value("evidence"), operatorIdentity: value("operatorIdentity"), pairedGuestWindows: ["paired", "sevenzip"].includes(kind()) ? value("pairedGuestWindows") || null : null }));
   $("approve").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "review" && snapshot.review) return action("submit_approval", { workflowId: snapshot.workflowId, challengeId: snapshot.review.challengeId, confirmation: value("confirmation") }); });
   $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "approved") return action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
-  $("cancel").addEventListener("click", () => { const snapshot = state.current; if (!snapshot || state.busy) return; if (["preparing", "review", "approved"].includes(snapshot.phase)) action("cancel_pending", { workflowId: snapshot.workflowId }); else if (snapshot.phase === "running" && snapshot.pairedCancelAvailable) action("cancel_paired_workflow", { workflowId: snapshot.workflowId }); });
+  $("cancel").addEventListener("click", () => {
+    const snapshot = state.current;
+    if (!snapshot || state.busy) return;
+    if (["preparing", "review", "approved"].includes(snapshot.phase)) return action("cancel_pending", { workflowId: snapshot.workflowId });
+    if (snapshot.phase !== "running") return;
+    if (snapshot.assessmentCancelAvailable && !snapshot.assessmentCancelRequested) return action("cancel_application_assessment", { workflowId: snapshot.workflowId });
+    if (snapshot.pairedCancelAvailable && !snapshot.pairedCancelRequested) return action("cancel_paired_workflow", { workflowId: snapshot.workflowId });
+  });
   $("recoverPaired").addEventListener("click", () => { const snapshot=state.current; if (snapshot?.pairedRecoveryRequired && snapshot.phase!=="running" && !state.busy) action("recover_paired_workflow", {workflowId:snapshot.workflowId}); });
   $("export").addEventListener("click", () => action("export_document", { destination: value("destination") }));
   $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));

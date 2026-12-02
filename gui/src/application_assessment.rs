@@ -6,7 +6,7 @@ use aiw_admin_workflow::{
     application_assessment::{self, ApplicationAssessmentRun, PreparedApplicationAssessment},
     approve_review, wait_for_start,
 };
-use aiw_orchestrator::{AiwError, RunLayout};
+use aiw_orchestrator::{AiwError, RunLayout, RunOutcome};
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::BTreeMap,
@@ -69,6 +69,7 @@ pub fn prepare(
 pub fn run_with_gate(
     prepared: PreparedApplicationAssessment,
     gate: &dyn ApprovalGate,
+    mut observe_wait: impl FnMut(&ApplicationAssessmentRun, bool),
 ) -> Result<(Phase, ResultView)> {
     use LocalLocationKind::{Directory, File};
 
@@ -109,7 +110,9 @@ pub fn run_with_gate(
         let dispatch = dispatch_with_gate(gate, &prepared.review, || {
             gate.progress("Starting the approved assessment in Windows Sandbox.");
             workspace.revalidate()?;
-            match application_assessment::start(run)? {
+            match application_assessment::start_with_session_observer(run, &mut |waiting| {
+                observe_wait(run, waiting);
+            })? {
                 aiw_runner::WsbApprovedExecution::ApplicationAssessment(_) => Ok(()),
                 _ => bail!("Start returned a different workflow kind"),
             }
@@ -168,6 +171,9 @@ fn assessment_result(
     let cleanup_verified = report
         .as_ref()
         .is_ok_and(|report| report.recorded_cleanup_verified == Some(true));
+    let recorded_cancelled = report
+        .as_ref()
+        .is_ok_and(|report| report.recorded_outcome == Some(RunOutcome::Cancelled));
     let evidence_status = report
         .as_ref()
         .ok()
@@ -182,6 +188,11 @@ fn assessment_result(
             Phase::Cancelled,
             cancelled_assessment_outcome(verified, evidence_status),
             "Start cancelled in this desktop workflow. Review the retained assessment state below.".into(),
+        ),
+        AssessmentDispatch::Attempted(_) if recorded_cancelled && cleanup_verified => (
+            Phase::Cancelled,
+            ResultOutcome::Incomplete,
+            "The retained report records cancellation and verifies cleanup for the exact Windows Sandbox session.".into(),
         ),
         AssessmentDispatch::Attempted(Err(error)) => (
             Phase::Failed,
@@ -242,12 +253,17 @@ fn hold_location(label: &str, path: &Path, kind: LocalLocationKind) -> Result<Lo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Controller, Review};
     use aiw_orchestrator::{
         APPLICATION_CHANNEL_START_INTENT_FILE, ApprovalRecord, PlannedAction, RecoveryStatus,
         RunLifecycleKind, RunPlan,
     };
     use serde_json::{Value, json};
-    use std::{cell::Cell, fs};
+    use std::{
+        cell::Cell,
+        fs,
+        time::{Duration, Instant},
+    };
 
     struct OwnedFixture(PathBuf);
 
@@ -511,6 +527,153 @@ mod tests {
         }
     }
 
+    struct OwnedTestGate {
+        controller: Controller,
+        id: String,
+    }
+
+    impl ApprovalGate for OwnedTestGate {
+        fn review(&self, review: &ApprovalReview) -> Result<Option<String>> {
+            let shown = Review {
+                workflow_name: "First-party assessment control".into(),
+                challenge_id: String::new(),
+                plan_hash: review.proposed_approval.plan_hash.to_string(),
+                exact_confirmation: format!("approve {}", review.proposed_approval.plan_hash),
+                operator_identity: review.proposed_approval.approved_by.to_string(),
+                recipe_json: String::new(),
+                plan_json: String::new(),
+                approval_json: String::new(),
+                evidence_root: review.evidence_root.display().to_string(),
+                workspace: review.workspace.display().to_string(),
+            };
+            let response = self
+                .controller
+                .offer_review(&self.id, shown)
+                .map_err(anyhow::Error::msg)?;
+            let review = self.controller.snapshot().review.unwrap();
+            self.controller
+                .approve(&self.id, &review.challenge_id, &review.exact_confirmation)
+                .map_err(anyhow::Error::msg)?;
+            Ok(response.recv_timeout(Duration::from_secs(1))?)
+        }
+
+        fn wait_for_start(&self, review: &ApprovalReview) -> Result<bool> {
+            let layout = RunLayout::new(&review.workspace, &review.run_id)?;
+            assert!(matches!(
+                layout.status()?,
+                RecoveryStatus::Ready { approval, .. } if approval == review.proposed_approval
+            ));
+            assert_not_started(&layout);
+            let response = self
+                .controller
+                .offer_start(&self.id)
+                .map_err(anyhow::Error::msg)?;
+            assert!(
+                self.controller
+                    .cancel_application_assessment(&self.id)
+                    .is_err()
+            );
+            assert!(!layout.cancellation_path().exists());
+            let challenge = self.controller.snapshot().start_challenge_id.unwrap();
+            self.controller
+                .start(&self.id, &challenge)
+                .map_err(anyhow::Error::msg)?;
+            Ok(response.recv_timeout(Duration::from_secs(1))?)
+        }
+    }
+
+    #[test]
+    #[ignore = "starts the enrolled delayed first-party control in a disposable Windows VM"]
+    fn cancels_running_assessment_in_sandbox_owner_context() {
+        let fixture = load_native_fixture();
+        let prepared = prepare_native_fixture(&fixture);
+        let run = prepared.run.clone();
+        let layout = run.validate().unwrap();
+        let acknowledgement = run
+            .workspace
+            .join("output")
+            .join("assessment-channel-ack.json");
+        let controller = Controller::new("test".into());
+        let id = controller.begin().unwrap();
+        println!("{}", json!({"run": run, "status": "pendingApproval"}));
+        let gate = OwnedTestGate {
+            controller: controller.clone(),
+            id: id.clone(),
+        };
+        let worker = std::thread::spawn(move || {
+            run_with_gate(prepared, &gate, |run, waiting| {
+                gate.controller
+                    .observe_assessment_wait(&gate.id, run, waiting);
+            })
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let acknowledgement_published = loop {
+            let available = controller.snapshot().assessment_cancel_available;
+            if available && fs::metadata(&acknowledgement).is_ok_and(|file| file.len() > 0) {
+                break true;
+            }
+            if worker.is_finished() || Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        // Even if acknowledgement did not arrive, the request can safely settle
+        // the owned worker so the retained evidence can be inspected.
+        let active_session = aiw_runner::observe_wsb_session_status(&layout);
+        let authenticated_acknowledgement = acknowledgement_published
+            && active_session
+                .as_ref()
+                .is_ok_and(|status| status.reason_code.as_deref() == Some("channel-ack-latched"));
+        let close_refused = !controller.request_close();
+        let stale_rejected = controller
+            .cancel_application_assessment("another-workflow")
+            .is_err();
+        let request = controller.cancel_application_assessment(&id);
+        let requested = controller.snapshot().assessment_cancel_requested;
+        let duplicate_rejected = controller.cancel_application_assessment(&id).is_err();
+        println!(
+            "{}",
+            json!({
+                "authenticatedAcknowledgement": authenticated_acknowledgement,
+                "activeSession": active_session.as_ref().ok(),
+                "closeRefused": close_refused,
+                "request": request,
+                "requested": requested,
+                "staleRejected": stale_rejected,
+                "duplicateRejected": duplicate_rejected,
+            })
+        );
+
+        let (phase, result) = worker.join().unwrap().unwrap();
+        controller.finish(&id, phase, Some(result.clone()), None);
+        let report = application_assessment::report(&run).unwrap();
+        println!(
+            "{}",
+            json!({"phase": phase, "result": result, "report": report})
+        );
+        assert!(authenticated_acknowledgement);
+        assert_eq!(
+            active_session.unwrap().current_state,
+            Some(aiw_runner::SessionTransactionState::Active)
+        );
+        assert!(close_refused && stale_rejected && requested && duplicate_rejected);
+        request.unwrap();
+        assert_eq!(phase, Phase::Cancelled);
+        assert_eq!(result.outcome, ResultOutcome::Incomplete);
+        assert_eq!(result.run_id, run.run_id);
+        assert_eq!(report.recorded_outcome, Some(RunOutcome::Cancelled));
+        assert_eq!(report.recorded_cleanup_verified, Some(true));
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.report_markdown).unwrap(),
+            serde_json::to_value(report).unwrap()
+        );
+        assert!(layout.cancellation_path().is_file());
+        assert!(!controller.snapshot().assessment_cancel_available);
+        assert!(!controller.snapshot().assessment_cancel_requested);
+        assert!(controller.request_close());
+    }
+
     #[test]
     #[ignore = "starts Windows Sandbox for the enrolled round-trip control in a disposable Windows VM"]
     fn starts_reviewed_assessment_in_sandbox_owner_context() {
@@ -531,7 +694,7 @@ mod tests {
             start: true,
             offered_start: Cell::new(false),
         };
-        let (phase, result) = run_with_gate(prepared, &gate).unwrap();
+        let (phase, result) = run_with_gate(prepared, &gate, |_, _| {}).unwrap();
         println!("{}", json!({"phase": phase, "result": result}));
         assert!(gate.offered_start.get());
         assert_eq!(phase, Phase::Completed);

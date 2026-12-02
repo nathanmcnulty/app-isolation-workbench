@@ -556,6 +556,24 @@ pub fn start(run: &ApplicationAssessmentRun) -> Result<aiw_runner::WsbApprovedEx
     .map_err(Into::into)
 }
 
+#[cfg(windows)]
+pub fn start_with_session_observer(
+    run: &ApplicationAssessmentRun,
+    observe_wait: &mut dyn FnMut(bool),
+) -> Result<aiw_runner::WsbApprovedExecution> {
+    run.validate()?;
+    let project = run.project()?;
+    aiw_runner::start_approved_application_assessment(
+        &run.workspace,
+        &run.project_path,
+        &project,
+        &run.agent_sha256,
+        3600,
+        observe_wait,
+    )
+    .map_err(Into::into)
+}
+
 pub fn open_retained(workspace: &Path, run_id: &str) -> Result<ApplicationAssessmentRun> {
     open_retained_with_guard(workspace, run_id, |_| Ok(())).map(|(run, ())| run)
 }

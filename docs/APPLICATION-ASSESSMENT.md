@@ -539,6 +539,16 @@ the application inside a disposable Windows Sandbox. The results show the
 recorded workflow, cleanup and coverage gaps. Cancel before Start to leave the
 prepared evidence available for inspection.
 
+While a generic assessment is running, **Cancel owned run** records a request
+for that exact run once the runner owns its Sandbox session. You can cancel
+while it waits for the guest collector. The desktop waits for the runner's
+result, so review the retained cleanup status before retrying.
+
+If the assessment times out before the collector handshake, check the enrolled
+guest agent and retained startup diagnostics. If it times out after the
+handshake, use the retained authenticated progress to see how far it reached.
+Missing workflow observations remain unmeasured in either case.
+
 A preparation-only test on disposable VM107 staged the first-party EXE control
 through the desktop service and verified the retained plan and enrolled agent
 hash. The run stayed pending approval with no approval, Start intent, or result
@@ -549,6 +559,11 @@ Start. The Ordinary round-trip control produced the expected 37-byte document.
 The verifier authenticated the output against the local Start record and
 confirmed cleanup. Use an enrolled agent that supports the assessment source
 type. An older agent can pass preparation and fail to publish runtime evidence.
+
+The VM107 cancellation test waited for the trusted collector acknowledgement
+before requesting cancellation through the desktop controller. The retained
+run recorded cancellation and verified exact-session cleanup. The report had
+no authenticated workflow outcome.
 
 For a CLI handoff, cancel the desktop workflow before Start and use the
 **Evidence root** shown in the retained result. In an interactive PowerShell
