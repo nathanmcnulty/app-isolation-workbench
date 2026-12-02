@@ -191,16 +191,23 @@
     renderedAssessment = { report, runId };
     const overview = report ? window.AiwDisplay.retainedAssessmentSummary(report, runId) : null;
     show("retainedAssessmentOverview", !!overview);
-    const gaps = (overview?.gaps || []).map(gap => {
-      const item = document.createElement("li");
-      item.textContent = clean(gap);
-      return item;
-    });
     text("retainedAssessmentEvidence", overview?.evidence);
     text("retainedAssessmentCleanup", overview?.cleanup);
     text("retainedAssessmentNextStep", overview?.nextStep);
-    show("retainedAssessmentCoverage", gaps.length > 0);
-    $("retainedAssessmentGaps").replaceChildren(...gaps);
+    show("retainedAssessmentWorkflow", !!overview?.workflow);
+    text("retainedAssessmentWorkflowStatus", overview?.workflow);
+    for (const [sectionId, listId, values] of [
+      ["retainedAssessmentCoverage", "retainedAssessmentGaps", overview?.gaps ?? []],
+      ["retainedAssessmentSteps", "retainedAssessmentStepList", overview?.steps ?? []],
+    ]) {
+      const items = values.map(value => {
+        const item = document.createElement("li");
+        item.textContent = clean(value);
+        return item;
+      });
+      show(sectionId, items.length > 0);
+      $(listId).replaceChildren(...items);
+    }
   }
 
   function renderResult(result, workflowId) {

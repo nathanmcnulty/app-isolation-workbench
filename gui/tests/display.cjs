@@ -77,6 +77,25 @@ test("retained assessment overview uses the recorded publication and cleanup sta
   }
 });
 
+test("retained workflow details require authenticated local Start evidence", () => {
+  const report = {
+    schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: "one",
+    evidenceStatus: "authenticatedLocalStart", recordedCleanupVerified: false, gaps: [],
+    evidence: { workflowStatus: "unmeasured", steps: [
+      { index: 0, kind: "stageExe", status: "passed" },
+      { index: 1, kind: "launch", status: "unmeasured", timedOut: true },
+    ] },
+  };
+  const summary = retainedAssessmentSummary(JSON.stringify(report), "one");
+  assert.equal(summary.workflow, "Unmeasured");
+  assert.deepEqual(summary.steps, ["Step 1 · Stage executable · Passed",
+    "Step 2 · Launch application · Unmeasured (timed out)"]);
+  report.evidenceStatus = "incompleteOrUnauthenticatedPublication";
+  const incomplete = retainedAssessmentSummary(JSON.stringify(report), "one");
+  assert.equal(incomplete.workflow, undefined);
+  assert.deepEqual(incomplete.steps, []);
+});
+
 test("unknown, malformed and mismatched retained reports fall back to the raw view", () => {
   const report = {
     schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3",

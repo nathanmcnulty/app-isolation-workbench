@@ -15,6 +15,13 @@
     ["verified", { evidence: "Legacy completion receipt verified", nextStep: "Review the observations and coverage in the historical report for this run." }],
     ["authenticatedLocalStart", { evidence: "Completion authenticated against the local Start record", nextStep: "Review the recorded function results and coverage before using this evidence in a comparison." }],
   ]);
+  const factStatuses = new Map([
+    ["passed", "Passed"], ["failed", "Failed"], ["notRun", "Not run"], ["unmeasured", "Unmeasured"],
+  ]);
+  const assessmentSteps = new Map([
+    ["stagePortable", "Stage portable app"], ["stageExe", "Stage executable"],
+    ["launch", "Launch application"], ["expectExitCode", "Check exit code"], ["observeFile", "Check output file"],
+  ]);
   function clean(value) {
     return String(value == null ? "" : value).replace(controls, (character) =>
       "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -31,7 +38,23 @@
     if (!state) return null;
     const cleanup = report.recordedCleanupVerified === true ? "Verified" :
       report.recordedCleanupVerified === false ? "Unverified" : "Unmeasured";
-    return { ...state, cleanup, gaps: report.gaps };
+    const evidence = report.evidenceStatus === "authenticatedLocalStart" ? report.evidence : null;
+    const workflow = factStatuses.get(evidence?.workflowStatus);
+    const steps = [];
+    for (const step of Array.isArray(evidence?.steps) ? evidence.steps.slice(0, 64) : []) {
+      if (!step || !Number.isSafeInteger(step.index) || step.index < 0 || step.index >= 64) continue;
+      const status = factStatuses.get(step.status);
+      if (!status) continue;
+      const kind = assessmentSteps.get(step.kind) ?? "Recorded operation";
+      const details = [];
+      if (Number.isInteger(step.exitCode) && step.exitCode >= 0 && step.exitCode <= 0xffffffff) {
+        details.push(`exit code ${step.exitCode}`);
+      }
+      if (step.timedOut === true) details.push("timed out");
+      const detail = details.length ? ` (${details.join(", ")})` : "";
+      steps.push(`Step ${step.index + 1} · ${kind} · ${status}${detail}`);
+    }
+    return { ...state, cleanup, gaps: report.gaps, workflow, steps };
   }
   // Project existing backend prose only; this view grants no execution authority.
   function reviewSummary(input) {
