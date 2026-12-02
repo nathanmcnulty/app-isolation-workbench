@@ -100,6 +100,35 @@ It establishes agreement with the reviewed inventory. Release acceptance still
 requires build provenance, dependency notice review, signature and archive
 verification, and clean-environment operation. The candidate workflow stays paused.
 
+### Verify a flat AIW-only ZIP
+
+Use the same verifier and independently reviewed inventory to audit the ZIP in
+place. Keep the ZIP on a fixed local volume and its location stationary. Obtain
+the expected SHA-256 for the final ZIP independently of the file being checked.
+Keep the inventory outside the ZIP.
+
+```powershell
+./scripts/verify-assessment-distribution.ps1 -ArchivePath $candidateZip `
+    -ArchiveSha256 $reviewedZipSha256 -ManifestPath $reviewedInventory `
+    -ManifestSha256 $reviewedInventorySha256 -SourceRevision $reviewedSourceRevision
+```
+
+Use a single-volume ZIP32 archive with a central directory of at most 1 MiB
+and a standard footer without a comment or trailing data. The archive must
+contain exactly the same seven case-sensitive, top-level regular files. The
+verifier refuses encrypted members, reparse paths to the ZIP and named data
+streams on it. ZIP bytes are capped at 897 MiB, including container
+overhead. The verifier checks reported member sizes and SHA-256 hashes of
+the logical file bytes exposed by the .NET ZIP reader, with reads bounded
+by the pinned lengths plus one byte per member. Pinned content is capped
+at 128 MiB per member and 896 MiB in total. The ZIP stays open for read-only
+verification without extracting or running its contents.
+
+Success adds `archiveSha256` to the verification JSON and records agreement
+with the independently supplied archive and inventory hashes. Build and
+publisher provenance, signature validation, and clean-environment operation
+require separate evidence.
+
 ### Generate a candidate inventory
 
 Use the [inventory generator](../scripts/new-assessment-distribution-inventory.ps1)

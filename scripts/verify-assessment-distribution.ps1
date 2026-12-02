@@ -1,8 +1,10 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Directory')]
 param(
-    [Parameter(Mandatory)] [string]$PackageRoot,
+    [Parameter(Mandatory, ParameterSetName = 'Directory')] [string]$PackageRoot,
+    [Parameter(Mandatory, ParameterSetName = 'Archive')] [string]$ArchivePath,
+    [Parameter(Mandatory, ParameterSetName = 'Archive')] [string]$ArchiveSha256,
     [Parameter(Mandatory)] [string]$ManifestPath,
     [Parameter(Mandatory)] [string]$ManifestSha256,
     [Parameter(Mandatory)] [string]$SourceRevision
@@ -32,6 +34,8 @@ $requiredFiles = @(
     'THIRD-PARTY-NOTICES.txt'
 )
 $target = 'x86_64-pc-windows-msvc'
+$maximumMemberBytes = 128MB
+$maximumArchiveBytes = $requiredFiles.Count * $maximumMemberBytes + 1MB
 
 function Get-OrdinaryItem([string]$Path) {
     $ancestors = [Collections.Generic.Stack[string]]::new()
@@ -67,6 +71,24 @@ function Get-StreamSha256([IO.Stream]$Stream) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Stream)).ToLowerInvariant()
 }
 
+function Get-ArchiveMemberSha256([IO.Stream]$Stream, [long]$Size, [string]$Name) {
+    $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        $buffer = [byte[]]::new(64KB)
+        $remaining = $Size
+        while ($remaining -gt 0) {
+            $read = $Stream.Read($buffer, 0, [int][Math]::Min($buffer.Length, $remaining))
+            if ($read -eq 0) { throw "Archive member ended before its pinned size: $Name" }
+            $hash.AppendData($buffer, 0, $read)
+            $remaining -= $read
+        }
+        if ($Stream.ReadByte() -ne -1) { throw "Archive member exceeds its pinned size: $Name" }
+        return [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
+}
+
 function Assert-NoNamedStreams([string]$Path) {
     foreach ($stream in Get-Item -LiteralPath $Path -Stream '*' -Force) {
         if ($stream.Stream -cne ':$DATA') { throw "Package path has a named data stream: $Path" }
@@ -88,8 +110,86 @@ function Get-PackageFiles([IO.DirectoryInfo]$Root) {
     return ,$files
 }
 
+function Assert-ZipFooter([IO.FileStream]$Stream) {
+    # A comment-free ZIP32 footer fixes the count that ZipArchive uses while
+    # loading the central directory. The disk, count and offset also exclude
+    # the sentinel values that would make ZipArchive look for a ZIP64 footer.
+    $footerOffset = $Stream.Length - 22
+    if ($footerOffset -lt 0) { throw 'Distribution archive requires a standard ZIP32 footer without a comment or trailing data' }
+    $Stream.Position = $footerOffset
+    $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::UTF8, $true)
+    try {
+        $signature = $reader.ReadUInt32()
+        $disk = $reader.ReadUInt16()
+        $directoryDisk = $reader.ReadUInt16()
+        $entriesOnDisk = $reader.ReadUInt16()
+        $entryCount = $reader.ReadUInt16()
+        $directorySize = $reader.ReadUInt32()
+        $directoryOffset = $reader.ReadUInt32()
+        $commentSize = $reader.ReadUInt16()
+    } finally {
+        $reader.Dispose()
+    }
+    if ($signature -ne 0x06054B50 -or $commentSize -ne 0) {
+        throw 'Distribution archive requires a standard ZIP32 footer without a comment or trailing data'
+    }
+    if ($disk -ne 0 -or $directoryDisk -ne 0 -or $directorySize -lt 1 -or $directorySize -gt 1MB -or
+        ([long]$directoryOffset + $directorySize) -ne $footerOffset) {
+        throw 'Distribution archive requires a single-volume ZIP32 with a bounded central directory'
+    }
+    if ($entriesOnDisk -ne $requiredFiles.Count -or $entryCount -ne $requiredFiles.Count) {
+        throw 'Archive footer must declare exactly seven entries'
+    }
+}
+
+function Confirm-PackageArchive([IO.FileStream]$Stream) {
+    if ($Stream.Length -lt 1 -or $Stream.Length -gt $maximumArchiveBytes) {
+        throw 'Distribution archive is outside its size limit'
+    }
+    if ((Get-StreamSha256 $Stream) -cne $ArchiveSha256) {
+        throw 'Distribution archive does not match the independently supplied SHA-256'
+    }
+    Assert-ZipFooter $Stream
+    $Stream.Position = 0
+    $zip = [IO.Compression.ZipArchive]::new($Stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+    try {
+        $entries = [Collections.Generic.Dictionary[string,IO.Compression.ZipArchiveEntry]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName
+            if ($name -cnotin $requiredFiles -or -not $entries.TryAdd($name, $entry)) {
+                throw 'Unexpected or duplicate archive entry'
+            }
+            $attributes = $entry.ExternalAttributes
+            $nonFileAttributes = [IO.FileAttributes]'Directory, Device, ReparsePoint'
+            $unixFileType = ($attributes -shr 16) -band 0xF000
+            if (($attributes -band [int]$nonFileAttributes) -or $unixFileType -notin @(0, 0x8000) -or $entry.IsEncrypted) {
+                throw "Archive entry must be an unencrypted regular file: $name"
+            }
+            if ($entry.Length -ne $records[$name].size) {
+                throw "Archive member does not match the pinned size: $name"
+            }
+        }
+        if ($entries.Count -ne $requiredFiles.Count) { throw 'Archive is missing required files' }
+        foreach ($name in $requiredFiles) {
+            $member = $entries[$name].Open()
+            try {
+                if ((Get-ArchiveMemberSha256 $member $records[$name].size $name) -cne $records[$name].hash) {
+                    throw "Archive member does not match the pinned SHA-256: $name"
+                }
+            } finally {
+                $member.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 if ($ManifestSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $SourceRevision -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'Supply a lowercase manifest SHA-256 and full lowercase source revision'
+}
+if ($PSCmdlet.ParameterSetName -ceq 'Archive' -and $ArchiveSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+    throw 'Supply a lowercase archive SHA-256'
 }
 
 $manifestItem = Get-OrdinaryItem ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ManifestPath))
@@ -126,7 +226,7 @@ try {
         if ($fields['path'].ValueKind -ne [Text.Json.JsonValueKind]::String -or
             $fields['sha256'].ValueKind -ne [Text.Json.JsonValueKind]::String -or
             $fields['sizeBytes'].ValueKind -ne [Text.Json.JsonValueKind]::Number -or
-            -not $fields['sizeBytes'].TryGetInt64([ref]$size) -or $size -lt 1 -or $size -gt 128MB) {
+            -not $fields['sizeBytes'].TryGetInt64([ref]$size) -or $size -lt 1 -or $size -gt $maximumMemberBytes) {
             throw 'Invalid distribution file record'
         }
         $name = $fields['path'].GetString()
@@ -141,29 +241,42 @@ try {
     $manifestStream.Dispose()
 }
 
-$root = Get-OrdinaryItem ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PackageRoot))
-if (-not $root.PSIsContainer) { throw 'Distribution root must be a directory' }
-$files = Get-PackageFiles $root
-$heldFiles = [Collections.Generic.List[IO.FileStream]]::new()
-try {
-    foreach ($name in $requiredFiles) {
-        $stream = [IO.File]::Open($files[$name].FullName, 'Open', 'Read', 'Read')
-        $heldFiles.Add($stream)
-        if ($stream.Length -ne $records[$name].size -or (Get-StreamSha256 $stream) -cne $records[$name].hash) {
-            throw "Package file does not match the pinned size or SHA-256: $name"
-        }
-    }
-    # Recheck the directory while the verified unnamed file streams are held.
-    $null = Get-PackageFiles $root
-} finally {
-    foreach ($stream in $heldFiles) { $stream.Dispose() }
-}
-
-[ordered]@{
+$result = [ordered]@{
     schemaVersion = 'aiw.dev/assessment-distribution-verification/v0alpha1'
     sourceRevision = $SourceRevision
     target = $target
     manifestSha256 = $ManifestSha256
-    filesVerified = $files.Count
+    filesVerified = $requiredFiles.Count
     exactInventory = $true
-} | ConvertTo-Json -Compress
+}
+if ($PSCmdlet.ParameterSetName -ceq 'Archive') {
+    $archive = Get-OrdinaryItem ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArchivePath))
+    if ($archive -isnot [IO.FileInfo]) { throw 'Distribution archive must be a file' }
+    $stream = [IO.File]::Open($archive.FullName, 'Open', 'Read', 'Read')
+    try {
+        Assert-NoNamedStreams $archive.FullName
+        Confirm-PackageArchive $stream
+    } finally {
+        $stream.Dispose()
+    }
+    $result.archiveSha256 = $ArchiveSha256
+} else {
+    $root = Get-OrdinaryItem ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PackageRoot))
+    if (-not $root.PSIsContainer) { throw 'Distribution root must be a directory' }
+    $files = Get-PackageFiles $root
+    $heldFiles = [Collections.Generic.List[IO.FileStream]]::new()
+    try {
+        foreach ($name in $requiredFiles) {
+            $stream = [IO.File]::Open($files[$name].FullName, 'Open', 'Read', 'Read')
+            $heldFiles.Add($stream)
+            if ($stream.Length -ne $records[$name].size -or (Get-StreamSha256 $stream) -cne $records[$name].hash) {
+                throw "Package file does not match the pinned size or SHA-256: $name"
+            }
+        }
+        # Recheck the directory while the verified unnamed file streams are held.
+        $null = Get-PackageFiles $root
+    } finally {
+        foreach ($stream in $heldFiles) { $stream.Dispose() }
+    }
+}
+$result | ConvertTo-Json -Compress

@@ -122,12 +122,95 @@ try {
     try { Assert-Refused 'named data stream' 'named data stream' }
     finally { Remove-Item -LiteralPath $first -Stream 'AiwInventoryFixture' }
 
+    $archive = Join-Path $root 'package.zip'
+    $changedArchive = Join-Path $root 'changed.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($package, $archive)
+    $archiveReport = $report.Clone()
+    $archiveReport.Remove('PackageRoot')
+    $archiveReport.ArchivePath = $archive
+    $archiveReport.ArchiveSha256 = Get-LowerHash $archive
+    $verified = & $verifier @archiveReport | ConvertFrom-Json
+    if (-not $verified.exactInventory -or $verified.filesVerified -ne $records.Count -or
+        $verified.sourceRevision -cne $archiveReport.SourceRevision -or
+        $verified.manifestSha256 -cne $archiveReport.ManifestSha256 -or
+        $verified.archiveSha256 -cne $archiveReport.ArchiveSha256 -or
+        (Get-LowerHash $archive) -cne $archiveReport.ArchiveSha256) {
+        throw 'Verifier did not report the exact ZIP inventory and pinned identities'
+    }
+    $cases.Add('exact synthetic ZIP inventory')
+
+    $wrong = $archiveReport.Clone()
+    $wrong.ArchiveSha256 = '2' * 64
+    Assert-Refused 'wrong archive pin' 'Distribution archive does not match the independently supplied SHA-256' $wrong
+
+    # Re-pin each mutated ZIP so that the independently pinned inventory is tested.
+    foreach ($case in @(
+        @{ label = 'substituted ZIP member'; message = 'does not match the pinned SHA-256'; change = {
+            param($Zip)
+            $member = $Zip.GetEntry('aiw.exe').Open()
+            try { $member.Write([Text.Encoding]::UTF8.GetBytes('other CLI bytes')) }
+            finally { $member.Dispose() }
+        } }
+        @{ label = 'wrong ZIP member size'; message = 'does not match the pinned size'; change = {
+            param($Zip)
+            $member = $Zip.GetEntry('aiw.exe').Open()
+            try { $member.SetLength(1) }
+            finally { $member.Dispose() }
+        } }
+        @{ label = 'extra ZIP member'; message = 'Archive footer must declare exactly seven entries'; change = {
+            param($Zip)
+            $null = $Zip.CreateEntry('extra.txt')
+        } }
+        @{ label = 'missing ZIP member'; message = 'Archive footer must declare exactly seven entries'; change = {
+            param($Zip)
+            $Zip.GetEntry('aiw.exe').Delete()
+        } }
+        @{ label = 'duplicate ZIP member'; message = 'Unexpected or duplicate archive entry'; change = {
+            param($Zip)
+            $Zip.GetEntry('LICENSE').Delete()
+            $null = $Zip.CreateEntry('aiw.exe')
+        } }
+        @{ label = 'non-canonical ZIP member spelling'; message = 'Unexpected or duplicate archive entry'; change = {
+            param($Zip)
+            $Zip.GetEntry('aiw.exe').Delete()
+            $null = $Zip.CreateEntry('AIW.exe')
+        } }
+        @{ label = 'directory metadata on ZIP member'; message = 'must be an unencrypted regular file'; change = {
+            param($Zip)
+            $Zip.GetEntry('aiw.exe').ExternalAttributes = [int][IO.FileAttributes]::Directory
+        } }
+        @{ label = 'symbolic link metadata on ZIP member'; message = 'must be an unencrypted regular file'; change = {
+            param($Zip)
+            $Zip.GetEntry('aiw.exe').ExternalAttributes = 0xA1FF0000
+        } }
+        @{ label = 'ZIP archive comment'; message = 'requires a standard ZIP32 footer without a comment or trailing data'; change = {
+            param($Zip)
+            $Zip.Comment = 'inert ZIP archive comment'
+        } }
+    )) {
+        Copy-Item -LiteralPath $archive -Destination $changedArchive -Force
+        $zip = [IO.Compression.ZipFile]::Open($changedArchive, [IO.Compression.ZipArchiveMode]::Update)
+        try { & $case.change $zip }
+        finally { $zip.Dispose() }
+        $changed = $archiveReport.Clone()
+        $changed.ArchivePath = $changedArchive
+        $changed.ArchiveSha256 = Get-LowerHash $changedArchive
+        Assert-Refused $case.label $case.message $changed
+    }
+
+    Set-Content -LiteralPath $archive -Stream 'AiwInventoryFixture' -Value 'inert extra stream'
+    try { Assert-Refused 'archive named data stream' 'named data stream' $archiveReport }
+    finally { Remove-Item -LiteralPath $archive -Stream 'AiwInventoryFixture' }
+
     $link = Join-Path $root 'directory-alias'
     $null = New-Item -ItemType Junction -Path $link -Target $root
     try {
         $aliased = $report.Clone()
         $aliased.PackageRoot = Join-Path $link 'package'
         Assert-Refused 'reparse ancestor' 'Reparse paths are not supported' $aliased
+        $aliased = $archiveReport.Clone()
+        $aliased.ArchivePath = Join-Path $link 'package.zip'
+        Assert-Refused 'archive reparse ancestor' 'Reparse paths are not supported' $aliased
     } finally {
         [IO.Directory]::Delete($link, $false)
     }
