@@ -17,7 +17,6 @@ pub enum Phase {
     Exporting,
     Analyzing,
     Packaging,
-    StagingAssessment,
 }
 
 impl Phase {
@@ -31,7 +30,6 @@ impl Phase {
                 | Self::Exporting
                 | Self::Analyzing
                 | Self::Packaging
-                | Self::StagingAssessment
         )
     }
 }
@@ -55,6 +53,8 @@ pub struct Review {
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
     pub outcome: ResultOutcome,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live_generic_assessment: bool,
     pub run_id: String,
     pub workspace: String,
     pub evidence_root: String,
@@ -176,9 +176,6 @@ impl Controller {
     pub fn begin_packaging(&self) -> Result<String, String> {
         self.begin_phase(Phase::Packaging)
     }
-    pub fn begin_assessment_preparation(&self) -> Result<String, String> {
-        self.begin_phase(Phase::StagingAssessment)
-    }
     fn begin_phase(&self, phase: Phase) -> Result<String, String> {
         let mut i = self.0.lock().map_err(|_| "controller unavailable")?;
         if i.worker_active
@@ -190,11 +187,8 @@ impl Controller {
         }
         let id = Uuid::new_v4().to_string();
         i.snapshot.progress = None;
-        i.auxiliary_snapshot = matches!(
-            phase,
-            Phase::Analyzing | Phase::Packaging | Phase::StagingAssessment
-        )
-        .then(|| i.snapshot.clone());
+        i.auxiliary_snapshot =
+            matches!(phase, Phase::Analyzing | Phase::Packaging).then(|| i.snapshot.clone());
         i.snapshot.phase = phase;
         i.snapshot.workflow_id = Some(id.clone());
         i.snapshot.review = None;
@@ -679,6 +673,7 @@ mod tests {
         let c = Controller::new("test".into());
         let id = c.begin().unwrap();
         let result = ResultView {
+            live_generic_assessment: false,
             outcome: ResultOutcome::Verified,
             run_id: "retained-run".into(),
             workspace: "retained-workspace".into(),
@@ -717,15 +712,6 @@ mod tests {
         let auxiliary = c.begin_packaging().unwrap();
         c.finish(&auxiliary, Phase::Idle, None, None);
         assert_eq!(c.snapshot().error.unwrap().code, "retained-export-error");
-        let auxiliary = c.begin_assessment_preparation().unwrap();
-        assert_eq!(c.snapshot().phase, Phase::StagingAssessment);
-        assert!(c.begin().is_err());
-        assert!(c.begin_export().is_err());
-        assert!(c.cancel(&auxiliary).is_err());
-        assert!(c.offer_review(&auxiliary, review()).is_err());
-        assert!(!c.request_close());
-        assert!(!c.finish(&auxiliary, Phase::Failed, None, None));
-        assert!(c.request_close());
         assert_eq!(c.snapshot().workflow_id.as_deref(), Some(id.as_str()));
         assert_eq!(c.snapshot().error.unwrap().code, "retained-export-error");
         let (_, result) = c.begin_export().unwrap();

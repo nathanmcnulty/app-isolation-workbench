@@ -95,18 +95,6 @@
         </div>
         <button id="prepareAssessment" class="primary" type="button" disabled>Prepare for review</button>
         <p id="assessmentPreparationStatus" role="status">Choose the required files and enter the operator identity.</p>
-        <div id="assessmentPreparedResult" class="hidden">
-          <h4 id="assessmentPreparedName" tabindex="-1"></h4>
-          <p id="assessmentPreparedConditions"></p>
-          <ol id="assessmentPreparedSteps"></ol>
-          <div class="field-grid">
-            <label class="field">Run ID<input id="assessmentPreparedRunId" type="text" readonly></label>
-            <label class="field">Workspace<input id="assessmentPreparedWorkspace" type="text" readonly></label>
-            <label class="field">Plan SHA-256<input id="assessmentPreparedPlanHash" class="mono" type="text" readonly></label>
-          </div>
-          <h4>Trust changes for approval</h4><ul id="assessmentPreparedTrust"></ul>
-          <details class="advanced"><summary>Prepared review record</summary><label class="field">Copy the record for the CLI handoff<textarea id="assessmentPreparedRecord" class="mono" rows="8" readonly spellcheck="false"></textarea></label></details>
-        </div>
       </section>
     </section>
 
@@ -187,7 +175,7 @@
 
     <section id="reviewCard" tabindex="-1" class="card hidden" aria-labelledby="review-title">
       <div class="card-heading"><div><p class="eyebrow">Step 2</p><h2 id="review-title">Review the exact plan</h2></div><span class="step-mark">Review</span></div>
-      <p class="section-intro">Check what will run and what happens to your data. Full technical details are available below. The Sandbox has not started.</p>
+      <p class="section-intro">Check the planned steps and how the run handles your data. Full technical details are available below.</p>
       <div class="review-grid">
         <div class="review-fact"><span>Workflow</span><strong id="reviewWorkflow">—</strong></div>
         <div class="review-fact"><span>Operator</span><strong id="reviewOperator">—</strong></div>
@@ -221,7 +209,7 @@
       <p id="progressSummary" class="progress-summary">Waiting for the backend.</p>
       <p id="editingInstructions" class="notice hidden">When Notepad++ opens inside Sandbox, edit the document, save it, and close Notepad++. Leave Sandbox open so the backend can verify the saved output and complete cleanup.</p>
       <div id="progressTrack" class="progress-track" aria-hidden="true"><span id="progressBar"></span></div>
-      <p class="helper">While the workflow is active, you may minimize this window. The backend owns installation, verification, cleanup, and the retained receipt.</p>
+      <p class="helper">While the workflow is active, you may minimize this window. The backend tracks preparation, verification, cleanup, and retained evidence.</p>
       <button id="cancel" class="cancel-button hidden" type="button">Cancel pending workflow</button>
       <button id="recoverPaired" class="secondary hidden" type="button">Recover this exact worker</button>
       <p id="pairedRecoveryHint" class="helper hidden">Cleanup is unresolved. Recovery uses only this backend-bound retained session and never repeats an assessment. Results remains read-only.</p>

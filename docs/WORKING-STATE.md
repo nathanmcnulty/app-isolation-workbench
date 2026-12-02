@@ -43,12 +43,12 @@ records merged revisions, checks and issue dispositions.
 
 ## Remaining scope
 
-- The desktop can prepare and review generic assessments, reopen retained runs, and
+- The desktop can prepare, approve, and start generic assessments, reopen retained runs, and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
 
 - Broader normal-use workflows, effective descendant and policy measurements,
-  full desktop execution, the fixture matrix and independent holdout, and
+  packaged desktop acceptance, the fixture matrix and independent holdout, and
   retirement of fixed execution remain open. Draft #111 stays paused as a
   legacy research record. Its lifetime, image and job-accounting mechanisms
   need generic collector integration and tests before supporting descendant claims.

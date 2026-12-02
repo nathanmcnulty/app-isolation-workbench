@@ -532,40 +532,52 @@ the enrolled guest agent EXE, and an existing evidence parent on a local drive
 outside the selected application folder.
 Enter the agent's independently recorded SHA-256 and your operator identity.
 **Prepare for review** rechecks the selected configuration and stages a fresh
-protected workspace. Review the prepared steps, run conditions, plan SHA-256,
-and trust changes. If preparation fails, retain any output under the chosen
-evidence parent and read the error before trying again.
+protected workspace. Review the steps, run conditions, plan hash and trust
+changes. Type the displayed confirmation and select **Approve plan**. Once the
+desktop shows **Approval recorded**, select **Start approved workflow** to run
+the application inside a disposable Windows Sandbox. The results show the
+recorded workflow, cleanup and coverage gaps. Cancel before Start to leave the
+prepared evidence available for inspection.
 
 A preparation-only test on disposable VM107 staged the first-party EXE control
 through the desktop service and verified the retained plan and enrolled agent
 hash. The run stayed pending approval with no approval, Start intent, or result
 record. The before-and-after process inventories showed the same Sandbox server.
 
-For the CLI handoff, expand **Prepared review record**, select the whole JSON
-value, and copy it. In an interactive PowerShell 7.6 or later terminal on the same
-host, load that record and supply the trusted `aiw.exe` from your measured build
-or verified desktop package. Enter its independently verified SHA-256 from that
-build or package record.
+A separate VM107 test exercised the desktop service with both approval and
+Start. The Ordinary round-trip control produced the expected 37-byte document.
+The verifier authenticated the output against the local Start record and
+confirmed cleanup. Use an enrolled agent that supports the assessment source
+type. An older agent can pass preparation and fail to publish runtime evidence.
+
+For a CLI handoff, cancel the desktop workflow before Start and use the
+**Evidence root** shown in the retained result. In an interactive PowerShell
+7.6 or later terminal on the same host, load its typed run locator and supply
+the trusted `aiw.exe` from your measured build or verified desktop package.
+Enter its independently verified SHA-256 from that build or package record.
 
 ```powershell
-$prepared = Get-Clipboard -Raw | ConvertFrom-Json -ErrorAction Stop
-$run = $prepared.run
+$aiwEvidence = Read-Host 'Paste the Evidence root shown in the desktop result'
+$run = Get-Content -LiteralPath (Join-Path $aiwEvidence 'application-assessment.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
 $aiwCli = (Get-Item -LiteralPath (Read-Host 'Enter the full path to your verified aiw.exe') -ErrorAction Stop).FullName
 $aiwCliSha256 = (Read-Host 'Enter the independently verified aiw.exe SHA-256').Trim()
 if ($aiwCliSha256 -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $aiwCli -Algorithm SHA256).Hash -ine $aiwCliSha256) {
     throw 'The selected AIW CLI differs from its recorded digest.'
 }
-if ($run.planSha256 -cne $prepared.proposedApproval.planHash) { throw 'Copy the complete prepared review record again.' }
 & $aiwCli run status --root $run.workspace --run-id $run.runId
 ```
 
-Confirm `core.status` is `pendingApproval` with the displayed plan SHA-256.
-Run the following review command to see the persisted plan and trust changes.
+Confirm the run ID and plan hash match the desktop review and the retained
+locator's `planSha256`. Read `core.planHash` when `core.status` is
+`pendingApproval`, or `core.approval.planHash` when the state is `ready`.
+For `pendingApproval`, use the following command to review the persisted plan
+and trust changes. A matching `ready` run can go to the separate Start action.
 Type `approve <printed-plan-hash>` only if the printed hash and scope match
 your review. Cancel the prompt to leave the run pending.
 
 ```powershell
-& $aiwCli run review-approval --root $run.workspace --run-id $run.runId "--approved-by=$($prepared.proposedApproval.approvedBy)" --approved-at ([DateTimeOffset]::UtcNow.ToString('o'))
+$aiwOperator = Read-Host 'Enter your operator identity'
+& $aiwCli run review-approval --root $run.workspace --run-id $run.runId "--approved-by=$aiwOperator" --approved-at ([DateTimeOffset]::UtcNow.ToString('o'))
 ```
 
 For an authorized run, enter the independently enrolled agent hash again and
@@ -740,6 +752,6 @@ failed requirement, not its native cause or whether cleanup completed.
 The monotonic workflow budget includes setup and prevents late application
 dispatch. Synchronous filesystem/profile/native calls can overrun that budget;
 the separate outer Sandbox watchdog bounds worker lifetime. This is not a hard
-real-time I/O cancellation guarantee. In-desktop approval and Start,
-general installer/GUI automation, broad native acceptance, Benchmark 2 and
+real-time I/O cancellation guarantee. General installer/GUI automation,
+broad native acceptance, Benchmark 2 and
 W4/W5 remain open.

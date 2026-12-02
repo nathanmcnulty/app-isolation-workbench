@@ -365,6 +365,20 @@ enum ReplayPackageReceiptRetention {
 
 #[cfg(windows)]
 impl PreparedApplicationAssessment {
+    /// Hold the exact parent, root, tools and output identities named by the prepared plan.
+    pub fn hold_workspace(&self) -> Result<aiw_windows_platform::HeldRunWorkspace> {
+        let Some(aiw_orchestrator::PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
+            workspace,
+            ..
+        }) = self.review.plan.actions.get(2)
+        else {
+            bail!("prepared assessment action is absent");
+        };
+        Ok(aiw_windows_platform::HeldRunWorkspace::reopen_bound(
+            workspace,
+        )?)
+    }
+
     pub fn replay_package_output(&self) -> serde_json::Value {
         let mut output = serde_json::json!({
             "run": self.run,
