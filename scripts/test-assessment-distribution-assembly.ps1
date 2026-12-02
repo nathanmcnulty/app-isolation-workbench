@@ -93,8 +93,43 @@ try {
     if (-not $observed.exactInventory -or $observed.filesVerified -ne 7) {
         throw 'Published handoff did not verify independently'
     }
+    if ('archivePath' -in $assembly.PSObject.Properties.Name -or 'archiveSha256' -in $assembly.PSObject.Properties.Name -or
+        (Test-Path -LiteralPath (Join-Path $params.OutputDirectory 'aiw-assessment.zip'))) {
+        throw 'Default assembly unexpectedly included an archive'
+    }
     $cases.Add('published exact inert handoff')
     Assert-Refused 'existing destination' 'fresh output directory' $params -Existing
+
+    $archiveParams = $params.Clone()
+    $archiveParams.OutputDirectory = Join-Path $root 'archived-handoff'
+    $archiveParams.IncludeArchive = $true
+    $archived = & $assembler @archiveParams | ConvertFrom-Json
+    if ($archived.archivePath -cne (Join-Path $archiveParams.OutputDirectory 'aiw-assessment.zip') -or
+        $archived.archiveSha256 -cne (Get-LowerHash $archived.archivePath) -or
+        (Get-LowerHash $archived.manifestPath) -cne $manifestHash) {
+        throw 'Assembly did not publish the expected archive and inventory identities'
+    }
+    $observed = & $verifier -ArchivePath $archived.archivePath -ArchiveSha256 $archived.archiveSha256 `
+        -ManifestPath $archived.manifestPath -ManifestSha256 $manifestHash -SourceRevision $sourceRevision | ConvertFrom-Json
+    if (-not $observed.exactInventory -or $observed.filesVerified -ne 7 -or
+        $observed.archiveSha256 -cne $archived.archiveSha256) {
+        throw 'Published archive did not verify against the reviewed inventory'
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($archived.archivePath)
+    try {
+        $expectedOrder = @('aiw.exe', 'aiw-control-fixture.exe', 'aiw-desktop.exe', 'aiw-guest-agent.exe',
+            'LICENSE', 'README.txt', 'THIRD-PARTY-NOTICES.txt')
+        if (($zip.Entries.FullName -join '|') -cne ($expectedOrder -join '|')) {
+            throw 'Archive did not preserve the expected flat entry order'
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    $cases.Add('published verified archive in stable entry order')
+    Assert-Refused 'existing archive destination' 'fresh output directory' $archiveParams -Existing
+    if ((Get-LowerHash $archived.archivePath) -cne $archived.archiveSha256) {
+        throw 'Existing archive changed during refusal'
+    }
 
     $wrong = $params.Clone()
     $insideLeaf = 'aiw-refused-output-' + [guid]::NewGuid().ToString('N')
@@ -120,6 +155,9 @@ try {
     try {
         [IO.File]::WriteAllText($cli, $authentic.Replace('inert', 'other'))
         Assert-Refused 'same-size source substitution' 'does not match the pinned size or SHA-256' $negative
+        $wrong = $negative.Clone()
+        $wrong.IncludeArchive = $true
+        Assert-Refused 'same-size source substitution with archive requested' 'does not match the pinned size or SHA-256' $wrong
     } finally {
         [IO.File]::WriteAllText($cli, $authentic)
     }
