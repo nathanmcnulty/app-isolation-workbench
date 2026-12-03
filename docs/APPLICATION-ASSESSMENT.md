@@ -25,7 +25,9 @@ aiw application plan-msi-install --project <project.json> --scenario <scenario-i
 The command reopens the protected intake and binds the current receipt, payload
 size and SHA-256 to the project revision. The preview describes a fixed elevated
 guest Windows Installer operation requesting machine scope, quiet install and no
-reboot. It accepts 1–300 seconds and up to 128 MiB. Custom properties, transforms,
+reboot. It accepts 1–300 seconds and up to 512 MiB. The same installer limit
+applies to generic discovery, reviewed launch and MSI replay. Fixed legacy MSI
+profiles retain their 128 MiB limit. Custom properties, transforms,
 other installer mechanisms, signer requirements, reboot and update/uninstall
 flows are outside this capability. MSI success requires additional worker
 observations. Package architecture, actual registration, dependencies, custom

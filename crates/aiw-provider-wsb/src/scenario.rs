@@ -148,6 +148,8 @@ const REVIEWED_MSI_OPERATOR_VERSION: &str =
 const REVIEWED_MSI_DOCUMENT_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha15";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
+const MAX_LEGACY_MSI_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_GENERIC_MSI_BYTES: u64 = 512 * 1024 * 1024;
 pub const GENERIC_MSI_LOCAL_ROOT: &str = r"C:\AIW\InstallerStage";
 pub const GENERIC_MSI_LOCAL_PACKAGE: &str = r"C:\AIW\InstallerStage\application.msi";
 pub const GENERIC_MSI_LOCAL_LOG: &str = r"C:\AIW\InstallerStage\install.log";
@@ -346,6 +348,15 @@ impl CompiledMsiScenario {
 
     pub fn uses_generic_installer(&self) -> bool {
         self.is_generic_install_only() || self.is_reviewed_launch()
+    }
+
+    /// Installer extent limit for this compiled operation.
+    pub fn max_installer_bytes(&self) -> u64 {
+        if self.uses_generic_installer() {
+            MAX_GENERIC_MSI_BYTES
+        } else {
+            MAX_LEGACY_MSI_BYTES
+        }
     }
 
     pub fn is_reviewed_launch(&self) -> bool {
@@ -911,6 +922,46 @@ mod tests {
             },
         };
         (project, reviewed)
+    }
+
+    #[test]
+    fn guest_request_installer_limit_follows_the_compiled_profile() {
+        let mut install = project();
+        install.scenarios[0].steps.truncate(1);
+        let (launch, selection) = reviewed_test_project();
+        let profiles = [
+            (
+                compile_generic_msi_install(&install, "first-run", 300, true).unwrap(),
+                512 * 1024 * 1024,
+            ),
+            (
+                compile_reviewed_msi_launch(&launch, "first-run", "fresh", &selection).unwrap(),
+                512 * 1024 * 1024,
+            ),
+            (
+                compile_notepad_plus_plus_msi_scenario(&project(), "first-run").unwrap(),
+                128 * 1024 * 1024,
+            ),
+        ];
+        for (scenario, limit) in profiles {
+            let request = |size_bytes| {
+                crate::ImportedMsiGuestRequest::new(
+                    "fresh",
+                    "00112233-4455-6677-8899-aabbccddeeff",
+                    "b".repeat(64),
+                    "c".repeat(64),
+                    scenario.clone(),
+                    scenario.application_sha256.clone(),
+                    size_bytes,
+                    "d".repeat(64),
+                )
+            };
+            request(limit).unwrap().validate().unwrap();
+            assert_eq!(
+                request(limit + 1),
+                Err(crate::ImportedMsiRequestError::InvalidRequest)
+            );
+        }
     }
 
     #[test]

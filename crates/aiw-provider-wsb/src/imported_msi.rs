@@ -300,7 +300,6 @@ const OUTPUT_ROOT: &str = r"C:\AIW\Output";
 const SCENARIO_RESULT_PATH: &str = "scenario-result.json";
 const EVIDENCE_LOG_PATH: &str = "evidence.jsonl";
 const RECEIPT_PATH: &str = "completion.json";
-const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -448,8 +447,7 @@ impl ImportedMsiGuestRequest {
             || !lower_hex_sha256(&self.scenario_sha256)
             || !lower_hex_sha256(&self.installer_sha256)
             || !lower_hex_sha256(&self.import_receipt_sha256)
-            || self.installer_size_bytes == 0
-            || self.installer_size_bytes > MAX_INSTALLER_BYTES
+            || !(1..=self.scenario.max_installer_bytes()).contains(&self.installer_size_bytes)
             || self.installer_path != STAGED_INSTALLER_PATH
             || self.output_root != OUTPUT_ROOT
             || self.scenario_result_path != SCENARIO_RESULT_PATH
@@ -942,23 +940,6 @@ mod tests {
         assert_eq!(
             result.validate_for_request(&request),
             Err(ImportedMsiRequestError::ResultBindingMismatch)
-        );
-    }
-
-    #[test]
-    fn rejects_installer_larger_than_guest_profile_bound() {
-        assert_eq!(
-            ImportedMsiGuestRequest::new(
-                "run-1",
-                "11111111-1111-1111-1111-111111111111",
-                "b".repeat(64),
-                "c".repeat(64),
-                scenario(),
-                "a".repeat(64),
-                MAX_INSTALLER_BYTES + 1,
-                "d".repeat(64),
-            ),
-            Err(ImportedMsiRequestError::InvalidRequest)
         );
     }
 

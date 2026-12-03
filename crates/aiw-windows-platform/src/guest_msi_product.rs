@@ -210,9 +210,14 @@ pub fn execute_generic_msi_install(
 
     if !(operation.is_generic_install_only() || operation.is_reviewed_launch())
         || operation.validate().is_err()
-        || !(1..=128 * 1024 * 1024).contains(&expected_bytes)
     {
         return Err(failure("install contract", ERROR_INVALID_DATA));
+    }
+    let limit = operation.max_installer_bytes();
+    if !(1..=limit).contains(&expected_bytes) {
+        return Err(GuestMsiExecutionError::Process(format!(
+            "MSI request reports {expected_bytes} installer bytes. The permitted range is 1 to {limit} bytes."
+        )));
     }
     let native = |error: io::Error| GuestMsiExecutionError::Process(error.to_string());
     fs::create_dir(GENERIC_MSI_LOCAL_ROOT).map_err(native)?;
