@@ -17,6 +17,12 @@ contains only long names, so the same tree can be reviewed on volumes with
 different short-name settings. Protected import clears destination short
 names on creation and verifies the copied tree against the manifest.
 
+While the destination handles remain held, portable receipt construction and
+the prepublication reread sample extended attributes in groups of up to 32
+entries. Each entry keeps its own observation history and retry limit. A fresh
+group observation starts for each pass. After the creation handles close,
+independent verification reopens the tree and checks each entry individually.
+
 ## Coverage at the reviewed revision
 
 | Acceptance criterion | Implementation and test evidence |

@@ -21,9 +21,10 @@ use thiserror::Error;
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 
 use crate::exact_dispose::{
-    ExactDisposeError, ExtendedAttributeBinding, FORBIDDEN_ATTRIBUTES, basic_info, file_size,
-    hash_file, query_extended_attributes_for_import, reject_case_sensitive_directory,
-    source_directory_entries, stabilized_import_extended_attributes, standard_info,
+    ExactDisposeError, ExtendedAttributeBinding, FORBIDDEN_ATTRIBUTES, PORTABLE_EA_BATCH_SIZE,
+    basic_info, file_size, hash_file, query_extended_attributes_for_import,
+    reject_case_sensitive_directory, source_directory_entries,
+    stabilized_import_extended_attributes, stabilized_portable_batch, standard_info,
     verify_stream_policy,
 };
 use crate::source_inspection::{HeldPortableDirectory, SourceInspectionError};
@@ -514,41 +515,55 @@ fn validate_source_contract(
     Ok(())
 }
 
+fn created_payload<'a>(
+    path: &str,
+    kind: PortableContentEntryKind,
+    directories: &'a BTreeMap<String, CreatedWorkspaceDirectory>,
+    files: &'a BTreeMap<String, BoundWorkspaceFile>,
+) -> Result<(&'a File, &'a WindowsFileIdentity), PortableImportError> {
+    match kind {
+        PortableContentEntryKind::Directory => {
+            directories.get(path).map(|d| (d.as_file(), d.identity()))
+        }
+        PortableContentEntryKind::File => files.get(path).map(|f| (f.as_file(), f.identity())),
+    }
+    .ok_or(PortableImportError::Drift)
+}
+
 fn build_entries(
     manifest: &[PortableContentEntry],
     directories: &BTreeMap<String, CreatedWorkspaceDirectory>,
     files: &BTreeMap<String, BoundWorkspaceFile>,
 ) -> Result<Vec<PortableImportEntry>, PortableImportError> {
-    manifest
-        .iter()
-        .map(|entry| {
-            let (file, identity) = match entry.kind {
-                PortableContentEntryKind::Directory => {
-                    let object = directories
-                        .get(&entry.relative_path)
-                        .ok_or(PortableImportError::Drift)?;
-                    (object.as_file(), object.identity())
-                }
-                PortableContentEntryKind::File => {
-                    let object = files
-                        .get(&entry.relative_path)
-                        .ok_or(PortableImportError::Drift)?;
-                    (object.as_file(), object.identity())
-                }
-            };
-            let standard = standard_info(file).map_err(exact)?;
-            Ok(PortableImportEntry {
+    let mut entries = Vec::with_capacity(manifest.len());
+    for group in manifest.chunks(PORTABLE_EA_BATCH_SIZE) {
+        let mut objects = Vec::with_capacity(group.len());
+        let mut metadata = Vec::with_capacity(group.len());
+        for entry in group {
+            let (file, identity) =
+                created_payload(&entry.relative_path, entry.kind, directories, files)?;
+            objects.push((file, entry.kind == PortableContentEntryKind::Directory));
+            metadata.push((
+                entry,
+                identity,
+                standard_info(file).map_err(exact)?.NumberOfLinks,
+            ));
+        }
+        let bindings = stabilized_portable_batch(&objects).map_err(exact)?;
+        for ((entry, identity, links), binding) in metadata.into_iter().zip(bindings) {
+            entries.push(PortableImportEntry {
                 relative_path: entry.relative_path.clone(),
                 kind: entry.kind,
                 identity: identity.clone(),
-                eas: capture_eas(file, entry.kind == PortableContentEntryKind::Directory)?,
+                eas: ea_authority(binding),
                 size_bytes: entry.size_bytes,
                 sha256: entry.sha256.clone(),
-                link_count: standard.NumberOfLinks,
+                link_count: links,
                 only_unnamed_data_stream: true,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(entries)
 }
 
 fn verify_created_entries(
@@ -556,30 +571,35 @@ fn verify_created_entries(
     directories: &BTreeMap<String, CreatedWorkspaceDirectory>,
     files: &BTreeMap<String, BoundWorkspaceFile>,
 ) -> Result<(), PortableImportError> {
-    for entry in entries {
-        match entry.kind {
-            PortableContentEntryKind::Directory => {
-                let object = directories
-                    .get(&entry.relative_path)
-                    .ok_or(PortableImportError::Drift)?;
-                require_identity(object.identity(), &entry.identity)?;
-                verify_directory(object.as_file(), Some(entry.link_count))?;
-                require_eas(object.as_file(), true, &entry.eas)?;
-                object.revalidate()?;
-            }
-            PortableContentEntryKind::File => {
-                let object = files
-                    .get(&entry.relative_path)
-                    .ok_or(PortableImportError::Drift)?;
-                require_identity(object.identity(), &entry.identity)?;
-                verify_file(
-                    object.as_file(),
+    for group in entries.chunks(PORTABLE_EA_BATCH_SIZE) {
+        let mut objects = Vec::with_capacity(group.len());
+        for entry in group {
+            let (file, identity) =
+                created_payload(&entry.relative_path, entry.kind, directories, files)?;
+            require_identity(identity, &entry.identity)?;
+            match entry.kind {
+                PortableContentEntryKind::Directory => {
+                    verify_directory(file, Some(entry.link_count))?
+                }
+                PortableContentEntryKind::File => verify_file(
+                    file,
                     entry.size_bytes,
                     entry.sha256.as_deref().ok_or(PortableImportError::Drift)?,
                     Some(entry.link_count),
-                )?;
-                require_eas(object.as_file(), false, &entry.eas)?;
-                object.revalidate()?;
+                )?,
+            }
+            objects.push((file, entry.kind == PortableContentEntryKind::Directory));
+        }
+        let bindings = stabilized_portable_batch(&objects).map_err(exact)?;
+        for (entry, binding) in group.iter().zip(bindings) {
+            if ea_authority(binding) != entry.eas {
+                return Err(PortableImportError::DriftAt("extended attributes changed"));
+            }
+            match entry.kind {
+                PortableContentEntryKind::Directory => {
+                    directories[&entry.relative_path].revalidate()?
+                }
+                PortableContentEntryKind::File => files[&entry.relative_path].revalidate()?,
             }
         }
     }
