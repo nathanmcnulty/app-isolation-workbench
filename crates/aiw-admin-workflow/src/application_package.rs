@@ -545,7 +545,7 @@ pub fn export_package(
             .rsplit_once('/')
             .unwrap_or(("", &entry.relative_path));
         if entry.kind == Kind::Directory {
-            let directory = directories[parent].create_directory_new(name)?;
+            let directory = directories[parent].create_portable_payload_directory(name)?;
             directories.insert(entry.relative_path.clone(), directory);
         } else {
             let file = HeldApplicationFile::open_bounded(
@@ -557,7 +557,7 @@ pub fn export_package(
             {
                 bail!("portable content changed during packaging; partial destination preserved");
             }
-            let mut copy = directories[parent].create_file_new(name)?;
+            let mut copy = directories[parent].create_portable_payload_file(name)?;
             file.copy_to(copy.as_file_mut())?;
             copy.as_file_mut().sync_all()?;
             file.revalidate()?;
@@ -686,10 +686,41 @@ mod tests {
 
     #[test]
     fn replay_package_roundtrip_recompiles_same_data_and_refuses_drift() {
-        let (root, source, project, settings, inputs) = fixture();
+        let (root, source, mut project, settings, inputs) = fixture();
+        let catalog_bytes = b"opaque message catalog bytes";
+        {
+            let locale = aiw_windows_platform::CreatedWorkspaceDirectory::create_protected(
+                &source, "locale",
+            )
+            .unwrap();
+            let valencia = locale
+                .create_portable_payload_directory("ca@valencia")
+                .unwrap();
+            let messages = valencia.create_directory_new("LC_MESSAGES").unwrap();
+            let mut catalog = messages.create_file_new("vlc.mo").unwrap();
+            catalog.as_file_mut().write_all(catalog_bytes).unwrap();
+        }
+        let held = aiw_windows_platform::HeldPortableDirectory::open(&source).unwrap();
+        let aiw_schema::ApplicationSource::PortableDirectory(source_spec) =
+            &mut project.application
+        else {
+            unreachable!("test fixture must declare a portable source");
+        };
+        source_spec.content_manifest_sha256 = held.manifest().manifest_sha256.clone();
+        drop(held);
+
         let destination =
             export_package(&project, &settings, &source, &inputs, &root, "package").unwrap();
         let verified = verify_package(&destination).unwrap();
+        assert_eq!(
+            std::fs::read(
+                verified
+                    .source
+                    .join(r"locale\ca@valencia\LC_MESSAGES\vlc.mo")
+            )
+            .unwrap(),
+            catalog_bytes
+        );
         let preview = super::super::application_assessment::preview(
             &verified.package.project,
             &verified.package.compiled.settings,

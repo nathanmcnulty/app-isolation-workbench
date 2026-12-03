@@ -328,7 +328,7 @@ pub(crate) fn open_bundle_files(
             return Err(contract_error("bundle file exceeds profile bound"));
         }
     }
-    let directory = HeldPortableDirectory::open(dir).map_err(native)?;
+    let directory = HeldPortableDirectory::open_replay_package(dir).map_err(native)?;
     let manifest_file = HeldApplicationFile::open(&dir.join(MANIFEST_FILE)).map_err(native)?;
     let project_file = HeldApplicationFile::open(&dir.join(PROJECT_FILE)).map_err(native)?;
     let application_file = HeldApplicationFile::open(&dir.join(kind.leaf())).map_err(native)?;

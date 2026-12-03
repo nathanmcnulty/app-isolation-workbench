@@ -160,7 +160,7 @@ fn publish_replay_preparation_receipt_with(
 
     let mut staged = create_child_handle(
         &parent,
-        REPLAY_RECEIPT_PENDING,
+        ChildLeaf::fixed(REPLAY_RECEIPT_PENDING)?,
         None,
         false,
         FILE_CREATE_DISPOSITION,
@@ -523,7 +523,7 @@ impl CreatedWorkspaceDirectory {
             report_recovery.then(|| Path::new(&parent_identity.final_path).join(leaf));
         create_directory_handle(
             &parent_handle,
-            leaf,
+            ChildLeaf::fixed(leaf)?,
             &owner.sid_string,
             true,
             recovery_path.as_deref(),
@@ -647,6 +647,22 @@ impl CreatedWorkspaceDirectory {
         leaf: &str,
         policy: WorkspaceAclPolicy,
     ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
+        self.create_child_directory(ChildLeaf::fixed(leaf)?, policy)
+    }
+
+    /// Creates one literal directory entry in a reviewed portable payload.
+    pub fn create_portable_payload_directory(
+        &self,
+        leaf: &str,
+    ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
+        self.create_child_directory(ChildLeaf::portable(leaf)?, self.acl_policy)
+    }
+
+    fn create_child_directory(
+        &self,
+        leaf: ChildLeaf<'_>,
+        policy: WorkspaceAclPolicy,
+    ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
         let owner = OwnedSid::from_string(&self.owner_sid)?;
         if verify_owner_system_acl(&self.file, &owner, self.acl_policy.is_protected(), true)
             .is_err()
@@ -654,25 +670,49 @@ impl CreatedWorkspaceDirectory {
         {
             return Err(WorkspaceError::IdentityRejected);
         }
-        create_directory_handle_with_policy(
+        create_directory_handle(
             &self.file,
             leaf,
             &self.owner_sid,
             policy.is_protected(),
+            None,
         )
     }
 
     pub fn create_file_new(&self, leaf: &str) -> Result<CreatedWorkspaceFile, WorkspaceError> {
+        self.create_child_file(ChildLeaf::fixed(leaf)?)
+    }
+
+    /// Creates one literal file entry in a reviewed portable payload.
+    pub fn create_portable_payload_file(
+        &self,
+        leaf: &str,
+    ) -> Result<CreatedWorkspaceFile, WorkspaceError> {
+        self.create_child_file(ChildLeaf::portable(leaf)?)
+    }
+
+    fn create_child_file(
+        &self,
+        leaf: ChildLeaf<'_>,
+    ) -> Result<CreatedWorkspaceFile, WorkspaceError> {
         let owner = OwnedSid::from_string(&self.owner_sid)?;
         if verify_owner_system_directory(&self.file, &owner)? != self.identity {
             return Err(WorkspaceError::IdentityRejected);
         }
-        create_owner_system_file_handle(&self.file, leaf, &self.owner_sid)
+        create_file_handle(&self.file, leaf, &self.owner_sid)
     }
 
     pub fn reopen_file_readonly(&self, leaf: &str) -> Result<BoundWorkspaceFile, WorkspaceError> {
         self.revalidate()?;
         reopen_bound_file_readonly(&self.file, leaf, &self.owner_sid)
+    }
+
+    pub(crate) fn reopen_portable_payload_file(
+        &self,
+        leaf: &str,
+    ) -> Result<BoundWorkspaceFile, WorkspaceError> {
+        self.revalidate()?;
+        reopen_child_file_readonly(&self.file, ChildLeaf::portable(leaf)?, &self.owner_sid)
     }
 }
 
@@ -819,6 +859,27 @@ impl BoundWorkspaceDirectory {
         reopen_bound_directory_readonly(&self.file, leaf, &self.owner_sid, acl_policy)
     }
 
+    pub(crate) fn reopen_portable_payload_directory(
+        &self,
+        leaf: &str,
+    ) -> Result<Self, WorkspaceError> {
+        self.revalidate()?;
+        reopen_child_directory_readonly(
+            &self.file,
+            ChildLeaf::portable(leaf)?,
+            &self.owner_sid,
+            WorkspaceAclPolicy::Protected,
+        )
+    }
+
+    pub(crate) fn reopen_portable_payload_file(
+        &self,
+        leaf: &str,
+    ) -> Result<BoundWorkspaceFile, WorkspaceError> {
+        self.revalidate()?;
+        reopen_child_file_readonly(&self.file, ChildLeaf::portable(leaf)?, &self.owner_sid)
+    }
+
     /// Publish a recovered directory under another strict bound directory.
     /// The recovered no-delete handle is closed only after its identity and
     /// ACL have been revalidated; a transient delete-capable handle is then
@@ -847,7 +908,7 @@ impl BoundWorkspaceDirectory {
         drop(file);
         let source = create_child_handle(
             &parent,
-            &leaf,
+            ChildLeaf::fixed(&leaf)?,
             None,
             true,
             FILE_OPEN_DISPOSITION,
@@ -1262,7 +1323,7 @@ impl HeldRunWorkspace {
         self.revalidate()?;
         let file = open_child_read_authority_with_sharing(
             &self.output,
-            CHANNEL_PROGRESS_LEAF,
+            ChildLeaf::fixed(CHANNEL_PROGRESS_LEAF)?,
             false,
             FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0,
         )?;
@@ -1602,13 +1663,34 @@ fn validate_leaf(leaf: &str) -> Result<(), WorkspaceError> {
     Ok(())
 }
 
-pub(crate) fn validate_new_child_leaf(leaf: &str) -> Result<(), WorkspaceError> {
+#[derive(Clone, Copy)]
+struct ChildLeaf<'a>(&'a str);
+
+impl<'a> ChildLeaf<'a> {
+    fn fixed(leaf: &'a str) -> Result<Self, WorkspaceError> {
+        validate_new_child_leaf(leaf, false)?;
+        Ok(Self(leaf))
+    }
+
+    fn portable(leaf: &'a str) -> Result<Self, WorkspaceError> {
+        validate_portable_payload_leaf(leaf)?;
+        Ok(Self(leaf))
+    }
+}
+
+pub(crate) fn validate_portable_payload_leaf(leaf: &str) -> Result<(), WorkspaceError> {
+    validate_new_child_leaf(leaf, true)
+}
+
+fn validate_new_child_leaf(leaf: &str, allow_at_sign: bool) -> Result<(), WorkspaceError> {
     if leaf.is_empty()
         || leaf.len() > 255
         || leaf.ends_with(['.', ' '])
-        || !leaf
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        || !leaf.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'_' | b'.')
+                || (allow_at_sign && byte == b'@')
+        })
         || !(leaf.as_bytes()[0].is_ascii_alphanumeric() || leaf.as_bytes()[0] == b'.')
     {
         return Err(WorkspaceError::InvalidLeaf);
@@ -1713,12 +1795,18 @@ fn create_directory_handle_with_policy(
     owner_sid: &str,
     protected_acl: bool,
 ) -> Result<CreatedWorkspaceDirectory, WorkspaceError> {
-    create_directory_handle(parent, leaf, owner_sid, protected_acl, None)
+    create_directory_handle(
+        parent,
+        ChildLeaf::fixed(leaf)?,
+        owner_sid,
+        protected_acl,
+        None,
+    )
 }
 
 fn create_directory_handle(
     parent: &File,
-    leaf: &str,
+    leaf: ChildLeaf<'_>,
     owner_sid: &str,
     protected_acl: bool,
     recovery_path: Option<&Path>,
@@ -1742,7 +1830,7 @@ fn create_directory_handle(
         let owner = OwnedSid::from_string(owner_sid)?;
         verify_owner_system_acl(&file, &owner, protected_acl, true)?;
         let identity = directory_identity(&file)?;
-        verify_created_child(parent, leaf, &file, true)?;
+        verify_created_child(parent, leaf.0, &file, true)?;
         Ok(identity)
     })();
     let identity = validation.map_err(|error: WorkspaceError| match recovery_path {
@@ -1772,6 +1860,14 @@ fn create_owner_system_file_handle(
     leaf: &str,
     owner_sid: &str,
 ) -> Result<CreatedWorkspaceFile, WorkspaceError> {
+    create_file_handle(parent, ChildLeaf::fixed(leaf)?, owner_sid)
+}
+
+fn create_file_handle(
+    parent: &File,
+    leaf: ChildLeaf<'_>,
+    owner_sid: &str,
+) -> Result<CreatedWorkspaceFile, WorkspaceError> {
     // Set the exact token user as owner even when TokenOwner defaults to an
     // administrator group. Omit the DACL so the held parent's two ACEs inherit
     // unchanged, preserving the fixed workspace ACL contract.
@@ -1789,7 +1885,7 @@ fn create_owner_system_file_handle(
     let owner = OwnedSid::from_string(owner_sid)?;
     verify_owner_system_acl(&file, &owner, false, false)?;
     let identity = file_identity(&file)?;
-    verify_created_child(parent, leaf, &file, false)?;
+    verify_created_child(parent, leaf.0, &file, false)?;
     Ok(CreatedWorkspaceFile {
         file,
         identity,
@@ -1803,12 +1899,12 @@ fn reopen_bound_directory(
     owner_sid: &str,
     acl_policy: WorkspaceAclPolicy,
 ) -> Result<BoundWorkspaceDirectory, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
+    let child = ChildLeaf::fixed(leaf)?;
     let owner = OwnedSid::from_string(owner_sid)?;
     let parent_identity = directory_identity(parent)?;
     let file = create_child_handle(
         parent,
-        leaf,
+        child,
         None,
         true,
         FILE_OPEN_DISPOSITION,
@@ -1842,12 +1938,12 @@ fn reopen_bound_file(
     leaf: &str,
     owner_sid: &str,
 ) -> Result<BoundWorkspaceFile, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
+    let child = ChildLeaf::fixed(leaf)?;
     let owner = OwnedSid::from_string(owner_sid)?;
     let parent_identity = directory_identity(parent)?;
     let file = create_child_handle(
         parent,
-        leaf,
+        child,
         None,
         false,
         FILE_OPEN_DISPOSITION,
@@ -1881,10 +1977,19 @@ fn reopen_bound_directory_readonly(
     owner_sid: &str,
     acl_policy: WorkspaceAclPolicy,
 ) -> Result<BoundWorkspaceDirectory, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
+    reopen_child_directory_readonly(parent, ChildLeaf::fixed(leaf)?, owner_sid, acl_policy)
+}
+
+fn reopen_child_directory_readonly(
+    parent: &File,
+    child: ChildLeaf<'_>,
+    owner_sid: &str,
+    acl_policy: WorkspaceAclPolicy,
+) -> Result<BoundWorkspaceDirectory, WorkspaceError> {
+    let leaf = child.0;
     let owner = OwnedSid::from_string(owner_sid)?;
     let parent_identity = directory_identity(parent)?;
-    let file = open_child_read_authority(parent, leaf, true)?;
+    let file = open_child_read_authority_with_sharing(parent, child, true, FILE_SHARE_READ.0)?;
     verify_owner_system_acl(&file, &owner, acl_policy.is_protected(), true)?;
     let identity = directory_identity(&file)?;
     verify_created_child(parent, leaf, &file, true)?;
@@ -1912,10 +2017,18 @@ fn reopen_bound_file_readonly(
     leaf: &str,
     owner_sid: &str,
 ) -> Result<BoundWorkspaceFile, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
+    reopen_child_file_readonly(parent, ChildLeaf::fixed(leaf)?, owner_sid)
+}
+
+fn reopen_child_file_readonly(
+    parent: &File,
+    child: ChildLeaf<'_>,
+    owner_sid: &str,
+) -> Result<BoundWorkspaceFile, WorkspaceError> {
+    let leaf = child.0;
     let owner = OwnedSid::from_string(owner_sid)?;
     let parent_identity = directory_identity(parent)?;
-    let file = open_child_read_authority(parent, leaf, false)?;
+    let file = open_child_read_authority_with_sharing(parent, child, false, FILE_SHARE_READ.0)?;
     verify_owner_system_acl(&file, &owner, false, false)?;
     let identity = file_identity(&file)?;
     verify_created_child(parent, leaf, &file, false)?;
@@ -1974,17 +2087,21 @@ fn open_child_read_authority(
     leaf: &str,
     directory: bool,
 ) -> Result<File, WorkspaceError> {
-    open_child_read_authority_with_sharing(parent, leaf, directory, FILE_SHARE_READ.0)
+    open_child_read_authority_with_sharing(
+        parent,
+        ChildLeaf::fixed(leaf)?,
+        directory,
+        FILE_SHARE_READ.0,
+    )
 }
 
 fn open_child_read_authority_with_sharing(
     parent: &File,
-    leaf: &str,
+    leaf: ChildLeaf<'_>,
     directory: bool,
     sharing: u32,
 ) -> Result<File, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
-    let mut name: Vec<u16> = leaf.encode_utf16().collect();
+    let mut name: Vec<u16> = leaf.0.encode_utf16().collect();
     let mut unicode = NtUnicodeString {
         length: u16::try_from(name.len() * 2).map_err(|_| WorkspaceError::InvalidLeaf)?,
         maximum_length: u16::try_from(name.len() * 2).map_err(|_| WorkspaceError::InvalidLeaf)?,
@@ -2053,14 +2170,13 @@ fn open_child_read_authority_with_sharing(
 
 fn create_child_handle(
     parent: &File,
-    leaf: &str,
+    leaf: ChildLeaf<'_>,
     descriptor: Option<&SecurityDescriptor>,
     directory: bool,
     disposition: u32,
     mutating: bool,
     writable: bool,
 ) -> Result<File, WorkspaceError> {
-    validate_new_child_leaf(leaf)?;
     let desired_access = if !mutating && directory {
         FILE_LIST_DIRECTORY.0
             | FILE_READ_ATTRIBUTES.0
@@ -2111,7 +2227,7 @@ fn create_child_handle(
         | FILE_FLAG_OPEN_REPARSE_POINT.0;
     open_child_handle(
         parent,
-        leaf,
+        leaf.0,
         descriptor,
         desired_access,
         share_access,

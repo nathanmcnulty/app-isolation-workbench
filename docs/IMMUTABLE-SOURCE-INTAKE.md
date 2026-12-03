@@ -6,6 +6,17 @@ reviews MSI, EXE and portable-directory intake at
 local source paths and create protected receipts for later review. Approval and
 Start use separate commands and authority.
 
+## Portable input on NTFS
+
+Passive inspection opens each child by its enumerated long name relative to
+its held parent. When Windows reports an 8.3 alias, inspection checks both
+directory views against the opened child's native file IDs and rejects
+collisions across sibling long and short names. Revalidation compares the
+observed names and IDs while the handles remain held. The content manifest
+contains only long names, so the same tree can be reviewed on volumes with
+different short-name settings. Protected import clears destination short
+names on creation and verifies the copied tree against the manifest.
+
 ## Coverage at the reviewed revision
 
 | Acceptance criterion | Implementation and test evidence |

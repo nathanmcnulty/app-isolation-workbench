@@ -273,6 +273,14 @@ pub(crate) struct DirectoryEntry {
     pub(crate) attributes: u32,
     pub(crate) ea_size: u32,
     pub(crate) reparse_tag: u32,
+    // Bound only by the passive portable-input reader. Never used as a path.
+    pub(crate) portable_alias: Option<PortableAliasObservation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PortableAliasObservation {
+    pub(crate) file_id: u64,
+    pub(crate) short_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2467,6 +2475,55 @@ pub(crate) fn source_directory_entries(
     Ok(entries)
 }
 
+/// Bind the two native views of each child of a passive portable source.
+/// Only the extended entry's long name is used for a subsequent relative open.
+pub(crate) fn portable_input_directory_entries(
+    file: &File,
+) -> Result<Vec<DirectoryEntry>, ExactDisposeError> {
+    pair_portable_input_entries(
+        extended_directory_entries(file)?,
+        directory_alias_entries(file)?,
+    )
+}
+
+fn pair_portable_input_entries(
+    mut entries: Vec<DirectoryEntry>,
+    mut aliases: Vec<DirectoryAliasEntry>,
+) -> Result<Vec<DirectoryEntry>, ExactDisposeError> {
+    // Validate the entire sibling namespace, including long-to-short and
+    // short-to-short collisions independent of enumeration order.
+    let names = aliases.iter().flat_map(|row| {
+        std::iter::once(&row.name)
+            .chain(
+                row.short_name
+                    .iter()
+                    .filter(|short| !short.eq_ignore_ascii_case(&row.name)),
+            )
+            .cloned()
+    });
+    normalized_names(names.collect())?;
+    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    aliases.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    if entries.len() != aliases.len() {
+        return Err(ExactDisposeError::Rejected(
+            "portable directory views disagree".into(),
+        ));
+    }
+    for (entry, alias) in entries.iter_mut().zip(aliases) {
+        if entry.name != alias.name || entry.file_id == [0; 16] || alias.file_id == 0 {
+            return Err(ExactDisposeError::Rejected(
+                "portable directory views disagree or have missing identity".into(),
+            ));
+        }
+        entry.ea_size = alias.ea_size;
+        entry.portable_alias = Some(PortableAliasObservation {
+            file_id: alias.file_id,
+            short_name: alias.short_name,
+        });
+    }
+    Ok(entries)
+}
+
 /// Enumerates the long names of a read-held directory for read-only evidence.
 ///
 /// Exact disposal rejects any 8.3 alias because that contract must address
@@ -2537,6 +2594,7 @@ mod channel_entry_tests {
                 attributes: 0x20,
                 ea_size: 0,
                 reparse_tag: 0,
+                portable_alias: None,
             }],
             vec![DirectoryAliasEntry {
                 file_id: 1,
@@ -2585,6 +2643,51 @@ mod channel_entry_tests {
                 "case {case}"
             );
         }
+    }
+
+    #[test]
+    fn portable_input_pairs_exact_long_names_and_rejects_alias_collisions() {
+        let (mut entries, mut aliases) = fixture();
+        let mut second = entries[0].clone();
+        second.name = "other-document.txt".into();
+        second.file_id = [2; 16];
+        let mut other = aliases[0].clone();
+        other.name = second.name.clone();
+        other.file_id = 2;
+        other.short_name = None;
+        entries.push(second);
+        aliases.insert(0, other);
+        let paired = pair_portable_input_entries(entries.clone(), aliases.clone()).unwrap();
+        assert_eq!(paired[0].name, entries[0].name);
+        assert_eq!(
+            paired[0]
+                .portable_alias
+                .as_ref()
+                .unwrap()
+                .short_name
+                .as_deref(),
+            Some("ASSESS~1.JSO")
+        );
+        assert_eq!(paired[1].portable_alias.as_ref().unwrap().file_id, 2);
+
+        // Two spellings which fold equally on the same entry select one object.
+        let mut same_object = aliases.clone();
+        same_object[0].name = "Mixed.txt".into();
+        same_object[0].short_name = Some("MIXED.TXT".into());
+        let mut mixed_entries = entries.clone();
+        mixed_entries[1].name = "Mixed.txt".into();
+        assert!(pair_portable_input_entries(mixed_entries, same_object).is_ok());
+
+        for collision in ["assess~1.jso", &entries[0].name] {
+            let mut ambiguous = aliases.clone();
+            ambiguous[0].short_name = Some(collision.to_owned());
+            assert!(pair_portable_input_entries(entries.clone(), ambiguous).is_err());
+        }
+        let mut case_drift = aliases.clone();
+        case_drift[0].name.make_ascii_uppercase();
+        assert!(pair_portable_input_entries(entries.clone(), case_drift).is_err());
+        aliases.pop();
+        assert!(pair_portable_input_entries(entries, aliases).is_err());
     }
 
     #[test]
@@ -2825,6 +2928,7 @@ fn parse_extended_directory_buffer(
                 attributes: info.FileAttributes,
                 ea_size: info.EaSize,
                 reparse_tag: info.ReparsePointTag,
+                portable_alias: None,
             });
         }
         let next = info.NextEntryOffset as usize;

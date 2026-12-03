@@ -40,8 +40,9 @@ use windows::core::PCWSTR;
 
 use crate::exact_dispose::{
     DirectoryEntry, ExactDisposeError, StableFileId, basic_info, enumerate_file_streams, file_size,
-    filesystem_capture_directory_entries, hash_file, reject_case_sensitive_directory,
-    source_directory_entries, stable_id, standard_info, verify_stream_policy,
+    filesystem_capture_directory_entries, hash_file, portable_input_directory_entries,
+    reject_case_sensitive_directory, source_directory_entries, stable_id, standard_info,
+    verify_stream_policy,
 };
 use crate::workspace::{final_path, is_fixed_volume, same_path, verify_local_acl_volume};
 
@@ -254,11 +255,22 @@ impl HeldPortableCopyObject<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PortableObjectObservation {
     id: StableFileId,
+    legacy_file_id: u64,
     attributes: u32,
     link_count: u32,
     size_bytes: u64,
     sha256: Option<[u8; 32]>,
     children: Vec<DirectoryEntry>,
+}
+
+impl PortableObjectObservation {
+    fn matches_entry(&self, entry: &DirectoryEntry) -> bool {
+        self.id.file_id == entry.file_id
+            && entry
+                .portable_alias
+                .as_ref()
+                .is_none_or(|alias| alias.file_id == self.legacy_file_id)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -728,12 +740,16 @@ impl HeldPortableDirectory {
                 let expected_path = final_path(&objects[parent_index].file)
                     .map_err(native)?
                     .join(&child.name);
-                if !same_path(&final_path(&file).map_err(native)?, &expected_path) {
+                let opened_path = final_path(&file).map_err(native)?;
+                if !same_path(&opened_path, &expected_path)
+                    || (policy == DirectoryInspectionPolicy::PortableInput
+                        && opened_path.file_name() != Some(OsStr::new(&child.name)))
+                {
                     return Err(SourceInspectionError::Drift);
                 }
                 let observation = observe_portable_object(&file, directory, policy)?;
                 if observation.id.volume_serial_number != root_id.volume_serial_number
-                    || observation.id.file_id != child.file_id
+                    || !observation.matches_entry(&child)
                 {
                     return Err(SourceInspectionError::Drift);
                 }
@@ -846,6 +862,7 @@ fn observe_portable_object(
     policy: DirectoryInspectionPolicy,
 ) -> Result<PortableObjectObservation, SourceInspectionError> {
     let before = basic_info(file).map_err(exact)?;
+    let legacy_file_id = (u64::from(before.nFileIndexHigh) << 32) | u64::from(before.nFileIndexLow);
     let standard = standard_info(file).map_err(exact)?;
     if before.dwFileAttributes & FORBIDDEN_PORTABLE_ATTRIBUTES != 0 {
         return Err(SourceInspectionError::PolicyRejected(format!(
@@ -861,23 +878,29 @@ fn observe_portable_object(
     if directory {
         reject_case_sensitive_directory(file).map_err(exact)?;
         verify_stream_policy(file, true, 0).map_err(exact)?;
-        let mut children = if policy != DirectoryInspectionPolicy::Evidence {
-            source_directory_entries(file).map_err(exact)?
-        } else {
-            let entries = filesystem_capture_directory_entries(file).map_err(exact)?;
-            if entries.len() > 512 {
-                return Err(SourceInspectionError::BoundsExceeded);
+        let mut children = match policy {
+            DirectoryInspectionPolicy::PortableInput => {
+                portable_input_directory_entries(file).map_err(exact)?
             }
-            let mut names = std::collections::BTreeSet::new();
-            for entry in &entries {
-                portable_relative_path("", &entry.name)?;
-                if !names.insert(entry.name.to_ascii_lowercase()) {
-                    return Err(SourceInspectionError::PolicyRejected(
-                        "Evidence long-name case collision".into(),
-                    ));
+            DirectoryInspectionPolicy::ReplayPackage => {
+                source_directory_entries(file).map_err(exact)?
+            }
+            DirectoryInspectionPolicy::Evidence => {
+                let entries = filesystem_capture_directory_entries(file).map_err(exact)?;
+                if entries.len() > 512 {
+                    return Err(SourceInspectionError::BoundsExceeded);
                 }
+                let mut names = std::collections::BTreeSet::new();
+                for entry in &entries {
+                    portable_relative_path("", &entry.name)?;
+                    if !names.insert(entry.name.to_ascii_lowercase()) {
+                        return Err(SourceInspectionError::PolicyRejected(
+                            "Evidence long-name case collision".into(),
+                        ));
+                    }
+                }
+                entries
             }
-            entries
         };
         // The held child handles independently bind identity, shape, content,
         // and stream policy. Do not retain the directory entry's EA byte count:
@@ -889,6 +912,7 @@ fn observe_portable_object(
         children.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(PortableObjectObservation {
             id: stable_id(file).map_err(exact)?,
+            legacy_file_id,
             attributes: before.dwFileAttributes,
             link_count: standard.NumberOfLinks,
             size_bytes: 0,
@@ -917,6 +941,7 @@ fn observe_portable_object(
         }
         Ok(PortableObjectObservation {
             id: stable_id(file).map_err(exact)?,
+            legacy_file_id,
             attributes: before.dwFileAttributes,
             link_count: standard.NumberOfLinks,
             size_bytes,
@@ -1401,12 +1426,6 @@ mod tests {
         );
         assert!(fs::rename(&directory, root.0.join("moved")).is_err());
         held.revalidate().unwrap();
-        // Native portable-input inspection remains strict when this volume
-        // generates aliases; evidence capture does not alter that path.
-        let native_root = &held.0.objects[0].file;
-        if source_directory_entries(native_root).is_err() {
-            assert!(HeldPortableDirectory::open(&root.0).is_err());
-        }
     }
 
     #[test]
@@ -1681,6 +1700,57 @@ mod tests {
         assert!(fs::write(nested.join("app.exe"), b"changed").is_err());
         assert!(fs::rename(&root.0, root.0.with_extension("moved")).is_err());
         held.revalidate().unwrap();
+    }
+
+    #[test]
+    fn portable_input_binds_both_ids_and_revalidates_observed_aliases() {
+        let root = Root::new();
+        let directory = root.0.join("long-directory-name");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("long-document-name.txt"), b"portable").unwrap();
+        let mut held = HeldPortableDirectory::open(&root.0).unwrap();
+        assert_eq!(
+            held.manifest().entries[1].relative_path,
+            "long-directory-name/long-document-name.txt"
+        );
+        held.revalidate().unwrap();
+
+        let root_entry = &held.objects[0].observation.children[0];
+        let directory_observation = &held.objects[1].observation;
+        assert!(directory_observation.matches_entry(root_entry));
+        let mut substituted = root_entry.clone();
+        substituted.portable_alias.as_mut().unwrap().file_id ^= 1;
+        assert!(!directory_observation.matches_entry(&substituted));
+        substituted = root_entry.clone();
+        substituted.file_id[0] ^= 1;
+        assert!(!directory_observation.matches_entry(&substituted));
+
+        let has_alias = held
+            .objects
+            .iter()
+            .flat_map(|object| &object.observation.children)
+            .any(|entry| entry.portable_alias.as_ref().unwrap().short_name.is_some());
+        assert_eq!(
+            HeldPortableDirectory::open_replay_package(&root.0).is_err(),
+            has_alias
+        );
+
+        // A different alternate-name observation must invalidate the held source
+        // even when the manifest long names, file IDs and all bytes still match.
+        let observed = &mut held.objects[0].observation.children[0]
+            .portable_alias
+            .as_mut()
+            .unwrap()
+            .short_name;
+        *observed = if observed.is_some() {
+            None
+        } else {
+            Some("OTHER~1".into())
+        };
+        assert!(matches!(
+            held.revalidate(),
+            Err(SourceInspectionError::Drift)
+        ));
     }
 
     #[test]
