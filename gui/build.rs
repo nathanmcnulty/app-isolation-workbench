@@ -11,6 +11,7 @@ fn main() {
             "prepare_application_assessment",
             "compare_retained_assessments",
             "load_reviewed_msi_session",
+            "load_msi_install_discovery",
             "review_replay_packages",
             "review_msi_replay_package",
             "analyze_package",

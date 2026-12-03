@@ -148,13 +148,20 @@ pub fn verify_windows_sandbox_msi_entry_point(
         .map(VerifiedWsbMsiEntryPoint)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbMsiInstallDiscoveryReport {
+    pub run_id: String,
+    pub installer_sha256: String,
+    pub recorded_cleanup_verified: bool,
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+}
+
 impl WsbMsiAssessmentReport {
-    pub fn select_entry_point(
+    fn install_only_discovery(
         &self,
-        relative_path: &str,
-    ) -> Result<WsbMsiEntryPointSelection, RunnerError> {
-        let discovery = self
-            .scenario
+    ) -> Result<&aiw_provider_wsb::MsiInstallDiscovery, RunnerError> {
+        self.scenario
             .install_discovery
             .as_ref()
             .filter(|_| {
@@ -164,7 +171,23 @@ impl WsbMsiAssessmentReport {
                         == aiw_provider_wsb::ImportedMsiScenarioStatus::Succeeded
                     && self.scenario.install_exit_code == 0
             })
-            .ok_or_else(|| RunnerError::Receipt("run has no verified install discovery".into()))?;
+            .ok_or_else(|| RunnerError::Receipt("run has no verified install discovery".into()))
+    }
+
+    pub fn install_discovery_report(&self) -> Result<WsbMsiInstallDiscoveryReport, RunnerError> {
+        Ok(WsbMsiInstallDiscoveryReport {
+            discovery: self.install_only_discovery()?.clone(),
+            run_id: self.run_id.clone(),
+            installer_sha256: self.scenario.installer_sha256.clone(),
+            recorded_cleanup_verified: self.recorded_cleanup_verified,
+        })
+    }
+
+    pub fn select_entry_point(
+        &self,
+        relative_path: &str,
+    ) -> Result<WsbMsiEntryPointSelection, RunnerError> {
+        let discovery = self.install_only_discovery()?;
         let candidate = discovery.select_candidate(relative_path).ok_or_else(|| {
             RunnerError::Receipt("path is absent from verified candidates".into())
         })?;

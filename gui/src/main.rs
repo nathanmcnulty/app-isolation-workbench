@@ -414,6 +414,25 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn load_msi_install_discovery(
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        guest_agent_sha256: String,
+    ) -> std::result::Result<aiw_runner::WsbMsiInstallDiscoveryReport, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::load_msi_install_discovery(
+                &workspace,
+                &run_id,
+                &project,
+                &guest_agent_sha256,
+            )
+        })
+        .await
+        .map_err(|_| "The desktop could not finish verifying MSI install discovery.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn load_reviewed_msi_session(
         workspace: PathBuf,
         run_id: String,
@@ -1304,6 +1323,7 @@ mod desktop {
                 prepare_application_assessment,
                 compare_retained_assessments,
                 load_reviewed_msi_session,
+                load_msi_install_discovery,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,

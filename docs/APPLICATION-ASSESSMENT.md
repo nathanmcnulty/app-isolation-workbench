@@ -186,9 +186,9 @@ and retained reports under `C:\aiw\reviewed-msi-document-bbb0d4a-tools-r1`.
 ### Reopen a reviewed MSI operator session in the desktop
 
 On the original Windows host, go to **Results** and choose **Open a retained
-reviewed MSI operator session**. Select the workspace from preparation and the
+MSI report**. Select the workspace from preparation and the
 original JSON or YAML project. Enter the run ID and the independently enrolled
-guest-agent SHA-256. Choose **Open retained session** to verify the protected
+guest-agent SHA-256. Choose **Open operator session** to verify the protected
 records through the same verifier as `run report-wsb-msi-run`.
 
 A completed operator session shows window readiness, natural exit and
@@ -198,6 +198,13 @@ no accepted edit measurement. An unsuccessful attempt shows the recorded
 outcome and historical cleanup, and labels retained guest diagnostics by
 their evidence status. The report reads the existing records. Document
 reopening, general compatibility and effective isolation remain unmeasured.
+
+For a generic install-only run, use **Open install discovery** with the same
+four inputs. The read-only view shows the installer digest, machine registration,
+historical cleanup and completeness of the registered executable key-path scan.
+Each observed candidate retains its Program Files relative path, component GUID,
+byte count and SHA-256. An incomplete scan can return zero or more candidates.
+Entry-point selection and approval remain separate.
 
 ### Package and replay a reviewed MSI
 

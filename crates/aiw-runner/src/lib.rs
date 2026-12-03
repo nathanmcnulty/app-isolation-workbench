@@ -109,8 +109,8 @@ mod preparation;
 pub use assessment_report::{
     AssessmentEvidenceGap, FailureProgressEvidence, UnverifiedGuestDiagnostic,
     VerifiedMsiFailureProgress, WSB_MSI_DOCUMENT_EXPORT_SCHEMA_VERSION, WsbMsiAssessmentReport,
-    WsbMsiDocumentExport, WsbMsiEntryPointSelection, WsbMsiInteractiveReport,
-    WsbMsiRecordedExecution, WsbMsiRunReport, WsbMsiUnsuccessfulReport,
+    WsbMsiDocumentExport, WsbMsiEntryPointSelection, WsbMsiInstallDiscoveryReport,
+    WsbMsiInteractiveReport, WsbMsiRecordedExecution, WsbMsiRunReport, WsbMsiUnsuccessfulReport,
 };
 #[cfg(windows)]
 pub use assessment_report::{

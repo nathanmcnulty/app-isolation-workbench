@@ -58,12 +58,12 @@ struct ReviewedMsiDiagnostic {
     summary: String,
 }
 
-pub fn load_reviewed_msi_session(
+fn hold_msi_inputs(
     workspace: &Path,
     run_id: &str,
     project: &Path,
     guest_agent_sha256: &str,
-) -> Result<ReviewedMsiSession, String> {
+) -> Result<(LocalChain, LocalChain), String> {
     if run_id.trim().is_empty() {
         return Err("Enter the retained run ID.".into());
     }
@@ -78,6 +78,35 @@ pub fn load_reviewed_msi_session(
         .map_err(|error| format!("{error:#}"))?;
     let project = hold_location("original project file", project, LocalLocationKind::File)
         .map_err(|error| format!("{error:#}"))?;
+    Ok((workspace, project))
+}
+
+pub fn load_msi_install_discovery(
+    workspace: &Path,
+    run_id: &str,
+    project: &Path,
+    guest_agent_sha256: &str,
+) -> Result<aiw_runner::WsbMsiInstallDiscoveryReport, String> {
+    let (workspace, project) = hold_msi_inputs(workspace, run_id, project, guest_agent_sha256)?;
+    let project_document = application_assessment::read_assessment_project(project.resolved_path())
+        .map_err(|error| format!("{error:#}"))?;
+    aiw_runner::report_windows_sandbox_msi(
+        workspace.resolved_path(),
+        run_id,
+        &project_document,
+        &guest_agent_sha256.to_ascii_lowercase(),
+    )
+    .and_then(|report| report.install_discovery_report())
+    .map_err(|error| format!("{error:#}"))
+}
+
+pub fn load_reviewed_msi_session(
+    workspace: &Path,
+    run_id: &str,
+    project: &Path,
+    guest_agent_sha256: &str,
+) -> Result<ReviewedMsiSession, String> {
+    let (workspace, project) = hold_msi_inputs(workspace, run_id, project, guest_agent_sha256)?;
     let project_document = application_assessment::read_assessment_project(project.resolved_path())
         .map_err(|error| format!("{error:#}"))?;
     let report = aiw_runner::report_windows_sandbox_reviewed_msi_operator_session(
