@@ -892,9 +892,15 @@ mod tests {
         let root = Root::new();
         let source_path = root.0.join("portable");
         fs::create_dir(&source_path).unwrap();
-        fs::create_dir(source_path.join("bin")).unwrap();
+        fs::create_dir(source_path.join("application-tools")).unwrap();
         fs::create_dir(source_path.join("empty")).unwrap();
-        fs::write(source_path.join("bin").join("app.exe"), b"portable-app").unwrap();
+        fs::write(
+            source_path
+                .join("application-tools")
+                .join("application-tool.exe"),
+            b"portable-app",
+        )
+        .unwrap();
         fs::write(source_path.join("readme.txt"), b"readme").unwrap();
         let held = HeldPortableDirectory::open(&source_path).unwrap();
         let receipt = import_portable_directory(&root.0, "portable-001", &held).unwrap();
@@ -910,8 +916,8 @@ mod tests {
         assert_eq!(
             fs::read(
                 Path::new(&receipt.payload_directory.final_path)
-                    .join("bin")
-                    .join("app.exe")
+                    .join("application-tools")
+                    .join("application-tool.exe")
             )
             .unwrap(),
             b"portable-app"
