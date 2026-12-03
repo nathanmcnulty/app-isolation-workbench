@@ -634,6 +634,45 @@ JSON bytes. The export refused changed report data, existing files and
 destinations in the evidence folder. Five source records matched their
 original hashes after the proof.
 
+## Packaged desktop acceptance with Windows Sort
+
+On December 2, 2026, the unsigned x64 desktop ZIP from revision
+`5d624716fc3bba0ffff4f05a17e270fe09b9a825` passed exact inventory verification
+after transfer to VM107. The operator used the extracted binaries and supplied
+assessment files through the GUI. The worker had no compiler on its PATH.
+Windows Sort was outside the repository fixture corpus. The input was the VM's
+Microsoft-signed inbox `sort.exe` (version `10.0.26100.1`, 49,152 bytes). The
+declared workflow sorted five ASCII CRLF records, including a duplicate, using
+`/l C input.txt /o sorted.txt`. [Microsoft Sort reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sort).
+
+Both modes previewed with zero provider calls and zero application executions.
+In the GUI, preparation recorded `pendingApproval` without acquiring or mutating
+the provider. The operator confirmed the exact plan hash and selected Start as
+a separate action. Classic AppContainer ran in Windows Sandbox `0.8.114.0`,
+with guest Windows build `26100.9974`. All four steps passed, including launch
+with exit code zero and the exact 25-byte output assertion. The report recorded
+authenticated local Start, complete stdout and stderr capture, and verified
+cleanup. The operator exported the verified report from the GUI to a new file
+outside the retained evidence root.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Desktop ZIP | `d23f149f0fa5b7811e2d98bbadb77d5ac9af0b0022fed971c4a6051c8ba88916` |
+| Package receipt | `e063fee0d495cc48a845672ac7eee8225f2ec7f7791a31298652ee499e0095f9` |
+| Windows Sort EXE | `c887e1dab6255d334254817c5b2f51c4aed2d67816c7e55d69c7759acb951c9e` |
+| Enrolled guest agent | `4065ed417fd2047bea93eb4bd99fa9f758e975546200f7da3c7fa2054903fd96` |
+| Input text | `c4385745a055d6d04a116b5bbbc5e8a3a8fcc9c753a6161f14046887ea2f1734` |
+| Observed sorted output | `0fb1f8951da003c502a4497ad6de2f3eb1c19b066260fbf61dadf03efad2c442` |
+| Exported report | `08a0c5369d2c9e32256b17c971490c6c4722f8482a400b573316770341be8cbf` |
+
+The evidence for `assessment-1796260667258730900` lives under
+`C:\aiw\packaged-sort-20261202-r1\sort-evidence` on VM107. The controller keeps a
+verified copy of `sort-report.json` with `verified-handoff.json` under
+`C:\aiw\generic-assessment-108\packaged-desktop-5d624716fc3b-r1`. The report's
+declared workflow passed. Its broader outcome remains `insufficientEvidence`,
+including for descendants, network denial and effective isolation. The R5
+fixture matrix and independent holdout remain open.
+
 ## Compare generic retained assessments in the desktop
 
 In **Results → Compare retained application assessments**, choose the workspace

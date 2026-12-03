@@ -9,6 +9,11 @@ records merged revisions, checks and issue dispositions.
 
 ## Measured scope
 
+- A verified desktop ZIP ran the generic Windows Sort workflow through the GUI
+  on VM107. The operator reviewed the plan, approved it, started the Sandbox,
+  and exported the verified JSON. The exact output hash and cleanup passed.
+  [Packaged desktop acceptance](APPLICATION-ASSESSMENT.md#packaged-desktop-acceptance-with-windows-sort).
+
 - Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
   and Classic AppContainer. Both retained authenticated staging, root, exit,
   capture and cleanup evidence. Broader coverage remains unmeasured.
@@ -48,8 +53,8 @@ records merged revisions, checks and issue dispositions.
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
 
 - Broader normal-use workflows, effective descendant and policy measurements,
-  packaged desktop acceptance, the fixture matrix and independent holdout, and
-  retirement of fixed execution remain open. Draft #111 stays paused as a
+  the fixture matrix and independent holdout, and retirement of fixed execution
+  remain open. Draft #111 stays paused as a
   legacy research record. Its lifetime, image and job-accounting mechanisms
   need generic collector integration and tests before supporting descendant claims.
   [Migration and acceptance gates](APPLICATION-AGNOSTIC-MIGRATION.md#shipped-replacements-and-remaining-work).
