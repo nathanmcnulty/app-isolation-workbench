@@ -63,7 +63,7 @@ scenarios; they do not justify new app adapters or restore the old profile seque
 | LibreOffice | Manifest reviewed. | Installer execution, Writer editing, and PDF export. |
 | Firefox | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
 | Chrome | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
-| VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes and hit a protected intake refusal. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable preflight](#vlc-portable-wav-preflight). | Portable media processing, playback, and seek. |
+| VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes in R1. After the R1 intake refusals, R2 verified protected intake of the complete vendor tree. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable trial](#vlc-portable-wav-preflight). | Portable execution in Ordinary and Classic AppContainer, WAV remux, playback, and seek. |
 | Notepad++ | The 8.9.9.1 MSI installed and discovered the reviewed editor. A fresh operator session verified an exact guest-local edit and save. A second session refused the unchanged document. Both verified cleanup. [MSI document trial](APPLICATION-ASSESSMENT.md#native-notepad-edit-and-save-control). | Reopen with the saved text, plus the EXE and portable variants. |
 
 The independent holdout and broader isolation measurements remain open.
@@ -109,6 +109,8 @@ sanitized reports, comparison, and `worker-handoff.md` under
 
 ### VLC portable WAV preflight
 
+#### R1 preview and intake refusals
+
 On December 3, 2026, VM107 extracted the official VLC 3.0.24 Windows x64 ZIP.
 The archive matched the publisher's SHA-256
 `fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323`.
@@ -135,6 +137,28 @@ processing, playback, and seek remain unmeasured.
 VM107 retains the vendor archive, compared inventories, previews, rejected
 intake diagnostic, and incomplete workspace under
 `C:\aiw\r5-vlc-portable-20261203-r1`.
+
+#### R2 protected intake
+
+VM107 extracted the same pinned official VLC 3.0.24 Windows x64 ZIP into a
+fresh directory and left the NTFS short names in place. The CLI at
+`cca7f1185dd13607149d5cd72b2a1fa61f0263f2` imported the complete tree.
+Reopening the protected receipt verified all 845 entries, including 584 files
+totaling 197,063,123 bytes, against the same source manifest. The original
+`LIBVLC~1.DLL` short name still resolved on the source after import. The
+protected copy passed strict destination verification, including the literal
+locale path in the table below. [Portable intake change](https://github.com/nathanmcnulty/app-isolation-workbench/pull/184), [immutable intake contract](IMMUTABLE-SOURCE-INTAKE.md#coverage-at-the-reviewed-revision).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Portable source manifest | `33c1f5b2fe451f1fd68fa9c336a3f0fdf332fd679a6a55495571f25ec84d5c93` |
+| `locale/ca@valencia/LC_MESSAGES/vlc.mo` | `d8d13f74b23d61f733ca7cddbf3f570b3ed5b89968168f298d9486ee36428a4c` |
+| Emitted CLI `receipt.json` | `94e52523d09328759e775f9e956edde225347028cbf222743e68616abd8aca60` |
+| Emitted CLI `verify.json` | `7d08b0f1a89fd5a0f9e18aa3c78f2be5b29afdc51cd7aeb6d0e73fa28e1e70e7` |
+
+The protected intake remains on VM107. The emitted CLI records are retained in
+the local raw evidence archive. Portable execution in Ordinary and Classic
+AppContainer and the WAV output remain unmeasured.
 
 ## Historical local inventory and plans
 
