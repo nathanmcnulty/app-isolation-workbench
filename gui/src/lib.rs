@@ -323,6 +323,7 @@ impl Controller {
             return Ok(rx);
         }
         i.snapshot.phase = Phase::Approved;
+        i.snapshot.progress = None;
         i.snapshot.start_challenge_id = Some(Uuid::new_v4().to_string());
         i.pending = Some(Pending::Start(tx));
         Ok(rx)
@@ -1141,12 +1142,17 @@ mod tests {
         assert_eq!(recording.progress.as_deref(), Some("Recording approval."));
         assert!(recording.start_challenge_id.is_none());
         let start = c.offer_start(&id).unwrap();
-        let challenge = c.snapshot().start_challenge_id.unwrap();
-        assert_eq!(c.snapshot().phase, Phase::Approved);
+        let approved = c.snapshot();
+        let challenge = approved.start_challenge_id.unwrap();
+        assert_eq!(approved.phase, Phase::Approved);
+        assert!(approved.progress.is_none());
         assert!(start.try_recv().is_err());
         assert!(c.start(&id, "stale").is_err());
         c.start(&id, &challenge).unwrap();
         assert!(start.recv().unwrap());
+        let running = c.snapshot();
+        assert_eq!(running.phase, Phase::Running);
+        assert!(running.progress.is_none());
         assert!(c.start(&id, &challenge).is_err());
         assert!(c.cancel(&id).is_err());
         assert!(!c.request_close());

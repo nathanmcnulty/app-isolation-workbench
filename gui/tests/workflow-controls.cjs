@@ -227,9 +227,7 @@ test("generic assessment prepares selected files, then requires separate approva
     if (name === "load_retained_report") throw new Error("Choose a retained workspace.");
     assert.equal(name, "start_approved_workflow");
     assert.deepEqual({ ...args }, { workflowId, challengeId: "start-once" });
-    snapshot = { phase: "completed", workflowId, result: { ...run, outcome: "verified", canExportDocument: false, liveGenericAssessment: true,
-      reportMarkdown: JSON.stringify({ schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: run.runId,
-        evidenceStatus: "authenticatedLocalStart", recordedCleanupVerified: true, evidence: { workflowStatus: "passed" }, gaps: ["Descendants unmeasured"] }) } };
+    snapshot = { ...snapshot, phase: "running", startChallengeId: null };
   });
   const click = id => element(id).handlers.click();
   const type = (id, value) => { element(id).value = value; element(id).handlers.input(); };
@@ -293,12 +291,19 @@ test("generic assessment prepares selected files, then requires separate approva
   assert.equal(element("start").disabled, true);
   assert.ok(!calls.some(call => call.name === "start_approved_workflow"));
 
-  snapshot = { ...snapshot, phase: "approved", startChallengeId: "start-once" };
+  snapshot = { ...snapshot, phase: "approved", progress: null, startChallengeId: "start-once" };
   await poll();
   assert.equal(element("approve").disabled, true);
   assert.equal(element("start").disabled, false);
   assert.ok(!calls.some(call => call.name === "start_approved_workflow"));
   await click("start");
+  assert.equal(element("progressSummary").textContent,
+    "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.");
+
+  snapshot = { phase: "completed", workflowId, result: { ...run, outcome: "verified", canExportDocument: false, liveGenericAssessment: true,
+    reportMarkdown: JSON.stringify({ schemaVersion: "aiw.dev/generic-application-run-report/v0alpha3", runId: run.runId,
+      evidenceStatus: "authenticatedLocalStart", recordedCleanupVerified: true, evidence: { workflowStatus: "passed" }, gaps: ["Descendants unmeasured"] }) } };
+  await poll();
   assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
   assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
   assert.equal(element("reviewOutputsSection").hidden, true);
