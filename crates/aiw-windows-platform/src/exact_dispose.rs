@@ -1536,38 +1536,103 @@ fn stabilized_eas_with_policy(
     directory: bool,
     allow_file_hash_only: bool,
 ) -> Result<ExtendedAttributeBinding, ExactDisposeError> {
-    let mut previous = None::<ExtendedAttributeBinding>;
-    let mut matching_observations = 0usize;
-    for attempt in 0..EA_STABILIZATION_ATTEMPTS {
-        match query_extended_attributes_with_policy(file, directory, true, allow_file_hash_only) {
+    let mut state = EaStability::default();
+    for attempt in 1..=EA_STABILIZATION_ATTEMPTS {
+        let sample =
+            query_extended_attributes_with_policy(file, directory, true, allow_file_hash_only);
+        if let Some(binding) = state.observe(sample, attempt)? {
+            return Ok(binding);
+        }
+        std::thread::sleep(EA_SAMPLE_INTERVAL);
+    }
+    unreachable!("observe resolves or rejects the final attempt")
+}
+
+const EA_SAMPLE_INTERVAL: Duration = Duration::from_millis(5);
+pub(crate) const PORTABLE_EA_BATCH_SIZE: usize = 32;
+
+#[derive(Default)]
+struct EaStability {
+    previous: Option<ExtendedAttributeBinding>,
+    matching: usize,
+}
+
+impl EaStability {
+    fn observe(
+        &mut self,
+        sample: Result<ExtendedAttributeBinding, ExactDisposeError>,
+        attempt: usize,
+    ) -> Result<Option<ExtendedAttributeBinding>, ExactDisposeError> {
+        match sample {
             Ok(observed) => {
-                matching_observations = if previous.as_ref().is_some_and(|prior| prior == &observed)
-                {
-                    matching_observations + 1
+                self.matching = if self.previous.as_ref() == Some(&observed) {
+                    self.matching + 1
                 } else {
                     1
                 };
                 if (!observed.entries.is_empty()
-                    && matching_observations >= EA_NONEMPTY_STABLE_OBSERVATIONS)
-                    || (observed.entries.is_empty() && attempt + 1 == EA_STABILIZATION_ATTEMPTS)
+                    && self.matching >= EA_NONEMPTY_STABLE_OBSERVATIONS)
+                    || (observed.entries.is_empty() && attempt == EA_STABILIZATION_ATTEMPTS)
                 {
-                    return Ok(observed);
+                    return Ok(Some(observed));
                 }
-                previous = Some(observed);
+                self.previous = Some(observed);
             }
-            Err(ExactDisposeError::TransientSmartLockerEa) => {
-                previous = None;
-                matching_observations = 0;
-            }
+            Err(ExactDisposeError::TransientSmartLockerEa) => *self = Self::default(),
             Err(error) => return Err(error),
         }
-        if attempt + 1 < EA_STABILIZATION_ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(5));
+        if attempt == EA_STABILIZATION_ATTEMPTS {
+            return Err(ExactDisposeError::Rejected(
+                "kernel EA metadata did not stabilize to an exact allowed set".into(),
+            ));
         }
+        Ok(None)
     }
-    Err(ExactDisposeError::Rejected(
-        "kernel EA metadata did not stabilize to an exact allowed set".into(),
-    ))
+}
+
+pub(crate) fn stabilized_portable_batch(
+    objects: &[(&File, bool)],
+) -> Result<Vec<ExtendedAttributeBinding>, ExactDisposeError> {
+    sample_portable_batch(
+        objects.len(),
+        |index| {
+            let (file, directory) = objects[index];
+            query_extended_attributes_with_policy(file, directory, true, true)
+        },
+        std::thread::sleep,
+    )
+}
+
+fn sample_portable_batch(
+    count: usize,
+    mut query: impl FnMut(usize) -> Result<ExtendedAttributeBinding, ExactDisposeError>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<Vec<ExtendedAttributeBinding>, ExactDisposeError> {
+    if count > PORTABLE_EA_BATCH_SIZE {
+        return Err(ExactDisposeError::Rejected(
+            "portable EA batch exceeds limit".into(),
+        ));
+    }
+    let mut slots: Vec<_> = (0..count).map(|_| (EaStability::default(), None)).collect();
+    for attempt in 1..=EA_STABILIZATION_ATTEMPTS {
+        let mut pending = false;
+        for (index, (state, result)) in slots.iter_mut().enumerate() {
+            if result.is_none() {
+                *result = state.observe(query(index), attempt)?;
+                pending |= result.is_none();
+            }
+        }
+        if !pending {
+            return Ok(slots
+                .into_iter()
+                .map(|(_, result)| result.expect("all slots resolved"))
+                .collect());
+        }
+        // Even the last query in this round completes a full interval before
+        // the first query in the next. Each unresolved object is queried once.
+        sleep(EA_SAMPLE_INTERVAL);
+    }
+    unreachable!("observe resolves or rejects the final attempt")
 }
 
 fn verify_expected(
@@ -4196,6 +4261,114 @@ mod tests {
                 .iter()
                 .zip(ALLOWED_KERNEL_EAS_WITH_FILE_HASH)
                 .all(|(entry, expected)| entry.name == expected)
+        );
+    }
+
+    fn file_hash_sample(value: u8) -> ExtendedAttributeBinding {
+        let bytes = synthetic_ea_buffer(&[("$KERNEL.PURGE.SEC.FILEHASH", 0, &[value])]);
+        parse_extended_attributes_with_policy(&bytes, bytes.len() as u32, false, true, true)
+            .unwrap()
+    }
+
+    #[test]
+    fn portable_ea_batch_preserves_each_observation_window_and_order() {
+        use std::cell::Cell;
+
+        let clock = Cell::new(Duration::ZERO);
+        let mut finished_at = [None; 4];
+        let mut attempts = [0; 4];
+        let mut sleeps = 0;
+        let bindings = sample_portable_batch(
+            4,
+            |index| {
+                let now = clock.get();
+                if let Some(end) = finished_at[index] {
+                    assert!(now >= end + EA_SAMPLE_INTERVAL);
+                }
+                let end = now + Duration::from_millis(index as u64 + 1);
+                clock.set(end);
+                finished_at[index] = Some(end);
+                attempts[index] += 1;
+                match index {
+                    0 => Ok(file_hash_sample(1)),
+                    // Every sample projects to the same empty receipt evidence.
+                    // Raw stability must still restart when the kernel cache changes.
+                    1 if attempts[index] <= 19 => Ok(file_hash_sample(2)),
+                    1 => Ok(file_hash_sample(3)),
+                    2 if attempts[index] == 20 => Err(ExactDisposeError::TransientSmartLockerEa),
+                    2 => Ok(file_hash_sample(4)),
+                    3 if attempts[index] < 40 => Err(ExactDisposeError::TransientSmartLockerEa),
+                    3 => empty_ea_binding(),
+                    _ => unreachable!(),
+                }
+            },
+            |duration| {
+                assert_eq!(duration, Duration::from_millis(5));
+                sleeps += 1;
+                clock.set(clock.get() + duration);
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, [20, 39, 40, 40]);
+        assert_eq!(sleeps, 39);
+        assert_eq!(
+            bindings,
+            [
+                file_hash_sample(1),
+                file_hash_sample(3),
+                file_hash_sample(4),
+                empty_ea_binding().unwrap()
+            ]
+        );
+    }
+
+    #[test]
+    fn portable_ea_batch_rejects_bad_or_unsettled_members_without_an_extra_attempt() {
+        for transient_last in [false, true] {
+            let mut attempts = [0; 2];
+            let mut sleeps = 0;
+            let result = sample_portable_batch(
+                2,
+                |index| {
+                    attempts[index] += 1;
+                    if index == 0 {
+                        return Ok(file_hash_sample(0));
+                    }
+                    if transient_last && attempts[index] == 40 {
+                        return Err(ExactDisposeError::TransientSmartLockerEa);
+                    }
+                    Ok(file_hash_sample(attempts[index] % 2))
+                },
+                |_| sleeps += 1,
+            );
+            assert!(matches!(result, Err(ExactDisposeError::Rejected(_))));
+            assert_eq!(attempts, [20, 40]);
+            assert_eq!(sleeps, 39);
+        }
+
+        let mut queried = Vec::new();
+        let result = sample_portable_batch(
+            3,
+            |index| {
+                queried.push(index);
+                if index == 1 {
+                    return Err(ExactDisposeError::Rejected("unexpected EA".into()));
+                }
+                empty_ea_binding()
+            },
+            |_| panic!("fatal errors must not retry"),
+        );
+        assert!(
+            matches!(result, Err(ExactDisposeError::Rejected(message)) if message == "unexpected EA")
+        );
+        assert_eq!(queried, [0, 1]);
+        assert!(
+            sample_portable_batch(
+                PORTABLE_EA_BATCH_SIZE + 1,
+                |_| unreachable!(),
+                |_| unreachable!()
+            )
+            .is_err()
         );
     }
 
