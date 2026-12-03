@@ -57,6 +57,8 @@ records merged revisions, checks and issue dispositions.
 - The desktop can prepare, approve, start, and cancel generic assessments. It can reopen and export retained reports and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
+  Results can also reopen [MSI install discovery](APPLICATION-ASSESSMENT.md#reopen-a-reviewed-msi-operator-session-in-the-desktop)
+  to show machine registration, scan completeness and the observed executable key paths.
 
 - Reviewed MSI operator plans verified an exact guest-local edit and save on
   VM107. A fresh unchanged control failed and verified cleanup. Reopening

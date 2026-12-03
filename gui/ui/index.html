@@ -22,15 +22,31 @@
     <section id="resultsPanel" class="card hidden" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
       <section aria-labelledby="reviewed-msi-title">
-        <h3 id="reviewed-msi-title">Open a retained reviewed MSI operator session</h3>
+        <h3 id="reviewed-msi-title">Open a retained MSI report</h3>
         <div class="field-grid">
           <div class="field"><label for="reviewedMsiWorkspace">Retained workspace</label><div class="input-action"><input id="reviewedMsiWorkspace" type="text" readonly><button id="chooseReviewedMsiWorkspace" class="secondary" type="button" disabled>Choose folder</button></div></div>
           <label class="field">Run ID<input id="reviewedMsiRunId" type="text" spellcheck="false" autocomplete="off"></label>
           <div class="field"><label for="reviewedMsiProject">Original project</label><div class="input-action"><input id="reviewedMsiProject" type="text" readonly><button id="chooseReviewedMsiProject" class="secondary" type="button" disabled>Choose project</button></div></div>
           <label class="field">Independently supplied guest-agent SHA-256<input id="reviewedMsiGuestHash" class="mono" type="text" spellcheck="false" autocomplete="off" maxlength="64"></label>
         </div>
-        <button id="openReviewedMsiSession" class="primary" type="button" disabled>Open retained session</button>
+        <button id="openMsiDiscovery" class="primary" type="button" disabled>Open install discovery</button>
+        <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open operator session</button>
         <p id="reviewedMsiStatus" role="status"></p>
+        <div id="msiDiscoveryResult" class="hidden">
+          <div class="result-grid">
+            <div class="result-fact"><span>Product code</span><strong id="msiDiscoveryProduct" class="mono"></strong></div>
+            <div class="result-fact"><span>Installer SHA-256</span><strong id="msiDiscoveryInstaller" class="mono"></strong></div>
+            <div class="result-fact"><span>Machine registration</span><strong id="msiDiscoveryRegistration"></strong></div>
+            <div class="result-fact"><span>Historical cleanup</span><strong id="msiDiscoveryCleanup"></strong></div>
+          </div>
+          <h4>Registered executable key paths</h4>
+          <p id="msiDiscoveryScan"></p>
+          <div id="msiDiscoveryTable" class="results-scroll hidden" tabindex="0" aria-label="Discovered executable paths relative to Program Files"><table>
+            <thead><tr><th>Path relative to Program Files</th><th>Component GUID</th><th>Size (bytes)</th><th>SHA-256</th></tr></thead>
+            <tbody id="msiDiscoveryCandidates"></tbody>
+          </table></div>
+          <p class="helper">The scan covers registered executable file key paths under Program Files. Shortcuts and other installed files fall outside its scope.</p>
+        </div>
         <div id="reviewedMsiResult" class="hidden">
           <div class="result-grid">
             <div class="result-fact"><span>Session outcome</span><strong id="reviewedMsiOutcome"></strong></div>

@@ -498,6 +498,68 @@ test("reviewed MSI Results use only the retained verifier and show exact accepte
   assert.ok(calls.every(call => ["get_state", "choose_input", "load_reviewed_msi_session"].includes(call.name)));
 });
 
+test("install discovery renders the bounded verified roster and discards refused or stale results", async () => {
+  const runId = "discovery", workspace = "C:\\runs\\install", project = "C:\\input\\project.yaml";
+  const pin = "a".repeat(64), installerSha256 = "b".repeat(64);
+  const productCode = "{A1234567-89AB-CDEF-0123-456789ABCDEF}";
+  const d = { productCode, beforeInstall: { status: "notRegistered" }, afterInstall: { status: "installed" },
+    candidateScanComplete: true, candidates: [] };
+  const report = { runId, installerSha256, recordedCleanupVerified: true, discovery: d };
+  let respond = () => report;
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") return args.kind === "workspace" ? workspace : project;
+    assert.equal(name, "load_msi_install_discovery");
+    assert.deepEqual({ ...args }, { workspace, project, runId, guestAgentSha256: pin });
+    return respond();
+  });
+  const set = (id, value) => { element(id).value = value; element(id).handlers.input(); };
+  const open = element("openMsiDiscovery");
+  assert.equal(open.disabled, true);
+  await element("chooseReviewedMsiWorkspace").handlers.click();
+  await element("chooseReviewedMsiProject").handlers.click();
+  set("reviewedMsiRunId", runId);
+  set("reviewedMsiGuestHash", pin);
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryInstaller").textContent, installerSha256);
+  assert.equal(element("msiDiscoveryProduct").textContent, productCode);
+  assert.equal(element("msiDiscoveryRegistration").textContent, "Not registered → Installed");
+  assert.equal(element("msiDiscoveryCleanup").textContent, "Verified");
+  assert.match(element("msiDiscoveryScan").textContent, /^Scan complete\. No executable key paths were observed\./);
+  assert.equal(element("msiDiscoveryTable").hidden, true);
+
+  d.candidateScanComplete = false;
+  await open.handlers.click();
+  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. No executable key paths were observed\./);
+  d.candidates = ["Vendor\\a.EXE", "Vendor\\Mixed<fixture>\u202e.exe"].map((relativePath, i) =>
+    ({ relativePath, componentCode: productCode, sizeBytes: 1024 + i, sha256: String(i + 1).repeat(64) }));
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryTable").hidden, false);
+  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. 2 executable key paths observed/);
+  const rows = element("msiDiscoveryCandidates");
+  assert.deepEqual(rows.children.map(row => row.children.map(cell => cell.textContent)), [
+    ["Vendor\\a.EXE", productCode, "1024", "1".repeat(64)],
+    ["Vendor\\Mixed<fixture>\\u202e.exe", productCode, "1025", "2".repeat(64)],
+  ]);
+  respond = () => { throw new Error("run has no verified install discovery"); };
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryResult").hidden, true);
+  assert.equal(rows.children.length, 0);
+  assert.match(element("reviewedMsiStatus").textContent, /no verified install discovery/);
+
+  let finish;
+  respond = () => new Promise(resolve => { finish = resolve; });
+  const inFlight = open.handlers.click();
+  assert.equal(element("openReviewedMsiSession").disabled, true);
+  set("reviewedMsiGuestHash", "c".repeat(64));
+  finish(report);
+  await inFlight;
+  assert.equal(element("msiDiscoveryResult").hidden, true);
+  assert.equal(element("reviewedMsiStatus").textContent, "");
+  assert.equal(rows.children.length, 0);
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery"].includes(call.name)));
+});
+
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
   return {
     phase: "completed", workflowId,

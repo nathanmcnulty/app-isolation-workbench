@@ -645,6 +645,7 @@ mod tests {
         let mut report = trial("baseline", false, '1').report;
         let path = r"Neutral fixture\Tool.exe";
         assert!(report.select_entry_point(path).is_err());
+        assert!(report.install_discovery_report().is_err());
         let code = "{A1234567-89AB-CDEF-0123-456789ABCDEF}".to_owned();
         let candidate = aiw_provider_wsb::MsiLaunchCandidate {
             component_code: code.clone(),
@@ -662,12 +663,19 @@ mod tests {
 
         // A prior launch cannot substitute for the install-only source.
         assert!(report.select_entry_point(path).is_err());
+        assert!(report.install_discovery_report().is_err());
         report.scenario.launch_process_id = 0;
         report.scenario.process_observed = false;
         report.scenario.graceful_close_requested = false;
         report.scenario.process_closed = false;
 
         let selection = report.select_entry_point(path).unwrap();
+        let discovery_report = report.install_discovery_report().unwrap();
+        assert_eq!(discovery_report.run_id, report.run_id);
+        assert_eq!(
+            &discovery_report.discovery,
+            report.scenario.install_discovery.as_ref().unwrap()
+        );
         assert_eq!(selection.candidate, candidate);
         assert_eq!(selection.product_code, code);
         assert_eq!(selection.source_run_id, report.run_id);
@@ -685,9 +693,11 @@ mod tests {
 
         report.scenario.install_exit_code = 1603;
         assert!(report.select_entry_point(path).is_err());
+        assert!(report.install_discovery_report().is_err());
         report.scenario.install_exit_code = 0;
         report.recorded_cleanup_verified = false;
         assert!(report.select_entry_point(path).is_err());
+        assert!(report.install_discovery_report().is_err());
     }
 
     fn valid_trials() -> [VerifiedTrial; 3] {
