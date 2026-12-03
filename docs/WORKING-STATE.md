@@ -19,6 +19,8 @@ records merged revisions, checks and issue dispositions.
   VM107 verified protected intake of the complete VLC 3.0.24 portable tree
   after the R1 refusals. Portable execution remains unmeasured.
   [Corpus results](INSTALLER-CORPUS.md#measured-generic-corpus-results).
+  The [large MSI control and LibreOffice trial](INSTALLER-CORPUS.md#large-msi-control-and-libreoffice-install-discovery)
+  recorded a completed control installation and a LibreOffice guest timeout.
 
 - Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
   and Classic AppContainer. Both retained authenticated staging, root, exit,

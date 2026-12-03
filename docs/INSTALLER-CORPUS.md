@@ -60,7 +60,7 @@ scenarios; they do not justify new app adapters or restore the old profile seque
 | --- | --- | --- |
 | 7-Zip | The 26.06 Extra portable executable created, listed, and extracted a controlled archive under Ordinary. Classic AppContainer recorded a startup failure. Both runs verified cleanup. [Portable trial](#7-zip-extra-portable-archive-workflow). | Generic installer workflows and the cause of the Classic startup failure. |
 | GIMP | Manifest reviewed. | Installer execution and the image editing workflow. |
-| LibreOffice | Manifest reviewed. | Installer execution, Writer editing, and PDF export. |
+| LibreOffice | The 26.8.2 x64 MSI reached the approved offline install-only run. The fixed guest process timed out after 300 seconds. The retained report verified cleanup. [Large MSI control and LibreOffice trial](#large-msi-control-and-libreoffice-install-discovery). | Installer completion, registration, executable discovery, Writer editing, and PDF export. |
 | Firefox | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
 | Chrome | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
 | VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes in R1. After the R1 intake refusals, R2 verified protected intake of the complete vendor tree. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable trial](#vlc-portable-wav-preflight). | Portable execution in Ordinary and Classic AppContainer, WAV remux, playback, and seek. |
@@ -106,6 +106,46 @@ The protected evidence lives under `C:\aiw\r5-sevenzip-20261202-r1` on VM107.
 The controller keeps the declarative project, settings, input, previews,
 sanitized reports, comparison, and `worker-handoff.md` under
 `C:\aiw\generic-assessment-108\r5-sevenzip-extra-2606`.
+
+### Large MSI control and LibreOffice install discovery
+
+On December 3, 2026, VM107 used Windows Sandbox 0.8.114.0 and the CLI and
+guest agent from `d46906e6152d3e04f3fd521a80bf9ae9cea94928`. The earlier CLI
+refused the 135,417,856-byte project-owned MSI at its 128 MiB preview limit.
+The 512 MiB generic MSI path imported and independently verified that same
+package, then prepared the offline install-only plan. The control contains an
+unused 129 MiB inert stream to exercise package staging. Installed expansion
+remains unmeasured.
+
+After separate approval and Start, `large-msi-control-r1` recorded natural
+installer exit 0. Machine registration for `{41E071FD-54DA-4EFF-9C99-BDC2BAE3770F}`
+changed from `notRegistered` to `installed`. The registered executable
+key-path scan completed with zero candidates, and exact cleanup verified.
+Effective isolation remains unmeasured.
+
+The vendor input was `LibreOffice_26.8.2_Win_x86-64.msi` (375,934,976 bytes).
+Acquisition recorded a valid Authenticode signature from The Document Foundation.
+The pinned WinGet manifest identifies version 26.8.2.2.
+[Publisher MSI](https://download.documentfoundation.org/libreoffice/stable/26.8.2/win/x86_64/LibreOffice_26.8.2_Win_x86-64.msi),
+[pinned manifest](https://github.com/microsoft/winget-pkgs/blob/041009ec9ce158c716313f615e940e8564a3d141/manifests/t/TheDocumentFoundation/LibreOffice/26.8.2.2/TheDocumentFoundation.LibreOffice.installer.yaml).
+
+The separately approved offline run `libreoffice-2682-discovery-r1` retained
+an `unsuccessfulAttempt`. The guest diagnostic reported that the fixed guest
+process timed out after 300 seconds. Exact cleanup verified. The report contained no installer exit code,
+registration observations, executable candidates or failure-progress evidence.
+The cause remains undetermined. Writer editing and PDF export remain unmeasured.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Project-owned control MSI | `3574eacd2b4fa2aa4a2e9531c3ccaa5b1209e7909a7670e61b92f4e7c69f7d7f` |
+| Control report JSON | `0a878cc5282504cc8dc3875d65d6087e1acd1c341a3c799a2499b00fdceaba86` |
+| LibreOffice x64 MSI | `ff4b911403b67ee9e6249f820f9782c44bb32c94fdaa45b0da53a8e419e5307a` |
+| LibreOffice report JSON | `301c7713ed912a2bec857cb4640cf2434a907e0c55b07bea777756af5e86af50` |
+
+VM107 retains the run records under `C:\aiw\r5-large-msi-control-20261203-r1`
+and `C:\aiw\r5-libreoffice-26.8.2-r1`. On the controller, each exported
+`records\start\report.stdout.json` is under `C:\aiw\generic-assessment-108`
+in `r5-large-msi-control-20261203-r1` or `r5-libreoffice-26.8.2-install-only-r1`.
 
 ### VLC portable WAV preflight
 
