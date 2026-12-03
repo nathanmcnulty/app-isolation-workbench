@@ -163,6 +163,12 @@ const GUEST_TOKEN: &str = r"C:\AIW\Output\token.json";
 const WSB_PLAN_FILE: &str = "wsb-plan.json";
 const RUN_PLAN_FILE: &str = "plan.json";
 const RECEIPT_FILE: &str = "preparation.json";
+#[cfg(windows)]
+const MAX_FIXED_PREPARATION_ARTIFACT_BYTES: u64 = 1024 * 1024;
+// The portable intake receipt alone can be 16 MiB. Reserve additional space
+// for the bounded compiled assessment and the outer preparation binding.
+#[cfg(windows)]
+const MAX_GENERIC_PREPARATION_RECEIPT_BYTES: u64 = 20 * 1024 * 1024;
 const TRUST_DELTA_START: &str =
     "starts a separately approved hardened Windows Sandbox golden probe";
 const TRUST_DELTA_MAPPINGS: &str =
@@ -2088,7 +2094,7 @@ impl HeldVerifiedWsbPreparation {
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         }
         require_workspace_for_receipt(self.workspace.root_path(), state, &self.artifacts.receipt)?;
-        let receipt: WsbPreparationReceipt = read_json_bounded(&mut self.receipt_file)?;
+        let receipt = read_preparation_receipt(&mut self.receipt_file)?;
         let run_plan: RunPlan = read_json_bounded(&mut self.run_plan_file)?;
         let wsb_plan: WindowsSandboxPlan = read_json_bounded(&mut self.wsb_plan_file)?;
         if receipt != self.artifacts.receipt
@@ -2193,8 +2199,7 @@ fn open_verified_preparation_with_inspector(
 ) -> Result<HeldVerifiedWsbPreparation, WsbPreparationError> {
     use aiw_windows_platform::HeldRunWorkspace;
 
-    let mut receipt_file = open_bundle_file(&workspace_root.join(RECEIPT_FILE))?;
-    let receipt: WsbPreparationReceipt = read_json_bounded(&mut receipt_file)?;
+    let (receipt_file, receipt) = open_preparation_receipt(workspace_root)?;
     receipt.validate()?;
     if mode == ProviderInspectionMode::PairedStaticOnly && receipt.paired_controls.is_none() {
         return Err(WsbPreparationError::Contract(
@@ -3091,8 +3096,8 @@ fn complete_bundle(
     // This create-new, synced receipt is the final fallible publication step.
     // Any earlier error leaves no completeness marker; an interrupted final
     // write leaves an invalid receipt rather than a successful preparation.
-    let _held_receipt = write_json_new(
-        workspace.create_root_file_new(RECEIPT_FILE),
+    let _held_receipt = write_preparation_receipt_new(
+        || workspace.create_root_file_new(RECEIPT_FILE),
         &artifacts.receipt,
     )?;
     Ok(())
@@ -3102,29 +3107,103 @@ fn complete_bundle(
 fn read_json_bounded<T: for<'de> Deserialize<'de>>(
     file: &mut std::fs::File,
 ) -> Result<T, WsbPreparationError> {
+    let bytes = read_bundle_bytes(
+        file,
+        "bundle artifact",
+        MAX_FIXED_PREPARATION_ARTIFACT_BYTES,
+    )?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| WsbPreparationError::Persistence(error.to_string()))
+}
+
+#[cfg(windows)]
+pub(crate) fn open_preparation_receipt(
+    root: &Path,
+) -> Result<(std::fs::File, WsbPreparationReceipt), WsbPreparationError> {
+    let mut file = open_bundle_file(&root.join(RECEIPT_FILE))?;
+    let receipt = read_preparation_receipt(&mut file)?;
+    Ok((file, receipt))
+}
+
+#[cfg(windows)]
+pub(crate) fn read_preparation_receipt(
+    file: &mut std::fs::File,
+) -> Result<WsbPreparationReceipt, WsbPreparationError> {
+    let bytes = read_bundle_bytes(file, RECEIPT_FILE, MAX_GENERIC_PREPARATION_RECEIPT_BYTES)?;
+    let receipt = serde_json::from_slice(&bytes)
+        .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
+    check_artifact_extent(
+        RECEIPT_FILE,
+        bytes.len() as u64,
+        preparation_receipt_limit(&receipt),
+    )?;
+    Ok(receipt)
+}
+
+#[cfg(windows)]
+fn preparation_receipt_limit(receipt: &WsbPreparationReceipt) -> u64 {
+    if receipt.application_assessment.is_some()
+        && receipt.msi.is_none()
+        && receipt.bambu.is_none()
+        && receipt.paired_controls.is_none()
+        && receipt.seven_zip.is_none()
+        && matches!(
+            receipt.schema_version.as_str(),
+            application_assessment::APPLICATION_ASSESSMENT_PREPARATION_SCHEMA
+                | application_assessment::HISTORICAL_APPLICATION_PREPARATION_V1
+                | application_assessment::HISTORICAL_APPLICATION_PREPARATION_V2
+                | application_assessment::HISTORICAL_APPLICATION_PREPARATION_V3
+        )
+    {
+        MAX_GENERIC_PREPARATION_RECEIPT_BYTES
+    } else {
+        MAX_FIXED_PREPARATION_ARTIFACT_BYTES
+    }
+}
+
+#[cfg(windows)]
+fn check_artifact_extent(
+    artifact: &str,
+    size_bytes: u64,
+    maximum_bytes: u64,
+) -> Result<(), WsbPreparationError> {
+    if size_bytes > maximum_bytes {
+        return Err(WsbPreparationError::Persistence(format!(
+            "{artifact} is {size_bytes} bytes and exceeds its {maximum_bytes}-byte bound"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_bundle_bytes(
+    file: &mut std::fs::File,
+    artifact: &str,
+    maximum_bytes: u64,
+) -> Result<Vec<u8>, WsbPreparationError> {
     use std::io::{Read, Seek, SeekFrom};
-    const MAX_BUNDLE_ARTIFACT: u64 = 1024 * 1024;
     let metadata = file
         .metadata()
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
-    if !metadata.is_file() || metadata.len() > MAX_BUNDLE_ARTIFACT {
+    if !metadata.is_file() {
         return Err(WsbPreparationError::Persistence(
-            "held bundle artifact is non-ordinary or oversized".to_owned(),
+            "held bundle artifact is not an ordinary file".to_owned(),
         ));
     }
+    check_artifact_extent(artifact, metadata.len(), maximum_bytes)?;
     file.seek(SeekFrom::Start(0))
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
     let mut bytes = Vec::with_capacity((metadata.len() + 1) as usize);
-    file.take(MAX_BUNDLE_ARTIFACT + 1)
+    file.take(maximum_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
-    if bytes.len() as u64 > MAX_BUNDLE_ARTIFACT {
+    check_artifact_extent(artifact, bytes.len() as u64, maximum_bytes)?;
+    if bytes.len() as u64 != metadata.len() {
         return Err(WsbPreparationError::Persistence(
-            "held bundle artifact exceeded its size bound".to_owned(),
+            "held bundle artifact extent changed while reading".to_owned(),
         ));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|error| WsbPreparationError::Persistence(error.to_string()))
+    Ok(bytes)
 }
 
 #[cfg(windows)]
@@ -3157,22 +3236,52 @@ fn write_json_new(
     >,
     value: &impl Serialize,
 ) -> Result<std::fs::File, WsbPreparationError> {
-    use std::io::Write;
-    use std::os::windows::fs::MetadataExt;
-
-    const MAX_BUNDLE_ARTIFACT: usize = 1024 * 1024;
     let mut bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
     bytes.push(b'\n');
-    if bytes.len() > MAX_BUNDLE_ARTIFACT {
-        return Err(WsbPreparationError::Persistence(
-            "bundle artifact exceeds its size bound".to_owned(),
-        ));
+    check_artifact_extent(
+        "bundle artifact",
+        bytes.len() as u64,
+        MAX_FIXED_PREPARATION_ARTIFACT_BYTES,
+    )?;
+    write_bundle_bytes_new(created, &bytes)
+}
+
+#[cfg(windows)]
+fn write_preparation_receipt_new(
+    create: impl FnOnce() -> Result<
+        aiw_windows_platform::CreatedWorkspaceFile,
+        aiw_windows_platform::WorkspaceError,
+    >,
+    receipt: &WsbPreparationReceipt,
+) -> Result<std::fs::File, WsbPreparationError> {
+    let limit = preparation_receipt_limit(receipt);
+    let mut bytes = if limit == MAX_GENERIC_PREPARATION_RECEIPT_BYTES {
+        serde_json::to_vec(receipt)
+    } else {
+        serde_json::to_vec_pretty(receipt)
     }
+    .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
+    bytes.push(b'\n');
+    check_artifact_extent(RECEIPT_FILE, bytes.len() as u64, limit)?;
+    write_bundle_bytes_new(create(), &bytes)
+}
+
+#[cfg(windows)]
+fn write_bundle_bytes_new(
+    created: Result<
+        aiw_windows_platform::CreatedWorkspaceFile,
+        aiw_windows_platform::WorkspaceError,
+    >,
+    bytes: &[u8],
+) -> Result<std::fs::File, WsbPreparationError> {
+    use std::io::Write;
+    use std::os::windows::fs::MetadataExt;
+
     let mut file = created
         .map(aiw_windows_platform::CreatedWorkspaceFile::into_file)
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
     let metadata = file
@@ -3751,6 +3860,27 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fixed_preparation_receipt_read_keeps_the_fixed_artifact_bound() {
+        let artifacts = build_wsb_preparation(
+            "run-one",
+            &project(),
+            &readiness(),
+            &workspace(),
+            &guest(),
+            "now",
+        )
+        .unwrap();
+        let temp = TempDir::new("fixed-receipt-bound");
+        let mut bytes = serde_json::to_vec_pretty(&artifacts.receipt).unwrap();
+        bytes.resize((MAX_FIXED_PREPARATION_ARTIFACT_BYTES + 1) as usize, b' ');
+        std::fs::write(temp.0.join(RECEIPT_FILE), bytes).unwrap();
+        let error = open_preparation_receipt(&temp.0).unwrap_err();
+        assert!(matches!(error, WsbPreparationError::Persistence(detail)
+            if detail.contains("preparation.json") && detail.contains("1048576-byte bound")));
     }
 
     #[test]

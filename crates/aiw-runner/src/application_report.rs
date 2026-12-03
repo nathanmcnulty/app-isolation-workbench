@@ -74,8 +74,8 @@ pub fn report_windows_sandbox_application_assessment(
 ) -> Result<GenericApplicationRunReport, RunnerError> {
     let layout = RunLayout::new(root, run_id).map_err(journal_error)?;
     let before = layout.retained_snapshot().map_err(journal_error)?;
-    let receipt: WsbPreparationReceipt =
-        read_bounded_json(&root.join("preparation.json"), 2 * 1024 * 1024)?;
+    let (mut receipt_file, receipt) =
+        preparation::open_preparation_receipt(root).map_err(|_| RunnerError::Drift)?;
     let held = aiw_windows_platform::HeldRunWorkspace::reopen_bound(&receipt.workspace)
         .map_err(|_| RunnerError::Drift)?;
     if !same_windows_path(
@@ -99,7 +99,7 @@ pub fn report_windows_sandbox_application_assessment(
     artifacts
         .validate_historical()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    if read_bounded_json::<WsbPreparationReceipt>(&root.join("preparation.json"), 2 * 1024 * 1024)?
+    if preparation::read_preparation_receipt(&mut receipt_file).map_err(|_| RunnerError::Drift)?
         != artifacts.receipt
     {
         return Err(RunnerError::Drift);
