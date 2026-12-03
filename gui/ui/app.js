@@ -43,6 +43,26 @@
     return `${mode} · ${user} · ${network} · ${plan.totalTimeoutSeconds ?? plan.settings?.totalTimeoutSeconds}s total · ${plan.processTimeoutSeconds ?? plan.settings?.processTimeoutSeconds}s per process`;
   }
 
+  function renderExpectedOutputs(containerId, assertions) {
+    const rows = (assertions ?? []).map(({ id, target, expectedSizeBytes, expectedSha256 }) => {
+      let label;
+      switch (target.type) {
+        case "workFile": label = `Work/${target.path}`; break;
+        case "stdout":
+        case "stderr": label = `${target.type} from launch step ${target.launchStep + 1}`; break;
+        default: label = "See the full plan for this output target.";
+      }
+      const parts = [id, label];
+      if (expectedSizeBytes != null) parts.push(`${expectedSizeBytes} ${expectedSizeBytes === 1 ? "byte" : "bytes"}`);
+      if (expectedSha256 != null) parts.push(`SHA-256 ${expectedSha256}`);
+      const row = document.createElement("p");
+      row.textContent = clean(parts.join(" · "));
+      return row;
+    });
+    $(containerId).replaceChildren(...rows);
+    show(containerId + "Section", rows.length > 0);
+  }
+
   function setupAssessmentPreview() {
     const paths = { project: "", settings: "", source: "" };
     const preparation = { guestAgent: "", evidenceParent: "" };
@@ -85,6 +105,7 @@
       text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
       show("assessmentPreparation", false);
       show("assessmentPreviewResult", false);
+      renderExpectedOutputs("previewOutputs", []);
       setList("assessmentPreviewSteps", []);
       setList("assessmentPreviewBlockers", []);
     };
@@ -162,6 +183,7 @@
       if (plan) {
         text("assessmentPreviewConditions", assessmentConditions(plan));
         setList("assessmentPreviewSteps", plan.steps.map(assessmentStep));
+        renderExpectedOutputs("previewOutputs", plan.assertions);
         $("assessmentFixtureFields").replaceChildren(...(plan.inputs ?? []).map(fixtureField));
         previewReady = true;
       }
@@ -501,6 +523,8 @@
     show("reviewSummary", !!summary);
     show("reviewSummaryUnavailable", !summary);
     text("reviewExecution", summary ? summary.execution : "");
+    if (summary?.assertions) renderExpectedOutputs("reviewOutputs", summary.assertions);
+    else show("reviewOutputsSection", false);
     text("reviewChanges", summary ? summary.changes : "");
     text("reviewLifetime", summary ? summary.lifetime : "");
     if (newReview || !summary) $("reviewDetails").open = !summary;
@@ -525,6 +549,7 @@
     return {
       execution: [`${recipe.application} in a disposable Windows Sandbox`, assessmentConditions(plan),
         ...plan.steps.map((step, index) => `${index + 1}. ${assessmentStep(step)}`)].join("\n"),
+      assertions: plan.settings?.assertions,
       changes: approval.trustDeltas.join("\n\n"),
       lifetime: `The Sandbox session is temporary. Evidence stays under the displayed evidence root.\n\n${recipe.scope}`,
     };
@@ -606,6 +631,7 @@
       if (!value("packageOutput")) $("packageOutput").value = clean(snapshot.defaults.evidence);
     }
     if (snapshot.review) renderReview(snapshot.review);
+    else show("reviewOutputsSection", false);
   }
 
   function render(snapshot) {
