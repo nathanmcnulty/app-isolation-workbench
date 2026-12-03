@@ -624,6 +624,12 @@ the application inside a disposable Windows Sandbox. The results show the
 recorded workflow, cleanup and coverage gaps. Cancel before Start to leave the
 prepared evidence available for inspection.
 
+The final generic preparation receipt uses compact JSON and has a 20 MiB limit
+that includes the protected intake receipt and compiled assessment. Preparation
+checks the serialized size before creating `preparation.json`. The 16 MiB
+portable intake receipt limit and the 1 MiB preparation limits for plan files
+and fixed-profile receipts still apply.
+
 While a generic assessment is running, **Cancel owned run** records a request
 for that exact run once the runner owns its Sandbox session. You can cancel
 while it waits for the guest collector. The desktop waits for the runner's
