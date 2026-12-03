@@ -56,6 +56,18 @@ scenarios; they do not justify new app adapters or restore the old profile seque
 
 ## Measured generic corpus results
 
+| Fixture | Stages completed | Open coverage |
+| --- | --- | --- |
+| 7-Zip | The 26.06 Extra portable executable created, listed, and extracted a controlled archive under Ordinary. Classic AppContainer recorded a startup failure. Both runs verified cleanup. [Portable trial](#7-zip-extra-portable-archive-workflow). | Generic installer workflows and the cause of the Classic startup failure. |
+| GIMP | Manifest reviewed. | Installer execution and the image editing workflow. |
+| LibreOffice | Manifest reviewed. | Installer execution, Writer editing, and PDF export. |
+| Firefox | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
+| Chrome | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
+| VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes and hit a protected intake refusal. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable preflight](#vlc-portable-wav-preflight). | Portable media processing, playback, and seek. |
+| Notepad++ | The 8.9.9.1 MSI installed and discovered the reviewed editor. A fresh operator session verified an exact guest-local edit and save. A second session refused the unchanged document. Both verified cleanup. [MSI document trial](APPLICATION-ASSESSMENT.md#native-notepad-edit-and-save-control). | Reopen with the saved text, plus the EXE and portable variants. |
+
+The independent holdout and broader isolation measurements remain open.
+
 ### 7-Zip Extra portable archive workflow
 
 On December 2, 2026, the packaged CLI and enrolled guest agent from revision
@@ -94,6 +106,35 @@ The protected evidence lives under `C:\aiw\r5-sevenzip-20261202-r1` on VM107.
 The controller keeps the declarative project, settings, input, previews,
 sanitized reports, comparison, and `worker-handoff.md` under
 `C:\aiw\generic-assessment-108\r5-sevenzip-extra-2606`.
+
+### VLC portable WAV preflight
+
+On December 3, 2026, VM107 extracted the official VLC 3.0.24 Windows x64 ZIP.
+The archive matched the publisher's SHA-256
+`fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323`.
+The extracted `vlc.exe` had a valid VideoLAN Authenticode signature and SHA-256
+`63d0d02df6e466d642b824dc66be6b5a134bf98b26747ffac8ec0d879dc180d7`.
+[VideoLAN release files](https://downloads.videolan.org/videolan/vlc/3.0.24/win64/).
+
+NTFS created 566 short-name aliases in the new extraction. Passive inspection
+refused that tree. A dry run found zero affected registry keys. The operator
+removed the aliases from this disposable copy and verified that every file's
+path, size, and SHA-256 matched the pre-change inventory. Passive inspection
+then admitted all 845 entries. [Microsoft short-name tooling](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-8dot3name).
+
+Ordinary and Classic AppContainer both previewed the same four-step plan with
+zero provider calls and zero application executions. The plan would remux a
+synthetic mono PCM WAV to a new file and check its expected 16,044 bytes and
+SHA-256. Ordinary preparation stopped before protected intake. A separate
+intake-only probe returned `AIW_PORTABLE_IMPORT_REJECTED` and created no intake
+directory. The only source component outside the protected leaf grammar was
+the vendor locale directory `ca@valencia`. No Sandbox started, and media
+processing, playback, and seek remain unmeasured.
+[VideoLAN file conversion documentation](https://docs.videolan.me/vlc-user/desktop/3.0/en/advanced/transcode/transcode_and_save.html).
+
+VM107 retains the vendor archive, compared inventories, previews, rejected
+intake diagnostic, and incomplete workspace under
+`C:\aiw\r5-vlc-portable-20261203-r1`.
 
 ## Historical local inventory and plans
 
