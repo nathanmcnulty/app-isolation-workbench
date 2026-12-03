@@ -266,35 +266,29 @@ pub fn open_verified_portable_directory_import(
     require_eas(payload.as_file(), true, &receipt.payload_directory_eas)?;
 
     let mut directories = BTreeMap::from([(String::new(), payload)]);
+    reopen_verified_directories(&receipt.entries, &mut directories)?;
     let mut files: BTreeMap<String, BoundWorkspaceFile> = BTreeMap::new();
     let mut pending_files = Vec::with_capacity(PORTABLE_EA_BATCH_SIZE);
-    for entry in &receipt.entries {
+    for entry in receipt
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == PortableContentEntryKind::File)
+    {
         let (parent_path, leaf) = split_relative(&entry.relative_path)?;
         let parent = directories
             .get(parent_path)
             .ok_or(PortableImportError::Drift)?;
-        match entry.kind {
-            PortableContentEntryKind::Directory => {
-                let directory = parent.reopen_portable_payload_directory(leaf)?;
-                require_identity(directory.identity(), &entry.identity)?;
-                verify_directory(directory.as_file(), Some(entry.link_count))?;
-                require_eas(directory.as_file(), true, &entry.eas)?;
-                directories.insert(entry.relative_path.clone(), directory);
-            }
-            PortableContentEntryKind::File => {
-                let file = parent.reopen_portable_payload_file(leaf)?;
-                require_identity(file.identity(), &entry.identity)?;
-                verify_file(
-                    file.as_file(),
-                    entry.size_bytes,
-                    entry.sha256.as_deref().ok_or(PortableImportError::Drift)?,
-                    Some(entry.link_count),
-                )?;
-                pending_files.push((entry, file));
-                if pending_files.len() == PORTABLE_EA_BATCH_SIZE {
-                    verify_reopened_file_eas(&mut pending_files, &mut files)?;
-                }
-            }
+        let file = parent.reopen_portable_payload_file(leaf)?;
+        require_identity(file.identity(), &entry.identity)?;
+        verify_file(
+            file.as_file(),
+            entry.size_bytes,
+            entry.sha256.as_deref().ok_or(PortableImportError::Drift)?,
+            Some(entry.link_count),
+        )?;
+        pending_files.push((entry, file));
+        if pending_files.len() == PORTABLE_EA_BATCH_SIZE {
+            verify_reopened_file_eas(&mut pending_files, &mut files)?;
         }
     }
     verify_reopened_file_eas(&mut pending_files, &mut files)?;
@@ -610,8 +604,52 @@ fn verify_created_entries(
     Ok(())
 }
 
-// Ordinary files cannot admit descendants. Keep their original handles while
-// sampling; directory EA checks still precede admission to the parent map.
+fn reopen_verified_directories(
+    entries: &[PortableImportEntry],
+    directories: &mut BTreeMap<String, BoundWorkspaceDirectory>,
+) -> Result<(), PortableImportError> {
+    let mut by_depth: BTreeMap<usize, Vec<&PortableImportEntry>> = BTreeMap::new();
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.kind == PortableContentEntryKind::Directory)
+    {
+        by_depth
+            .entry(entry.relative_path.matches('/').count())
+            .or_default()
+            .push(entry);
+    }
+
+    // Each parent has already passed EA verification at a lower depth. Keep
+    // original receipt order within each depth and hold every opened handle.
+    for entries in by_depth.values() {
+        for group in entries.chunks(PORTABLE_EA_BATCH_SIZE) {
+            let mut opened = Vec::with_capacity(group.len());
+            for &entry in group {
+                let (parent_path, leaf) = split_relative(&entry.relative_path)?;
+                let parent = directories
+                    .get(parent_path)
+                    .ok_or(PortableImportError::Drift)?;
+                let directory = parent.reopen_portable_payload_directory(leaf)?;
+                require_identity(directory.identity(), &entry.identity)?;
+                verify_directory(directory.as_file(), Some(entry.link_count))?;
+                opened.push((entry, directory));
+            }
+            let objects: Vec<_> = opened
+                .iter()
+                .map(|(_, directory)| (directory.as_file(), true))
+                .collect();
+            let bindings = stabilized_portable_batch(&objects).map_err(exact)?;
+            for ((entry, directory), binding) in opened.into_iter().zip(bindings) {
+                if ea_authority(binding) != entry.eas {
+                    return Err(PortableImportError::DriftAt("extended attributes changed"));
+                }
+                directories.insert(entry.relative_path.clone(), directory);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_reopened_file_eas(
     pending: &mut Vec<(&PortableImportEntry, BoundWorkspaceFile)>,
     files: &mut BTreeMap<String, BoundWorkspaceFile>,
@@ -991,6 +1029,69 @@ mod tests {
         let receipt = import_portable_directory(&root.0, "batch-reopen", &held).unwrap();
         drop(held);
 
+        assert_full_and_partial_group_ea_drift(&receipt);
+        let reopened = open_verified_portable_directory_import(&receipt).unwrap();
+        assert_eq!(reopened.files.len(), PORTABLE_EA_BATCH_SIZE + 1);
+        drop(reopened);
+        dispose_batch_fixture(&receipt);
+    }
+
+    #[test]
+    fn independent_reopen_checks_eas_in_full_and_partial_directory_batches() {
+        let root = Root::new();
+        let source_path = root.0.join("portable");
+        fs::create_dir(&source_path).unwrap();
+        for index in 0..=PORTABLE_EA_BATCH_SIZE {
+            fs::create_dir(source_path.join(format!("dir{index:02}"))).unwrap();
+        }
+        let held = HeldPortableDirectory::open(&source_path).unwrap();
+        let receipt = import_portable_directory(&root.0, "batch-reopen-dirs", &held).unwrap();
+        drop(held);
+
+        assert_full_and_partial_group_ea_drift(&receipt);
+        let reopened = open_verified_portable_directory_import(&receipt).unwrap();
+        assert_eq!(reopened.directories.len(), PORTABLE_EA_BATCH_SIZE + 2);
+        drop(reopened);
+        dispose_batch_fixture(&receipt);
+    }
+
+    #[test]
+    fn independent_reopen_rejects_parent_ea_drift_before_opening_descendants() {
+        let root = Root::new();
+        let source_path = root.0.join("portable");
+        fs::create_dir_all(source_path.join("parent/child")).unwrap();
+        let held = HeldPortableDirectory::open(&source_path).unwrap();
+        let receipt = import_portable_directory(&root.0, "parent-reopen-drift", &held).unwrap();
+        drop(held);
+
+        let mut changed = receipt.clone();
+        assert_eq!(changed.entries[0].relative_path, "parent");
+        assert_eq!(changed.entries[1].relative_path, "parent/child");
+        changed.entries[1].identity.file_id = receipt.receipt.file_id.clone();
+        assert!(matches!(
+            open_verified_portable_directory_import(&changed),
+            Err(PortableImportError::DriftAt("object identity changed"))
+        ));
+        change_expected_eas(&mut changed.entries[0]);
+        assert!(matches!(
+            open_verified_portable_directory_import(&changed),
+            Err(PortableImportError::DriftAt("extended attributes changed"))
+        ));
+        dispose_batch_fixture(&receipt);
+    }
+
+    fn assert_full_and_partial_group_ea_drift(receipt: &PortableDirectoryImportReceipt) {
+        for index in [PORTABLE_EA_BATCH_SIZE - 1, PORTABLE_EA_BATCH_SIZE] {
+            let mut changed = receipt.clone();
+            change_expected_eas(&mut changed.entries[index]);
+            assert!(matches!(
+                open_verified_portable_directory_import(&changed),
+                Err(PortableImportError::DriftAt("extended attributes changed"))
+            ));
+        }
+    }
+
+    fn change_expected_eas(entry: &mut PortableImportEntry) {
         let different_eas = ea_authority(ExtendedAttributeBinding {
             queried_bytes: 0,
             entries: vec![crate::exact_dispose::ExtendedAttributeEntryBinding {
@@ -1001,18 +1102,11 @@ mod tests {
             }],
             canonical_sha256: [0; 32],
         });
-        for index in [PORTABLE_EA_BATCH_SIZE - 1, PORTABLE_EA_BATCH_SIZE] {
-            let mut changed = receipt.clone();
-            assert_ne!(changed.entries[index].eas, different_eas);
-            changed.entries[index].eas = different_eas.clone();
-            assert!(matches!(
-                open_verified_portable_directory_import(&changed),
-                Err(PortableImportError::DriftAt("extended attributes changed"))
-            ));
-        }
-        let reopened = open_verified_portable_directory_import(&receipt).unwrap();
-        assert_eq!(reopened.files.len(), PORTABLE_EA_BATCH_SIZE + 1);
-        drop(reopened);
+        assert_ne!(entry.eas, different_eas);
+        entry.eas = different_eas;
+    }
+
+    fn dispose_batch_fixture(receipt: &PortableDirectoryImportReceipt) {
         crate::workspace::owner_context_test::dispose_verified_import(
             &receipt.intake_root,
             &receipt.payload_directory,
