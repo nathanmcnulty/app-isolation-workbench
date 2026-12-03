@@ -314,8 +314,12 @@ jobs:
           $guide = @'
           # App Isolation Workbench signed alpha candidate
 
-          This candidate still needs runtime acceptance of these exact signed bytes.
-          Run the following in stable x64 PowerShell Core >=7.6 from this downloaded handoff folder (recommended CI pin: 7.6.7; native acceptance pending). Open the verified machine runtime explicitly with `& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile`; Windows PowerShell and per-user aliases are unsupported.
+          Runtime evidence from unsigned development packages applies to those
+          packages. This candidate still needs runtime acceptance of the exact
+          signed download.
+          Run the following from the downloaded handoff folder in stable x64
+          PowerShell Core 7.6 or later. Open the verified machine runtime with
+          `& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile`.
           Compare the hashes below with the independently supplied CI/release record.
           Use a supported Windows 11 host with Windows Sandbox enabled; the GUI
           checks readiness before preparation.
@@ -337,6 +341,17 @@ jobs:
 
           Do not check `$LASTEXITCODE` after the archive PowerShell script: it throws
           on failure. The destination must be fresh; do not overwrite prior evidence.
+
+          ## Assess a third-party application
+
+          After verification, select **Prepare an application assessment** in
+          **Workflow** for a portable app folder or standalone x64 EXE. Follow
+          **Assess a third-party application** in the extracted package's
+          `C:\AIW-Desktop-Alpha-{SHORT_SOURCE}\README.txt` for the required inputs,
+          enrolled guest agent, review, separate Start, and report export.
+
+          ## Run the fixed smoke workflows
+
           Choose the fixed Notepad++ 8.9.8 x64 MSI assessment or interactive transfer,
           or Bambu Studio 02.08.02.60 x64 EXE export workflow in the GUI. Select the
           exact supported installer, review the recipe, approve its displayed literal,
@@ -356,8 +371,8 @@ jobs:
           their own text input. Use **Prepare package validation**, review its recipe,
           approve the exact displayed literal, then **Start** separately. Interactive
           validation requires editing, saving and closing Notepad++; export the
-          verified document explicitly to a new file. Only the installed fixed
-          Notepad++ and Bambu recipes are supported. Fixed assessment and Bambu
+          verified document explicitly to a new file. Package assembly supports
+          the fixed Notepad++ and Bambu recipes. Fixed assessment and Bambu
           export complete automatically; inspect their function and cleanup results.
           Package assembly alone does not establish
           compatibility or broader isolation, and does not create an MSIX/AppContainer.
@@ -487,7 +502,25 @@ jobs:
           $tag = 'desktop-alpha-' + $env:SOURCE_REVISION.Substring(0, 12)
           $records = @($env:INVENTORY | ConvertFrom-Json)
           $distribution = Get-Content release\distribution.json -Raw | ConvertFrom-Json
-          $lines = @('# Signed desktop alpha', '', 'Windows Sandbox assessment for three fixed workflows: Notepad++ assessment, interactive document transfer, and Bambu Studio STL-to-3MF export. Includes installer analysis and reusable package assembly for all three fixed recipes, with separate review, approval and validation.', '', 'This is an alpha candidate. Exact downloaded-artifact runtime acceptance is pending. Supported function results remain separate from broader isolation, which is not established by signing or a passing workflow.', '', 'Download all five assets into one fresh folder and follow START-HERE.md. Windows Sandbox is required; application inputs are selected separately. Export needed results before discarding temporary Sandbox data.', '', "Source: $env:SOURCE_REVISION", "Build/sign/assembly run: $env:RUN_URL", "Build provenance attestation: $env:ATTESTATION_URL", "Package receipt SHA-256: $($distribution.receiptSha256)", '', '| File | SHA-256 |', '|---|---|')
+          $lines = @(
+              '# Signed desktop alpha',
+              '',
+              'The desktop can assess a third-party portable app folder or standalone x64 EXE in Windows Sandbox. After verifying the download with `START-HERE.md`, follow **Assess a third-party application** in the extracted `README.txt`.',
+              '',
+              'Fixed smoke workflows remain available for Notepad++ assessment, interactive document transfer, and Bambu Studio STL-to-3MF export. Installer analysis and reusable package assembly support those fixed recipes, with separate review, approval and validation.',
+              '',
+              'Runtime evidence from unsigned development packages applies to those packages. This alpha candidate still needs runtime acceptance of the exact signed download. Supported function results remain separate from broader isolation, which is not established by signing or a passing workflow.',
+              '',
+              'Download all five assets into one fresh folder and follow `START-HERE.md`. Windows Sandbox is required. Supply the application inputs separately and export needed results before discarding temporary Sandbox data.',
+              '',
+              "Source: $env:SOURCE_REVISION",
+              "Build/sign/assembly run: $env:RUN_URL",
+              "Build provenance attestation: $env:ATTESTATION_URL",
+              "Package receipt SHA-256: $($distribution.receiptSha256)",
+              '',
+              '| File | SHA-256 |',
+              '|---|---|'
+          )
           foreach ($record in $records) { $lines += "| $($record.name) | $($record.sha256) |" }
           $lines += @('', 'Authenticode verifies Nathan McNulty on the packaged executables and handoff scripts. GitHub build provenance binds each exact downloadable asset to this repository, workflow, and source revision; it is separate from application/isolation acceptance.', '', 'Advanced provenance verification:', '', '```powershell', "gh attestation verify .\aiw-desktop.zip --repo $repo --signer-workflow $repo/.github/workflows/desktop-candidate.yml --source-ref refs/heads/main --source-digest $env:SOURCE_REVISION --deny-self-hosted-runners", '```')
           $notes = Join-Path $env:RUNNER_TEMP 'alpha-release-notes.md'
