@@ -15,9 +15,10 @@ records merged revisions, checks and issue dispositions.
   [Packaged desktop acceptance](APPLICATION-ASSESSMENT.md#packaged-desktop-acceptance-with-windows-sort).
 
 - The generic corpus matrix tracks the 7-Zip portable comparison, VLC MSI
-  replay and portable preflight, and Notepad++ MSI edit-and-save controls.
-  The full VLC portable source reached preview and hit a protected intake
-  refusal on its vendor locale name. [Corpus results](INSTALLER-CORPUS.md#measured-generic-corpus-results).
+  replay and portable intake, and Notepad++ MSI edit-and-save controls.
+  VM107 verified protected intake of the complete VLC 3.0.24 portable tree
+  after the R1 refusals. Portable execution remains unmeasured.
+  [Corpus results](INSTALLER-CORPUS.md#measured-generic-corpus-results).
 
 - Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
   and Classic AppContainer. Both retained authenticated staging, root, exit,
