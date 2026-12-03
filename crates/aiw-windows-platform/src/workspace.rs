@@ -3016,13 +3016,15 @@ pub(crate) mod owner_context_test {
         (token_sid, elevation.TokenIsElevated != 0)
     }
 
-    fn prove_owner(label: &str, file: &File) {
+    fn prove_owner(fixture: Option<&str>, role: &str, file: &File) {
         let (token_sid, elevated) = read_process_token();
         let owner_sid = read_owner(file);
-        assert_eq!(owner_sid, token_sid, "{label}");
-        println!(
-            "aiw-owner-context {label} tokenUser={token_sid} objectOwner={owner_sid} elevated={elevated}"
-        );
+        assert_eq!(owner_sid, token_sid, "{role}");
+        if let Some(fixture) = fixture {
+            println!(
+                "aiw-owner-context {fixture}/{role} tokenUser={token_sid} objectOwner={owner_sid} elevated={elevated}"
+            );
+        }
     }
 
     // The caller has verified the import and dropped its leases. Preflight the
@@ -3032,6 +3034,15 @@ pub(crate) mod owner_context_test {
         root: &'a WindowsFileIdentity,
         payload: &'a WindowsFileIdentity,
         objects: impl IntoIterator<Item = &'a WindowsFileIdentity>,
+    ) {
+        dispose_verified_import(root, payload, objects, Some(label));
+    }
+
+    pub(crate) fn dispose_verified_import<'a>(
+        root: &'a WindowsFileIdentity,
+        payload: &'a WindowsFileIdentity,
+        objects: impl IntoIterator<Item = &'a WindowsFileIdentity>,
+        proof_label: Option<&str>,
     ) {
         let mut objects: Vec<_> = objects.into_iter().chain([root, payload]).collect();
         let root_path = Path::new(&root.final_path);
@@ -3055,10 +3066,10 @@ pub(crate) mod owner_context_test {
                 assert_eq!(attributes & FILE_ATTRIBUTE_REPARSE_POINT.0, 0);
                 assert_eq!(&file_identity(&file).unwrap(), expected);
                 if expected == root {
-                    prove_owner(&format!("{label}/intake"), &file);
+                    prove_owner(proof_label, "intake", &file);
                 }
                 if expected == payload {
-                    prove_owner(&format!("{label}/payload"), &file);
+                    prove_owner(proof_label, "payload", &file);
                 }
                 (path, file, attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
             })
@@ -3090,7 +3101,7 @@ pub(crate) mod owner_context_test {
 
     pub(super) fn prove_administrators_mismatch(file: &File, workspace: &Path) {
         const ADMINISTRATORS: &str = "S-1-5-32-544";
-        prove_owner("workspace/inherited-file", file);
+        prove_owner(Some("workspace"), "inherited-file", file);
         let (token_sid, elevated) = read_process_token();
         assert_ne!(token_sid, ADMINISTRATORS);
         if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {

@@ -1013,8 +1013,7 @@ mod tests {
         let reopened = open_verified_portable_directory_import(&receipt).unwrap();
         assert_eq!(reopened.files.len(), PORTABLE_EA_BATCH_SIZE + 1);
         drop(reopened);
-        crate::workspace::owner_context_test::prove_and_dispose_import(
-            "portable",
+        crate::workspace::owner_context_test::dispose_verified_import(
             &receipt.intake_root,
             &receipt.payload_directory,
             receipt
@@ -1022,6 +1021,7 @@ mod tests {
                 .iter()
                 .map(|entry| &entry.identity)
                 .chain([&receipt.receipt, &receipt.source_directory]),
+            None,
         );
     }
 
