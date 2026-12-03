@@ -3,7 +3,9 @@ use crate::results::{LocalChain, LocalLocationKind, contains_path, hold_existing
 use crate::{Phase, ResultOutcome, ResultView};
 use aiw_admin_workflow::{
     ApprovalGate, ApprovalReview,
-    application_assessment::{self, ApplicationAssessmentRun, PreparedApplicationAssessment},
+    application_assessment::{
+        self, ApplicationAssessmentRun, PreparationPhase, PreparedApplicationAssessment,
+    },
     approve_review, wait_for_start,
 };
 use aiw_orchestrator::{AiwError, RunLayout, RunOutcome};
@@ -23,6 +25,7 @@ pub fn prepare(
     guest_agent_sha256: &str,
     evidence_parent: &Path,
     operator: &str,
+    observe: &mut dyn FnMut(PreparationPhase),
 ) -> Result<PreparedApplicationAssessment> {
     use LocalLocationKind::{Directory, File, FileOrDirectory};
 
@@ -45,7 +48,7 @@ pub fn prepare(
         anyhow::bail!("Choose an evidence folder outside the application source.");
     }
     let guest_agent = hold_location("enrolled guest agent file", guest_agent, File)?;
-    application_assessment::prepare_from_files(
+    application_assessment::prepare_from_files_observing(
         project.resolved_path(),
         settings.resolved_path(),
         source.resolved_path(),
@@ -54,6 +57,7 @@ pub fn prepare(
         guest_agent_sha256,
         evidence_parent.resolved_path(),
         operator,
+        observe,
     )
     .map_err(|error| {
         // The desktop public-error adapter keeps only the outer detail for
@@ -300,6 +304,7 @@ mod tests {
                 "invalid-test-pin",
                 evidence,
                 "local",
+                &mut |_| panic!("refused desktop input reached native preparation"),
             )
             .err()
             .expect("unsafe preparation was accepted")
@@ -372,7 +377,8 @@ mod tests {
 
     fn prepare_native_fixture(fixture: &NativePreparationFixture) -> PreparedApplicationAssessment {
         assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
-        prepare(
+        let mut phases = Vec::new();
+        let prepared = prepare(
             &fixture.project,
             &fixture.settings,
             &fixture.source,
@@ -381,8 +387,18 @@ mod tests {
             &fixture.guest_agent_sha256,
             &fixture.evidence_parent,
             &fixture.operator,
+            &mut |phase| phases.push(phase),
         )
-        .unwrap()
+        .unwrap();
+        assert_eq!(
+            phases,
+            [
+                PreparationPhase::CheckingInputs,
+                PreparationPhase::StagingAssessment,
+                PreparationPhase::VerifyingWorkspace,
+            ]
+        );
+        prepared
     }
 
     #[test]
