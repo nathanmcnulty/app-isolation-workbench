@@ -122,6 +122,65 @@ Use `run report-wsb-msi-run` for the retained report. A successful
 exit, and cleanup. It does not prove which controls someone used, establish
 an isolation verdict, or produce a package.
 
+### Verify an operator's guest-local document edit
+
+For a reviewed entry point that accepts a text file as its only argument, use
+the same `prepare-wsb-msi` selection options and operator-close scenario.
+Set the scenario's `launch.arguments` to exactly one item:
+
+```yaml
+arguments:
+  - 'C:\Users\AiwStandardUser\AppData\Local\AIW\Scenario\document.txt'
+```
+
+Keep the entry-point declaration's default arguments empty. The compiled
+plan binds the guest path and two SHA-256 digests. Review and approve that
+plan before Start. In the Sandbox, confirm the document initially reads
+`AIW initial document.` Replace the line with
+`AIW application isolation document round-trip.` and keep exactly one
+trailing Windows newline (CRLF). Save as UTF-8 without a BOM, then close
+the application within the approved window. Closing without saving, a
+different encoding, or different bytes fails the exercise.
+
+The retained `interactiveSession` report records the observed initial and
+saved hashes under `scenario.documentEdit`. AIW reads the file through
+the retained guest directory before resuming the application and after
+its natural exit and job cleanup. Document contents stay in the Sandbox.
+Reopening the saved file and confirming the text rendered by the application
+remain unmeasured.
+
+#### Native Notepad++ edit and save control
+
+VM107 verified the current x64 MSI `npp.8.9.9.1.Installer.x64.msi` in a fresh
+offline Sandbox. The installer matched the publisher's SHA-256
+`e3b0607a092ce2604fbdac027db2c94915995e8e568ebd226f8c5493c2f61a80`.
+Generic discovery run `r5-notepad-8991-discover-r2` registered the MSI and
+recorded the selected `Notepad++\notepad++.exe` with SHA-256
+`5518ad65f576b993c48da1878bda83a62f7a101d246aefab472379ca8800390c`.
+[Notepad++ 8.9.9.1 release](https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.9.9.1).
+
+The operator used the static-CRT trial CLI and guest agent from
+`bbb0d4aef44f0abc1029acb71caecbd13bd0b4d6` to prepare, approve and start two
+fresh runs. In `r5-notepad-8991-edited-doc-r1`, the operator replaced the
+initial line, saved and closed Notepad++. The retained `interactiveSession`
+verified natural exit code zero, both document hashes, and cleanup.
+
+In `r5-notepad-8991-unchanged-doc-r1`, the operator closed the editor with the
+initial text untouched. Start failed, and the retained `unsuccessfulAttempt`
+reported that the saved guest document differed from the approved edit.
+Cleanup verified and the report contained no accepted document measurement.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Initial UTF-8 text | `698221c478421c3f557330d03302595d66e5dc544e7527f76088f7f2ee6fffaf` |
+| Saved UTF-8 text | `55666bc7399b14c1cdb77f1e0261e3b6f09e49aec11cda7de1685d73b8a7c9fc` |
+| Positive retained report | `8f41c027fd471b1a94380bcbbf47364ea6e0c0f646c6bbb1a5019d524c00f564` |
+| Unchanged-control retained report | `ea2f9e358ac95b7653d498e46b2850301f432668505adf2e26cca9b0961237ab` |
+
+The protected runs remain under `C:\aiw\r5-msi-operator-20261202-r1` on VM107.
+The controller keeps the tool pins, discovery report, editor selection, project,
+and retained reports under `C:\aiw\reviewed-msi-document-bbb0d4a-tools-r1`.
+
 ### Package and replay a reviewed MSI
 
 `application export-msi-replay-package` reopens a completed install-only

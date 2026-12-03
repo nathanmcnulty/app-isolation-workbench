@@ -441,12 +441,13 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
             request.installer_size_bytes,
         )?;
         installer.revalidate()?;
-        let result = ImportedMsiScenarioResult::reviewed_launch(
+        let result = ImportedMsiScenarioResult::reviewed_launch_with_edit(
             request,
             outcome.discovery,
             outcome.process_id,
             outcome.exit_code,
             outcome.graceful_close_requested,
+            outcome.document_edit,
         )?;
         let token = aiw_provider_wsb::ImportedMsiApplicationToken::new(
             request,

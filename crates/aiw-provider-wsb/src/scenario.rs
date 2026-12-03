@@ -145,6 +145,8 @@ const REVIEWED_MSI_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha13";
 const REVIEWED_MSI_OPERATOR_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha14";
+const REVIEWED_MSI_DOCUMENT_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha15";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
 pub const GENERIC_MSI_LOCAL_ROOT: &str = r"C:\AIW\InstallerStage";
 pub const GENERIC_MSI_LOCAL_PACKAGE: &str = r"C:\AIW\InstallerStage\application.msi";
@@ -227,8 +229,7 @@ pub fn compile_reviewed_msi_launch(
     else {
         return Err(ScenarioCompileError::UnsupportedScenario);
     };
-    if !arguments.is_empty()
-        || image != leaf
+    if image != leaf
         || !application.entry_points.iter().any(|entry| {
             &entry.id == entrypoint && &entry.path == path && entry.arguments.is_empty()
         })
@@ -236,12 +237,18 @@ pub fn compile_reviewed_msi_launch(
         return Err(ScenarioCompileError::UnsupportedScenario);
     }
     let (schema_version, graceful_close, operator_seconds) = match close_step {
-        ScenarioStep::GracefulClose => (
+        ScenarioStep::GracefulClose if arguments.is_empty() => (
             REVIEWED_MSI_SCENARIO_VERSION,
             REVIEWED_MSI_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
             None,
         ),
-        ScenarioStep::WaitForUserClose { timeout_seconds } => {
+        ScenarioStep::WaitForUserClose { timeout_seconds }
+            if arguments.as_slice() == [crate::STANDARD_USER_DOCUMENT_EXERCISE_PATH] =>
+        {
+            operation.document_exercise = Some(FixedDocumentExercise::standard_user());
+            (REVIEWED_MSI_DOCUMENT_VERSION, 0, Some(*timeout_seconds))
+        }
+        ScenarioStep::WaitForUserClose { timeout_seconds } if arguments.is_empty() => {
             (REVIEWED_MSI_OPERATOR_VERSION, 0, Some(*timeout_seconds))
         }
         _ => return Err(ScenarioCompileError::UnsupportedScenario),
@@ -346,7 +353,15 @@ impl CompiledMsiScenario {
     }
 
     pub fn is_reviewed_operator_session(&self) -> bool {
-        self.is_reviewed_launch() && self.schema_version == REVIEWED_MSI_OPERATOR_VERSION
+        self.is_reviewed_launch()
+            && matches!(
+                self.schema_version.as_str(),
+                REVIEWED_MSI_OPERATOR_VERSION | REVIEWED_MSI_DOCUMENT_VERSION
+            )
+    }
+
+    pub fn is_reviewed_document_edit(&self) -> bool {
+        self.is_reviewed_launch() && self.schema_version == REVIEWED_MSI_DOCUMENT_VERSION
     }
 
     fn validate_reviewed_launch(&self) -> Result<(), ScenarioCompileError> {
@@ -371,17 +386,22 @@ impl CompiledMsiScenario {
                 )
                 && self.interactive_session_seconds.is_none()
         };
+        let valid_document = if self.is_reviewed_document_edit() {
+            self.document_exercise == Some(FixedDocumentExercise::standard_user())
+        } else {
+            self.document_exercise.is_none()
+        };
         if !valid_close
+            || !valid_document
+            || !self.launch_arguments.is_empty()
             || !valid_id(&self.scenario_id)
             || self.installer_path != STAGED_INSTALLER_PATH
             || self.install_arguments != generic_install_arguments(true)
             || self.install_timeout_seconds != 300
             || self.launch_path != format!(r"{MSI_PROGRAM_FILES}\{path}")
-            || !self.launch_arguments.is_empty()
             || self.process_image != path.rsplit('\\').next().unwrap_or_default()
             || !(1..=MAX_PROCESS_WAIT_TIMEOUT_SECONDS).contains(&self.process_wait_timeout_seconds)
             || self.expected_exit_code != 0
-            || self.document_exercise.is_some()
             || self.interactive_document.is_some()
         {
             return Err(ScenarioCompileError::InvalidCompiledProfile);
@@ -864,8 +884,7 @@ fn valid_id(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reviewed_msi_plan_binds_exact_source_entry_and_closed_steps() {
+    fn reviewed_test_project() -> (Project, crate::MsiReviewedEntryPoint) {
         let mut project = project();
         let ApplicationSource::Msi(application) = &mut project.application else {
             unreachable!()
@@ -891,6 +910,12 @@ mod tests {
                 sha256: "e".repeat(64),
             },
         };
+        (project, reviewed)
+    }
+
+    #[test]
+    fn reviewed_msi_plan_binds_exact_source_entry_and_closed_steps() {
+        let (mut project, reviewed) = reviewed_test_project();
         let op = compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).unwrap();
         assert_eq!(op.launch_path, r"C:\Program Files\Vendor\Tool.exe");
         assert!(op.is_reviewed_launch());
@@ -1042,6 +1067,109 @@ mod tests {
             crate::ImportedMsiScenarioResult::reviewed_launch(&request, discovery, 42, 0, true)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reviewed_document_requires_the_approved_file_natural_exit_and_exact_edit() {
+        let (mut project, reviewed) = reviewed_test_project();
+        let ScenarioStep::Launch { arguments, .. } = &mut project.scenarios[0].steps[1] else {
+            unreachable!()
+        };
+        arguments.push(crate::STANDARD_USER_DOCUMENT_EXERCISE_PATH.into());
+        let compile = |project: &Project| {
+            compile_reviewed_msi_launch(project, "first-run", "fresh", &reviewed)
+        };
+        assert!(compile(&project).is_err()); // requested close cannot stand in for an edit
+        project.scenarios[0].steps[3] = ScenarioStep::WaitForUserClose {
+            timeout_seconds: 60,
+        };
+        let operation = compile(&project).unwrap();
+        assert!(operation.is_reviewed_document_edit());
+        assert!(!operation.requires_document_transfer());
+        assert_eq!(
+            operation.effective_launch_arguments(),
+            [crate::STANDARD_USER_DOCUMENT_EXERCISE_PATH]
+        );
+        assert_eq!(
+            operation
+                .recompile_reviewed_launch(&project, "fresh")
+                .unwrap(),
+            operation
+        );
+        let contract = operation.document_exercise.clone().unwrap();
+        let mut altered = operation.clone();
+        altered.document_exercise.as_mut().unwrap().initial_sha256 =
+            contract.expected_sha256.clone();
+        assert!(altered.validate().is_err());
+        let ScenarioStep::Launch { arguments, .. } = &mut project.scenarios[0].steps[1] else {
+            unreachable!()
+        };
+        arguments.push("extra".into());
+        assert!(compile(&project).is_err());
+
+        let request = crate::ImportedMsiGuestRequest::new(
+            "fresh",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            "1".repeat(64),
+            "2".repeat(64),
+            operation,
+            reviewed.installer_sha256.clone(),
+            1024,
+            "3".repeat(64),
+        )
+        .unwrap();
+        let discovery = crate::MsiInstallDiscovery {
+            product_code: reviewed.product_code,
+            before_install: crate::MsiMachineProductState::NotRegistered,
+            after_install: crate::MsiMachineProductState::Installed,
+            candidates: vec![reviewed.candidate],
+            candidate_scan_complete: true,
+        };
+        let edit = crate::ReviewedMsiDocumentEdit {
+            initial_sha256: contract.initial_sha256,
+            saved_sha256: contract.expected_sha256,
+        };
+        let result = crate::ImportedMsiScenarioResult::reviewed_launch_with_edit(
+            &request,
+            discovery,
+            42,
+            0,
+            false,
+            Some(edit.clone()),
+        )
+        .unwrap();
+        assert!(result.successful());
+        for failed in [
+            crate::ImportedMsiScenarioResult {
+                document_edit: None,
+                ..result.clone()
+            },
+            crate::ImportedMsiScenarioResult {
+                document_edit: Some(crate::ReviewedMsiDocumentEdit {
+                    saved_sha256: edit.initial_sha256.clone(),
+                    ..edit
+                }),
+                ..result.clone()
+            },
+            crate::ImportedMsiScenarioResult {
+                process_observed: false,
+                ..result.clone()
+            },
+            crate::ImportedMsiScenarioResult {
+                process_closed: false,
+                ..result.clone()
+            },
+            crate::ImportedMsiScenarioResult {
+                graceful_close_requested: true,
+                ..result.clone()
+            },
+        ] {
+            assert!(!failed.successful());
+            assert!(failed.validate_for_request(&request).is_err());
+        }
+        let mut changed_image = result;
+        changed_image.install_discovery.as_mut().unwrap().candidates[0].sha256 = "0".repeat(64);
+        assert!(changed_image.validate_for_request(&request).is_err());
     }
 
     fn project() -> Project {

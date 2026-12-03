@@ -57,6 +57,9 @@ records merged revisions, checks and issue dispositions.
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
 
+- Reviewed MSI operator plans verified an exact guest-local edit and save on
+  VM107. A fresh unchanged control failed and verified cleanup. Reopening
+  remains open. [Native document results](APPLICATION-ASSESSMENT.md#native-notepad-edit-and-save-control).
 - Broader normal-use workflows, effective descendant and policy measurements,
   the fixture matrix and independent holdout, and retirement of fixed execution
   remain open. Draft #111 stays paused as a

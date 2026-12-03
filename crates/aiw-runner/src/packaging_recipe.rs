@@ -80,6 +80,15 @@ pub(crate) fn inspect_artifacts(
             maximum_document_bytes: Some(aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES),
             lifetime: "The worker is discarded on close or timeout. The staged input and verified output remain in the host run workspace; exporting to another host file requires an explicit command.".into(),
         }
+    } else if scenario.is_reviewed_document_edit() {
+        WsbMsiRecipeData {
+            mode: "reviewedGuestDocumentEdit".into(),
+            guest_document_path: Some(aiw_provider_wsb::STANDARD_USER_DOCUMENT_EXERCISE_PATH.into()),
+            staged_input_path: None,
+            retained_output_path: None,
+            maximum_document_bytes: Some(aiw_provider_wsb::DOCUMENT_EXPECTED_TEXT.len() as u64),
+            lifetime: "The worker verifies the fixed initial and saved bytes. The document is discarded with the worker and its measured hashes remain in the run evidence.".into(),
+        }
     } else if scenario.is_reviewed_launch() && !scenario.is_reviewed_operator_session() {
         WsbMsiRecipeData {
             mode: "reviewedLaunchSmokeTest".into(),

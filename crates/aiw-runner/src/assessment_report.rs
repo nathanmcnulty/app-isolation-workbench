@@ -367,21 +367,22 @@ pub struct WsbMsiDocumentExport {
 
 impl WsbMsiInteractiveReport {
     pub fn to_markdown(&self) -> String {
-        let transfer = self
-            .document_transfer
-            .as_ref()
-            .map(|value| {
-                format!(
-                    "The bounded UTF-8 document transfer is verified. Input {} bytes (`{}`); output {} bytes (`{}`). The output is available only through explicit export of the receipt-bound artifact.",
-                    value.input_size_bytes,
-                    value.input_sha256,
-                    value.output_size_bytes,
-                    value.output_sha256,
-                )
-            })
-            .unwrap_or_else(|| {
-                "No document workflow or human interaction is verified. Scratch data is discarded with the worker; no host document transfer was requested.".to_owned()
-            });
+        let transfer = if let Some(edit) = &self.scenario.document_edit {
+            format!(
+                "The guest-local document initially had SHA-256 `{}`. After the process job emptied, the saved bytes matched the approved edit (SHA-256 `{}`). The Sandbox discarded the document.",
+                edit.initial_sha256, edit.saved_sha256
+            )
+        } else if let Some(value) = &self.document_transfer {
+            format!(
+                "The bounded UTF-8 document transfer is verified. Input {} bytes (`{}`); output {} bytes (`{}`). The output is available only through explicit export of the receipt-bound artifact.",
+                value.input_size_bytes,
+                value.input_sha256,
+                value.output_size_bytes,
+                value.output_sha256
+            )
+        } else {
+            "No document workflow or human interaction is verified. Scratch data is discarded with the worker; no host document transfer was requested.".to_owned()
+        };
         format!(
             "# Interactive MSI Sandbox session\n\nRun: {}\n\nThe process exited normally within the {} second limit after window readiness. {}\n\nRecorded exact-session cleanup verified: {}.\n\nInstaller SHA-256: `{}`\n\nScenario SHA-256: `{}`\n\nReceipt SHA-256: `{}`\n\nApplication PID: {}; elevated: {}; integrity RID: {}.\n",
             self.run_id,
@@ -1144,7 +1145,9 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         }
         return Ok(WsbMsiRunReport::InteractiveSession(Box::new(
             WsbMsiInteractiveReport {
-                schema_version: if document_transfer.is_some() {
+                schema_version: if scenario.document_edit.is_some() {
+                    "aiw.dev/wsb-msi-interactive-report/v0alpha3"
+                } else if document_transfer.is_some() {
                     "aiw.dev/wsb-msi-interactive-report/v0alpha2"
                 } else {
                     "aiw.dev/wsb-msi-interactive-report/v0alpha1"
