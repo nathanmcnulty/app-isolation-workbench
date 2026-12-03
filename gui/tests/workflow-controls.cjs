@@ -74,6 +74,7 @@ async function retainedResultsFixture(invoke) {
       classList: { toggle(name, hidden) { if (name === "hidden") element(id).hidden = hidden; } },
       scrollIntoView() {}, replaceChildren(...children) { this.children = children; },
       focus() { activeElement = this; },
+      click() { if (id === "resultsView") resultsVisible = true; },
       getAttribute(name) { if (id === "resultsView" && name === "aria-pressed") return String(resultsVisible); },
       set innerHTML(_) { throw new Error("HTML injection"); },
       addEventListener(event, handler) { this.handlers[event] = handler; },
@@ -634,6 +635,7 @@ test("generic retained evidence guidance follows the selected report and clears 
   nextSnapshot = completedRetainedResult("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap]);
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, false);
+  assert.equal(element("useAssessmentAsBaseline").disabled, false);
   assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
   assert.equal(element("resultBadge").textContent, "Needs review");
   assert.match(element("retainedAssessmentNextStep").textContent, /original preparation record/);
@@ -661,6 +663,7 @@ test("generic retained evidence guidance follows the selected report and clears 
   loadError = new Error("Retained report rejected");
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("useAssessmentAsBaseline").disabled, true);
   assert.equal(element("retainedAssessmentGaps").children.length, 0);
   assert.equal(element("retainedAssessmentStepList").children.length, 0);
   assert.match(element("errorRemediation").textContent, /Retained report rejected/);
@@ -677,11 +680,67 @@ test("generic retained evidence guidance follows the selected report and clears 
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, true);
   assert.equal(element("reportMarkdown").textContent, nextSnapshot.result.reportMarkdown);
+  assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.deepEqual(calls.map(call => call.name), [
     "get_state", "load_retained_report", "get_state", "load_retained_report", "get_state",
     "load_retained_report", "get_state", "load_retained_report", "load_retained_report", "get_state",
     "load_retained_report", "get_state",
   ]);
+});
+
+test("reuse of a displayed assessment fills only the selected comparison role", async () => {
+  const baselineWorkspace = "C:\\retained\\Ordinary\u202e";
+  const candidateWorkspace = "C:\\retained\\Classic";
+  const baseline = { runId: "assessment-ordinary", mode: "ordinary", workflowStatus: "passed", cleanupVerified: true };
+  const candidate = { runId: "assessment-classic", mode: "classicAppContainer", workflowStatus: "passed", cleanupVerified: true };
+  let snapshot = { phase: "idle", workflowId: null };
+  const { element, calls, load, focused } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return snapshot;
+    if (name === "load_retained_report") {
+      const { workspace, runId } = args;
+      snapshot = completedRetainedResult(runId, "authenticatedLocalStart", true, [], "verified");
+      const report = JSON.parse(snapshot.result.reportMarkdown);
+      Object.assign(snapshot.result, { workspace, runId, reportMarkdown: JSON.stringify({ ...report, runId }) });
+      return;
+    }
+    assert.equal(name, "compare_retained_assessments");
+    assert.deepEqual({ ...args }, {
+      baselineWorkspace, baselineRunId: baseline.runId, candidateWorkspace, candidateRunId: candidate.runId,
+    });
+    return { comparable: true, baseline, candidate, gaps: [] };
+  });
+  const setSelection = async (runId, workspace) => {
+    element("retainedRunId").value = runId;
+    element("retainedWorkspace").value = workspace;
+    await load();
+  };
+  await setSelection(baseline.runId, baselineWorkspace);
+  element("useAssessmentAsBaseline").handlers.click();
+  assert.equal(element("comparisonBaselineWorkspace").value, clean(baselineWorkspace));
+  assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
+  assert.equal(element("comparisonCandidateRunId").value, "");
+  assert.equal(element("compareAssessments").disabled, true);
+  assert.equal(element("resultsView").getAttribute("aria-pressed"), "true");
+  assert.equal(focused(), element("assessment-comparison-title"));
+
+  await setSelection(candidate.runId, candidateWorkspace);
+  element("useAssessmentAsCandidate").handlers.click();
+  assert.equal(element("comparisonCandidateWorkspace").value, candidateWorkspace);
+  assert.equal(element("comparisonCandidateRunId").value, candidate.runId);
+  assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
+  assert.ok(calls.every(call => ["get_state", "load_retained_report"].includes(call.name)));
+  await element("compareAssessments").handlers.click();
+  assert.equal(element("assessmentComparisonResult").hidden, false);
+  element("useAssessmentAsCandidate").handlers.click();
+  assert.equal(element("assessmentComparisonResult").hidden, true);
+  assert.equal(element("assessmentComparisonRuns").children.length, 0);
+
+  element("retainedRunId").value = "different";
+  element("retainedRunId").handlers.input();
+  assert.equal(element("useAssessmentAsBaseline").disabled, true);
+  element("useAssessmentAsBaseline").handlers.click();
+  assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
+  assert.equal(calls.filter(call => call.name === "compare_retained_assessments").length, 1);
 });
 
 test("a refused same-locator retry cannot claim a delayed first load", async () => {
@@ -708,6 +767,7 @@ test("a refused same-locator retry cannot claim a delayed first load", async () 
   await poll();
   assert.equal(element("reportMarkdown").textContent, snapshot.result.reportMarkdown);
   assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.match(element("errorRemediation").textContent, /Wait for the current workflow to finish/);
   assert.deepEqual(calls.map(call => call.name), ["get_state", "load_retained_report", "get_state", "load_retained_report", "get_state"]);
 });
@@ -732,12 +792,34 @@ test("retained guidance waits for a state read issued after acknowledgement", as
   await earlierRead;
   await new Promise(setImmediate);
   assert.equal(element("retainedAssessmentOverview").hidden, true);
+  assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.equal(reads, 3);
 
   resolveLaterRead(completedRetainedResult("accepted", "authenticatedLocalStart", true, [], "verified"));
   await loading;
   assert.equal(element("retainedAssessmentOverview").hidden, false);
+  assert.equal(element("useAssessmentAsCandidate").disabled, false);
   assert.match(element("retainedAssessmentEvidence").textContent, /authenticated against the local Start/);
+});
+
+test("editing a retained selection while it opens revokes reuse even after restoring the fields", async () => {
+  let snapshot = { phase: "idle", workflowId: null }, acknowledge;
+  const { element, load } = await retainedResultsFixture(name => {
+    if (name === "load_retained_report") return new Promise(resolve => { acknowledge = resolve; });
+    return snapshot;
+  });
+  const loading = load();
+  const workspace = element("retainedWorkspace");
+  workspace.value = "C:\\retained\\another";
+  workspace.handlers.input();
+  workspace.value = retainedWorkspace;
+  workspace.handlers.input();
+  snapshot = completedRetainedResult("accepted", "authenticatedLocalStart", true, [], "verified");
+  acknowledge();
+  await loading;
+  assert.equal(element("useAssessmentAsCandidate").disabled, true);
+  element("useAssessmentAsCandidate").handlers.click();
+  assert.equal(element("comparisonCandidateRunId").value, "");
 });
 
 test("MSIX selects its own file path and keeps editing and recovery under backend control", async () => {
