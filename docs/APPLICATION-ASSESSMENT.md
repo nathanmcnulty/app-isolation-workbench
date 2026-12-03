@@ -122,6 +122,33 @@ Use `run report-wsb-msi-run` for the retained report. A successful
 exit, and cleanup. It does not prove which controls someone used, establish
 an isolation verdict, or produce a package.
 
+### Verify an operator's guest-local document edit
+
+For a reviewed entry point that accepts a text file as its only argument, use
+the same `prepare-wsb-msi` selection options and operator-close scenario.
+Set the scenario's `launch.arguments` to exactly one item:
+
+```yaml
+arguments:
+  - 'C:\Users\AiwStandardUser\AppData\Local\AIW\Scenario\document.txt'
+```
+
+Keep the entry-point declaration's default arguments empty. The compiled
+plan binds the guest path and two SHA-256 digests. Review and approve that
+plan before Start. In the Sandbox, confirm the document initially reads
+`AIW initial document.` Replace the line with
+`AIW application isolation document round-trip.` and keep exactly one
+trailing Windows newline (CRLF). Save as UTF-8 without a BOM, then close
+the application within the approved window. Closing without saving, a
+different encoding, or different bytes fails the exercise.
+
+The retained `interactiveSession` report records the observed initial and
+saved hashes under `scenario.documentEdit`. AIW reads the file through
+the retained guest directory before resuming the application and after
+its natural exit and job cleanup. Document contents stay in the Sandbox.
+Reopening the saved file and confirming the text rendered by the application
+remain unmeasured.
+
 ### Package and replay a reviewed MSI
 
 `application export-msi-replay-package` reopens a completed install-only

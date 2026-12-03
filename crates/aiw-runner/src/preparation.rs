@@ -87,6 +87,23 @@ fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
     if let Some(selection) = &msi.scenario.reviewed_entry_point {
+        if msi.scenario.is_reviewed_document_edit()
+            && let (Some(document), Some(seconds)) = (
+                &msi.scenario.document_exercise,
+                msi.scenario.interactive_session_seconds,
+            )
+        {
+            return format!(
+                "installs the approved MSI elevated in one offline disposable Windows Sandbox, rechecks the executable selected from run {} and opens {} (SHA-256 {}) as the fresh standard user with only {} as its argument. The guest creates the initial UTF-8 document (SHA-256 {}). Replace its contents with the line '{}' followed by one Windows newline, save in UTF-8 without BOM, and close within {seconds} seconds of window readiness. Completion verifies the empty job and saved SHA-256 {}. The Sandbox discards the document.",
+                selection.source_run_id,
+                selection.candidate.relative_path,
+                selection.candidate.sha256,
+                document.document_path,
+                document.initial_sha256,
+                aiw_provider_wsb::DOCUMENT_EXPECTED_TEXT.trim_end(),
+                document.expected_sha256
+            );
+        }
         let close = if let Some(seconds) = msi.scenario.interactive_session_seconds {
             format!(
                 "allows a scratch-only operator session for up to {seconds} seconds after its own window is observed; requires natural exit and verifies job cleanup; scratch data is discarded"
@@ -4461,6 +4478,55 @@ pub(crate) mod tests {
             .unwrap()
             .source_receipt_sha256 = "e".repeat(64);
         assert!(changed.validate().is_err());
+
+        let aiw_schema::ScenarioStep::Launch { arguments, .. } = &mut project.scenarios[0].steps[1]
+        else {
+            unreachable!()
+        };
+        arguments.push(aiw_provider_wsb::STANDARD_USER_DOCUMENT_EXERCISE_PATH.into());
+        project.scenarios[0].steps[3] = aiw_schema::ScenarioStep::WaitForUserClose {
+            timeout_seconds: 60,
+        };
+        let mut msi = fake_msi_application();
+        msi.scenario = aiw_provider_wsb::compile_reviewed_msi_launch(
+            &project,
+            "install-launch-close",
+            "run-one",
+            &reviewed,
+        )
+        .unwrap();
+        msi.scenario_sha256 = msi.scenario.canonical_sha256().unwrap();
+        let edit = msi.scenario.document_exercise.clone().unwrap();
+        let document = build_wsb_msi_preparation(
+            "run-one",
+            &project,
+            &ready,
+            &workspace(),
+            &guest(),
+            "now",
+            msi,
+        )
+        .unwrap();
+        let trust = document.run_plan.trust_deltas.join("\n");
+        for field in [
+            &edit.document_path,
+            &edit.initial_sha256,
+            &edit.expected_sha256,
+        ] {
+            assert!(trust.contains(field));
+        }
+        assert_ne!(
+            artifacts.run_plan.hash().unwrap(),
+            document.run_plan.hash().unwrap()
+        );
+        let recipe = crate::packaging_recipe::inspect_artifacts(&document)
+            .unwrap()
+            .recipe;
+        assert_eq!(recipe.data.mode, "reviewedGuestDocumentEdit");
+        assert_eq!(recipe.effective_launch_arguments, [edit.document_path]);
+        assert!(
+            recipe.data.staged_input_path.is_none() && recipe.data.retained_output_path.is_none()
+        );
     }
 
     #[test]

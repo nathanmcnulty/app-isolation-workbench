@@ -222,6 +222,15 @@ impl FixedGuestDocument {
         Self::prepare_with_ancestors(ancestors, initial_bytes, expected_sha256)
     }
 
+    pub(crate) fn observe_initial(&self) -> Result<String, String> {
+        let expected = DOCUMENT_INITIAL_TEXT.as_bytes();
+        let bytes = self.read_bounded(expected.len() as u64)?;
+        if bytes != expected {
+            return Err("guest document differs from its approved initial bytes".into());
+        }
+        Ok(sha256(&bytes))
+    }
+
     pub(crate) fn observe_expected(&self) -> Result<Option<String>, String> {
         self.revalidate()?;
         let document = match open_relative_file(&self.scenario, DOCUMENT_LEAF, FILE_READ_DATA.0)? {
@@ -813,12 +822,20 @@ mod tests {
         );
 
         let path = root.join(SCENARIO_LEAF).join(DOCUMENT_LEAF);
+        assert_eq!(
+            document.observe_initial().unwrap(),
+            sha256(DOCUMENT_INITIAL_TEXT.as_bytes())
+        );
         let diagnostic = document
             .describe_observed()
             .expect("bounded initial diagnostic");
         assert!(diagnostic.contains(&sha256(DOCUMENT_INITIAL_TEXT.as_bytes())));
         assert!(diagnostic.contains("CR=1, LF=1"));
         assert!(!diagnostic.contains(DOCUMENT_INITIAL_TEXT));
+        std::fs::write(&path, vec![b'x'; DOCUMENT_INITIAL_TEXT.len()]).unwrap();
+        assert!(document.observe_initial().is_err());
+        std::fs::write(&path, vec![b'x'; DOCUMENT_EXPECTED_TEXT.len()]).unwrap();
+        assert_eq!(document.observe_expected().unwrap(), None);
         std::fs::write(&path, vec![b'x'; 257]).expect("oversize diagnostic fixture");
         assert_eq!(
             document.describe_observed().unwrap(),

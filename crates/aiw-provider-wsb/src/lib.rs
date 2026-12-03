@@ -86,7 +86,8 @@ pub use imported_msi::{
     ImportedMsiGuestRequest, ImportedMsiRequestError, ImportedMsiScenarioResult,
     ImportedMsiScenarioStatus, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_LAUNCH_CANDIDATES,
     MSI_ENTRY_POINT_SELECTION_VERSION, MsiInstallDiscovery, MsiLaunchCandidate,
-    MsiReviewedEntryPoint, REVIEWED_MSI_LAUNCH_REQUEST_VERSION, verify_msi_install_discovery,
+    MsiReviewedEntryPoint, REVIEWED_MSI_LAUNCH_REQUEST_VERSION, ReviewedMsiDocumentEdit,
+    verify_msi_install_discovery,
 };
 pub use product_registration::{
     IMPORTED_MSI_PRODUCT_REGISTRATION_EVENT, IMPORTED_MSI_PRODUCT_REGISTRATION_SCHEMA_VERSION,

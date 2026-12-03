@@ -343,6 +343,7 @@ pub struct ReviewedMsiNativeOutcome {
     pub process_id: u32,
     pub exit_code: i32,
     pub graceful_close_requested: bool,
+    pub document_edit: Option<aiw_provider_wsb::ReviewedMsiDocumentEdit>,
 }
 
 /// Runs only inside the already approved disposable worker. The selected
@@ -391,6 +392,15 @@ pub fn execute_reviewed_msi_launch(
         ));
     }
     let ordinary = StandardUserSession::establish()?;
+    let document = if operation.is_reviewed_document_edit() {
+        Some(ordinary.impersonate(|| {
+            crate::FixedGuestDocument::prepare_at(ordinary.document_root())
+                .map_err(GuestMsiExecutionError::Process)
+        })?)
+    } else {
+        None
+    };
+    let mut reviewed_input = None;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(
             operation.process_wait_timeout_seconds.into(),
@@ -398,7 +408,7 @@ pub fn execute_reviewed_msi_launch(
         .ok_or_else(|| failure("launch deadline", ERROR_INVALID_DATA))?;
     let (application, application_token) = GuestProcess::start_standard_user_checked(
         &operation.launch_path,
-        &[],
+        &operation.effective_launch_arguments(),
         &ordinary,
         |process| {
             let mut path = [0u16; 1024];
@@ -431,6 +441,14 @@ pub fn execute_reviewed_msi_launch(
             held.image
                 .revalidate()
                 .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
+            if let Some(document) = &document {
+                let initial_sha256 = ordinary.impersonate(|| {
+                    document
+                        .observe_initial()
+                        .map_err(GuestMsiExecutionError::Process)
+                })?;
+                reviewed_input = Some((document, initial_sha256));
+            }
             if Instant::now() >= deadline {
                 return Err(failure(
                     "launch deadline exceeded before resume",
@@ -498,7 +516,26 @@ pub fn execute_reviewed_msi_launch(
         application.cleanup()
     };
     let (exit_code, graceful_close_requested) = complete_process_operation(result, cleanup)?;
+    let document_edit = reviewed_input
+        .map(|(document, initial_sha256)| {
+            let saved_sha256 = ordinary.impersonate(|| {
+                document
+                    .observe_expected()
+                    .map_err(GuestMsiExecutionError::Process)?
+                    .ok_or_else(|| {
+                        GuestMsiExecutionError::Process(
+                            "saved guest document differs from the approved edit".into(),
+                        )
+                    })
+            })?;
+            Ok::<_, GuestMsiExecutionError>(aiw_provider_wsb::ReviewedMsiDocumentEdit {
+                initial_sha256,
+                saved_sha256,
+            })
+        })
+        .transpose()?;
     Ok(ReviewedMsiNativeOutcome {
+        document_edit,
         discovery,
         application_token,
         operator_context: operation

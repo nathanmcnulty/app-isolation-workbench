@@ -27,6 +27,8 @@ const REVIEWED_MSI_LAUNCH_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha5";
 const REVIEWED_MSI_OPERATOR_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha6";
+const REVIEWED_MSI_DOCUMENT_RESULT_VERSION: &str =
+    "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha7";
 pub const MAX_MSI_LAUNCH_CANDIDATES: usize = 32;
 pub const MAX_MSI_CANDIDATE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -500,7 +502,17 @@ pub struct ImportedMsiScenarioResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_transfer: Option<ImportedMsiDocumentTransferResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_edit: Option<ReviewedMsiDocumentEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_discovery: Option<MsiInstallDiscovery>,
+}
+
+/// Digests measured in the guest before resume and after natural exit and job cleanup.
+#[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewedMsiDocumentEdit {
+    pub initial_sha256: String,
+    pub saved_sha256: String,
 }
 
 /// Receipt-bound measurements for the interactive text transfer profile.
@@ -557,9 +569,9 @@ impl ImportedMsiScenarioResult {
         Self::complete(
             request,
             install_exit_code,
-            launch_process_id,
-            launch_exit_code,
+            (launch_process_id, launch_exit_code),
             request.scenario.interactive_session_seconds.is_none(),
+            None,
             document_transfer,
             None,
         )
@@ -569,7 +581,7 @@ impl ImportedMsiScenarioResult {
         request: &ImportedMsiGuestRequest,
         discovery: MsiInstallDiscovery,
     ) -> Result<Self, ImportedMsiRequestError> {
-        Self::complete(request, 0, 0, 0, false, None, Some(discovery))
+        Self::complete(request, 0, (0, 0), false, None, None, Some(discovery))
     }
 
     pub fn reviewed_launch(
@@ -579,15 +591,33 @@ impl ImportedMsiScenarioResult {
         exit_code: i32,
         graceful_close_requested: bool,
     ) -> Result<Self, ImportedMsiRequestError> {
+        Self::reviewed_launch_with_edit(
+            request,
+            discovery,
+            process_id,
+            exit_code,
+            graceful_close_requested,
+            None,
+        )
+    }
+
+    pub fn reviewed_launch_with_edit(
+        request: &ImportedMsiGuestRequest,
+        discovery: MsiInstallDiscovery,
+        process_id: u32,
+        exit_code: i32,
+        graceful_close_requested: bool,
+        document_edit: Option<ReviewedMsiDocumentEdit>,
+    ) -> Result<Self, ImportedMsiRequestError> {
         if !request.scenario.is_reviewed_launch() {
             return Err(ImportedMsiRequestError::InvalidRequest);
         }
         let result = Self::complete(
             request,
             0,
-            process_id,
-            exit_code,
+            (process_id, exit_code),
             graceful_close_requested,
+            document_edit,
             None,
             Some(discovery),
         )?;
@@ -598,15 +628,17 @@ impl ImportedMsiScenarioResult {
     fn complete(
         request: &ImportedMsiGuestRequest,
         install_exit_code: i32,
-        launch_process_id: u32,
-        launch_exit_code: i32,
+        launch: (u32, i32),
         graceful_close_requested: bool,
+        document_edit: Option<ReviewedMsiDocumentEdit>,
         document_transfer: Option<ImportedMsiDocumentTransferResult>,
         install_discovery: Option<MsiInstallDiscovery>,
     ) -> Result<Self, ImportedMsiRequestError> {
         let install_only = request.scenario.is_generic_install_only();
         let value = Self {
-            schema_version: if request.scenario.is_reviewed_operator_session() {
+            schema_version: if request.scenario.is_reviewed_document_edit() {
+                REVIEWED_MSI_DOCUMENT_RESULT_VERSION.to_owned()
+            } else if request.scenario.is_reviewed_operator_session() {
                 REVIEWED_MSI_OPERATOR_RESULT_VERSION.to_owned()
             } else if request.scenario.is_reviewed_launch() {
                 REVIEWED_MSI_LAUNCH_RESULT_VERSION.to_owned()
@@ -629,8 +661,9 @@ impl ImportedMsiScenarioResult {
             installer_sha256: request.installer_sha256.clone(),
             status: ImportedMsiScenarioStatus::Succeeded,
             install_exit_code,
-            launch_process_id,
-            launch_exit_code,
+            launch_process_id: launch.0,
+            launch_exit_code: launch.1,
+            document_edit,
             process_observed: !install_only,
             graceful_close_requested,
             process_closed: !install_only,
@@ -648,7 +681,18 @@ impl ImportedMsiScenarioResult {
             self.schema_version == IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION;
         let install_only = self.schema_version == GENERIC_INSTALL_RESULT_VERSION;
         let reviewed_launch = self.schema_version == REVIEWED_MSI_LAUNCH_RESULT_VERSION;
-        let reviewed_operator = self.schema_version == REVIEWED_MSI_OPERATOR_RESULT_VERSION;
+        let reviewed_document = self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION;
+        let reviewed_operator =
+            self.schema_version == REVIEWED_MSI_OPERATOR_RESULT_VERSION || reviewed_document;
+        if reviewed_document != self.document_edit.is_some() {
+            return Err(ImportedMsiRequestError::InvalidResult);
+        }
+        if let Some(edit) = &self.document_edit
+            && (edit.initial_sha256 != hex::encode(Sha256::digest(crate::DOCUMENT_INITIAL_TEXT))
+                || edit.saved_sha256 != hex::encode(Sha256::digest(crate::DOCUMENT_EXPECTED_TEXT)))
+        {
+            return Err(ImportedMsiRequestError::InvalidResult);
+        }
         if (self.schema_version != IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION
             && !interactive
             && !interactive_document
@@ -700,7 +744,8 @@ impl ImportedMsiScenarioResult {
         let result_interactive = self.schema_version
             == "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha2"
             || self.schema_version == IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION
-            || self.schema_version == REVIEWED_MSI_OPERATOR_RESULT_VERSION;
+            || self.schema_version == REVIEWED_MSI_OPERATOR_RESULT_VERSION
+            || self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION;
         if self.run_id != request.run_id
             || (self.schema_version == GENERIC_INSTALL_RESULT_VERSION)
                 != request.scenario.is_generic_install_only()
@@ -708,7 +753,10 @@ impl ImportedMsiScenarioResult {
                 != (request.scenario.is_reviewed_launch()
                     && !request.scenario.is_reviewed_operator_session())
             || (self.schema_version == REVIEWED_MSI_OPERATOR_RESULT_VERSION)
-                != request.scenario.is_reviewed_operator_session()
+                != (request.scenario.is_reviewed_operator_session()
+                    && !request.scenario.is_reviewed_document_edit())
+            || (self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION)
+                != request.scenario.is_reviewed_document_edit()
             || result_interactive != request.scenario.interactive_session_seconds.is_some()
             || (self.schema_version == IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION)
                 != request.scenario.requires_document_transfer()
@@ -756,6 +804,9 @@ impl ImportedMsiScenarioResult {
     }
 
     pub fn successful(&self) -> bool {
+        if self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION {
+            return self.validate().is_ok();
+        }
         matches!(self.status, ImportedMsiScenarioStatus::Succeeded)
             && self.install_exit_code == 0
             && self.launch_process_id != 0
