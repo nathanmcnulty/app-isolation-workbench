@@ -25,7 +25,8 @@ aiw application plan-msi-install --project <project.json> --scenario <scenario-i
 The command reopens the protected intake and binds the current receipt, payload
 size and SHA-256 to the project revision. The preview describes a fixed elevated
 guest Windows Installer operation requesting machine scope, quiet install and no
-reboot. It accepts 1–300 seconds and up to 512 MiB. The same installer limit
+reboot. A plain `install` step accepts a preview timeout of 1–300 seconds.
+The installer may be up to 512 MiB. The same installer limit
 applies to generic discovery, reviewed launch and MSI replay. Fixed legacy MSI
 profiles retain their 128 MiB limit. Custom properties, transforms,
 other installer mechanisms, signer requirements, reboot and update/uninstall
@@ -42,10 +43,25 @@ install-discovery profile was measured with Windows Sandbox 0.8.114.0.
 It uses the same minimum version and protocol checks as other Sandbox workflows.
 Its plan discloses machine installation with an elevated worker
 installer, an offline disposable Sandbox, buffered verbose logging and a
-300-second installer deadline. The plan binds the source hash, receipt,
+300-second installer deadline for a plain `install` step. The plan binds the source hash, receipt,
 agent, provider, workspace and compiled scenario. Use
 `run import-prepared-wsb` and `run review-approval` before `run start`.
 Reviewing a preview alone grants no authority.
+
+For a longer discovery run, use a single step in the install scenario.
+
+```yaml
+- type: installMsiForDiscovery
+  timeoutSeconds: 900
+```
+
+Choose 301–900 seconds. Preview reads the duration from the project when
+`--timeout-seconds` is omitted and rejects a conflicting value. Preparation,
+approval and replay discovery use the project duration. The deadline starts
+when the worker waits for the Windows Installer client. Give the separate
+`run start --timeout-seconds` sufficient time for startup, staging and
+completion, for example 1200 seconds for a 900-second install. Reviewed
+application launches reinstall the MSI with their own 300-second deadline.
 
 Start stages an exact verified copy on the guest's local disk. The worker
 reads the package ProductCode before launch and requires a fresh machine

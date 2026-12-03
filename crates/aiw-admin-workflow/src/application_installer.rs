@@ -4,13 +4,12 @@ use aiw_provider_wsb::MAX_GENERIC_MSI_BYTES;
 use aiw_provider_wsb::msi_diagnostics::MAX_MSI_INSTALL_LOG_BYTES;
 #[cfg(test)]
 use aiw_provider_wsb::{GENERIC_MSI_LOCAL_LOG, msi_diagnostics::MSI_INSTALL_LOG_ARGUMENT};
-use aiw_schema::{
-    ApplicationArchitecture, ApplicationSource, NetworkIntent, Project, ScenarioStep,
-};
+#[cfg(test)]
+use aiw_schema::ScenarioStep;
+use aiw_schema::{ApplicationArchitecture, ApplicationSource, NetworkIntent, Project};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 
-const MAX_INSTALL_SECONDS: u32 = 300;
 #[cfg(test)]
 const GUEST_MSI: &str = aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE;
 const UNSUPPORTED: &str = "AIW_MSI_PREVIEW_UNSUPPORTED";
@@ -57,7 +56,7 @@ pub fn plan_msi_install(
     project: &Project,
     scenario_id: &str,
     receipt: &ApplicationFileImportReceipt,
-    timeout_seconds: u32,
+    timeout_seconds: impl Into<Option<u32>>,
     log_mode: MsiInstallLogMode,
 ) -> Result<MsiInstallPreview> {
     let installation = compile_operation(
@@ -66,7 +65,7 @@ pub fn plan_msi_install(
         receipt.source_kind,
         &receipt.sha256,
         receipt.size_bytes,
-        timeout_seconds,
+        timeout_seconds.into(),
         log_mode,
     )?;
     let held =
@@ -116,7 +115,7 @@ fn compile_operation(
     intake_kind: ApplicationInspectionKind,
     intake_sha256: &str,
     intake_size: u64,
-    timeout_seconds: u32,
+    timeout_seconds: Option<u32>,
     log_mode: MsiInstallLogMode,
 ) -> Result<WindowsInstallerOperation> {
     if !aiw_schema::validate_project_for_planning(project).is_empty() {
@@ -163,12 +162,6 @@ fn compile_operation(
             ),
         ));
     }
-    if !(1..=MAX_INSTALL_SECONDS).contains(&timeout_seconds) {
-        return Err(blocked(
-            INVALID_INPUT,
-            "MSI install timeout must be between 1 and 300 seconds",
-        ));
-    }
     let intent = &project.isolation_intent;
     if intent.network != NetworkIntent::Blocked
         || intent.allow_clipboard
@@ -193,22 +186,32 @@ fn compile_operation(
             "Extensions, secrets and analyst execution are outside this MSI preview",
         ));
     }
-    let Some(scenario) = project
+    if !project
         .scenarios
         .iter()
-        .find(|scenario| scenario.id == scenario_id)
-    else {
+        .any(|scenario| scenario.id == scenario_id)
+    {
         return Err(blocked(
             INVALID_INPUT,
             "Selected MSI install scenario does not exist",
         ));
-    };
-    if scenario.steps != [ScenarioStep::Install] {
-        return Err(blocked(
+    }
+    let operation = aiw_provider_wsb::compile_generic_msi_install(
+        project,
+        scenario_id,
+        timeout_seconds,
+        matches!(log_mode, MsiInstallLogMode::BufferedVerbose),
+    )
+    .map_err(|error| match error {
+        aiw_provider_wsb::ScenarioCompileError::UnsupportedScenario => blocked(
             UNSUPPORTED,
             "MSI preview requires exactly one install step; application launch and later operations need a separate capability",
-        ));
-    }
+        ),
+        aiw_provider_wsb::ScenarioCompileError::InvalidPreviewTimeout
+        | aiw_provider_wsb::ScenarioCompileError::ConflictingDiscoveryTimeout(_) =>
+            blocked(INVALID_INPUT, &error.to_string()),
+        _ => blocked(UNSUPPORTED, &error.to_string()),
+    })?;
 
     Ok(WindowsInstallerOperation {
         worker: "disposableWindowsSandbox",
@@ -216,16 +219,9 @@ fn compile_operation(
         privilege: "elevatedInsideWorker",
         requested_scope: "perMachine",
         executable: r"C:\Windows\System32\msiexec.exe",
-        arguments: aiw_provider_wsb::compile_generic_msi_install(
-            project,
-            scenario_id,
-            timeout_seconds,
-            matches!(log_mode, MsiInstallLogMode::BufferedVerbose),
-        )
-        .map_err(|error| blocked(UNSUPPORTED, &error.to_string()))?
-        .install_arguments,
+        arguments: operation.install_arguments,
         max_install_log_observation_bytes: MAX_MSI_INSTALL_LOG_BYTES,
-        timeout_seconds,
+        timeout_seconds: operation.install_timeout_seconds,
         expected_exit_code: 0,
         reboot_exit_codes: [1641, 3010],
     })
@@ -258,7 +254,7 @@ mod tests {
             ApplicationInspectionKind::Msi,
             &"a".repeat(64),
             4096,
-            300,
+            Some(300),
             MsiInstallLogMode::FlushedVerbose,
         )
     }
@@ -295,6 +291,33 @@ mod tests {
     }
 
     #[test]
+    fn discovery_preview_matches_the_install_project() {
+        let mut project = project();
+        project.scenarios[0].steps[0] = ScenarioStep::InstallMsiForDiscovery {
+            timeout_seconds: 900,
+        };
+        let preview = |timeout| {
+            compile_operation(
+                &project,
+                "install",
+                ApplicationInspectionKind::Msi,
+                &"a".repeat(64),
+                4096,
+                timeout,
+                MsiInstallLogMode::BufferedVerbose,
+            )
+        };
+        assert_eq!(preview(None).unwrap().timeout_seconds, 900);
+        assert_eq!(preview(Some(900)).unwrap().timeout_seconds, 900);
+        assert!(
+            preview(Some(300))
+                .unwrap_err()
+                .to_string()
+                .contains("conflicts")
+        );
+    }
+
+    #[test]
     fn buffered_logging_only_changes_the_reviewed_logging_argument() {
         let project = project();
         let mut expected = compile(&project).unwrap();
@@ -305,7 +328,7 @@ mod tests {
             ApplicationInspectionKind::Msi,
             &"a".repeat(64),
             4096,
-            300,
+            Some(300),
             MsiInstallLogMode::BufferedVerbose,
         )
         .unwrap();
@@ -330,13 +353,7 @@ mod tests {
                 30,
             ),
             ("install", ApplicationInspectionKind::Msi, "a", 4096, 0),
-            (
-                "install",
-                ApplicationInspectionKind::Msi,
-                "a",
-                4096,
-                MAX_INSTALL_SECONDS + 1,
-            ),
+            ("install", ApplicationInspectionKind::Msi, "a", 4096, 301),
             ("unknown", ApplicationInspectionKind::Msi, "a", 4096, 30),
         ] {
             assert!(
@@ -346,7 +363,7 @@ mod tests {
                     kind,
                     &hash.repeat(64),
                     size,
-                    timeout,
+                    Some(timeout),
                     MsiInstallLogMode::FlushedVerbose,
                 )
                 .is_err()

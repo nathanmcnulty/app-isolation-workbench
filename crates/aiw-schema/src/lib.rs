@@ -12,6 +12,7 @@ pub const PROJECT_KIND: &str = "AppIsolationProject";
 pub const MODEL_PACK_SCHEMA_VERSION: &str = "aiw.dev/model-pack/v0alpha1";
 pub const MODEL_PACK_KIND: &str = "AIWModelPack";
 pub const MAX_SCENARIO_TIMEOUT_SECONDS: u32 = 3_600;
+pub const EXTENDED_MSI_DISCOVERY_SECONDS: std::ops::RangeInclusive<u32> = 301..=900;
 
 const FIRST_PARTY_EXTENSION_KEYS: &[&str] = &[
     "aiw.dev/legacy-v0alpha1-config",
@@ -478,6 +479,9 @@ pub struct Scenario {
 )]
 pub enum ScenarioStep {
     Install,
+    InstallMsiForDiscovery {
+        timeout_seconds: u32,
+    },
     Launch {
         entrypoint: String,
         #[serde(default)]
@@ -990,7 +994,7 @@ pub fn validate_project(project: &Project) -> Vec<ValidationIssue> {
             &mut issues,
             index,
             &scenario.steps,
-            application_entry_point_ids(&project.application),
+            &project.application,
             project_requires_migration_review(project),
         );
     }
@@ -1581,16 +1585,29 @@ fn validate_scenario_steps(
     issues: &mut Vec<ValidationIssue>,
     index: usize,
     steps: &[ScenarioStep],
-    entry_points: &[EntryPoint],
+    application: &ApplicationSource,
     migration_pending: bool,
 ) {
     for (step_index, step) in steps.iter().enumerate() {
         let path = format!("$.scenarios[{index}].steps[{step_index}]");
         match step {
+            ScenarioStep::InstallMsiForDiscovery { timeout_seconds } => {
+                if !matches!(application, ApplicationSource::Msi(_))
+                    || steps.len() != 1
+                    || !EXTENDED_MSI_DISCOVERY_SECONDS.contains(timeout_seconds)
+                {
+                    issue(
+                        issues,
+                        &path,
+                        "invalidMsiDiscovery",
+                        "extended MSI discovery requires a single MSI install step with a timeout of 301 to 900 seconds",
+                    );
+                }
+            }
             ScenarioStep::Launch { entrypoint, .. } => {
                 validate_id(issues, &format!("{path}.entrypoint"), entrypoint);
                 if !migration_pending
-                    && !entry_points
+                    && !application_entry_point_ids(application)
                         .iter()
                         .any(|declared| declared.id.eq_ignore_ascii_case(entrypoint))
                 {
@@ -1859,6 +1876,21 @@ fn default_in_process() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_step_uses_the_closed_msi_only_project_shape() {
+        let mut project = minimal_project();
+        let step = serde_json::json!({ "type": "installMsiForDiscovery", "timeoutSeconds": 900 });
+        project.scenarios[0].steps = vec![serde_json::from_value(step.clone()).unwrap()];
+        assert!(
+            validate_project(&project)
+                .iter()
+                .any(|issue| issue.code == "invalidMsiDiscovery")
+        );
+        let mut with_extra = step;
+        with_extra["arguments"] = serde_json::json!(["/extra"]);
+        assert!(serde_json::from_value::<ScenarioStep>(with_extra).is_err());
+    }
 
     fn minimal_project() -> Project {
         Project {

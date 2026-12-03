@@ -92,7 +92,7 @@ fn validate_projects(
     if aiw_orchestrator::project_revision_hash(install)? != source.source_project_revision_sha256 {
         bail!("MSI install project does not match the measured source revision");
     }
-    let install = compile_generic_msi_install(install, &manifest.install_scenario, 300, true)
+    let install = compile_generic_msi_install(install, &manifest.install_scenario, None, true)
         .map_err(|e| anyhow!("MSI replay install scenario is unsupported: {e}"))?;
     let check_id = if source.source_run_id == "msi-replay-shape" {
         "msi-replay-shape-check"
@@ -496,7 +496,7 @@ mod tests {
         }
     }
 
-    fn write_package(package: &Path) -> String {
+    fn write_package(package: &Path, install_step: ScenarioStep) -> String {
         std::fs::create_dir(package).unwrap();
         let installer = b"inert fixture bytes";
         let mut original_selection = selection();
@@ -517,7 +517,7 @@ mod tests {
         };
         *image = "Tool.exe".into();
         let mut install = launch.clone();
-        install.scenarios[0].steps.truncate(1);
+        install.scenarios[0].steps = vec![install_step];
         original_selection.source_project_revision_sha256 =
             aiw_orchestrator::project_revision_hash(&install).unwrap();
         let install_bytes = serde_json::to_vec(&install).unwrap();
@@ -547,7 +547,12 @@ mod tests {
     fn package_review_rejects_a_wrong_pin_and_changed_payloads() {
         let root = Fixture::new();
         let package = root.0.join("package");
-        let pin = write_package(&package);
+        let pin = write_package(
+            &package,
+            ScenarioStep::InstallMsiForDiscovery {
+                timeout_seconds: 900,
+            },
+        );
         assert!(verify_package(&package, &"0".repeat(64)).is_err());
         let verified = verify_package(&package, &pin).unwrap();
         assert_eq!(verified.review.manifest_sha256, pin);
@@ -568,7 +573,8 @@ mod tests {
     fn replay_wrong_guest_agent_pin_does_not_publish_intake() {
         let root = Fixture::new();
         let package = root.0.join("package");
-        let verified = verify_package(&package, &write_package(&package)).unwrap();
+        let verified =
+            verify_package(&package, &write_package(&package, ScenarioStep::Install)).unwrap();
         let guest_agent = root.0.join("agent.exe");
         std::fs::write(&guest_agent, b"inert guest-agent fixture").unwrap();
         let evidence = root.0.join("evidence");
@@ -615,7 +621,8 @@ mod tests {
     fn replay_reports_published_intake_when_planning_fails() {
         let root = Fixture::new();
         let package = root.0.join("package");
-        let mut verified = verify_package(&package, &write_package(&package)).unwrap();
+        let mut verified =
+            verify_package(&package, &write_package(&package, ScenarioStep::Install)).unwrap();
         // Force the runner's planning validator to fail before inspecting Sandbox readiness.
         verified.install_project.schema_version.clear();
         let guest_agent = root.0.join("agent.exe");
