@@ -181,6 +181,22 @@ The protected runs remain under `C:\aiw\r5-msi-operator-20261202-r1` on VM107.
 The controller keeps the tool pins, discovery report, editor selection, project,
 and retained reports under `C:\aiw\reviewed-msi-document-bbb0d4a-tools-r1`.
 
+### Reopen a reviewed MSI operator session in the desktop
+
+On the original Windows host, go to **Results** and choose **Open a retained
+reviewed MSI operator session**. Select the workspace from preparation and the
+original JSON or YAML project. Enter the run ID and the independently enrolled
+guest-agent SHA-256. Choose **Open retained session** to verify the protected
+records through the same verifier as `run report-wsb-msi-run`.
+
+A completed operator session shows window readiness, natural exit and
+historical cleanup. When the approved guest-local edit completed, the report
+shows the exact initial and saved SHA-256 digests. A window-only session has
+no accepted edit measurement. An unsuccessful attempt shows the recorded
+outcome and historical cleanup, and labels retained guest diagnostics by
+their evidence status. The report reads the existing records. Document
+reopening, general compatibility and effective isolation remain unmeasured.
+
 ### Package and replay a reviewed MSI
 
 `application export-msi-replay-package` reopens a completed install-only

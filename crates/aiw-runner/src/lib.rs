@@ -115,7 +115,8 @@ pub use assessment_report::{
 #[cfg(windows)]
 pub use assessment_report::{
     VerifiedWsbMsiEntryPoint, export_windows_sandbox_msi_document, report_windows_sandbox_msi,
-    report_windows_sandbox_msi_run, verify_windows_sandbox_msi_entry_point,
+    report_windows_sandbox_msi_run, report_windows_sandbox_reviewed_msi_operator_session,
+    verify_windows_sandbox_msi_entry_point,
 };
 #[cfg(windows)]
 pub use preparation::{

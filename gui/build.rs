@@ -10,6 +10,7 @@ fn main() {
             "preview_application_assessment",
             "prepare_application_assessment",
             "compare_retained_assessments",
+            "load_reviewed_msi_session",
             "review_replay_packages",
             "review_msi_replay_package",
             "analyze_package",

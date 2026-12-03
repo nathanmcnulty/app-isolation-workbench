@@ -762,7 +762,41 @@ pub fn report_windows_sandbox_msi_run(
     project: &Project,
     expected_guest_agent_sha256: &str,
 ) -> Result<WsbMsiRunReport, RunnerError> {
-    report_windows_sandbox_msi_run_bound(root, run_id, project, expected_guest_agent_sha256, None)
+    report_windows_sandbox_msi_run_bound(
+        root,
+        run_id,
+        project,
+        expected_guest_agent_sha256,
+        MsiRunReportScope::Any,
+    )
+}
+
+/// Reverify a retained generic reviewed operator session, including a terminal
+/// failed or cancelled attempt. Legacy profiles and non-operator runs are refused.
+#[cfg(windows)]
+pub fn report_windows_sandbox_reviewed_msi_operator_session(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_guest_agent_sha256: &str,
+) -> Result<WsbMsiRunReport, RunnerError> {
+    report_windows_sandbox_msi_run_bound(
+        root,
+        run_id,
+        project,
+        expected_guest_agent_sha256,
+        MsiRunReportScope::ReviewedOperatorSession,
+    )
+}
+
+#[cfg(windows)]
+pub(crate) enum MsiRunReportScope<'a> {
+    Any,
+    ReviewedOperatorSession,
+    Bundle(
+        &'a aiw_probe::ApplicationFileImportReceipt,
+        &'a aiw_provider_wsb::CompiledMsiScenario,
+    ),
 }
 
 #[cfg(windows)]
@@ -771,10 +805,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
     run_id: &str,
     project: &Project,
     expected_guest_agent_sha256: &str,
-    expected: Option<(
-        &aiw_probe::ApplicationFileImportReceipt,
-        &aiw_provider_wsb::CompiledMsiScenario,
-    )>,
+    scope: MsiRunReportScope<'_>,
 ) -> Result<WsbMsiRunReport, RunnerError> {
     if !aiw_schema::validate_project_for_planning(project).is_empty() {
         return Err(RunnerError::ApprovalBinding);
@@ -783,6 +814,10 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
     let before = layout.completed_snapshot().map_err(journal_error)?;
     let receipt: WsbPreparationReceipt =
         read_bounded_json(&root.join("preparation.json"), 1024 * 1024)?;
+    let selected_root = root.canonicalize().map_err(|_| RunnerError::Drift)?;
+    if !same_windows_path(&selected_root, &receipt.workspace.root.final_path) {
+        return Err(RunnerError::Drift);
+    }
     let held = aiw_windows_platform::HeldRunWorkspace::reopen_bound(&receipt.workspace)
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
     if !same_windows_path(
@@ -856,11 +891,21 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         .as_ref()
         .ok_or(RunnerError::ApprovalBinding)?;
     verify_historical_scenario(run_id, project, &msi.scenario)?;
-    if let Some((receipt, scenario)) = expected {
-        if &msi.import_receipt != receipt {
-            return Err(RunnerError::ApprovalBinding);
+    match scope {
+        MsiRunReportScope::ReviewedOperatorSession
+            if !msi.scenario.is_reviewed_operator_session() =>
+        {
+            return Err(RunnerError::Receipt(
+                "run does not use a reviewed MSI operator session".into(),
+            ));
         }
-        crate::sandbox_bundle::verify_prepared_scenario(project, scenario, &msi.scenario)?;
+        MsiRunReportScope::Bundle(receipt, scenario) => {
+            if &msi.import_receipt != receipt {
+                return Err(RunnerError::ApprovalBinding);
+            }
+            crate::sandbox_bundle::verify_prepared_scenario(project, scenario, &msi.scenario)?;
+        }
+        _ => {}
     }
     let msi_file = held
         .reopen_tools_file_readonly("application.msi")

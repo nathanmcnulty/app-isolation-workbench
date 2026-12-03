@@ -128,9 +128,16 @@ fn read_assessment_configuration(
     use anyhow::Context;
 
     Ok((
-        read_assessment_document(project).context("Could not read the assessment project")?,
+        read_assessment_project(project)?,
         read_assessment_document(settings).context("Could not read the assessment settings")?,
     ))
+}
+
+#[cfg(windows)]
+pub fn read_assessment_project(path: &Path) -> Result<Project> {
+    use anyhow::Context;
+
+    read_assessment_document(path).context("Could not read the assessment project")
 }
 
 #[cfg(windows)]
