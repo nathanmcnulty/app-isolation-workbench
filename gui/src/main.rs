@@ -338,6 +338,7 @@ mod desktop {
                     "networkBlocked": plan.network_blocked,
                     "steps": plan.steps,
                     "inputs": inputs,
+                    "assertions": plan.settings.assertions,
                     "totalTimeoutSeconds": plan.settings.total_timeout_seconds,
                     "processTimeoutSeconds": plan.settings.process_timeout_seconds,
                 })

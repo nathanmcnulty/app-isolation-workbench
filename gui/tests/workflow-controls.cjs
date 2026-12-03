@@ -108,11 +108,18 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   const settings = "C:\\reviews\\ordinary.json";
   const folder = "C:\\apps\\portable app";
   const exe = "C:\\apps\\control.exe";
+  const digest = "ab".repeat(32);
   let chosenExe = null;
   let preview = {
     applicationDisplayName: "File workflow <control>", blockers: [],
     compiled: { mode: "ordinary", userContext: "standardUser", networkBlocked: true, totalTimeoutSeconds: 90, processTimeoutSeconds: 30,
-      steps: [{ type: "stagePortable" }, { type: "launch", path: "control.exe", arguments: ["a b"] }, { type: "expectExitCode", value: 0 }] },
+      steps: [{ type: "stagePortable" }, { type: "launch", path: "control.exe", arguments: ["a b"] }, { type: "expectExitCode", value: 0 },
+        { type: "launch", path: "control.exe", arguments: [] }, { type: "observeFile", path: "sorted.txt" }],
+      assertions: [
+        { id: "sorted", target: { type: "workFile", path: "sorted.txt" }, expectedSizeBytes: 25, expectedSha256: digest },
+        { id: "quiet", target: { type: "stdout", launchStep: 1 }, expectedSizeBytes: 0, expectedSha256: null },
+        { id: "diagnostic<text>\u202e", target: { type: "stderr", launchStep: 3 }, expectedSha256: digest },
+      ] },
   };
   const { element, calls } = await retainedResultsFixture((name, args) => {
     if (name === "get_state") return { phase: "idle" };
@@ -133,17 +140,33 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   assert.equal(element("assessmentPreviewName").textContent, "File workflow <control>");
   assert.match(element("assessmentPreviewConditions").textContent, /Ordinary · Standard user · Blocked networking requested/);
   assert.deepEqual(element("assessmentPreviewSteps").children.map(item => item.textContent),
-    ["Stage portable app", 'Launch control.exe with arguments ["a b"]', "Check for exit code 0"]);
+    ["Stage portable app", 'Launch control.exe with arguments ["a b"]', "Check for exit code 0", "Launch control.exe", "Check output file sorted.txt"]);
+  const outputs = () => element("previewOutputs").children.map(item => item.textContent);
+  assert.deepEqual(outputs(), [
+    `sorted · Work/sorted.txt · 25 bytes · SHA-256 ${digest}`,
+    "quiet · stdout from launch step 2 · 0 bytes",
+    `diagnostic<text>\\u202e · stderr from launch step 4 · SHA-256 ${digest}`,
+  ]);
+  assert.equal(element("previewOutputsSection").hidden, false);
 
   await element("chooseAssessmentExe").handlers.click();
   assert.equal(element("assessmentPreviewResult").hidden, false);
   chosenExe = exe;
   await element("chooseAssessmentExe").handlers.click();
   assert.equal(element("assessmentPreviewResult").hidden, true);
-  preview = { applicationDisplayName: "File workflow", compiled: null, blockers: [{ field: "source", message: "Select a portable folder." }] };
+  assert.equal(element("previewOutputsSection").hidden, true);
+  assert.deepEqual(outputs(), []);
+  // Even a preview carrying old compiled data must honor its new blocker.
+  preview.blockers = [{ field: "source", message: "Select a portable folder." }];
   await element("previewAssessment").handlers.click();
   assert.equal(element("assessmentPreviewPlan").hidden, true);
   assert.equal(element("assessmentPreviewBlockers").children[0].textContent, "source · Select a portable folder.");
+  assert.deepEqual(outputs(), []);
+  preview.blockers = [];
+  preview.compiled.assertions = [];
+  await element("previewAssessment").handlers.click();
+  assert.equal(element("assessmentPreviewResult").hidden, false);
+  assert.equal(element("previewOutputsSection").hidden, true);
 
   preview = new Error("Settings file is unavailable.");
   await element("previewAssessment").handlers.click();
@@ -160,8 +183,13 @@ test("generic assessment prepares selected files, then requires separate approva
   const picker = { "assessment-project": project, "assessment-settings": settings, "assessment-exe": source,
     "assessment-agent": guestAgent, evidence: evidenceParent, "assessment-input": selectedInput };
   const assessment = { mode: "ordinary", userContext: "standardUser", networkBlocked: true,
-    settings: { totalTimeoutSeconds: 90, processTimeoutSeconds: 30 },
-    steps: [{ type: "stageExe" }, { type: "launch", path: "payload.exe", arguments: ["prepared\u202e"] }] };
+    settings: { totalTimeoutSeconds: 90, processTimeoutSeconds: 30, assertions: [
+      { id: "quiet", target: { type: "stdout", launchStep: 1 }, expectedSizeBytes: 0 },
+      { id: "sorted", target: { type: "workFile", path: "sorted.txt" }, expectedSizeBytes: 25, expectedSha256: "ab".repeat(32) },
+      { id: "<diagnostic>\u202e", target: { type: "stderr", launchStep: 3 }, expectedSizeBytes: null, expectedSha256: "cd".repeat(32) },
+    ] },
+    steps: [{ type: "stageExe" }, { type: "launch", path: "payload.exe", arguments: ["prepared\u202e"] },
+      { type: "expectExitCode", value: 0 }, { type: "launch", path: "payload.exe", arguments: [] }, { type: "observeFile", path: "sorted.txt" }] };
   const run = { runId: "assessment-test", workspace: "C:\\evidence\\assessment-test\\workspace", planSha256: "a".repeat(64) };
   const review = { challengeId: "approve-once", exactConfirmation: `approve ${run.planSha256}`, planHash: run.planSha256,
     recipeJson: JSON.stringify({ schemaVersion: "aiw.dev/application-assessment-review/v0alpha2", application: "Control <app>", assessment, scope: "Root policy only" }),
@@ -210,6 +238,12 @@ test("generic assessment prepares selected files, then requires separate approva
   assert.equal(element("prepareAssessment").disabled, false);
   await click("prepareAssessment");
   assert.match(element("reviewExecution").textContent, /Control <app>[\s\S]*Launch payload\.exe/);
+  assert.equal(element("reviewOutputsSection").hidden, false);
+  assert.deepEqual(element("reviewOutputs").children.map(row => row.textContent), [
+    "quiet · stdout from launch step 2 · 0 bytes",
+    `sorted · Work/sorted.txt · 25 bytes · SHA-256 ${"ab".repeat(32)}`,
+    `<diagnostic>\\u202e · stderr from launch step 4 · SHA-256 ${"cd".repeat(32)}`,
+  ]);
   assert.equal(element("reviewChanges").textContent, "<source> will be mapped read-only");
   assert.equal(element("prepareAssessment").disabled, true);
   assert.equal(element("approve").disabled, false);
@@ -223,6 +257,7 @@ test("generic assessment prepares selected files, then requires separate approva
   await click("start");
   assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
   assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("reviewOutputsSection").hidden, true);
   assert.equal(element("resultRun").textContent, run.runId);
 
   refuse = true;
