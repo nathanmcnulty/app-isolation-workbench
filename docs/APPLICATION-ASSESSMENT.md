@@ -615,8 +615,9 @@ After a successful preview, choose the exact file for each declared Work input,
 the enrolled guest agent EXE, and an existing evidence parent on a local drive
 outside the selected application folder.
 Enter the agent's independently recorded SHA-256 and your operator identity.
-**Prepare for review** rechecks the selected configuration and stages a fresh
-protected workspace. Review the steps, run conditions, plan hash and trust
+**Prepare for review** shows when the desktop checks the selected inputs,
+stages the protected workspace, and verifies it. When the review is ready,
+review the steps, run conditions, plan hash and trust
 changes. Type the displayed confirmation and select **Approve plan**. Once the
 desktop shows **Approval recorded**, select **Start approved workflow** to run
 the application inside a disposable Windows Sandbox. The results show the

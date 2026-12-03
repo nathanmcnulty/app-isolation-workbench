@@ -79,14 +79,37 @@
     let busy = false;
     let previewReady = false;
     let fixtures = [];
+    let preparationStatus = null;
     const ready = () => Object.values(paths).every(Boolean);
     const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
       !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
     const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
+    const readinessMessage = () => preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.";
+    const renderPreparationStatus = () => {
+      const snapshot = state.current;
+      if (!preparationStatus || !snapshot?.workflowId) return;
+      if (snapshot.workflowId === preparationStatus.previousId) return;
+      preparationStatus.workflowId ??= snapshot.workflowId;
+      let message = "See Workflow status below.";
+      if (snapshot.workflowId !== preparationStatus.workflowId) {
+        preparationStatus = null;
+        message = readinessMessage();
+      } else if (snapshot.phase === "preparing") {
+        message = snapshot.progress || "Preparing the assessment…";
+      } else if (snapshot.phase === "review" && snapshot.review) {
+        message = "Review the prepared plan below.";
+      } else if (snapshot.error) {
+        message = "See the workflow diagnostic below.";
+      }
+      const status = $("assessmentPreparationStatus");
+      const rendered = clean(message);
+      if (status.textContent !== rendered) status.textContent = rendered;
+    };
     const updateControls = () => {
-      const disabled = busy || !invoke || locked();
+      renderPreparationStatus();
+      const disabled = busy || !invoke || locked() || !!(preparationStatus && !preparationStatus.workflowId);
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
       for (const fixture of fixtures) fixture.button.disabled = disabled;
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
@@ -99,6 +122,7 @@
       return item;
     }));
     const reset = () => {
+      preparationStatus = null;
       previewReady = false;
       fixtures = [];
       $("assessmentFixtureFields").replaceChildren();
@@ -118,7 +142,8 @@
       finally { busy = false; updateControls(); }
     };
     const editPreparation = () => {
-      text("assessmentPreparationStatus", preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.");
+      preparationStatus = null;
+      text("assessmentPreparationStatus", readinessMessage());
       updateControls();
     };
     const fixtureField = (input, index) => {
@@ -197,13 +222,17 @@
     }));
     $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
       if (!preparationReady()) return;
-      text("assessmentPreparationStatus", "Verifying and staging the plan…");
+      preparationStatus = null;
+      const previousId = state.current?.workflowId;
+      text("assessmentPreparationStatus", "Preparing the assessment…");
       if (await action("prepare_application_assessment", {
         ...paths, ...preparation,
         inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
         guestAgentSha256: value("assessmentAgentSha256").toLowerCase(),
         operator: value("assessmentOperator"),
-      }, "assessmentPreparationStatus")) text("assessmentPreparationStatus", "Follow the review and status below.");
+      }, "assessmentPreparationStatus")) {
+        preparationStatus = { previousId, workflowId: null };
+      }
     }));
     if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
     updateControls();

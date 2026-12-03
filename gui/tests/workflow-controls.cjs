@@ -194,11 +194,18 @@ test("generic assessment prepares selected files, then requires separate approva
   const review = { challengeId: "approve-once", exactConfirmation: `approve ${run.planSha256}`, planHash: run.planSha256,
     recipeJson: JSON.stringify({ schemaVersion: "aiw.dev/application-assessment-review/v0alpha2", application: "Control <app>", assessment, scope: "Root policy only" }),
     approvalJson: JSON.stringify({ trustDeltas: ["<source> will be mapped read-only"], planHash: run.planSha256, approvedBy: operator }) };
+  const refusedWorkflowId = "failed-preparation";
   const workflowId = "generic-workflow-a";
   let refuse = false;
-  let snapshot = { phase: "idle" };
-  const { element, calls } = await retainedResultsFixture((name, args) => {
-    if (name === "get_state") return snapshot;
+  let prepId = refusedWorkflowId;
+  let snapshot = { phase: "completed", workflowId: "previous-workflow" };
+  let staleSnapshot;
+  const { element, calls, poll } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") {
+      const observed = staleSnapshot ?? snapshot;
+      staleSnapshot = null;
+      return observed;
+    }
     if (name === "choose_input") return picker[args.kind];
     if (name === "preview_application_assessment") return { applicationDisplayName: "Preview name", blockers: [],
       compiled: { ...assessment, steps: [{ type: "stageExe" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
@@ -208,7 +215,8 @@ test("generic assessment prepares selected files, then requires separate approva
       assert.equal(element("previewAssessment").disabled, true);
       assert.equal(element("prepareAssessment").disabled, true);
       if (refuse) throw new Error("The assessment could not be queued.");
-      snapshot = { phase: "review", review, workflowId };
+      staleSnapshot = snapshot;
+      snapshot = { phase: "preparing", workflowId: prepId, progress: "Checking the selected assessment inputs." };
       return;
     }
     if (name === "submit_approval") {
@@ -237,6 +245,33 @@ test("generic assessment prepares selected files, then requires separate approva
   await fixtureField.children[1].children[1].handlers.click();
   assert.equal(element("prepareAssessment").disabled, false);
   await click("prepareAssessment");
+  assert.equal(element("assessmentPreparationStatus").textContent, "Preparing the assessment…");
+  assert.equal(element("prepareAssessment").disabled, true);
+  await poll();
+  assert.equal(element("assessmentPreparationStatus").textContent, "Checking the selected assessment inputs.");
+  assert.equal(element("progressSummary").textContent, "Checking the selected assessment inputs.");
+  assert.equal(element("approve").disabled, true);
+  assert.equal(element("start").disabled, true);
+  snapshot = { phase: "failed", workflowId: refusedWorkflowId, error: { summary: "Source refused" } };
+  await poll();
+  assert.equal(element("assessmentPreparationStatus").textContent, "See the workflow diagnostic below.");
+  assert.equal(element("errorSummary").textContent, "Source refused");
+  assert.equal(element("approve").disabled, true);
+  assert.equal(element("prepareAssessment").disabled, false);
+
+  prepId = workflowId;
+  await click("prepareAssessment");
+  for (const progress of ["Staging the protected assessment.", "Verifying the prepared workspace."]) {
+    snapshot = { phase: "preparing", workflowId, progress };
+    await poll();
+    assert.equal(element("assessmentPreparationStatus").textContent, progress);
+    assert.equal(element("prepareAssessment").disabled, true);
+    assert.equal(element("approve").disabled, true);
+    assert.equal(element("start").disabled, true);
+  }
+  snapshot = { phase: "review", review, workflowId };
+  await poll();
+  assert.equal(element("assessmentPreparationStatus").textContent, "Review the prepared plan below.");
   assert.match(element("reviewExecution").textContent, /Control <app>[\s\S]*Launch payload\.exe/);
   assert.equal(element("reviewOutputsSection").hidden, false);
   assert.deepEqual(element("reviewOutputs").children.map(row => row.textContent), [
@@ -262,6 +297,8 @@ test("generic assessment prepares selected files, then requires separate approva
 
   refuse = true;
   await click("prepareAssessment");
+  assert.match(element("assessmentPreparationStatus").textContent, /could not be queued/);
+  await poll();
   assert.match(element("assessmentPreparationStatus").textContent, /could not be queued/);
   await click("loadRetained");
   assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
