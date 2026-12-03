@@ -74,7 +74,7 @@ pub fn report_windows_sandbox_application_assessment(
 ) -> Result<GenericApplicationRunReport, RunnerError> {
     let layout = RunLayout::new(root, run_id).map_err(journal_error)?;
     let before = layout.retained_snapshot().map_err(journal_error)?;
-    let (mut receipt_file, receipt) =
+    let (_, receipt) =
         preparation::open_preparation_receipt(root).map_err(|_| RunnerError::Drift)?;
     let held = aiw_windows_platform::HeldRunWorkspace::reopen_bound(&receipt.workspace)
         .map_err(|_| RunnerError::Drift)?;
@@ -84,7 +84,9 @@ pub fn report_windows_sandbox_application_assessment(
     ) {
         return Err(RunnerError::Drift);
     }
-    let files = ["preparation.json", "plan.json", "wsb-plan.json"]
+    let receipt_file = preparation::hold_matching_preparation_receipt(&held, &receipt)
+        .map_err(|_| RunnerError::Drift)?;
+    let files = ["plan.json", "wsb-plan.json"]
         .into_iter()
         .map(|leaf| {
             held.reopen_root_file_readonly(leaf)
@@ -99,11 +101,6 @@ pub fn report_windows_sandbox_application_assessment(
     artifacts
         .validate_historical()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    if preparation::read_preparation_receipt(&mut receipt_file).map_err(|_| RunnerError::Drift)?
-        != artifacts.receipt
-    {
-        return Err(RunnerError::Drift);
-    }
     let assessment = artifacts
         .receipt
         .application_assessment
@@ -156,7 +153,7 @@ pub fn report_windows_sandbox_application_assessment(
         content.revalidate().map_err(|_| RunnerError::Drift)?;
         agent_file.revalidate().map_err(|_| RunnerError::Drift)?;
         agent.revalidate().map_err(|_| RunnerError::Drift)?;
-        for file in files {
+        for file in std::iter::once(&receipt_file).chain(&files) {
             file.revalidate().map_err(|_| RunnerError::Drift)?;
         }
         held.revalidate().map_err(|_| RunnerError::Drift)?;
@@ -332,7 +329,7 @@ pub fn report_windows_sandbox_application_assessment(
     content.revalidate().map_err(|_| RunnerError::Drift)?;
     agent_file.revalidate().map_err(|_| RunnerError::Drift)?;
     agent.revalidate().map_err(|_| RunnerError::Drift)?;
-    for file in files {
+    for file in std::iter::once(&receipt_file).chain(&files) {
         file.revalidate().map_err(|_| RunnerError::Drift)?;
     }
     held.revalidate().map_err(|_| RunnerError::Drift)?;

@@ -2094,7 +2094,7 @@ impl HeldVerifiedWsbPreparation {
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         }
         require_workspace_for_receipt(self.workspace.root_path(), state, &self.artifacts.receipt)?;
-        let receipt = read_preparation_receipt(&mut self.receipt_file)?;
+        let receipt = read_preparation_receipt(&self.receipt_file)?;
         let run_plan: RunPlan = read_json_bounded(&mut self.run_plan_file)?;
         let wsb_plan: WindowsSandboxPlan = read_json_bounded(&mut self.wsb_plan_file)?;
         if receipt != self.artifacts.receipt
@@ -3120,14 +3120,30 @@ fn read_json_bounded<T: for<'de> Deserialize<'de>>(
 pub(crate) fn open_preparation_receipt(
     root: &Path,
 ) -> Result<(std::fs::File, WsbPreparationReceipt), WsbPreparationError> {
-    let mut file = open_bundle_file(&root.join(RECEIPT_FILE))?;
-    let receipt = read_preparation_receipt(&mut file)?;
+    let file = open_bundle_file(&root.join(RECEIPT_FILE))?;
+    let receipt = read_preparation_receipt(&file)?;
     Ok((file, receipt))
 }
 
 #[cfg(windows)]
-pub(crate) fn read_preparation_receipt(
-    file: &mut std::fs::File,
+pub(crate) fn hold_matching_preparation_receipt(
+    workspace: &aiw_windows_platform::HeldRunWorkspace,
+    expected: &WsbPreparationReceipt,
+) -> Result<aiw_windows_platform::BoundWorkspaceFile, WsbPreparationError> {
+    let file = workspace
+        .reopen_root_file_readonly(RECEIPT_FILE)
+        .map_err(|error| WsbPreparationError::Persistence(error.to_string()))?;
+    if read_preparation_receipt(file.as_file())? != *expected {
+        return Err(WsbPreparationError::Persistence(
+            "bound preparation receipt differs from the initial receipt".to_owned(),
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn read_preparation_receipt(
+    file: &std::fs::File,
 ) -> Result<WsbPreparationReceipt, WsbPreparationError> {
     let bytes = read_bundle_bytes(file, RECEIPT_FILE, MAX_GENERIC_PREPARATION_RECEIPT_BYTES)?;
     let receipt = serde_json::from_slice(&bytes)
@@ -3177,7 +3193,7 @@ fn check_artifact_extent(
 
 #[cfg(windows)]
 fn read_bundle_bytes(
-    file: &mut std::fs::File,
+    mut file: &std::fs::File,
     artifact: &str,
     maximum_bytes: u64,
 ) -> Result<Vec<u8>, WsbPreparationError> {

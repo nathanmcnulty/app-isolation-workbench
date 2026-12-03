@@ -206,6 +206,12 @@ fn complete_portable_preparation_receipt_round_trips_above_the_fixed_bound() {
     assert!((encoded.len() as u64) > MAX_FIXED_PREPARATION_ARTIFACT_BYTES);
 
     let temp = super::tests::TempDir::new("generic-receipt");
+    // The initial path-based read supplies the expected receipt. Keep that
+    // distinct handle open while changing the receipt named by the workspace.
+    let initial_root = temp.0.join("initial");
+    std::fs::create_dir(&initial_root).unwrap();
+    std::fs::write(initial_root.join(RECEIPT_FILE), &encoded).unwrap();
+    let (initial_file, receipt) = open_preparation_receipt(&initial_root).unwrap();
     let workspace = aiw_windows_platform::HeldRunWorkspace::create(&temp.0, "workspace").unwrap();
     drop(
         write_preparation_receipt_new(
@@ -214,16 +220,19 @@ fn complete_portable_preparation_receipt_round_trips_above_the_fixed_bound() {
         )
         .unwrap(),
     );
-    let (file, receipt) = open_preparation_receipt(workspace.root_path()).unwrap();
-    assert_eq!(file.metadata().unwrap().len(), encoded.len() as u64 + 1);
+    let held_receipt = hold_matching_preparation_receipt(&workspace, &receipt).unwrap();
+    assert_eq!(
+        held_receipt.as_file().metadata().unwrap().len(),
+        encoded.len() as u64 + 1
+    );
     assert_eq!(receipt, artifacts.receipt);
     assert_eq!(
         canonical_hash(&receipt).unwrap(),
         canonical_hash(&artifacts.receipt).unwrap()
     );
-    drop(file);
+    drop(held_receipt);
 
-    let mut changed = receipt;
+    let mut changed = receipt.clone();
     let assessment = changed.application_assessment.as_mut().unwrap();
     portable_intake(assessment).entries[1].sha256 = Some("f".repeat(64));
     std::fs::write(
@@ -231,6 +240,12 @@ fn complete_portable_preparation_receipt_round_trips_above_the_fixed_bound() {
         serde_json::to_vec(&changed).unwrap(),
     )
     .unwrap();
+    assert_eq!(read_preparation_receipt(&initial_file).unwrap(), receipt);
+    assert!(matches!(
+        hold_matching_preparation_receipt(&workspace, &receipt),
+        Err(WsbPreparationError::Persistence(detail))
+            if detail == "bound preparation receipt differs from the initial receipt"
+    ));
     let (_file, receipt) = open_preparation_receipt(workspace.root_path()).unwrap();
     assert!(
         PreparedWsbArtifacts {
