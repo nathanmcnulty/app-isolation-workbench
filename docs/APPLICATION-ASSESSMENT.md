@@ -210,9 +210,9 @@ and retained reports under `C:\aiw\reviewed-msi-document-bbb0d4a-tools-r1`.
 ### Reopen a reviewed MSI operator session in the desktop
 
 On the original Windows host, go to **Results** and choose **Open a retained
-reviewed MSI operator session**. Select the workspace from preparation and the
+MSI report**. Select the workspace from preparation and the
 original JSON or YAML project. Enter the run ID and the independently enrolled
-guest-agent SHA-256. Choose **Open retained session** to verify the protected
+guest-agent SHA-256. Choose **Open operator session** to verify the protected
 records through the same verifier as `run report-wsb-msi-run`.
 
 A completed operator session shows window readiness, natural exit and
@@ -222,6 +222,13 @@ no accepted edit measurement. An unsuccessful attempt shows the recorded
 outcome and historical cleanup, and labels retained guest diagnostics by
 their evidence status. The report reads the existing records. Document
 reopening, general compatibility and effective isolation remain unmeasured.
+
+For a generic install-only run, use **Open install discovery** with the same
+four inputs. The read-only view shows the installer digest, machine registration,
+historical cleanup and completeness of the registered executable key-path scan.
+Each observed candidate retains its Program Files relative path, component GUID,
+byte count and SHA-256. An incomplete scan can return zero or more candidates.
+Entry-point selection and approval remain separate.
 
 ### Package and replay a reviewed MSI
 
@@ -632,13 +639,20 @@ After a successful preview, choose the exact file for each declared Work input,
 the enrolled guest agent EXE, and an existing evidence parent on a local drive
 outside the selected application folder.
 Enter the agent's independently recorded SHA-256 and your operator identity.
-**Prepare for review** rechecks the selected configuration and stages a fresh
-protected workspace. Review the steps, run conditions, plan hash and trust
+**Prepare for review** shows when the desktop checks the selected inputs,
+stages the protected workspace, and verifies it. When the review is ready,
+review the steps, run conditions, plan hash and trust
 changes. Type the displayed confirmation and select **Approve plan**. Once the
 desktop shows **Approval recorded**, select **Start approved workflow** to run
 the application inside a disposable Windows Sandbox. The results show the
 recorded workflow, cleanup and coverage gaps. Cancel before Start to leave the
 prepared evidence available for inspection.
+
+The final generic preparation receipt uses compact JSON and has a 20 MiB limit
+that includes the protected intake receipt and compiled assessment. Preparation
+checks the serialized size before creating `preparation.json`. The 16 MiB
+portable intake receipt limit and the 1 MiB preparation limits for plan files
+and fixed-profile receipts still apply.
 
 While a generic assessment is running, **Cancel owned run** records a request
 for that exact run once the runner owns its Sandbox session. You can cancel

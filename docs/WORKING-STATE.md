@@ -19,6 +19,8 @@ records merged revisions, checks and issue dispositions.
   VM107 verified protected intake of the complete VLC 3.0.24 portable tree
   after the R1 refusals. Portable execution remains unmeasured.
   [Corpus results](INSTALLER-CORPUS.md#measured-generic-corpus-results).
+  The [large MSI control and LibreOffice trial](INSTALLER-CORPUS.md#large-msi-control-and-libreoffice-install-discovery)
+  recorded a completed control installation and a LibreOffice guest timeout.
 
 - Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
   and Classic AppContainer. Both retained authenticated staging, root, exit,
@@ -57,6 +59,8 @@ records merged revisions, checks and issue dispositions.
 - The desktop can prepare, approve, start, and cancel generic assessments. It can reopen and export retained reports and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
+  Results can also reopen [MSI install discovery](APPLICATION-ASSESSMENT.md#reopen-a-reviewed-msi-operator-session-in-the-desktop)
+  to show machine registration, scan completeness and the observed executable key paths.
 
 - Reviewed MSI operator plans verified an exact guest-local edit and save on
   VM107. A fresh unchanged control failed and verified cleanup. Reopening

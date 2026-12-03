@@ -375,7 +375,7 @@ mod desktop {
             workflow_name: "Generic application assessment".into(),
         };
         spawn_work(app, c, id, move || {
-            gate.progress("Staging the protected application assessment for review.");
+            use service::application_assessment::PreparationPhase;
             let prepared = aiw_desktop::application_assessment::prepare(
                 &project,
                 &settings,
@@ -385,6 +385,15 @@ mod desktop {
                 &guest_agent_sha256,
                 &evidence_parent,
                 &operator,
+                &mut |phase| {
+                    gate.progress(match phase {
+                        PreparationPhase::CheckingInputs => {
+                            "Checking the selected assessment inputs."
+                        }
+                        PreparationPhase::StagingAssessment => "Staging the protected assessment.",
+                        PreparationPhase::VerifyingWorkspace => "Verifying the prepared workspace.",
+                    })
+                },
             )?;
             aiw_desktop::application_assessment::run_with_gate(prepared, &gate, |run, waiting| {
                 gate.controller
@@ -411,6 +420,25 @@ mod desktop {
         })
         .await
         .map_err(|_| "The desktop could not finish retained assessment comparison.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn load_msi_install_discovery(
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        guest_agent_sha256: String,
+    ) -> std::result::Result<aiw_runner::WsbMsiInstallDiscoveryReport, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::load_msi_install_discovery(
+                &workspace,
+                &run_id,
+                &project,
+                &guest_agent_sha256,
+            )
+        })
+        .await
+        .map_err(|_| "The desktop could not finish verifying MSI install discovery.".to_owned())?
     }
 
     #[tauri::command]
@@ -1304,6 +1332,7 @@ mod desktop {
                 prepare_application_assessment,
                 compare_retained_assessments,
                 load_reviewed_msi_session,
+                load_msi_install_discovery,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,

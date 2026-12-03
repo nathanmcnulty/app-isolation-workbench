@@ -414,6 +414,14 @@ impl PreparedApplicationAssessment {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreparationPhase {
+    CheckingInputs,
+    StagingAssessment,
+    VerifyingWorkspace,
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_from_files(
     project: &Path,
@@ -425,6 +433,33 @@ pub fn prepare_from_files(
     evidence_parent: &Path,
     identity: &str,
 ) -> Result<PreparedApplicationAssessment> {
+    prepare_from_files_observing(
+        project,
+        settings,
+        source,
+        inputs,
+        agent_source,
+        agent_sha256,
+        evidence_parent,
+        identity,
+        &mut |_| {},
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_from_files_observing(
+    project: &Path,
+    settings: &Path,
+    source: &Path,
+    inputs: &std::collections::BTreeMap<String, PathBuf>,
+    agent_source: &Path,
+    agent_sha256: &str,
+    evidence_parent: &Path,
+    identity: &str,
+    observe: &mut dyn FnMut(PreparationPhase),
+) -> Result<PreparedApplicationAssessment> {
+    observe(PreparationPhase::CheckingInputs);
     if !is_local_disk_path(source) {
         bail!("Choose a portable application folder or standalone EXE on a local drive.");
     }
@@ -434,7 +469,7 @@ pub fn prepare_from_files(
         }
     }
     let (project, settings) = read_assessment_configuration(project, settings)?;
-    prepare_for_review(
+    prepare_for_review_observing(
         &project,
         &settings,
         source,
@@ -443,6 +478,7 @@ pub fn prepare_from_files(
         agent_sha256,
         evidence_parent,
         identity,
+        observe,
     )
 }
 
@@ -458,6 +494,32 @@ pub fn prepare_for_review(
     evidence_parent: &Path,
     identity: &str,
 ) -> Result<PreparedApplicationAssessment> {
+    prepare_for_review_observing(
+        project,
+        settings,
+        source,
+        inputs,
+        agent_source,
+        agent_sha256,
+        evidence_parent,
+        identity,
+        &mut |_| {},
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_for_review_observing(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    inputs: &std::collections::BTreeMap<String, PathBuf>,
+    agent_source: &Path,
+    agent_sha256: &str,
+    evidence_parent: &Path,
+    identity: &str,
+    observe: &mut dyn FnMut(PreparationPhase),
+) -> Result<PreparedApplicationAssessment> {
     if identity.trim().is_empty() || !valid_sha256(agent_sha256) {
         bail!("operator and independently enrolled first-party agent identity are required");
     }
@@ -468,6 +530,7 @@ pub fn prepare_for_review(
             serde_json::to_string(&preview.blockers)?
         );
     }
+    observe(PreparationPhase::StagingAssessment);
     let run_id = format!("assessment-{}", nonce());
     let evidence_root = create_evidence_root(evidence_parent, &run_id)?;
     let project_path = evidence_root.join("project.json");
@@ -498,6 +561,7 @@ pub fn prepare_for_review(
         disk_locator_path(Path::new(&prepared.receipt.workspace.root.final_path)).to_path_buf();
     let evidence_root = disk_locator_path(&evidence_root).to_path_buf();
     let project_path = disk_locator_path(&project_path).to_path_buf();
+    observe(PreparationPhase::VerifyingWorkspace);
     aiw_runner::import_windows_sandbox_preparation(
         &workspace,
         project,

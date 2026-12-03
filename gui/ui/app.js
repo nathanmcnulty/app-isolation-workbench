@@ -79,14 +79,37 @@
     let busy = false;
     let previewReady = false;
     let fixtures = [];
+    let preparationStatus = null;
     const ready = () => Object.values(paths).every(Boolean);
     const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
       !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
     const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
+    const readinessMessage = () => preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.";
+    const renderPreparationStatus = () => {
+      const snapshot = state.current;
+      if (!preparationStatus || !snapshot?.workflowId) return;
+      if (snapshot.workflowId === preparationStatus.previousId) return;
+      preparationStatus.workflowId ??= snapshot.workflowId;
+      let message = "See Workflow status below.";
+      if (snapshot.workflowId !== preparationStatus.workflowId) {
+        preparationStatus = null;
+        message = readinessMessage();
+      } else if (snapshot.phase === "preparing") {
+        message = snapshot.progress || "Preparing the assessment…";
+      } else if (snapshot.phase === "review" && snapshot.review) {
+        message = "Review the prepared plan below.";
+      } else if (snapshot.error) {
+        message = "See the workflow diagnostic below.";
+      }
+      const status = $("assessmentPreparationStatus");
+      const rendered = clean(message);
+      if (status.textContent !== rendered) status.textContent = rendered;
+    };
     const updateControls = () => {
-      const disabled = busy || !invoke || locked();
+      renderPreparationStatus();
+      const disabled = busy || !invoke || locked() || !!(preparationStatus && !preparationStatus.workflowId);
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
       for (const fixture of fixtures) fixture.button.disabled = disabled;
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
@@ -99,6 +122,7 @@
       return item;
     }));
     const reset = () => {
+      preparationStatus = null;
       previewReady = false;
       fixtures = [];
       $("assessmentFixtureFields").replaceChildren();
@@ -118,7 +142,8 @@
       finally { busy = false; updateControls(); }
     };
     const editPreparation = () => {
-      text("assessmentPreparationStatus", preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.");
+      preparationStatus = null;
+      text("assessmentPreparationStatus", readinessMessage());
       updateControls();
     };
     const fixtureField = (input, index) => {
@@ -197,13 +222,17 @@
     }));
     $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
       if (!preparationReady()) return;
-      text("assessmentPreparationStatus", "Verifying and staging the plan…");
+      preparationStatus = null;
+      const previousId = state.current?.workflowId;
+      text("assessmentPreparationStatus", "Preparing the assessment…");
       if (await action("prepare_application_assessment", {
         ...paths, ...preparation,
         inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
         guestAgentSha256: value("assessmentAgentSha256").toLowerCase(),
         operator: value("assessmentOperator"),
-      }, "assessmentPreparationStatus")) text("assessmentPreparationStatus", "Follow the review and status below.");
+      }, "assessmentPreparationStatus")) {
+        preparationStatus = { previousId, workflowId: null };
+      }
     }));
     if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
     updateControls();
@@ -292,22 +321,29 @@
     updateControls();
   }
 
-  function setupReviewedMsiSession() {
+  function setupRetainedMsiResults() {
     const locations = [
       { kind: "workspace", button: $("chooseReviewedMsiWorkspace"), input: $("reviewedMsiWorkspace"), selected: null },
       { kind: "assessment-project", button: $("chooseReviewedMsiProject"), input: $("reviewedMsiProject"), selected: null },
     ];
     const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
+    const discovery = $("openMsiDiscovery");
     const status = "reviewedMsiStatus";
+    let revision = 0;
     let busy = false;
     const ready = () => locations.every(location => location.selected) && run.value.trim() &&
       /^[a-f0-9]{64}$/i.test(hash.value.trim());
     function controls() {
       for (const { button } of locations) button.disabled = !invoke || busy;
       run.disabled = hash.disabled = !invoke || busy;
-      open.disabled = !invoke || busy || !ready();
+      discovery.disabled = open.disabled = !invoke || busy || !ready();
     }
     function reset() {
+      revision++;
+      show("msiDiscoveryResult", false);
+      show("msiDiscoveryTable", false);
+      $("msiDiscoveryCandidates").replaceChildren();
+      for (const id of ["Product", "Installer", "Registration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
       show("reviewedMsiResult", false);
       show("reviewedMsiEdit", false);
       show("reviewedMsiDiagnostic", false);
@@ -342,18 +378,52 @@
     }
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
-    open.addEventListener("click", () => withControls(open, async () => {
-      if (!ready()) return;
-      reset();
-      text(status, "Verifying the retained MSI operator session…");
-      const runId = run.value.trim();
-      const result = await call("load_reviewed_msi_session", {
-        workspace: locations[0].selected,
-        runId,
-        project: locations[1].selected,
-        guestAgentSha256: hash.value.trim(),
-      });
-      if (result?.runId !== runId) throw new Error("The returned session does not match the selected run ID.");
+    function openReport(button, command, pending, render) {
+      button.addEventListener("click", () => withControls(button, async () => {
+        if (!ready()) return;
+        reset();
+        const requested = revision;
+        text(status, pending);
+        const runId = run.value.trim();
+        let result;
+        try {
+          result = await call(command, {
+            workspace: locations[0].selected, runId,
+            project: locations[1].selected, guestAgentSha256: hash.value.trim(),
+          });
+        } catch (error) {
+          if (revision === requested) throw error;
+          return;
+        }
+        if (revision !== requested) return;
+        if (result?.runId !== runId) throw new Error("The returned report does not match the selected run ID.");
+        render(result);
+      }));
+    }
+    openReport(discovery, "load_msi_install_discovery", "Verifying retained MSI install discovery…", result => {
+      const d = result.discovery;
+      const registration = { notRegistered: "Not registered", installed: "Installed" };
+      text("msiDiscoveryProduct", d.productCode);
+      text("msiDiscoveryInstaller", result.installerSha256);
+      text("msiDiscoveryRegistration", registration[d.beforeInstall.status] + " → " + registration[d.afterInstall.status]);
+      text("msiDiscoveryCleanup", result.recordedCleanupVerified ? "Verified" : "Unverified");
+      const count = d.candidates.length;
+      text("msiDiscoveryScan", (d.candidateScanComplete ? "Scan complete. " : "Scan incomplete. ") +
+        (count === 0 ? "No executable key paths were observed." : count + (count === 1 ? " executable key path observed." : " executable key paths observed.")));
+      $("msiDiscoveryCandidates").replaceChildren(...d.candidates.map(candidate => {
+        const row = document.createElement("tr");
+        row.replaceChildren(...[candidate.relativePath, candidate.componentCode, candidate.sizeBytes, candidate.sha256].map(value => {
+          const cell = document.createElement("td");
+          cell.textContent = clean(String(value));
+          return cell;
+        }));
+        return row;
+      }));
+      show("msiDiscoveryTable", count > 0);
+      show("msiDiscoveryResult", true);
+      text(status, "Retained install discovery verified.");
+    });
+    openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI operator session…", result => {
       if (result.outcome !== "interactiveSession" && result.outcome !== "unsuccessfulAttempt") {
         throw new Error("The returned report has an unrecognized session outcome.");
       }
@@ -376,8 +446,8 @@
       }
       show("reviewedMsiResult", true);
       text(status, "Retained session verified.");
-    }));
-    if (!invoke) text(status, "Open the desktop application to verify retained MSI operator sessions.");
+    });
+    if (!invoke) text(status, "Open the desktop application to verify retained MSI reports.");
     controls();
   }
 
@@ -756,6 +826,6 @@
   renderMode();
   const updateAssessmentControls = setupAssessmentPreview();
   setupAssessmentComparison();
-  setupReviewedMsiSession();
+  setupRetainedMsiResults();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());

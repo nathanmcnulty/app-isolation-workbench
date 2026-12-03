@@ -160,6 +160,120 @@ fn build(
     )
 }
 
+#[cfg(windows)]
+#[test]
+fn complete_portable_preparation_receipt_round_trips_above_the_fixed_bound() {
+    let (mut project, mut assessment, provider) = fixture();
+    let intake = portable_intake(&mut assessment);
+    let count = 1500_u32;
+    for index in 0..count {
+        let path = format!("vendor-{index:04}-{}.bin", "data".repeat(12));
+        let mut content = intake.source_manifest.entries[0].clone();
+        content.relative_path.clone_from(&path);
+        intake.source_manifest.entries.push(content);
+        let mut authority = intake.source_authority.entries[0].clone();
+        authority.relative_path.clone_from(&path);
+        authority.identity.final_path = format!("{}\\{path}", intake.source_manifest.root_path);
+        authority.identity.file_id = format!("{:032x}", index + 100);
+        intake.source_authority.entries.push(authority);
+        let mut imported = intake.entries[0].clone();
+        imported.relative_path = path.clone();
+        imported.identity.final_path = format!("{}\\{path}", intake.payload_directory.final_path);
+        imported.identity.file_id = format!("{:032x}", index + 10_000);
+        intake.entries.push(imported);
+    }
+    let manifest = &mut intake.source_manifest;
+    manifest.total_size_bytes *= u64::from(count + 1);
+    manifest.manifest_sha256 = assessment_manifest_sha256(&manifest.entries);
+    intake.source_authority.manifest_sha256 = manifest.manifest_sha256.clone();
+    intake.manifest_sha256 = manifest.manifest_sha256.clone();
+    intake.total_size_bytes = manifest.total_size_bytes;
+    intake.entry_count = count + 1;
+    let manifest = manifest.clone();
+    let aiw_schema::ApplicationSource::PortableDirectory(source) = &mut project.application else {
+        panic!("portable project required")
+    };
+    source
+        .content_manifest_sha256
+        .clone_from(&manifest.manifest_sha256);
+    assessment.compiled =
+        compile_assessment(&project, &assessment.compiled.settings, &manifest).unwrap();
+    assessment.intake_receipt_sha256 = hex::encode(Sha256::digest(
+        serde_json::to_vec(&assessment.intake_receipt).unwrap(),
+    ));
+    let artifacts = build(&project, assessment, &provider).unwrap();
+    let encoded = serde_json::to_vec(&artifacts.receipt).unwrap();
+    assert!((encoded.len() as u64) > MAX_FIXED_PREPARATION_ARTIFACT_BYTES);
+
+    let temp = super::tests::TempDir::new("generic-receipt");
+    // The initial path-based read supplies the expected receipt. Keep that
+    // distinct handle open while changing the receipt named by the workspace.
+    let initial_root = temp.0.join("initial");
+    std::fs::create_dir(&initial_root).unwrap();
+    std::fs::write(initial_root.join(RECEIPT_FILE), &encoded).unwrap();
+    let (initial_file, receipt) = open_preparation_receipt(&initial_root).unwrap();
+    let workspace = aiw_windows_platform::HeldRunWorkspace::create(&temp.0, "workspace").unwrap();
+    drop(
+        write_preparation_receipt_new(
+            || workspace.create_root_file_new(RECEIPT_FILE),
+            &artifacts.receipt,
+        )
+        .unwrap(),
+    );
+    let held_receipt = hold_matching_preparation_receipt(&workspace, &receipt).unwrap();
+    assert_eq!(
+        held_receipt.as_file().metadata().unwrap().len(),
+        encoded.len() as u64 + 1
+    );
+    assert_eq!(receipt, artifacts.receipt);
+    assert_eq!(
+        canonical_hash(&receipt).unwrap(),
+        canonical_hash(&artifacts.receipt).unwrap()
+    );
+    drop(held_receipt);
+
+    let mut changed = receipt.clone();
+    let assessment = changed.application_assessment.as_mut().unwrap();
+    portable_intake(assessment).entries[1].sha256 = Some("f".repeat(64));
+    std::fs::write(
+        workspace.root_path().join(RECEIPT_FILE),
+        serde_json::to_vec(&changed).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read_preparation_receipt(&initial_file).unwrap(), receipt);
+    assert!(matches!(
+        hold_matching_preparation_receipt(&workspace, &receipt),
+        Err(WsbPreparationError::Persistence(detail))
+            if detail == "bound preparation receipt differs from the initial receipt"
+    ));
+    let (_file, receipt) = open_preparation_receipt(workspace.root_path()).unwrap();
+    assert!(
+        PreparedWsbArtifacts {
+            receipt,
+            ..artifacts
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn oversized_generic_receipt_is_rejected_before_marker_creation() {
+    let (project, assessment, provider) = fixture();
+    let mut receipt = build(&project, assessment, &provider).unwrap().receipt;
+    // Model excess serialized metadata without creating a large physical fixture.
+    receipt.provider.canonical_path = "x".repeat(MAX_GENERIC_PREPARATION_RECEIPT_BYTES as usize);
+    let temp = super::tests::TempDir::new("oversized-generic-receipt");
+    let workspace = aiw_windows_platform::HeldRunWorkspace::create(&temp.0, "workspace").unwrap();
+    let error =
+        write_preparation_receipt_new(|| workspace.create_root_file_new(RECEIPT_FILE), &receipt)
+            .unwrap_err();
+    assert!(matches!(error, WsbPreparationError::Persistence(detail)
+        if detail.contains("preparation.json") && detail.contains("20971520-byte bound")));
+    assert!(!workspace.root_path().join(RECEIPT_FILE).exists());
+}
+
 fn exe_artifacts() -> PreparedWsbArtifacts {
     let (project, mut assessment, identity) = fixture();
     let mut project = serde_json::to_value(project).unwrap();
