@@ -33,6 +33,22 @@ pub struct MsiInstallLogSummary {
 }
 
 impl MsiInstallLogSummary {
+    /// Only fixed labels may leave the guest after an install-only timeout.
+    pub fn discovery_timeout_hint(&self) -> &'static str {
+        match self.last_action_started.as_deref() {
+            Some("InstallValidate") => "last parsed action start was InstallValidate",
+            Some("InstallInitialize") => "last parsed action start was InstallInitialize",
+            Some("ProcessComponents") => "last parsed action start was ProcessComponents",
+            Some("InstallFiles") => "last parsed action start was InstallFiles",
+            Some("InstallFinalize") => "last parsed action start was InstallFinalize",
+            Some(_) => "last parsed action start was outside the reported milestones",
+            None if self.server_package_policy_check_observed => {
+                "server package policy check was logged"
+            }
+            None => "no recognized milestone was logged",
+        }
+    }
+
     /// Recognizes an intentionally small set of English log records. Other
     /// messages and an unterminated final line grant no observation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -180,6 +196,45 @@ fn action_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_hint_emits_only_closed_milestones_from_complete_records() {
+        let lines =
+            "Action start 18:05:06: ProcessComponents.\r\nAction start 18:05:07: InstallFinalize.";
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(lines.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(
+            MsiInstallLogSummary::from_bytes(&utf16)
+                .unwrap()
+                .discovery_timeout_hint(),
+            "last parsed action start was ProcessComponents"
+        );
+        for (line, hint) in [
+            (
+                "Action start 18:05:06: PrivateClientName.\r\n",
+                "last parsed action start was outside the reported milestones",
+            ),
+            (
+                "Action start 18:05:06: C:\\private\\setup.exe.\r\n",
+                "no recognized milestone was logged",
+            ),
+            (
+                "Action start 18:05:06: InstallFiles.",
+                "no recognized milestone was logged",
+            ),
+            (
+                "MSI (s) (58:AC) [09:23:54:535]: SOFTWARE RESTRICTION POLICY: Verifying package --> 'C:\\private\\input.msi' against software restriction policy\r\n",
+                "server package policy check was logged",
+            ),
+        ] {
+            assert_eq!(
+                MsiInstallLogSummary::from_bytes(line.as_bytes())
+                    .unwrap()
+                    .discovery_timeout_hint(),
+                hint
+            );
+        }
+    }
 
     #[test]
     fn records_client_and_server_engine_returns_separately_from_action_returns() {

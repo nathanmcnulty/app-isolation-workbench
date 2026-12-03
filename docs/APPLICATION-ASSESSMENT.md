@@ -70,6 +70,14 @@ the same ProductCode registered as installed in machine context. The host
 checks the exact-session cleanup and revalidates the completion-verified
 result against the matching evidence record.
 
+After an install-only client timeout and verified job cleanup, the guest
+diagnostic can include a milestone from complete records in the fixed
+guest-local MSI log. For example, it may report an action start for
+`ProcessComponents`. The guest reads up to 8 MiB and reports an unavailable
+hint when it cannot read the log safely. The hint is unverified and describes
+only the installer log. Client exit and product registration require their
+own observations.
+
 Inspect `scenario.installDiscovery` in the Start or retained JSON report.
 The candidate scan queries registered local file key paths for components
 in the reviewed MSI. Each candidate includes the component GUID, an

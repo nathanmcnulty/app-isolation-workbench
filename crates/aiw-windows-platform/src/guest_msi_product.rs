@@ -199,7 +199,7 @@ pub fn execute_generic_msi_install(
     operation: &aiw_provider_wsb::CompiledMsiScenario,
     expected_bytes: u64,
 ) -> Result<aiw_provider_wsb::MsiInstallDiscovery, GuestMsiExecutionError> {
-    use crate::guest_msi::{GuestProcess, complete_process_operation};
+    use crate::guest_msi::GuestProcess;
     use aiw_provider_wsb::{GENERIC_MSI_LOCAL_PACKAGE, GENERIC_MSI_LOCAL_ROOT};
     use std::{
         fs,
@@ -261,7 +261,12 @@ pub fn execute_generic_msi_install(
     } else {
         process.cleanup()
     };
-    let code = complete_process_operation(exit, cleanup)?;
+    let code = complete_install_wait(
+        operation.is_generic_install_only(),
+        exit,
+        cleanup,
+        discovery_log_hint,
+    )?;
     if code != 0 {
         return Err(GuestMsiExecutionError::Process(format!(
             "generic MSI exited with {code}"
@@ -285,6 +290,53 @@ pub fn execute_generic_msi_install(
         candidates,
         candidate_scan_complete,
     })
+}
+
+fn complete_install_wait(
+    install_only: bool,
+    mut exit: Result<i32, GuestMsiExecutionError>,
+    cleanup: Result<(), GuestMsiExecutionError>,
+    read_hint: impl FnOnce() -> Option<&'static str>,
+) -> Result<i32, GuestMsiExecutionError> {
+    if install_only
+        && cleanup.is_ok()
+        && let Err(GuestMsiExecutionError::ProcessTimeout { diagnostic, .. }) = &mut exit
+    {
+        *diagnostic = format!(
+            ". Unverified installer log: {}",
+            read_hint().unwrap_or("unavailable")
+        );
+    }
+    crate::guest_msi::complete_process_operation(exit, cleanup)
+}
+
+fn discovery_log_hint() -> Option<&'static str> {
+    use aiw_provider_wsb::{
+        GENERIC_MSI_LOCAL_LOG, GENERIC_MSI_LOCAL_ROOT,
+        msi_diagnostics::{MAX_MSI_INSTALL_LOG_BYTES, MsiInstallLogSummary},
+    };
+    use std::path::Path;
+
+    let parents =
+        crate::guest_assessment::Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).ok()?;
+    let limit = MAX_MSI_INSTALL_LOG_BYTES as u64;
+    let log =
+        crate::HeldApplicationFile::open_bounded(Path::new(GENERIC_MSI_LOCAL_LOG), limit).ok()?;
+    let observed = log.observation();
+    let final_path = observed
+        .canonical_path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&observed.canonical_path);
+    if observed.link_count != 1 || !final_path.eq_ignore_ascii_case(GENERIC_MSI_LOCAL_LOG) {
+        return None;
+    }
+    let bytes = log.read_bounded(limit).ok()?;
+    parents.revalidate().ok()?;
+    Some(
+        MsiInstallLogSummary::from_bytes(&bytes)
+            .ok()?
+            .discovery_timeout_hint(),
+    )
 }
 
 /// Retain the ordinary directory chain as well as the executable. In
@@ -688,6 +740,56 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_only_timeout_adds_a_hint_only_after_successful_cleanup() {
+        let timeout = || {
+            Err(GuestMsiExecutionError::ProcessTimeout {
+                process_id: 17,
+                seconds: 300,
+                diagnostic: String::new(),
+            })
+        };
+        let original = "fixed guest process operation failed: fixed guest process 17 timed out after 300 seconds";
+        for hint in [None, Some("last parsed action start was InstallFiles")] {
+            let failure = complete_install_wait(true, timeout(), Ok(()), || hint).unwrap_err();
+            assert_eq!(
+                failure.to_string(),
+                format!(
+                    "{original}. Unverified installer log: {}",
+                    hint.unwrap_or("unavailable")
+                )
+            );
+        }
+        let no_capture = || -> Option<&'static str> { panic!("unexpected log read") };
+        assert_eq!(
+            complete_install_wait(false, timeout(), Ok(()), no_capture)
+                .unwrap_err()
+                .to_string(),
+            original
+        );
+        assert_eq!(
+            complete_install_wait(true, Ok(0), Ok(()), no_capture).unwrap(),
+            0
+        );
+        assert_eq!(
+            complete_install_wait(true, Ok(1603), Ok(()), no_capture).unwrap(),
+            1603
+        );
+        let wait_error = GuestMsiExecutionError::Process("wait failed".into());
+        let expected_error = wait_error.to_string();
+        assert_eq!(
+            complete_install_wait(true, Err(wait_error), Ok(()), no_capture)
+                .unwrap_err()
+                .to_string(),
+            expected_error
+        );
+        let cleanup_error = GuestMsiExecutionError::Process("cleanup failed".into());
+        let failed = complete_install_wait(true, timeout(), Err(cleanup_error), no_capture)
+            .unwrap_err()
+            .to_string();
+        assert!(failed.contains(original) && failed.contains("containment cleanup also failed"));
+    }
 
     #[test]
     fn installed_candidate_rejects_outside_and_parent_traversal_paths() {
