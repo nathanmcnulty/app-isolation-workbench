@@ -2,7 +2,7 @@
 name = "aiw-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 license = "Unlicense"
 description = "Local administrator surface for verified Windows Sandbox workflows"
 
@@ -33,12 +33,13 @@ aiw-admin-workflow = { path = "../crates/aiw-admin-workflow" }
 aiw-orchestrator = { path = "../crates/aiw-orchestrator" }
 aiw-runner = { path = "../crates/aiw-runner" }
 aiw-windows-platform = { path = "../crates/aiw-windows-platform" }
-tauri = { version = "=2.12.0", features = [] }
-tauri-plugin-dialog = "=2.7.3"
+tauri = "2.13"
+# The dialog plugin's default feature selects its Linux GTK backend.
+tauri-plugin-dialog = { version = "~2.7.3", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.build-dependencies]
-tauri-build = "=2.7.0"
+tauri-build = "2.8"
 
 [profile.release]
 strip = true
