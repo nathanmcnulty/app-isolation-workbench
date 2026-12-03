@@ -55,10 +55,11 @@ use windows::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Pipes::CreatePipe;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
@@ -68,6 +69,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+use crate::WindowsSandboxReadinessIssue;
 
 const PACKAGE_NAME: &str = "MicrosoftWindows.WindowsSandbox";
 const PACKAGE_FAMILY: &str = "MicrosoftWindows.WindowsSandbox_cw5n1h2txyewy";
@@ -629,7 +632,7 @@ fn acquire_verified_provider(
         ));
     }
     let mutex_acquisition = ProviderMutex::try_acquire(mode)?;
-    let readiness = assess_windows_sandbox_for(required);
+    let (readiness, _) = assess_windows_sandbox_for(required);
     if !readiness.supported {
         return Err(WindowsSandboxInvocationError::Authority(
             readiness.blockers.join(" "),
@@ -833,10 +836,22 @@ fn reconcile_bound_session(
 }
 
 pub(super) fn assess_windows_sandbox() -> WindowsSandboxReadiness {
+    assess_windows_sandbox_with_issue().0
+}
+
+pub(super) fn assess_windows_sandbox_with_issue() -> (
+    WindowsSandboxReadiness,
+    Option<WindowsSandboxReadinessIssue>,
+) {
     assess_windows_sandbox_for(None)
 }
 
-fn assess_windows_sandbox_for(required: Option<ProtocolAdapter>) -> WindowsSandboxReadiness {
+fn assess_windows_sandbox_for(
+    required: Option<ProtocolAdapter>,
+) -> (
+    WindowsSandboxReadiness,
+    Option<WindowsSandboxReadinessIssue>,
+) {
     let mut result = empty_readiness();
     result.os_version = observe_windows_version().ok();
     result.os_build = result.os_version.as_ref().map(|os| u32::from(os.build));
@@ -866,13 +881,17 @@ fn assess_windows_sandbox_for(required: Option<ProtocolAdapter>) -> WindowsSandb
         );
     }
 
-    match assess_provider(&mut result, required) {
+    let issue = match assess_provider(&mut result, required) {
         Ok(()) => {
             result.supported = result.blockers.is_empty();
+            None
         }
-        Err(error) => result.blockers.push(error),
-    }
-    result
+        Err(error) => {
+            result.blockers.push(error.detail);
+            error.issue
+        }
+    };
+    (result, issue)
 }
 
 fn empty_readiness() -> WindowsSandboxReadiness {
@@ -904,7 +923,44 @@ struct HeldStaticProvider {
     _provider: File,
     identity: aiw_probe::WindowsSandboxStaticIdentity,
 }
-fn inspect_static_provider() -> Result<HeldStaticProvider, String> {
+
+struct ProviderReadinessError {
+    detail: String,
+    issue: Option<WindowsSandboxReadinessIssue>,
+}
+
+impl From<String> for ProviderReadinessError {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            issue: None,
+        }
+    }
+}
+
+impl ProviderReadinessError {
+    fn with_issue(detail: String, issue: WindowsSandboxReadinessIssue) -> Self {
+        Self {
+            detail,
+            issue: Some(issue),
+        }
+    }
+
+    fn from_invocation(detail: String) -> Self {
+        let mut session = 0;
+        // SAFETY: query the current process with a writable session output.
+        let observed = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
+        if observed.is_ok() && session == 0 {
+            return Self::with_issue(
+                detail,
+                WindowsSandboxReadinessIssue::ProviderCheckFailedInSessionZero,
+            );
+        }
+        Self::from(detail)
+    }
+}
+
+fn inspect_static_provider() -> Result<HeldStaticProvider, ProviderReadinessError> {
     let _winrt = WinRtApartment::initialize()?;
     let package = resolve_package()?;
     let (package_identity, install_root) = validate_package(&package)?;
@@ -941,14 +997,16 @@ fn inspect_static_provider() -> Result<HeldStaticProvider, String> {
 /// Inspects Store/package/catalog/file/OS identity without launching the provider.
 pub(super) fn inspect_windows_sandbox_static()
 -> Result<aiw_probe::WindowsSandboxStaticIdentity, String> {
-    inspect_static_provider().map(|held| held.identity)
+    inspect_static_provider()
+        .map(|held| held.identity)
+        .map_err(|error| error.detail)
 }
 
 // Research is deliberately separate from assess_provider: unknown bytes cannot
 // create a readiness report, lease, protocol selection, or approval authority.
 #[cfg(feature = "research-sandbox-protocol")]
 pub(super) fn capture_windows_sandbox_protocol() -> Result<serde_json::Value, String> {
-    let mut held = inspect_static_provider()?;
+    let mut held = inspect_static_provider().map_err(|error| error.detail)?;
     let path = PathBuf::from(&held.identity.provider.canonical_path);
     let commands = capture_protocol_commands(|arguments| {
         invoke_job_bound(
@@ -1148,7 +1206,7 @@ mod protocol_capture_tests {
 fn assess_provider(
     result: &mut WindowsSandboxReadiness,
     required: Option<ProtocolAdapter>,
-) -> Result<(), String> {
+) -> Result<(), ProviderReadinessError> {
     let static_provider = inspect_static_provider()?;
     let HeldStaticProvider {
         _provider: provider,
@@ -1168,7 +1226,8 @@ fn assess_provider(
         &["--version"],
         invocation_deadline(READ_ONLY_TIMEOUT).map_err(|error| error.to_string())?,
         DescendantPolicy::ProviderManaged,
-    )?;
+    )
+    .map_err(ProviderReadinessError::from_invocation)?;
     let cli_version = parse_version(&version_output.stdout)?;
     let adapter = require_protocol_identity(&package_identity.version, &cli_version, required)?;
     let list_output = invoke_read_only(
@@ -1176,7 +1235,8 @@ fn assess_provider(
         &["list", "--raw"],
         invocation_deadline(READ_ONLY_TIMEOUT).map_err(|error| error.to_string())?,
         DescendantPolicy::ProviderManaged,
-    )?;
+    )
+    .map_err(ProviderReadinessError::from_invocation)?;
     let session_ids = parse_list_ids_v0_8_107_0(&list_output.stdout)?;
     let session_count = session_ids.len();
 
@@ -1202,25 +1262,43 @@ fn assess_provider(
     Ok(())
 }
 
-fn resolve_package() -> Result<Package, String> {
-    let manager = PackageManager::new()
-        .map_err(|error| format!("AIW_WSB_PACKAGE_MANAGER_FAILED: {error}"))?;
+fn resolve_package() -> Result<Package, ProviderReadinessError> {
+    let manager = PackageManager::new().map_err(|error| {
+        ProviderReadinessError::with_issue(
+            format!("AIW_WSB_PACKAGE_MANAGER_FAILED: {error}"),
+            WindowsSandboxReadinessIssue::PackageQueryUnavailable,
+        )
+    })?;
     let packages = manager
         .FindPackagesByUserSecurityIdNamePublisher(
             &HSTRING::new(),
             &HSTRING::from(PACKAGE_NAME),
             &HSTRING::from(PUBLISHER),
         )
-        .map_err(|error| format!("AIW_WSB_PACKAGE_QUERY_FAILED: {error}"))?;
+        .map_err(package_query_error)?;
+    let cursor = packages.First().map_err(package_query_error)?;
+    // The projected Rust iterator can turn WinRT failures into end-of-list.
+    // Require an observed end before reporting registration count or uniqueness.
     let mut matches = Vec::new();
-    for package in packages {
-        matches.push(package);
+    while cursor.HasCurrent().map_err(package_query_error)? {
+        matches.push(cursor.Current().map_err(package_query_error)?);
+        cursor.MoveNext().map_err(package_query_error)?;
     }
     match matches.len() {
-        0 => Err("AIW_WSB_CLI_PACKAGE_MISSING: launch Windows Sandbox once to install/update the Store CLI package.".to_owned()),
+        0 => Err(ProviderReadinessError::with_issue(
+            "AIW_WSB_CLI_PACKAGE_MISSING: launch Windows Sandbox once to install/update the Store CLI package.".to_owned(),
+            WindowsSandboxReadinessIssue::PackageMissingForCurrentUser,
+        )),
         1 => Ok(matches.remove(0)),
-        count => Err(format!("AIW_WSB_PACKAGE_AMBIGUOUS: found {count} matching packages.")),
+        count => Err(format!("AIW_WSB_PACKAGE_AMBIGUOUS: found {count} matching packages.").into()),
     }
+}
+
+fn package_query_error(error: windows::core::Error) -> ProviderReadinessError {
+    ProviderReadinessError::with_issue(
+        format!("AIW_WSB_PACKAGE_QUERY_FAILED: {error}"),
+        WindowsSandboxReadinessIssue::PackageQueryUnavailable,
+    )
 }
 
 fn validate_package(package: &Package) -> Result<(WindowsPackageIdentity, PathBuf), String> {

@@ -895,6 +895,8 @@ pub enum WsbPreparationError {
     Project(String),
     #[error("Windows Sandbox readiness is not sufficient for preparation: {0}")]
     Readiness(String),
+    #[error("Windows Sandbox readiness is not sufficient for preparation")]
+    ReadinessBlocked(aiw_windows_platform::WindowsSandboxReadinessIssue),
     #[error("workspace binding is invalid: {0}")]
     Workspace(String),
     #[error("guest-agent identity is invalid: {0}")]
@@ -908,6 +910,37 @@ pub enum WsbPreparationError {
         workspace_path: String,
         detail: String,
     },
+}
+
+impl WsbPreparationError {
+    /// Public detail and remediation contain only fixed text, never native diagnostics.
+    pub fn readiness_guidance(&self) -> Option<(&'static str, &'static str)> {
+        use aiw_windows_platform::WindowsSandboxReadinessIssue::*;
+
+        Some(match self {
+            Self::ReadinessBlocked(ActiveSessions) => (
+                "Windows Sandbox reported an active session.",
+                "Wait for the existing session to finish or close it if you own it, then run `aiw host assess` before retrying preparation.",
+            ),
+            Self::ReadinessBlocked(PackageMissingForCurrentUser) => (
+                "Windows found no matching Windows Sandbox Store CLI package for the current account.",
+                "Open Windows Sandbox once from the Windows desktop under the account that will prepare the run. Close your Sandbox when ready, then run `aiw host assess` under that account.",
+            ),
+            Self::ReadinessBlocked(PackageQueryUnavailable) => (
+                "Windows Sandbox Store package registration could not be checked for the current account.",
+                "From the Windows desktop under the account that will prepare the run, run `aiw host assess` and resolve the reported package registration issue before retrying.",
+            ),
+            Self::ReadinessBlocked(ProviderCheckFailedInSessionZero) => (
+                "A read-only Windows Sandbox provider check failed while preparation was running in Windows session 0.",
+                "From the Windows desktop under the account that owns the run, run `aiw host assess`. Retry preparation there after readiness passes.",
+            ),
+            Self::Readiness(_) => (
+                "Static or runtime readiness did not satisfy preparation requirements.",
+                "Run `aiw host assess` under the account that will prepare the run and resolve the reported blocker before retrying.",
+            ),
+            _ => return None,
+        })
+    }
 }
 
 pub fn build_wsb_preparation(
@@ -1271,6 +1304,14 @@ pub(crate) fn require_readiness(
         || !readiness.current_session_ids.is_empty()
         || !readiness.blockers.is_empty()
     {
+        if readiness.schema_version == READINESS_SCHEMA
+            && readiness.current_sessions == ReadinessState::Available
+            && !readiness.current_session_ids.is_empty()
+        {
+            return Err(WsbPreparationError::ReadinessBlocked(
+                aiw_windows_platform::WindowsSandboxReadinessIssue::ActiveSessions,
+            ));
+        }
         return Err(WsbPreparationError::Readiness(
             "provider is unsupported, blocked, or has current sessions".to_owned(),
         ));
@@ -1673,7 +1714,9 @@ fn prepare_bundle(
     created_at: &str,
     application_input: Option<WsbPreparationApplicationInput<'_>>,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
-    use aiw_windows_platform::{HeldRunWorkspace, WorkspaceError, assess_windows_sandbox};
+    use aiw_windows_platform::{
+        HeldRunWorkspace, WorkspaceError, assess_windows_sandbox_with_issue,
+    };
 
     validate_request_contract(run_id, project, created_at)?;
     let profile_validation = match &application_input {
@@ -1757,8 +1800,13 @@ fn prepare_bundle(
     }
     let mut held_guest_agent =
         open_guest_agent_source(guest_agent_source, expected_guest_agent_sha256)?;
-    let readiness = assess_windows_sandbox();
-    require_readiness(&readiness)?;
+    let (readiness, issue) = assess_windows_sandbox_with_issue();
+    require_readiness(&readiness).map_err(|error| match (error, issue) {
+        (WsbPreparationError::Readiness(_), Some(issue)) => {
+            WsbPreparationError::ReadinessBlocked(issue)
+        }
+        (error, _) => error,
+    })?;
 
     let workspace = match HeldRunWorkspace::create(workspace_parent, workspace_leaf) {
         Ok(value) => value,
@@ -3329,6 +3377,27 @@ pub(crate) mod tests {
         WindowsFileIdentity, workspace_policy_hash,
     };
 
+    #[test]
+    fn preparation_readiness_guidance_requires_a_measured_active_session() {
+        use aiw_windows_platform::WindowsSandboxReadinessIssue;
+
+        let mut ready = readiness();
+        assert!(require_readiness(&ready).is_ok());
+        ready
+            .current_session_ids
+            .push("93529d17-ee52-4417-84a7-2d41bbf28025".into());
+        assert!(matches!(
+            require_readiness(&ready),
+            Err(WsbPreparationError::ReadinessBlocked(
+                WindowsSandboxReadinessIssue::ActiveSessions
+            ))
+        ));
+        ready.current_sessions = ReadinessState::Unknown;
+        assert!(matches!(
+            require_readiness(&ready),
+            Err(WsbPreparationError::Readiness(_))
+        ));
+    }
     pub(super) fn project() -> Project {
         serde_yaml::from_str(include_str!("../../../examples/minimal.aiw.yaml")).unwrap()
     }

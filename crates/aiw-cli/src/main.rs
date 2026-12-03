@@ -4351,7 +4351,7 @@ fn typed_preparation_error_envelope(
             "wsbPreparationPreflight",
             "Correct the project validation findings and retry before creating a workspace.",
         ),
-        WsbPreparationError::Readiness(_) => (
+        WsbPreparationError::Readiness(_) | WsbPreparationError::ReadinessBlocked(_) => (
             "AIW_WSB_PREPARATION_READINESS_BLOCKED",
             "Windows Sandbox readiness blocks preparation",
             "wsbPreparationPreflight",
@@ -4392,7 +4392,7 @@ fn typed_preparation_error_envelope(
     // Public classification depends only on the typed variant, never its text.
     let detail = match source {
         WsbPreparationError::Project(_) => "Project validation rejected preparation.",
-        WsbPreparationError::Readiness(_) => {
+        WsbPreparationError::Readiness(_) | WsbPreparationError::ReadinessBlocked(_) => {
             "Static or runtime readiness did not satisfy preparation requirements."
         }
         WsbPreparationError::Workspace(_) => "Protected workspace requirements were not satisfied.",
@@ -4405,6 +4405,7 @@ fn typed_preparation_error_envelope(
             "Preparation is incomplete and its workspace was preserved; cleanup and execution success are not inferred."
         }
     };
+    let (detail, remediation) = source.readiness_guidance().unwrap_or((detail, remediation));
     ErrorEnvelope {
         code: code.to_owned(),
         summary: summary.to_owned(),
@@ -5290,6 +5291,60 @@ mod tests {
             assert_eq!(envelope.stage, stage);
             assert_eq!(envelope.run_id.as_deref(), Some("run-one"));
             assert!(envelope.detail.len() <= 512);
+        }
+    }
+
+    #[test]
+    fn preparation_readiness_guidance_reaches_cli_and_desktop_without_native_diagnostics() {
+        use aiw_windows_platform::WindowsSandboxReadinessIssue::*;
+
+        let cases = [
+            (Some(ActiveSessions), "active session", "if you own it"),
+            (
+                Some(PackageMissingForCurrentUser),
+                "no matching",
+                "Open Windows Sandbox once",
+            ),
+            (
+                Some(PackageQueryUnavailable),
+                "could not be checked",
+                "under the account",
+            ),
+            (
+                Some(ProviderCheckFailedInSessionZero),
+                "Windows session 0",
+                "Retry preparation there",
+            ),
+            (None, "Static or runtime readiness", "under the account"),
+        ];
+        let private = r"C:\Private\AIW_WSB_CLI_PACKAGE_MISSING S-1-5-21-123456789";
+        for (issue, expected_detail, expected_remediation) in cases {
+            let source = || {
+                issue
+                    .map(WsbPreparationError::ReadinessBlocked)
+                    .unwrap_or_else(|| WsbPreparationError::Readiness(private.into()))
+            };
+            let cli_error = anyhow::Error::new(source()).context(private);
+            let cli = preparation_error_from_anyhow(&cli_error).unwrap();
+            assert_eq!(cli.code, "AIW_WSB_PREPARATION_READINESS_BLOCKED");
+            assert_eq!(cli.stage, "wsbPreparationPreflight");
+            assert!(!cli.retryable);
+            assert!(cli.detail.contains(expected_detail));
+            assert!(cli.remediation.contains(expected_remediation));
+            assert!(cli.remediation.contains("aiw host assess"));
+
+            let desktop_error =
+                aiw_admin_workflow::public_error(anyhow::Error::new(source()).context(private));
+            let desktop = desktop_error
+                .downcast_ref::<aiw_orchestrator::AiwError>()
+                .unwrap();
+            assert_eq!(desktop.code.as_ref(), "AIW_ADMIN_WORKFLOW_FAILED");
+            assert_eq!(desktop.stage.as_ref(), "adminWorkflow");
+            assert!(!desktop.retryable);
+            assert_eq!(desktop.detail.as_ref(), cli.detail);
+            assert_eq!(desktop.remediation.as_ref(), cli.remediation);
+            assert!(!cli.detail.contains(private));
+            assert!(!cli.remediation.contains(private));
         }
     }
 
