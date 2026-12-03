@@ -54,6 +54,47 @@ Bambu evidence is a regression asset, not another required production product pa
 Earlier VS Code/device/bootstrapper interests below remain potential generic data
 scenarios; they do not justify new app adapters or restore the old profile sequence.
 
+## Measured generic corpus results
+
+### 7-Zip Extra portable archive workflow
+
+On December 2, 2026, the packaged CLI and enrolled guest agent from revision
+`5d624716fc3bba0ffff4f05a17e270fe09b9a825` used the same data-only 7-Zip project
+in two freshly prepared Windows Sandboxes on VM107. Both previews compiled the
+same nine steps with zero provider calls and zero executions. Each approved
+run staged the standalone x64 `7za.exe` as a one-file portable source, then
+attempted to create, list and extract a synthetic archive. The selected 26.06
+executable had no Authenticode signature. The 1,758,340-byte Extra archive
+matched the publisher's asset digest before and after transfer.
+[7-Zip 26.06 release assets](https://github.com/ip7z/7zip/releases/expanded_assets/26.06).
+
+| Candidate | Retained run | Observed workflow | Cleanup |
+| --- | --- | --- | --- |
+| Ordinary | `assessment-1796261836315173200` | All nine steps passed. The captured listing showed exactly one 37-byte member, `input.txt`. The extracted file matched its expected bytes. | Verified |
+| Classic AppContainer | `assessment-1796261853231826300` | All three processes were created and exited with `0xC0000142` (`STATUS_DLL_INIT_FAILED`). Exit and file assertions failed. No archive or extracted output was verified. | Verified |
+
+Both reports authenticated local Start. The retained CLI comparison marked the
+runs comparable. The Classic exit status identifies a startup failure and
+leaves the failing component unmeasured. The assessment covers the declared CLI
+workflow and measured root policy. Descendants, denial controls and effective
+isolation remain unmeasured. The EXE and MSI installer cases remain open in the
+generic matrix. [Microsoft NTSTATUS values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Publisher's 7-Zip Extra archive | `396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104` |
+| Selected x64 executable | `dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa` |
+| Portable source manifest | `f8da2898886d9f02484bb6437a935d92ef819cde035915446b43f94b4a4d5da5` |
+| Input and extracted text | `ce8603bd1d2d7422bacec27f024f3f5476d39eee6fcc64d77138b82082923f08` |
+| Ordinary report | `38346271bdaf0e6697a8d552186bdc5e971bfbd3cdd93c5a5c30d8116b806c9b` |
+| Classic report | `1ae45ec522c1de69244880f09b361873f3c423585c467130810bd22288044270` |
+| Retained comparison | `b6d0e8c5001b4057a8812f05f7bc421a9d67d2b97a5b847a8f25f77c715a56d2` |
+
+The protected evidence lives under `C:\aiw\r5-sevenzip-20261202-r1` on VM107.
+The controller keeps the declarative project, settings, input, previews,
+sanitized reports, comparison, and `worker-handoff.md` under
+`C:\aiw\generic-assessment-108\r5-sevenzip-extra-2606`.
+
 ## Historical local inventory and plans
 
 The remainder preserves the 2026-09-07 inventory and later scoped observations.
