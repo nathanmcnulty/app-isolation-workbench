@@ -9,10 +9,27 @@ fn verify_historical_scenario(
     recorded
         .validate()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    if recorded.reviewed_entry_point.is_some() {
-        let compiled = recorded
-            .recompile_reviewed_launch(project, run_id)
-            .map_err(|e| RunnerError::Preparation(e.to_string()))?;
+    let generic = if recorded.is_generic_install_only() {
+        // Earlier discovery receipts may carry either approved log mode.
+        // Extended discovery preparation always emits buffered logging.
+        let buffered = aiw_schema::EXTENDED_MSI_DISCOVERY_SECONDS
+            .contains(&recorded.install_timeout_seconds)
+            || recorded.install_arguments.iter().any(|argument| {
+                argument == aiw_provider_wsb::msi_diagnostics::MSI_INSTALL_BUFFERED_LOG_ARGUMENT
+            });
+        Some(aiw_provider_wsb::compile_generic_msi_install(
+            project,
+            &recorded.scenario_id,
+            recorded.install_timeout_seconds,
+            buffered,
+        ))
+    } else if recorded.reviewed_entry_point.is_some() {
+        Some(recorded.recompile_reviewed_launch(project, run_id))
+    } else {
+        None
+    };
+    if let Some(compiled) = generic {
+        let compiled = compiled.map_err(|e| RunnerError::Preparation(e.to_string()))?;
         return if &compiled == recorded {
             Ok(())
         } else {
@@ -30,6 +47,9 @@ fn verify_historical_scenario(
         aiw_provider_wsb::compile_imported_msi_scenario(project, &recorded.scenario_id)
     }
     .map_err(|e| RunnerError::Preparation(e.to_string()))?;
+    if compiled.is_generic_install_only() {
+        return Err(RunnerError::ApprovalBinding);
+    }
     // Legacy snapshots keep their original semantics; validate against today's
     // identical action sequence while preserving their explicit evidence version.
     let mut historical = compiled;
@@ -1402,6 +1422,26 @@ mod tests {
         fs::remove_dir(parent).unwrap();
         fs::remove_dir(workspace).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_report_rechecks_extended_duration_against_project() {
+        let mut project: Project = serde_yaml::from_str(include_str!(
+            "../../../examples/notepad-plus-plus-msi.aiw.yaml"
+        ))
+        .unwrap();
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForDiscovery {
+            timeout_seconds: 900,
+        }];
+        let mut recorded =
+            aiw_provider_wsb::compile_imported_msi_scenario(&project, "install-launch-close")
+                .unwrap();
+        verify_historical_scenario("fixture", &project, &recorded).unwrap();
+        recorded.install_timeout_seconds = 899;
+        assert!(recorded.validate().is_ok());
+        assert!(verify_historical_scenario("fixture", &project, &recorded).is_err());
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::Install];
+        assert!(verify_historical_scenario("fixture", &project, &recorded).is_err());
     }
 
     #[test]

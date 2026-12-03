@@ -379,8 +379,9 @@ enum ApplicationCommand {
         scenario: String,
         #[arg(long)]
         import_receipt: PathBuf,
+        /// Optional preview duration. An explicit discovery step must match its declared duration.
         #[arg(long)]
-        timeout_seconds: u32,
+        timeout_seconds: Option<u32>,
         /// Keep verbose MSI logging and use the Windows Installer default buffer.
         #[arg(long)]
         buffer_install_log: bool,

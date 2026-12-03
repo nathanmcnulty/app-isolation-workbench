@@ -140,6 +140,8 @@ pub const GENERIC_MSI_INSTALL_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-install-discovery/v0alpha1";
 const GENERIC_MSI_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha12";
+const EXTENDED_MSI_DISCOVERY_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha16";
 const REVIEWED_MSI_LAUNCH_PROFILE: &str = "aiw.dev/windows-sandbox/msi-reviewed-launch/v0alpha1";
 const REVIEWED_MSI_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha13";
@@ -176,17 +178,35 @@ fn generic_install_arguments(buffered: bool) -> Vec<String> {
 pub fn compile_generic_msi_install(
     project: &Project,
     scenario_id: &str,
-    timeout_seconds: u32,
+    preview_timeout_seconds: impl Into<Option<u32>>,
     buffered: bool,
 ) -> Result<CompiledMsiScenario, ScenarioCompileError> {
-    let operation = generic_msi_operation(project, scenario_id, timeout_seconds, buffered)?;
-    if !project
+    let scenario = project
         .scenarios
         .iter()
-        .any(|scenario| scenario.id == scenario_id && scenario.steps == [ScenarioStep::Install])
-    {
-        return Err(ScenarioCompileError::UnsupportedScenario);
-    }
+        .find(|scenario| scenario.id == scenario_id)
+        .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    let preview = preview_timeout_seconds.into();
+    let (seconds, version) = match scenario.steps.as_slice() {
+        [ScenarioStep::Install] => {
+            let seconds = preview.unwrap_or(CURRENT_INSTALL_TIMEOUT_SECONDS);
+            if !(1..=CURRENT_INSTALL_TIMEOUT_SECONDS).contains(&seconds) {
+                return Err(ScenarioCompileError::InvalidPreviewTimeout);
+            }
+            (seconds, GENERIC_MSI_SCENARIO_VERSION)
+        }
+        [ScenarioStep::InstallMsiForDiscovery { timeout_seconds }] => {
+            if preview.is_some_and(|seconds| seconds != *timeout_seconds) {
+                return Err(ScenarioCompileError::ConflictingDiscoveryTimeout(
+                    *timeout_seconds,
+                ));
+            }
+            (*timeout_seconds, EXTENDED_MSI_DISCOVERY_VERSION)
+        }
+        _ => return Err(ScenarioCompileError::UnsupportedScenario),
+    };
+    let mut operation = generic_msi_operation(project, scenario_id, seconds, buffered)?;
+    operation.schema_version = version.into();
     operation.validate()?;
     Ok(operation)
 }
@@ -421,13 +441,21 @@ impl CompiledMsiScenario {
     }
 
     fn validate_generic_install(&self) -> Result<(), ScenarioCompileError> {
-        if self.schema_version != GENERIC_MSI_SCENARIO_VERSION
+        let valid_timeout = match self.schema_version.as_str() {
+            GENERIC_MSI_SCENARIO_VERSION => {
+                (1..=CURRENT_INSTALL_TIMEOUT_SECONDS).contains(&self.install_timeout_seconds)
+            }
+            EXTENDED_MSI_DISCOVERY_VERSION => {
+                aiw_schema::EXTENDED_MSI_DISCOVERY_SECONDS.contains(&self.install_timeout_seconds)
+            }
+            _ => false,
+        };
+        if !valid_timeout
             || !valid_id(&self.scenario_id)
             || !lower_hex_sha256(&self.application_sha256)
             || self.installer_path != STAGED_INSTALLER_PATH
             || (self.install_arguments != generic_install_arguments(true)
                 && self.install_arguments != generic_install_arguments(false))
-            || !(1..=300).contains(&self.install_timeout_seconds)
             || !self.launch_path.is_empty()
             || !self.launch_arguments.is_empty()
             || !self.process_image.is_empty()
@@ -670,6 +698,10 @@ pub enum ScenarioCompileError {
     UnsupportedProjectSemantics,
     #[error("the requested scenario does not exist or is not the exact Notepad++ MSI sequence")]
     UnsupportedScenario,
+    #[error("MSI install timeout must be between 1 and 300 seconds for the plain install step")]
+    InvalidPreviewTimeout,
+    #[error("preview timeout conflicts with the project discovery timeout of {0} seconds")]
+    ConflictingDiscoveryTimeout(u32),
     #[error("compiled MSI scenario does not match the fixed profile")]
     InvalidCompiledProfile,
     #[error("compiled MSI scenario could not be canonicalized: {0}")]
@@ -681,12 +713,14 @@ pub fn compile_imported_msi_scenario(
     project: &Project,
     scenario_id: &str,
 ) -> Result<CompiledMsiScenario, ScenarioCompileError> {
-    if project
-        .scenarios
-        .iter()
-        .any(|scenario| scenario.id == scenario_id && scenario.steps == [ScenarioStep::Install])
-    {
-        compile_generic_msi_install(project, scenario_id, 300, true)
+    if project.scenarios.iter().any(|scenario| {
+        scenario.id == scenario_id
+            && matches!(
+                scenario.steps.as_slice(),
+                [ScenarioStep::Install | ScenarioStep::InstallMsiForDiscovery { .. }]
+            )
+    }) {
+        compile_generic_msi_install(project, scenario_id, None, true)
     } else {
         compile_notepad_plus_plus_msi_scenario(project, scenario_id)
     }
@@ -922,6 +956,59 @@ mod tests {
             },
         };
         (project, reviewed)
+    }
+
+    #[test]
+    fn discovery_duration_is_project_bound_and_preserves_the_original_digest() {
+        let mut install = project();
+        install.scenarios[0].steps.truncate(1);
+        let plain = compile_imported_msi_scenario(&install, "first-run").unwrap();
+        assert_eq!(
+            plain.canonical_sha256().unwrap(),
+            "c2f8287ba2b0e719b48d776f6aaea271226a3dc433da53b9c5196e147d6ef80d"
+        );
+        assert!(compile_generic_msi_install(&install, "first-run", 301, true).is_err());
+
+        for seconds in [0, 300, 301, 900, 901] {
+            install.scenarios[0].steps[0] = ScenarioStep::InstallMsiForDiscovery {
+                timeout_seconds: seconds,
+            };
+            let compiled = compile_imported_msi_scenario(&install, "first-run");
+            if !matches!(seconds, 301 | 900) {
+                assert!(compiled.is_err(), "{seconds}");
+                continue;
+            }
+            let compiled = compiled.unwrap();
+            assert_eq!(compiled.install_timeout_seconds, seconds);
+            assert_eq!(compiled.install_arguments, plain.install_arguments);
+            assert_eq!(compiled.schema_version, EXTENDED_MSI_DISCOVERY_VERSION);
+            let mut request = crate::ImportedMsiGuestRequest::new(
+                "fresh",
+                "00112233-4455-6677-8899-aabbccddeeff",
+                "b".repeat(64),
+                "c".repeat(64),
+                compiled,
+                "a".repeat(64),
+                4096,
+                "d".repeat(64),
+            )
+            .unwrap();
+            request.scenario.install_timeout_seconds = 600;
+            assert!(request.validate().is_err());
+            request.scenario_sha256 = request.scenario.canonical_sha256().unwrap();
+            assert_eq!(
+                request.validate(),
+                Err(crate::ImportedMsiRequestError::RequestHashMismatch)
+            );
+            request.scenario.schema_version = plain.schema_version.clone();
+            assert!(request.scenario.validate().is_err());
+        }
+        let (mut launch, selection) = reviewed_test_project();
+        launch.scenarios[0].steps[0] = ScenarioStep::InstallMsiForDiscovery {
+            timeout_seconds: 900,
+        };
+        assert!(compile_reviewed_msi_launch(&launch, "first-run", "fresh", &selection).is_err());
+        assert!(compile_imported_msi_scenario(&launch, "first-run").is_err());
     }
 
     #[test]
