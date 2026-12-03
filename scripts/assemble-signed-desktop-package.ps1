@@ -72,6 +72,7 @@ foreach ($newRoot in @($output, $evidence)) {
 try {
     if ((git -C $repoRoot rev-parse HEAD).Trim() -cne $SourceRevision -or $LASTEXITCODE -ne 0) { throw 'Assembly source differs from the declared revision' }
     if (@(git -C $repoRoot status --porcelain=v1 --untracked-files=all).Count -or $LASTEXITCODE -ne 0) { throw 'Signed assembly requires a clean committed source tree' }
+    $genericAssessmentGuide = (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\desktop\generic-assessment.txt') -Raw).TrimEnd().Replace('{SOURCE_REVISION}', $SourceRevision)
     if (-not (Test-Path -LiteralPath $unsigned -PathType Container) -or -not (Test-Path -LiteralPath $signed -PathType Container)) { throw 'Input roots must be directories' }
     foreach ($item in @(Get-ChildItem -LiteralPath $unsigned -Recurse -Force)) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsigned package contains a reparse point' }
@@ -105,8 +106,24 @@ try {
         $parent = Split-Path -Parent $destination
         if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
         if ($relative -ceq 'README.txt') {
-            $text = "App Isolation Workbench - signed alpha candidate`n`nLaunch .\aiw-desktop.exe from this folder. Review and approve the exact plan, then press Start. Sandbox data is temporary; explicitly export required results.`n`nSupported workflows: fixed Notepad++ assessment, interactive document transfer, and Bambu Studio STL-to-3MF export. A passing workflow does not establish broader isolation. This candidate requires testing of these exact signed bytes.`n`nSource revision: $SourceRevision`nPublisher: Nathan McNulty`n"
-            [IO.File]::WriteAllText($destination, $text, [Text.UTF8Encoding]::new($false))
+            $text = @"
+App Isolation Workbench - signed alpha candidate
+
+Launch .\aiw-desktop.exe from this folder. Review and approve the exact plan,
+then press Start. Sandbox data is temporary. Export required results.
+
+$genericAssessmentGuide
+
+Fixed application workflows
+
+Fixed Notepad++ assessment, interactive document transfer, and Bambu Studio
+STL-to-3MF export are also available. A passing workflow does not establish
+broader isolation. This candidate requires testing of these exact signed bytes.
+
+Source revision: $SourceRevision
+Publisher: Nathan McNulty
+"@
+            [IO.File]::WriteAllText($destination, $text + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
         } elseif ($relative -match '^product/[^/]+/manifest\.json$') {
             $manifest = Get-Content -LiteralPath (Join-Path $unsigned $relative) -Raw | ConvertFrom-Json
             if ($manifest.PSObject.Properties.Name -ccontains 'launchProfilePath' -or $manifest.PSObject.Properties.Name -ccontains 'launchProfileSha256') { throw 'Historical guest-bound launch profiles cannot be relabeled after signing' }

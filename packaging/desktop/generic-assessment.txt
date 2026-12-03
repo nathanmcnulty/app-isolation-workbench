@@ -1,0 +1,32 @@
+Assess a third-party application
+
+Use a Windows host with Windows Sandbox enabled. Supply a portable app folder
+or standalone x64 EXE, a project file that describes the application and its
+workflow, and the matching assessment settings JSON. Supply the exact files for
+any declared Work inputs. This workflow runs reviewed application entry points
+and records the declared observations. Use the fixed workflows below for their
+supported installers.
+
+1. In Workflow, open Prepare an application assessment. Use Choose project,
+   Choose settings, and Choose folder or Choose EXE. Select Preview assessment.
+   Review the planned steps and resolve any Changes needed.
+2. In Stage a plan for review, select each requested Work input. Under
+   Enrolled guest agent, choose this file relative to the extracted package:
+     .\product\notepad-plus-plus\tools\aiw-guest-agent.exe
+   Enter the independently recorded SHA-256 for that guest agent. Choose an
+   existing local Evidence parent outside the application source folder and
+   enter your Operator identity. Select Prepare for review.
+3. Review the steps, run conditions, plan hash and trust changes. Type the
+   displayed confirmation and select Approve plan. When Approval recorded
+   appears, select Start approved workflow to run in a disposable Sandbox.
+4. Inspect the workflow result, historical cleanup and coverage gaps. Save the
+   Workspace and Run shown with the result. To reopen it, use
+   Open a retained report (read-only). Choose Generic application assessment,
+   enter the saved Workspace and Run ID, and select Load report. Select
+   Export assessment report JSON… and choose a new file outside the retained
+   evidence folder. The report covers only recorded observations.
+
+Assessment settings schema from the package folder:
+  .\aiw.exe schema assessment-settings
+Project and workflow guidance for this build:
+  https://github.com/nathanmcnulty/app-isolation-workbench/blob/{SOURCE_REVISION}/docs/APPLICATION-ASSESSMENT.md#first-capability

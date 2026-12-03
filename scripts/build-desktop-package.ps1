@@ -81,6 +81,7 @@ function Remove-OwnedTemporaryRoot([string]$Root, [string]$Parent, [string]$Leaf
 }
 
 Assert-Source $SourceRevision
+$genericAssessmentGuide = (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\desktop\generic-assessment.txt') -Raw).TrimEnd().Replace('{SOURCE_REVISION}', $SourceRevision)
 Assert-OrdinaryDirectory (Split-Path -Parent $output) 'Output parent'
 if (Test-Path -LiteralPath $output) { throw "Output directory already exists; choose a fresh path: $output" }
 if ($output.Equals($repoRoot, [StringComparison]::OrdinalIgnoreCase) -or $output.StartsWith($repoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Output directory must be outside the source checkout' }
@@ -187,11 +188,17 @@ Launch directly from this folder with:
   .\aiw-desktop.exe
 
 This package is an unsigned development build assembled from a fresh GUI and
-CLI release build under the declared source revision. The GUI supports the fixed
-Notepad++ assessment and interactive document workflows plus the fixed Bambu
-Studio STL-to-3MF export assessment. Select the exact supported MSI or EXE in
-the GUI, choose a bounded text input only for the interactive workflow, review the complete recipe and plan, type the displayed
-approval literal, and press Start separately. The Sandbox is not started by
+CLI release build under the declared source revision.
+
+$genericAssessmentGuide
+
+Fixed application workflows
+
+The GUI also supports fixed Notepad++ assessment and interactive document
+workflows plus fixed Bambu Studio STL-to-3MF export. Select the exact supported
+MSI or EXE in the GUI and choose a bounded text input for the interactive
+workflow. Review the complete recipe and plan, type the displayed approval
+literal, and press Start separately. The Sandbox is not started by
 preparation or approval alone. Results distinguish verified application
 functions and cleanup from broader isolation evidence, which remains measured
 only where the retained report says it is measured.
