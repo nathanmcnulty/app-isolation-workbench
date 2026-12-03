@@ -2,7 +2,8 @@
 use super::*;
 use aiw_probe::PortableContentEntryKind;
 use aiw_provider_wsb::{
-    MsiReviewedEntryPoint, compile_generic_msi_install, compile_reviewed_msi_launch,
+    MAX_GENERIC_MSI_BYTES, MsiReviewedEntryPoint, compile_generic_msi_install,
+    compile_reviewed_msi_launch,
 };
 use aiw_windows_platform::{
     CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory, WorkspaceError,
@@ -15,7 +16,6 @@ const INSTALL_PROJECT: &str = "install.jsn";
 const LAUNCH_PROJECT: &str = "launch.jsn";
 const MANIFEST: &str = "package.jsn";
 const INTAKE: &str = "installer";
-const MAX_MSI: u64 = 128 * 1024 * 1024;
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,12 +82,12 @@ fn validate_projects(
     launch: &Project,
 ) -> Result<()> {
     if manifest.schema_version != SCHEMA
-        || !(1..=MAX_MSI).contains(&manifest.installer_size_bytes)
         || !exact_hex(&manifest.install_project_sha256)
         || !exact_hex(&manifest.launch_project_sha256)
     {
         bail!("MSI replay manifest is unsupported");
     }
+    validate_installer_size(manifest.installer_size_bytes)?;
     let source = &manifest.original_selection;
     if aiw_orchestrator::project_revision_hash(install)? != source.source_project_revision_sha256 {
         bail!("MSI install project does not match the measured source revision");
@@ -103,6 +103,15 @@ fn validate_projects(
         .map_err(|e| anyhow!("MSI replay launch scenario is unsupported: {e}"))?;
     if install.application_sha256 != source.installer_sha256 {
         bail!("MSI replay projects and source selection bind different installers");
+    }
+    Ok(())
+}
+
+fn validate_installer_size(size_bytes: u64) -> Result<()> {
+    if !(1..=MAX_GENERIC_MSI_BYTES).contains(&size_bytes) {
+        bail!(
+            "MSI replay installer size is {size_bytes} bytes. The permitted range is 1 to {MAX_GENERIC_MSI_BYTES} bytes."
+        );
     }
     Ok(())
 }
@@ -127,8 +136,10 @@ impl VerifiedMsiReplay {
         let verified_entry_point = replay_install
             .map(|(root, run_id)| self.verify_fresh_entry_point(root, run_id, guest_agent_sha256))
             .transpose()?;
-        let installer =
-            HeldApplicationFile::open_bounded(&self.review.package.join(INSTALLER), MAX_MSI)?;
+        let installer = HeldApplicationFile::open_bounded(
+            &self.review.package.join(INSTALLER),
+            MAX_GENERIC_MSI_BYTES,
+        )?;
         let manifest = &self.review.manifest;
         if installer.observation().sha256 != manifest.original_selection.installer_sha256
             || installer.observation().size_bytes != manifest.installer_size_bytes
@@ -310,6 +321,7 @@ pub fn verify_package(path: &Path, expected_manifest_sha256: &str) -> Result<Ver
     if tree.entries.len() != 4 || meta.sha256.as_deref() != Some(expected_manifest_sha256) {
         bail!("MSI replay package inventory or manifest hash differs");
     }
+    validate_installer_size(installer.size_bytes)?;
     let manifest_bytes = read_file_bounded(&root.join(MANIFEST), MAX_JSON)?;
     if digest(&manifest_bytes) != expected_manifest_sha256 {
         bail!("MSI replay manifest changed");
@@ -358,7 +370,7 @@ pub struct MsiReplayExport<'a> {
 
 pub fn export_package(input: MsiReplayExport<'_>) -> Result<MsiReplayReview> {
     let source = input.verified_selection.selection();
-    let installer = HeldApplicationFile::open_bounded(input.installer, MAX_MSI)?;
+    let installer = HeldApplicationFile::open_bounded(input.installer, MAX_GENERIC_MSI_BYTES)?;
     if installer.observation().sha256 != source.installer_sha256 {
         bail!("MSI bytes differ from verified source evidence");
     }

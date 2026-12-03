@@ -1,5 +1,6 @@
 //! Review a bounded Windows Installer operation against existing protected intake.
 use aiw_probe::{ApplicationFileImportReceipt, ApplicationInspectionKind};
+use aiw_provider_wsb::MAX_GENERIC_MSI_BYTES;
 use aiw_provider_wsb::msi_diagnostics::MAX_MSI_INSTALL_LOG_BYTES;
 #[cfg(test)]
 use aiw_provider_wsb::{GENERIC_MSI_LOCAL_LOG, msi_diagnostics::MSI_INSTALL_LOG_ARGUMENT};
@@ -9,7 +10,6 @@ use aiw_schema::{
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 
-const MAX_MSI_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_INSTALL_SECONDS: u32 = 300;
 #[cfg(test)]
 const GUEST_MSI: &str = aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE;
@@ -155,10 +155,12 @@ fn compile_operation(
             "Protected intake MSI kind or SHA-256 differs from the project",
         ));
     }
-    if !(1..=MAX_MSI_BYTES).contains(&intake_size) {
+    if !(1..=MAX_GENERIC_MSI_BYTES).contains(&intake_size) {
         return Err(blocked(
             INVALID_INPUT,
-            "Protected MSI intake size must be between 1 byte and 128 MiB",
+            &format!(
+                "Protected MSI intake reports {intake_size} bytes. The permitted range is 1 to {MAX_GENERIC_MSI_BYTES} bytes."
+            ),
         ));
     }
     if !(1..=MAX_INSTALL_SECONDS).contains(&timeout_seconds) {
@@ -324,7 +326,7 @@ mod tests {
                 "install",
                 ApplicationInspectionKind::Msi,
                 "a",
-                MAX_MSI_BYTES + 1,
+                MAX_GENERIC_MSI_BYTES + 1,
                 30,
             ),
             ("install", ApplicationInspectionKind::Msi, "a", 4096, 0),

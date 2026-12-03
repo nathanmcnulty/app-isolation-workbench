@@ -310,6 +310,7 @@ impl WsbMsiApplication {
         self.scenario
             .validate()
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        validate_msi_installer_extent(&self.scenario, self.staged_payload.size_bytes)?;
         let receipt_bytes = serde_json::to_vec(&self.import_receipt)
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         if !matches!(
@@ -322,8 +323,6 @@ impl WsbMsiApplication {
             || self.scenario.application_sha256 != self.import_receipt.sha256
             || self.staged_payload.sha256 != self.import_receipt.sha256
             || self.staged_payload.size_bytes != self.import_receipt.size_bytes
-            || self.staged_payload.size_bytes == 0
-            || self.staged_payload.size_bytes > 128 * 1024 * 1024
             || self.staged_payload.version.is_some()
             || self.staged_payload.signature_status != ReadinessState::Unknown
             || normalized_windows_path(&self.staged_payload.canonical_path)
@@ -1658,6 +1657,19 @@ enum PreparedApplicationScenario {
     Bambu(Box<aiw_provider_wsb::CompiledBambuExportScenario>),
 }
 
+fn validate_msi_installer_extent(
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+    size_bytes: u64,
+) -> Result<(), WsbPreparationError> {
+    let limit = scenario.max_installer_bytes();
+    if !(1..=limit).contains(&size_bytes) {
+        return Err(WsbPreparationError::Contract(format!(
+            "MSI installer size is {size_bytes} bytes. The permitted range for this scenario is 1 to {limit} bytes."
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 pub fn prepare_windows_sandbox_msi_bundle(
     run_id: &str,
@@ -1761,12 +1773,12 @@ fn prepare_bundle(
             .map_err(|e| WsbPreparationError::Project(e.to_string()))?;
             if input.import_receipt.source_kind != aiw_probe::ApplicationInspectionKind::Msi
                 || input.import_receipt.sha256 != scenario.application_sha256
-                || input.import_receipt.size_bytes > 128 * 1024 * 1024
             {
                 return Err(WsbPreparationError::Contract(
-                    "MSI intake differs from scenario or exceeds size limit".to_owned(),
+                    "MSI intake kind or SHA-256 differs from the scenario".to_owned(),
                 ));
             }
+            validate_msi_installer_extent(&scenario, input.import_receipt.size_bytes)?;
             Some((
                 aiw_windows_platform::open_verified_application_file_import(input.import_receipt)
                     .map_err(|e| WsbPreparationError::Contract(e.to_string()))?,
@@ -4912,6 +4924,48 @@ pub(crate) mod tests {
                 .input_sha256,
             "e".repeat(64)
         );
+    }
+
+    #[test]
+    fn prepared_msi_installer_extent_follows_the_compiled_profile() {
+        let mut install_only = msi_project();
+        install_only.scenarios[0].steps.truncate(1);
+        let workspace = workspace();
+        for (project, limit) in [
+            (install_only, 512 * 1024 * 1024),
+            (msi_project(), 128 * 1024 * 1024),
+        ] {
+            let mut application = fake_msi_application();
+            application.scenario = aiw_provider_wsb::compile_imported_msi_scenario(
+                &project,
+                &application.scenario.scenario_id,
+            )
+            .unwrap();
+            application.scenario_sha256 = canonical_hash(&application.scenario).unwrap();
+            let prepare = |size_bytes| {
+                let mut application = application.clone();
+                application.staged_payload.size_bytes = size_bytes;
+                application.import_receipt.size_bytes = size_bytes;
+                application.import_receipt.source.size_bytes = size_bytes;
+                application.import_receipt_sha256 = hex::encode(Sha256::digest(
+                    serde_json::to_vec(&application.import_receipt).unwrap(),
+                ));
+                build_wsb_msi_preparation(
+                    "run-one",
+                    &project,
+                    &readiness(),
+                    &workspace,
+                    &guest(),
+                    "now",
+                    application,
+                )
+            };
+            prepare(limit).unwrap().validate().unwrap();
+            let size = limit + 1;
+            let error = prepare(size).unwrap_err().to_string();
+            assert!(error.contains(&format!("{size} bytes")), "{error}");
+            assert!(error.contains(&format!("1 to {limit} bytes")), "{error}");
+        }
     }
 
     #[test]
