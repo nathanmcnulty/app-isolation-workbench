@@ -210,6 +210,14 @@ pub enum GuestMsiExecutionError {
     Scenario(String),
     #[error("fixed guest process operation failed: {0}")]
     Process(String),
+    #[error(
+        "fixed guest process operation failed: fixed guest process {process_id} timed out after {seconds} seconds{diagnostic}"
+    )]
+    ProcessTimeout {
+        process_id: u32,
+        seconds: u64,
+        diagnostic: String,
+    },
     #[error("fixed guest window identity changed: {0}")]
     WindowIdentity(String),
 }
@@ -1839,11 +1847,11 @@ impl GuestProcess {
         loop {
             let now = Instant::now();
             if now >= deadline {
-                return Err(GuestMsiExecutionError::Process(format!(
-                    "fixed guest process {} timed out after {} seconds",
-                    self.process_id,
-                    timeout.as_secs()
-                )));
+                return Err(GuestMsiExecutionError::ProcessTimeout {
+                    process_id: self.process_id,
+                    seconds: timeout.as_secs(),
+                    diagnostic: String::new(),
+                });
             }
             let milliseconds = deadline
                 .saturating_duration_since(now)
