@@ -694,10 +694,19 @@ test("reuse of a displayed assessment fills only the selected comparison role", 
   const baseline = { runId: "assessment-ordinary", mode: "ordinary", workflowStatus: "passed", cleanupVerified: true };
   const candidate = { runId: "assessment-classic", mode: "classicAppContainer", workflowStatus: "passed", cleanupVerified: true };
   let snapshot = { phase: "idle", workflowId: null };
-  const { element, calls, load, focused } = await retainedResultsFixture((name, args) => {
-    if (name === "get_state") return snapshot;
+  let failStateRead = false;
+  const { element, calls, load, focused, poll } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") {
+      if (failStateRead) throw new Error("State read unavailable");
+      return snapshot;
+    }
+    if (name === "choose_input") {
+      assert.equal(args.kind, "workspace");
+      return baselineWorkspace;
+    }
     if (name === "load_retained_report") {
       const { workspace, runId } = args;
+      assert.equal(workspace, runId === baseline.runId ? baselineWorkspace : candidateWorkspace);
       snapshot = completedRetainedResult(runId, "authenticatedLocalStart", true, [], "verified");
       const report = JSON.parse(snapshot.result.reportMarkdown);
       Object.assign(snapshot.result, { workspace, runId, reportMarkdown: JSON.stringify({ ...report, runId }) });
@@ -711,10 +720,16 @@ test("reuse of a displayed assessment fills only the selected comparison role", 
   });
   const setSelection = async (runId, workspace) => {
     element("retainedRunId").value = runId;
-    element("retainedWorkspace").value = workspace;
+    if (workspace === undefined) {
+      await element("chooseWorkspace").handlers.click();
+      assert.equal(element("retainedWorkspace").value, clean(baselineWorkspace));
+    } else {
+      element("retainedWorkspace").value = workspace;
+      element("retainedWorkspace").handlers.input();
+    }
     await load();
   };
-  await setSelection(baseline.runId, baselineWorkspace);
+  await setSelection(baseline.runId);
   element("useAssessmentAsBaseline").handlers.click();
   assert.equal(element("comparisonBaselineWorkspace").value, clean(baselineWorkspace));
   assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
@@ -724,11 +739,24 @@ test("reuse of a displayed assessment fills only the selected comparison role", 
   assert.equal(focused(), element("assessment-comparison-title"));
 
   await setSelection(candidate.runId, candidateWorkspace);
+  assert.equal(element("useAssessmentAsCandidate").disabled, false);
+  failStateRead = true;
+  await poll();
+  assert.equal(element("useAssessmentAsBaseline").disabled, true);
+  assert.equal(element("useAssessmentAsCandidate").disabled, true);
+  assert.match(element("errorRemediation").textContent, /State read unavailable/);
+  element("useAssessmentAsCandidate").handlers.click();
+  assert.equal(element("comparisonCandidateRunId").value, "");
+  failStateRead = false;
+  await poll();
+  assert.equal(element("errorCard").hidden, true);
+  assert.equal(element("useAssessmentAsCandidate").disabled, false);
+
   element("useAssessmentAsCandidate").handlers.click();
   assert.equal(element("comparisonCandidateWorkspace").value, candidateWorkspace);
   assert.equal(element("comparisonCandidateRunId").value, candidate.runId);
   assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
-  assert.ok(calls.every(call => ["get_state", "load_retained_report"].includes(call.name)));
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_retained_report"].includes(call.name)));
   await element("compareAssessments").handlers.click();
   assert.equal(element("assessmentComparisonResult").hidden, false);
   element("useAssessmentAsCandidate").handlers.click();

@@ -3,13 +3,15 @@
 
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
+  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, stateReadError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
   let renderedAssessment = { report: null, runId: null, visible: false };
+  let pickedRetainedWorkspace = null;
   let exportingAssessmentReport = false;
   const clean = window.AiwDisplay.clean;
   const text = (id, value) => { $(id).textContent = clean(value); };
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
   const value = (id) => $(id).value.trim();
+  const retainedWorkspace = () => pickedRetainedWorkspace ?? value("retainedWorkspace");
   const kind = () => document.querySelector("input[name=workflowKind]:checked").value;
   const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package" }[phase] || "Loading state");
 
@@ -248,7 +250,7 @@
     let busy = false;
     const reusableRun = () => {
       const result = state.current?.result;
-      if (busy || !invoke || state.busy || state.localError || !renderedAssessment.visible ||
+      if (busy || !invoke || state.busy || state.stateReadError || !renderedAssessment.visible ||
           !result?.workspace || result.runId !== renderedAssessment.runId) return null;
       return result;
     };
@@ -478,7 +480,10 @@
       state.localError = null;
       renderError(state.current && state.current.error);
       if (selected != null) text(inputId, selected), $(inputId).value = clean(selected);
-      if (selected != null && inputId === "retainedWorkspace") clearRetainedSelection();
+      if (selected != null && inputId === "retainedWorkspace") {
+        pickedRetainedWorkspace = selected;
+        clearRetainedSelection();
+      }
       if (selected != null && inputId === "packageInstaller") {
         state.analysis = null; state.analyzedPath = null; state.packageResult = null;
         text("packageStatus", "Installer changed. Analyze before selecting a recipe.");
@@ -508,12 +513,16 @@
   function displayLocalError(error) {
     const newlyVisible = state.localError == null;
     state.localError = error;
+    renderLocalError(error, newlyVisible);
+  }
+
+  function renderLocalError(error, focus) {
     text("errorSummary", "The desktop action could not be completed");
     text("errorRemediation", errorText(error));
     text("errorDetail", "");
     text("errorLocation", "Check the current workflow state and retained evidence before retrying.");
     show("errorCard", true);
-    if (newlyVisible) { $("errorCard").scrollIntoView({ block: "nearest" }); $("errorCard").focus?.({ preventScroll: true }); }
+    if (focus) { $("errorCard").scrollIntoView({ block: "nearest" }); $("errorCard").focus?.({ preventScroll: true }); }
   }
 
   function setBusy(busy) {
@@ -706,7 +715,8 @@
   }
 
   function renderError(error) {
-    if (!error && state.localError) { displayLocalError(state.localError); return; }
+    const local = state.stateReadError || state.localError;
+    if (!error && local) { renderLocalError(local, false); return; }
     show("errorCard", !!error);
     if (!error) return;
     text("errorSummary", error.summary || "The workflow needs attention"); text("errorRemediation", error.remediation || "Inspect the retained evidence before taking another action."); text("errorDetail", error.detail || "No technical details were retained."); text("errorLocation", error.runId ? "Retained run: " + error.runId : "");
@@ -757,8 +767,18 @@
     state.polling = true;
     const epoch = state.epoch;
     state.pollPromise = (async () => {
-      try { const snapshot = await call("get_state"); if (epoch === state.epoch) render(snapshot); }
-      catch (error) { if (epoch === state.epoch) displayLocalError(error); }
+      try {
+        const snapshot = await call("get_state");
+        if (epoch !== state.epoch) return;
+        state.stateReadError = null;
+        render(snapshot);
+      } catch (error) {
+        if (epoch !== state.epoch) return;
+        const newlyVisible = state.stateReadError == null;
+        state.stateReadError = error;
+        renderLocalError(error, newlyVisible);
+        updateAssessmentComparisonControls();
+      }
       finally { state.polling = false; }
     })();
     return state.pollPromise;
@@ -802,7 +822,11 @@
   $("chooseDestination").addEventListener("click", () => choose("destination", "destination"));
   $("chooseWorkspace").addEventListener("click", () => choose("workspace", "retainedWorkspace"));
   $("retainedKind").addEventListener("change", clearRetainedSelection);
-  for (const id of ["retainedWorkspace", "retainedRunId"]) $(id).addEventListener("input", clearRetainedSelection);
+  $("retainedRunId").addEventListener("input", clearRetainedSelection);
+  $("retainedWorkspace").addEventListener("input", () => {
+    pickedRetainedWorkspace = null;
+    clearRetainedSelection();
+  });
   $("prepare").addEventListener("click", () => action("prepare_workflow", { kind: kind(), installer: ["paired", "sevenzip"].includes(kind()) ? "" : value("installer"), documentInput: ["paired", "sevenzip"].includes(kind()) ? null : value("documentInput") || null, evidence: value("evidence"), operatorIdentity: value("operatorIdentity"), pairedGuestWindows: ["paired", "sevenzip"].includes(kind()) ? value("pairedGuestWindows") || null : null }));
   $("approve").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "review" && snapshot.review) return action("submit_approval", { workflowId: snapshot.workflowId, challengeId: snapshot.review.challengeId, confirmation: value("confirmation") }); });
   $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "approved") return action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
@@ -833,8 +857,8 @@
       applyControls(state.current, state.busy);
     }
   });
-  $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
-  $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
+  $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: retainedWorkspace(), runId: value("retainedRunId") }));
+  $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: retainedWorkspace(), runId: value("retainedRunId") }));
   $("choosePackageInstaller").addEventListener("click", () => choose(value("packageProduct") === "bambu" ? "bambu-installer" : "installer", "packageInstaller"));
   $("packageProduct").addEventListener("change", () => {
     if (state.busy || $("packageProduct").disabled) return;
