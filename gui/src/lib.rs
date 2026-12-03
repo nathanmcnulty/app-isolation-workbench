@@ -309,6 +309,7 @@ impl Controller {
             );
         }
         i.snapshot.phase = Phase::Preparing;
+        i.snapshot.progress = Some("Recording approval.".into());
         Ok(())
     }
     pub fn offer_start(&self, id: &str) -> Result<mpsc::Receiver<bool>, String> {
@@ -1116,6 +1117,7 @@ mod tests {
     fn gates_are_distinct_exact_and_single_use() {
         let c = Controller::new("test".into());
         let id = c.begin().unwrap();
+        c.progress(&id, "Verifying the prepared workspace.");
         let rx = c.offer_review(&id, review()).unwrap();
         let s = c.snapshot();
         let r = s.review.unwrap();
@@ -1134,7 +1136,10 @@ mod tests {
             c.approve(&id, &r.challenge_id, &r.exact_confirmation)
                 .is_err()
         );
-        assert_eq!(c.snapshot().phase, Phase::Preparing);
+        let recording = c.snapshot();
+        assert_eq!(recording.phase, Phase::Preparing);
+        assert_eq!(recording.progress.as_deref(), Some("Recording approval."));
+        assert!(recording.start_challenge_id.is_none());
         let start = c.offer_start(&id).unwrap();
         let challenge = c.snapshot().start_challenge_id.unwrap();
         assert_eq!(c.snapshot().phase, Phase::Approved);

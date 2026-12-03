@@ -221,7 +221,7 @@ test("generic assessment prepares selected files, then requires separate approva
     }
     if (name === "submit_approval") {
       assert.deepEqual({ ...args }, { workflowId, challengeId: review.challengeId, confirmation: review.exactConfirmation });
-      snapshot = { ...snapshot, phase: "approved", startChallengeId: "start-once" };
+      snapshot = { ...snapshot, phase: "preparing", progress: "Recording approval." };
       return;
     }
     if (name === "load_retained_report") throw new Error("Choose a retained workspace.");
@@ -287,6 +287,15 @@ test("generic assessment prepares selected files, then requires separate approva
 
   element("confirmation").value = review.exactConfirmation;
   await click("approve");
+  assert.equal(element("assessmentPreparationStatus").textContent, "Recording approval.");
+  assert.equal(element("progressSummary").textContent, "Recording approval.");
+  assert.equal(element("approve").disabled, true);
+  assert.equal(element("start").disabled, true);
+  assert.ok(!calls.some(call => call.name === "start_approved_workflow"));
+
+  snapshot = { ...snapshot, phase: "approved", startChallengeId: "start-once" };
+  await poll();
+  assert.equal(element("approve").disabled, true);
   assert.equal(element("start").disabled, false);
   assert.ok(!calls.some(call => call.name === "start_approved_workflow"));
   await click("start");
