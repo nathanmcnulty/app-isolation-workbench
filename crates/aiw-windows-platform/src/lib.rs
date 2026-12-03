@@ -276,6 +276,24 @@ pub fn assess_windows_sandbox() -> WindowsSandboxReadiness {
     platform::assess_windows_sandbox()
 }
 
+/// Measured reasons or context from the same read-only provider assessment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowsSandboxReadinessIssue {
+    ActiveSessions,
+    PackageMissingForCurrentUser,
+    PackageQueryUnavailable,
+    ProviderCheckFailedInSessionZero,
+}
+
+#[cfg(windows)]
+#[must_use]
+pub fn assess_windows_sandbox_with_issue() -> (
+    WindowsSandboxReadiness,
+    Option<WindowsSandboxReadinessIssue>,
+) {
+    windows_platform::assess_windows_sandbox_with_issue()
+}
+
 #[cfg(windows)]
 pub fn acquire_windows_sandbox(
     expected_provider_sha256: &str,

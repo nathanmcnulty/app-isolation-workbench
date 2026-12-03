@@ -157,14 +157,24 @@ pub fn public_error(error: anyhow::Error) -> anyhow::Error {
     if error.is::<AiwError>() {
         return error;
     }
+    let guidance = error
+        .downcast_ref::<aiw_runner::WsbPreparationError>()
+        .and_then(aiw_runner::WsbPreparationError::readiness_guidance);
+    let (detail, remediation) = match guidance {
+        Some((detail, remediation)) => (detail.to_owned(), remediation),
+        None => (
+            error.to_string(),
+            "Read the detail and retained stage files. Correct the package, input, or prerequisite; use a new evidence location unless an exact retained run status says otherwise.",
+        ),
+    };
     anyhow!(AiwError {
         code: "AIW_ADMIN_WORKFLOW_FAILED".into(),
         summary: "administrator workflow stopped safely".into(),
         stage: "adminWorkflow".into(),
         run_id: None,
         retryable: false,
-        remediation: "Read the detail and retained stage files. Correct the package, input, or prerequisite; use a new evidence location unless an exact retained run status says otherwise.".into(),
-        detail: error.to_string().into(),
+        remediation: remediation.into(),
+        detail: detail.into(),
     })
 }
 
