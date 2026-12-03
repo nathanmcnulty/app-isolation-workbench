@@ -1,7 +1,11 @@
 //! Desktop boundary for reading, exporting and comparing retained assessments.
 use crate::results::{LocalChain, LocalLocationKind, hold_existing_location, write_new};
 use aiw_admin_workflow::application_assessment::{self, ApplicationAssessmentRun};
-use aiw_runner::GenericApplicationRunReport;
+use aiw_runner::{
+    FailureProgressEvidence, GenericApplicationRunReport, UnverifiedGuestDiagnostic,
+    WsbMsiRunReport,
+};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -12,6 +16,119 @@ pub fn load_report(
     let (run, _held) = open_run("Assessment", workspace, run_id)?;
     let report = application_assessment::report(&run).map_err(|error| format!("{error:#}"))?;
     Ok((run, report))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedMsiSession {
+    run_id: String,
+    cleanup_verified: bool,
+    #[serde(flatten)]
+    observation: ReviewedMsiObservation,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ReviewedMsiObservation {
+    InteractiveSession {
+        launch_exit_code: i32,
+        document_edit: Option<ObservedDocumentEdit>,
+    },
+    UnsuccessfulAttempt {
+        outcome_recorded: aiw_orchestrator::RunOutcome,
+        diagnostic: Option<ReviewedMsiDiagnostic>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedDocumentEdit {
+    initial_sha256: String,
+    saved_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewedMsiDiagnostic {
+    receipt_bound: bool,
+    summary: String,
+}
+
+pub fn load_reviewed_msi_session(
+    workspace: &Path,
+    run_id: &str,
+    project: &Path,
+    guest_agent_sha256: &str,
+) -> Result<ReviewedMsiSession, String> {
+    if run_id.trim().is_empty() {
+        return Err("Enter the retained run ID.".into());
+    }
+    if guest_agent_sha256.len() != 64
+        || !guest_agent_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Enter the independently supplied guest-agent SHA-256.".into());
+    }
+    let workspace = hold_location("workspace folder", workspace, LocalLocationKind::Directory)
+        .map_err(|error| format!("{error:#}"))?;
+    let project = hold_location("original project file", project, LocalLocationKind::File)
+        .map_err(|error| format!("{error:#}"))?;
+    let project_document = application_assessment::read_assessment_project(project.resolved_path())
+        .map_err(|error| format!("{error:#}"))?;
+    let report = aiw_runner::report_windows_sandbox_reviewed_msi_operator_session(
+        workspace.resolved_path(),
+        run_id,
+        &project_document,
+        &guest_agent_sha256.to_ascii_lowercase(),
+    )
+    .map_err(|error| format!("{error:#}"))?;
+    match report {
+        WsbMsiRunReport::InteractiveSession(report) => Ok(ReviewedMsiSession {
+            run_id: report.run_id,
+            cleanup_verified: report.recorded_cleanup_verified,
+            observation: ReviewedMsiObservation::InteractiveSession {
+                launch_exit_code: report.scenario.launch_exit_code,
+                document_edit: report
+                    .scenario
+                    .document_edit
+                    .map(|edit| ObservedDocumentEdit {
+                        initial_sha256: edit.initial_sha256,
+                        saved_sha256: edit.saved_sha256,
+                    }),
+            },
+        }),
+        WsbMsiRunReport::UnsuccessfulAttempt(report) => {
+            let diagnostic = match (report.failure_progress, report.guest_diagnostic) {
+                (FailureProgressEvidence::Verified(verified), _) => Some(ReviewedMsiDiagnostic {
+                    receipt_bound: true,
+                    summary: verified.attempt.diagnostic,
+                }),
+                (_, UnverifiedGuestDiagnostic::Available { summary }) => {
+                    Some(ReviewedMsiDiagnostic {
+                        receipt_bound: false,
+                        summary,
+                    })
+                }
+                _ => None,
+            };
+            Ok(ReviewedMsiSession {
+                run_id: report.run_id,
+                cleanup_verified: report.recorded_cleanup_verified,
+                observation: ReviewedMsiObservation::UnsuccessfulAttempt {
+                    outcome_recorded: report.outcome,
+                    diagnostic,
+                },
+            })
+        }
+        WsbMsiRunReport::CompletedAssessment(_) => {
+            Err("The retained run has no reviewed MSI operator session.".into())
+        }
+    }
 }
 
 pub fn export_report(
@@ -137,6 +254,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn reviewed_msi_session_checks_pin_and_local_inputs_before_opening_run() {
+        let root = std::env::temp_dir().join(format!("aiw-reviewed-msi-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let fixture = OwnedFixture(root);
+        let workspace = fixture.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let project = fixture.0.join("project.yaml");
+        let pin = "A".repeat(64);
+        let refusal = |workspace: &Path, run_id, project: &Path, pin: &str| {
+            load_reviewed_msi_session(workspace, run_id, project, pin)
+                .err()
+                .unwrap()
+        };
+        assert_eq!(
+            refusal(&workspace, "", &project, &pin),
+            "Enter the retained run ID."
+        );
+        assert_eq!(
+            refusal(&workspace, "retained", &project, "unpinned"),
+            "Enter the independently supplied guest-agent SHA-256."
+        );
+        assert!(
+            refusal(
+                Path::new(r"\\not-contacted.example\share\workspace"),
+                "retained",
+                &project,
+                &pin,
+            )
+            .starts_with("Could not hold the workspace folder.")
+        );
+        assert!(
+            refusal(
+                &workspace,
+                "retained",
+                &project.with_file_name("project.yaml:stream"),
+                &pin,
+            )
+            .starts_with("Could not hold the original project file.")
+        );
+        fs::write(&project, b"not a project").unwrap();
+        assert!(
+            refusal(&workspace, "retained", &project, &pin)
+                .starts_with("Could not read the assessment project")
+        );
+        assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+        assert_eq!(fs::read(&project).unwrap(), b"not a project");
     }
 
     #[test]

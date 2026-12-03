@@ -244,7 +244,7 @@ mod desktop {
                     .add_filter("UTF-8 text", &["txt"])
                     .blocking_pick_file(),
                 "assessment-project" => builder
-                    .add_filter("Assessment project", &["yaml", "yml", "json"])
+                    .add_filter("Assessment project", &["yaml", "yml", "json", "jsn"])
                     .blocking_pick_file(),
                 "assessment-settings" => builder
                     .add_filter("Assessment settings", &["yaml", "yml", "json"])
@@ -410,6 +410,27 @@ mod desktop {
         })
         .await
         .map_err(|_| "The desktop could not finish retained assessment comparison.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn load_reviewed_msi_session(
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        guest_agent_sha256: String,
+    ) -> std::result::Result<aiw_desktop::retained_assessments::ReviewedMsiSession, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::load_reviewed_msi_session(
+                &workspace,
+                &run_id,
+                &project,
+                &guest_agent_sha256,
+            )
+        })
+        .await
+        .map_err(|_| {
+            "The desktop could not finish verifying the retained MSI session.".to_owned()
+        })?
     }
 
     #[tauri::command]
@@ -1281,6 +1302,7 @@ mod desktop {
                 preview_application_assessment,
                 prepare_application_assessment,
                 compare_retained_assessments,
+                load_reviewed_msi_session,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,

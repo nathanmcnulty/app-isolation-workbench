@@ -1,6 +1,6 @@
 use crate::WsbMsiRunReport;
 #[cfg(windows)]
-use crate::assessment_report::report_windows_sandbox_msi_run_bound;
+use crate::assessment_report::{MsiRunReportScope, report_windows_sandbox_msi_run_bound};
 #[cfg(windows)]
 use aiw_evidence::canonical_json_bytes;
 #[cfg(windows)]
@@ -159,7 +159,7 @@ pub fn report_notepad_plus_plus_msi_bundle(
         run_id,
         &imported.project,
         guest_hash,
-        Some((&imported.import_receipt, &imported.scenario)),
+        MsiRunReportScope::Bundle(&imported.import_receipt, &imported.scenario),
     )
     .map_err(|e| contract_error(e.to_string()))?;
     held.directory.revalidate().map_err(native)?;

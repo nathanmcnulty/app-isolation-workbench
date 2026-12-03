@@ -270,6 +270,95 @@
     updateControls();
   }
 
+  function setupReviewedMsiSession() {
+    const locations = [
+      { kind: "workspace", button: $("chooseReviewedMsiWorkspace"), input: $("reviewedMsiWorkspace"), selected: null },
+      { kind: "assessment-project", button: $("chooseReviewedMsiProject"), input: $("reviewedMsiProject"), selected: null },
+    ];
+    const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
+    const status = "reviewedMsiStatus";
+    let busy = false;
+    const ready = () => locations.every(location => location.selected) && run.value.trim() &&
+      /^[a-f0-9]{64}$/i.test(hash.value.trim());
+    function controls() {
+      for (const { button } of locations) button.disabled = !invoke || busy;
+      run.disabled = hash.disabled = !invoke || busy;
+      open.disabled = !invoke || busy || !ready();
+    }
+    function reset() {
+      show("reviewedMsiResult", false);
+      show("reviewedMsiEdit", false);
+      show("reviewedMsiDiagnostic", false);
+      for (const id of ["Outcome", "Cleanup", "EditStatus", "InitialHash", "SavedHash", "Diagnostic"]) {
+        text("reviewedMsi" + id, "");
+      }
+      text(status, "");
+      const digest = hash.value.trim();
+      if (digest && !/^[a-f0-9]{64}$/i.test(digest)) text(status, "Enter all 64 hexadecimal digits of the guest-agent SHA-256.");
+      controls();
+    }
+    async function withControls(button, work) {
+      if (button.disabled || busy) return;
+      busy = true;
+      controls();
+      try { await work(); }
+      catch (error) { text(status, errorText(error)); }
+      finally {
+        busy = false;
+        controls();
+        if (document.activeElement === document.body && $("resultsView").getAttribute("aria-pressed") === "true") button.focus();
+      }
+    }
+    for (const location of locations) {
+      location.button.addEventListener("click", () => withControls(location.button, async () => {
+        const path = await call("choose_input", { kind: location.kind });
+        if (!path || path === location.selected) return;
+        location.selected = path;
+        location.input.value = clean(path);
+        reset();
+      }));
+    }
+    run.addEventListener("input", reset);
+    hash.addEventListener("input", reset);
+    open.addEventListener("click", () => withControls(open, async () => {
+      if (!ready()) return;
+      reset();
+      text(status, "Verifying the retained MSI operator session…");
+      const runId = run.value.trim();
+      const result = await call("load_reviewed_msi_session", {
+        workspace: locations[0].selected,
+        runId,
+        project: locations[1].selected,
+        guestAgentSha256: hash.value.trim(),
+      });
+      if (result?.runId !== runId) throw new Error("The returned session does not match the selected run ID.");
+      if (result.outcome !== "interactiveSession" && result.outcome !== "unsuccessfulAttempt") {
+        throw new Error("The returned report has an unrecognized session outcome.");
+      }
+      const interactive = result.outcome === "interactiveSession";
+      const edit = interactive ? result.documentEdit : null;
+      text("reviewedMsiOutcome", interactive
+        ? "Window observed. Natural exit code " + result.launchExitCode + "."
+        : result.outcomeRecorded === "cancelled" ? "Cancelled attempt" : "Failed attempt");
+      text("reviewedMsiCleanup", result.cleanupVerified ? "Verified" : "Unverified");
+      text("reviewedMsiEditStatus", edit ? "Saved bytes matched the approved edit" : "No accepted edit measurement");
+      if (edit) {
+        text("reviewedMsiInitialHash", edit.initialSha256);
+        text("reviewedMsiSavedHash", edit.savedSha256);
+        show("reviewedMsiEdit", true);
+      }
+      if (!interactive && result.diagnostic) {
+        const label = result.diagnostic.receiptBound ? "Receipt-bound guest diagnostic" : "Unverified guest diagnostic";
+        text("reviewedMsiDiagnostic", label + "\n" + result.diagnostic.summary);
+        show("reviewedMsiDiagnostic", true);
+      }
+      show("reviewedMsiResult", true);
+      text(status, "Retained session verified.");
+    }));
+    if (!invoke) text(status, "Open the desktop application to verify retained MSI operator sessions.");
+    controls();
+  }
+
   async function choose(target, inputId) {
     try {
       const selected = await call("choose_input", { kind: target });
@@ -641,5 +730,6 @@
   renderMode();
   const updateAssessmentControls = setupAssessmentPreview();
   setupAssessmentComparison();
+  setupReviewedMsiSession();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());

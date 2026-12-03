@@ -378,6 +378,17 @@ fn protected_transfer_preparation_completion_report_and_export() {
         panic!("expected interactive report")
     };
     assert_eq!(interactive.receipt_sha256, execution.receipt_sha256);
+    let before = layout.completed_snapshot().unwrap();
+    let error = report_windows_sandbox_reviewed_msi_operator_session(
+        &root,
+        "w1-run",
+        &project,
+        &start.guest_agent.sha256,
+    )
+    .unwrap_err();
+    assert!(matches!(error, RunnerError::Receipt(message)
+        if message == "run does not use a reviewed MSI operator session"));
+    assert_eq!(layout.completed_snapshot().unwrap(), before);
     assert!(
         report_windows_sandbox_msi(&root, "w1-run", &project, &start.guest_agent.sha256).is_err()
     );

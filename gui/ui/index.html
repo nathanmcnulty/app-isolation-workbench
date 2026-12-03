@@ -21,6 +21,30 @@
     <nav aria-label="Workbench views" class="view-nav"><button id="workflowView" type="button" aria-pressed="true">Workflow</button><button id="resultsView" type="button" aria-pressed="false">Results</button></nav>
     <section id="resultsPanel" class="card hidden" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
+      <section aria-labelledby="reviewed-msi-title">
+        <h3 id="reviewed-msi-title">Open a retained reviewed MSI operator session</h3>
+        <div class="field-grid">
+          <div class="field"><label for="reviewedMsiWorkspace">Retained workspace</label><div class="input-action"><input id="reviewedMsiWorkspace" type="text" readonly><button id="chooseReviewedMsiWorkspace" class="secondary" type="button" disabled>Choose folder</button></div></div>
+          <label class="field">Run ID<input id="reviewedMsiRunId" type="text" spellcheck="false" autocomplete="off"></label>
+          <div class="field"><label for="reviewedMsiProject">Original project</label><div class="input-action"><input id="reviewedMsiProject" type="text" readonly><button id="chooseReviewedMsiProject" class="secondary" type="button" disabled>Choose project</button></div></div>
+          <label class="field">Independently supplied guest-agent SHA-256<input id="reviewedMsiGuestHash" class="mono" type="text" spellcheck="false" autocomplete="off" maxlength="64"></label>
+        </div>
+        <button id="openReviewedMsiSession" class="primary" type="button" disabled>Open retained session</button>
+        <p id="reviewedMsiStatus" role="status"></p>
+        <div id="reviewedMsiResult" class="hidden">
+          <div class="result-grid">
+            <div class="result-fact"><span>Session outcome</span><strong id="reviewedMsiOutcome"></strong></div>
+            <div class="result-fact"><span>Historical cleanup</span><strong id="reviewedMsiCleanup"></strong></div>
+            <div class="result-fact"><span>Guest-local document edit</span><strong id="reviewedMsiEditStatus"></strong></div>
+          </div>
+          <div id="reviewedMsiEdit" class="result-grid hidden">
+            <div class="result-fact"><span>Observed initial SHA-256</span><strong id="reviewedMsiInitialHash" class="mono"></strong></div>
+            <div class="result-fact"><span>Observed saved SHA-256</span><strong id="reviewedMsiSavedHash" class="mono"></strong></div>
+          </div>
+          <p id="reviewedMsiDiagnostic" class="result-summary hidden"></p>
+          <p class="helper">Document reopening, general compatibility and effective isolation remain unmeasured.</p>
+        </div>
+      </section>
       <section aria-labelledby="assessment-comparison-title">
         <h3 id="assessment-comparison-title">Compare retained application assessments</h3>
         <p>Use the workspace and run ID from each preparation. Select an Ordinary baseline and a Classic AppContainer candidate for the same workflow.</p>

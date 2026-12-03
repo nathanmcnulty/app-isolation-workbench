@@ -379,6 +379,90 @@ test("retained comparison shows backend scope and clears the selected pair on ed
   assert.ok(calls.every(call => ["get_state", "choose_input", "compare_retained_assessments"].includes(call.name)));
 });
 
+test("reviewed MSI Results use only the retained verifier and show exact accepted edit observations", async () => {
+  const workspace = "C:\\runs\\retained", project = "C:\\reviews\\original.yaml";
+  const runId = "reviewed-operator", guestAgentSha256 = "A0".repeat(32);
+  const documentEdit = { initialSha256: "b1".repeat(32), savedSha256: "c2".repeat(32) };
+  const base = { runId, cleanupVerified: true };
+  let windowPicker = workspace;
+  let response = { ...base, outcome: "interactiveSession", launchExitCode: 0, documentEdit };
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    switch (name) {
+      case "get_state": return { phase: "idle" };
+      case "choose_input":
+        if (args.kind === "workspace") return windowPicker;
+        assert.equal(args.kind, "assessment-project");
+        return project;
+      case "load_reviewed_msi_session":
+        assert.deepEqual({ ...args }, { workspace, runId, project, guestAgentSha256 });
+        if (response instanceof Error) throw response;
+        return response;
+      default: assert.fail("Unexpected command " + name);
+    }
+  });
+  const open = element("openReviewedMsiSession");
+  const set = (id, text) => {
+    const input = element(id);
+    input.value = text;
+    input.handlers.input();
+  };
+  assert.equal(open.disabled, true);
+  await element("chooseReviewedMsiWorkspace").handlers.click();
+  await element("chooseReviewedMsiProject").handlers.click();
+  set("reviewedMsiRunId", runId);
+  set("reviewedMsiGuestHash", "bad pin");
+  await open.handlers.click();
+  assert.equal(open.disabled, true);
+  assert.match(element("reviewedMsiStatus").textContent, /64 hexadecimal digits/);
+  assert.ok(!calls.some(call => call.name === "load_reviewed_msi_session"));
+  set("reviewedMsiGuestHash", guestAgentSha256);
+  assert.equal(open.disabled, false);
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiResult").hidden, false);
+  assert.equal(element("reviewedMsiEdit").hidden, false);
+  assert.equal(element("reviewedMsiInitialHash").textContent, documentEdit.initialSha256);
+  assert.equal(element("reviewedMsiSavedHash").textContent, documentEdit.savedSha256);
+  assert.equal(element("reviewedMsiCleanup").textContent, "Verified");
+
+  windowPicker = null;
+  await element("chooseReviewedMsiWorkspace").handlers.click();
+  assert.equal(element("reviewedMsiResult").hidden, false);
+
+  response = { ...base, outcome: "unsuccessfulAttempt", outcomeRecorded: "failed",
+    diagnostic: { receiptBound: true, summary: "Saved document differed from the approved edit <data>\u202e" } };
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiOutcome").textContent, "Failed attempt");
+  assert.equal(element("reviewedMsiEditStatus").textContent, "No accepted edit measurement");
+  assert.equal(element("reviewedMsiInitialHash").textContent, "");
+  assert.equal(element("reviewedMsiSavedHash").textContent, "");
+  assert.equal(element("reviewedMsiEdit").hidden, true);
+  assert.equal(element("reviewedMsiDiagnostic").textContent,
+    "Receipt-bound guest diagnostic\nSaved document differed from the approved edit <data>\\u202e");
+
+  response = { ...base, outcome: "unsuccessfulAttempt", outcomeRecorded: "cancelled",
+    diagnostic: { receiptBound: false, summary: "Guest message" } };
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiOutcome").textContent, "Cancelled attempt");
+  assert.match(element("reviewedMsiDiagnostic").textContent, /^Unverified guest diagnostic\n/);
+
+  response = { ...base, outcome: "interactiveSession", launchExitCode: 0, documentEdit: null };
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiOutcome").textContent, "Window observed. Natural exit code 0.");
+  assert.equal(element("reviewedMsiEdit").hidden, true);
+  assert.equal(element("reviewedMsiDiagnostic").hidden, true);
+  assert.equal(element("reviewedMsiDiagnostic").textContent, "");
+  assert.equal(element("reviewedMsiEditStatus").textContent, "No accepted edit measurement");
+
+  set("reviewedMsiGuestHash", "");
+  assert.equal(element("reviewedMsiResult").hidden, true);
+  set("reviewedMsiGuestHash", guestAgentSha256);
+  response = new Error("The project or independent pin differs from the retained plan.");
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiResult").hidden, true);
+  assert.match(element("reviewedMsiStatus").textContent, /independent pin differs/);
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_reviewed_msi_session"].includes(call.name)));
+});
+
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
   return {
     phase: "completed", workflowId,
