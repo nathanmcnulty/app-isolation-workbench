@@ -29,7 +29,7 @@ use crate::exact_dispose::{
 use crate::source_inspection::{HeldPortableDirectory, SourceInspectionError};
 use crate::workspace::{
     BoundWorkspaceDirectory, BoundWorkspaceFile, CreatedWorkspaceDirectory, WorkspaceAclPolicy,
-    WorkspaceError, same_path, validate_new_child_leaf,
+    WorkspaceError, same_path, validate_portable_payload_leaf,
 };
 
 const RECEIPT_LEAF: &str = "intake.json";
@@ -96,12 +96,12 @@ pub fn import_portable_directory(
             .ok_or(PortableImportError::Drift)?;
         match source_object.kind() {
             PortableContentEntryKind::Directory => {
-                let directory = destination_parent.create_directory_new(leaf)?;
+                let directory = destination_parent.create_portable_payload_directory(leaf)?;
                 verify_directory(directory.as_file(), None)?;
                 directories.insert(relative_path.to_owned(), directory);
             }
             PortableContentEntryKind::File => {
-                let mut file = destination_parent.create_file_new(leaf)?;
+                let mut file = destination_parent.create_portable_payload_file(leaf)?;
                 source_object.copy_file_to(file.as_file_mut())?;
                 let expected_hash = expected.sha256.as_deref().ok_or_else(|| {
                     PortableImportError::Contract("file manifest hash is missing".to_owned())
@@ -110,7 +110,7 @@ pub fn import_portable_directory(
                 file.revalidate()?;
                 let identity = file.identity().clone();
                 drop(file);
-                let file = destination_parent.reopen_file_readonly(leaf)?;
+                let file = destination_parent.reopen_portable_payload_file(leaf)?;
                 require_identity(file.identity(), &identity)?;
                 verify_file(file.as_file(), expected.size_bytes, expected_hash, None)?;
                 files.insert(relative_path.to_owned(), file);
@@ -273,15 +273,14 @@ pub fn open_verified_portable_directory_import(
             .ok_or(PortableImportError::Drift)?;
         match entry.kind {
             PortableContentEntryKind::Directory => {
-                let directory =
-                    parent.reopen_directory_readonly(leaf, WorkspaceAclPolicy::Protected)?;
+                let directory = parent.reopen_portable_payload_directory(leaf)?;
                 require_identity(directory.identity(), &entry.identity)?;
                 verify_directory(directory.as_file(), Some(entry.link_count))?;
                 require_eas(directory.as_file(), true, &entry.eas)?;
                 directories.insert(entry.relative_path.clone(), directory);
             }
             PortableContentEntryKind::File => {
-                let file = parent.reopen_file_readonly(leaf)?;
+                let file = parent.reopen_portable_payload_file(leaf)?;
                 require_identity(file.identity(), &entry.identity)?;
                 verify_file(
                     file.as_file(),
@@ -361,9 +360,6 @@ fn preflight(
         .iter()
         .zip(&source.authority().entries)
     {
-        for segment in manifest.relative_path.split('/') {
-            validate_new_child_leaf(segment)?;
-        }
         let destination = projected_payload.join(manifest.relative_path.replace('/', "\\"));
         for value in [
             manifest.relative_path.as_str(),
@@ -767,7 +763,7 @@ fn validate_relative(value: &str) -> Result<(), PortableImportError> {
         return contract("relative path is invalid");
     }
     for segment in value.split('/') {
-        validate_new_child_leaf(segment)?;
+        validate_portable_payload_leaf(segment)?;
     }
     Ok(())
 }
@@ -931,6 +927,76 @@ mod tests {
                 .map(|entry| &entry.identity)
                 .chain([&receipt.receipt, &receipt.source_directory]),
         );
+    }
+
+    #[test]
+    fn nested_portable_locale_name_imports_and_reopens_exactly() {
+        let root = Root::new();
+        let bytes = b"opaque message catalog bytes";
+        {
+            let source = CreatedWorkspaceDirectory::create_protected(&root.0, "portable").unwrap();
+            let locale = source.create_directory_new("locale").unwrap();
+            let valencia = locale
+                .create_portable_payload_directory("ca@valencia")
+                .unwrap();
+            let messages = valencia.create_directory_new("LC_MESSAGES").unwrap();
+            let mut catalog = messages.create_file_new("vlc.mo").unwrap();
+            catalog.as_file_mut().write_all(bytes).unwrap();
+        }
+
+        let source = HeldPortableDirectory::open(&root.0.join("portable")).unwrap();
+        let receipt = import_portable_directory(&root.0, "portable-locale", &source).unwrap();
+        let held = open_verified_portable_directory_import(&receipt).unwrap();
+        assert_eq!(held.verification().verified_entries, 4);
+        assert_eq!(
+            receipt.entries[3].relative_path,
+            "locale/ca@valencia/LC_MESSAGES/vlc.mo"
+        );
+        assert_eq!(
+            fs::read(
+                held.payload_path()
+                    .join(r"locale\ca@valencia\LC_MESSAGES\vlc.mo")
+            )
+            .unwrap(),
+            bytes
+        );
+        held.revalidate().unwrap();
+    }
+
+    #[test]
+    fn portable_locale_name_does_not_change_other_path_refusals() {
+        assert!(validate_relative("locale/ca@valencia/LC_MESSAGES/vlc.mo").is_ok());
+        for path in [
+            "/locale/ca@valencia",
+            "locale/ca@valencia/",
+            "locale//ca@valencia",
+            r"locale\ca@valencia",
+            r"C:\locale\ca@valencia",
+            "locale/./ca@valencia",
+            "locale/../ca@valencia",
+            "locale/@valencia",
+            "locale/_ca@valencia",
+            "locale/ca@valencia.",
+            "locale/ca@valencia ",
+            "locale/ca@valencia:stream",
+            "locale/ca@valencia/COM1.txt",
+            "locale/CA@VAL~1",
+            "locale/ca@valencia/$(value)",
+        ] {
+            assert!(validate_relative(path).is_err(), "{path:?}");
+        }
+        assert!(validate_intake_id("ca@valencia").is_err());
+
+        let root = Root::new();
+        let workspace = CreatedWorkspaceDirectory::create_protected(&root.0, "fixed").unwrap();
+        assert!(matches!(
+            workspace.create_directory_new("ca@valencia"),
+            Err(WorkspaceError::InvalidLeaf)
+        ));
+        assert!(matches!(
+            workspace.create_file_new("ca@valencia"),
+            Err(WorkspaceError::InvalidLeaf)
+        ));
     }
 
     #[test]
