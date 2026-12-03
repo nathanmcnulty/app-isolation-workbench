@@ -14,6 +14,11 @@ records merged revisions, checks and issue dispositions.
   and exported the verified JSON. The exact output hash and cleanup passed.
   [Packaged desktop acceptance](APPLICATION-ASSESSMENT.md#packaged-desktop-acceptance-with-windows-sort).
 
+- The first generic corpus row compared fresh 7-Zip Extra portable runs on
+  VM107. Ordinary created, listed and extracted the archive. Classic
+  AppContainer recorded a startup failure. Both runs verified cleanup.
+  [7-Zip corpus evidence](INSTALLER-CORPUS.md#7-zip-extra-portable-archive-workflow).
+
 - Two fresh VM107 Sandboxes verified the benign standalone EXE under Ordinary
   and Classic AppContainer. Both retained authenticated staging, root, exit,
   capture and cleanup evidence. Broader coverage remains unmeasured.
