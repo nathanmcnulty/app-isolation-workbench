@@ -63,7 +63,7 @@ scenarios; they do not justify new app adapters or restore the old profile seque
 | LibreOffice | The 26.8.2 x64 MSI reached the approved offline install-only run. The fixed guest process timed out after 300 seconds. The retained report verified cleanup. [Large MSI control and LibreOffice trial](#large-msi-control-and-libreoffice-install-discovery). | Installer completion, registration, executable discovery, Writer editing, and PDF export. |
 | Firefox | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
 | Chrome | Manifest reviewed. | Installer execution, local navigation, and multiprocess observations. |
-| VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes in R1. After the R1 intake refusals, R2 verified protected intake of the complete vendor tree. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable trial](#vlc-portable-wav-preflight). | Portable execution in Ordinary and Classic AppContainer, WAV remux, playback, and seek. |
+| VLC | The 3.0.23 MSI installed and discovered its registered executables. A fresh replay reproduced their identities. A reviewed launch observed the player window, requested close, and verified exit and cleanup. The 3.0.24 portable WAV plan previewed in both modes in R1. After the R1 intake refusals, R2 verified protected intake of the complete vendor tree. [MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [portable trial](#vlc-portable-wav-preflight). Both modes later ran the portable remux and produced the same shorter WAV. | Exact PCM preservation, playback, and seek. |
 | Notepad++ | The 8.9.9.1 MSI installed and discovered the reviewed editor. A fresh operator session verified an exact guest-local edit and save. A second session refused the unchanged document. Both verified cleanup. [MSI document trial](APPLICATION-ASSESSMENT.md#native-notepad-edit-and-save-control). | Reopen with the saved text, plus the EXE and portable variants. |
 
 The independent holdout and broader isolation measurements remain open.
@@ -196,9 +196,41 @@ locale path in the table below. [Portable intake change](https://github.com/nath
 | Emitted CLI `receipt.json` | `94e52523d09328759e775f9e956edde225347028cbf222743e68616abd8aca60` |
 | Emitted CLI `verify.json` | `7d08b0f1a89fd5a0f9e18aa3c78f2be5b29afdc51cd7aeb6d0e73fa28e1e70e7` |
 
-The protected intake remains on VM107. The emitted CLI records are retained in
-the local raw evidence archive. Portable execution in Ordinary and Classic
-AppContainer and the WAV output remain unmeasured.
+The protected intake and original CLI records remain in the lab evidence archive.
+
+### December 12 matched portable VLC run
+
+The [cleanup fix from #203](https://github.com/nathanmcnulty/app-isolation-workbench/pull/203)
+was tested with the complete protected 3.0.24 x64 tree above and the same
+synthetic mono PCM input in two fresh, network-disabled Windows Sandbox
+guests (26100.10251). Both plans first started VLC with its dummy interface
+and quit, then launched it again for a local WAV remux. The input, commands,
+deadlines, and exact output assertion were the same in both plans. No
+VLC-specific logic was added to AIW.
+
+| Windows mode | Launches and root-process checks | Actual WAV | Output assertion | Cleanup |
+| --- | --- | ---: | --- | --- |
+| Ordinary | Both exited 0; expected token verified | 15,244 bytes | Failed | Verified |
+| Classic AppContainer | Both exited 0; expected token verified | 15,244 bytes | Failed | Verified, including AppContainer profile deletion |
+
+Both output hashes were identical:
+`5fc8011ef720b2c78a5e26d539afd29f72dc6c3d8c5d62a25425c41433c096fe`.
+The unchanged assertion expected 16,044 bytes and SHA-256
+`f6df04271b82a93a65bd760a6d65b1af3eaebb9bf9c9e2e9b005db3e0b914a77`.
+The measured hash matches a canonical mono WAV containing 7,600 samples
+from the periodic 8,000-sample input: 50 ms short. The periodic test signal
+does not identify which samples are absent. The
+[VideoLAN WAV demuxer](https://github.com/videolan/vlc/blob/3.0.24/modules/demux/wav.c#L521-L536)
+processes PCM in 50 ms blocks, but that alone does not establish the cause.
+AIW reopened both authenticated receipts but withheld a formal comparison
+because the baseline workflow did not pass. Matching measured output is not a
+successful waveform-preservation test or a difference attributable to
+AppContainer.
+
+| Retained AIW receipt | SHA-256 |
+| --- | --- |
+| Ordinary | `e57dc99ea58fd7c56bab34c9d14b2c96ba3479c6d30db2aabc13062be6eff371` |
+| Classic AppContainer | `49671fb89ab22cba1d7c1c37a83a10986daae59085dc961360c71bb9e47e2cb9` |
 
 ## Historical local inventory and plans
 
