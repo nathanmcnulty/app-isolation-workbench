@@ -614,8 +614,9 @@ impl ProcessBoundary for NativeWsbProcess {
             ));
         }
         let requested_timeout = Duration::from_secs(u64::from(timeout_seconds));
-        let read_timeout =
-            requested_timeout.min(Duration::from_secs(u64::from(PROVIDER_LIST_ATTEMPT_SECONDS)));
+        let read_timeout = requested_timeout.min(Duration::from_secs(u64::from(
+            PROVIDER_LIST_ATTEMPT_SECONDS,
+        )));
         let mutation_timeout = requested_timeout.min(Duration::from_secs(120));
         let mut state = self.state.lock().map_err(|_| {
             RunnerError::Process("native provider adapter lock was poisoned".to_owned())
