@@ -70,6 +70,14 @@ the same ProductCode registered as installed in machine context. The host
 checks the exact-session cleanup and revalidates the completion-verified
 result against the matching evidence record.
 
+After an install-only client timeout and verified job cleanup, the guest
+diagnostic can include a milestone from complete records in the fixed
+guest-local MSI log. For example, it may report an action start for
+`ProcessComponents`. The guest reads up to 8 MiB and reports an unavailable
+hint when it cannot read the log safely. The hint is unverified and describes
+only the installer log. Client exit and product registration require their
+own observations.
+
 Inspect `scenario.installDiscovery` in the Start or retained JSON report.
 The candidate scan queries registered local file key paths for components
 in the reviewed MSI. Each candidate includes the component GUID, an
@@ -782,11 +790,13 @@ fixture matrix and independent holdout remain open.
 
 ## Compare generic retained assessments in the desktop
 
-In **Results → Compare retained application assessments**, choose the workspace
-and enter the original run ID from each preparation. Put the Ordinary run in
-the baseline and the Classic AppContainer run in the candidate. The same
-verifier as `application compare-assessments` checks whether the two runs can
-be compared. The table shows each declared workflow result and historical
+From a displayed generic assessment report, select **Use as baseline** or
+**Use as candidate** to fill that slot in **Results → Compare retained
+application assessments**. You can also choose a workspace and enter its
+original run ID directly. Put the Ordinary run in the baseline and the Classic
+AppContainer run in the candidate. When you select **Compare retained runs**,
+the same verifier as `application compare-assessments` reopens and checks both
+runs. The table shows each declared workflow result and historical
 cleanup. A comparable candidate can still have a failed workflow. The scope
 and gap list explains what the comparison covers and what evidence is missing.
 Comparing retained runs leaves their evidence unchanged and performs no
