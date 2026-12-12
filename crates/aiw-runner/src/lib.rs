@@ -373,6 +373,8 @@ pub enum RunnerError {
     ApprovalBinding,
     #[error("provider invocation failed: {0}")]
     Process(String),
+    #[error("provider listing timed out: {0}")]
+    ProviderListTimeout(String),
     #[error("provider returned malformed or unexpected JSON")]
     ProviderJson,
     #[error("provider output exceeded its fixed bound")]
@@ -584,6 +586,8 @@ impl WorkspaceBoundary for aiw_windows_platform::HeldRunWorkspace {
     }
 }
 
+const PROVIDER_LIST_ATTEMPT_SECONDS: u32 = 15;
+
 #[cfg(windows)]
 struct NativeWsbProcess {
     state: std::sync::Mutex<NativeWsbState>,
@@ -610,7 +614,9 @@ impl ProcessBoundary for NativeWsbProcess {
             ));
         }
         let requested_timeout = Duration::from_secs(u64::from(timeout_seconds));
-        let read_timeout = requested_timeout.min(Duration::from_secs(15));
+        let read_timeout = requested_timeout.min(Duration::from_secs(u64::from(
+            PROVIDER_LIST_ATTEMPT_SECONDS,
+        )));
         let mutation_timeout = requested_timeout.min(Duration::from_secs(120));
         let mut state = self.state.lock().map_err(|_| {
             RunnerError::Process("native provider adapter lock was poisoned".to_owned())
@@ -634,7 +640,14 @@ impl ProcessBoundary for NativeWsbProcess {
                 let observed = state
                     .lease
                     .list_with_timeout(read_timeout)
-                    .map_err(native_invocation_error)?;
+                    .map_err(|error| match error {
+                        aiw_windows_platform::WindowsSandboxInvocationError::Process(detail)
+                            if detail.starts_with("AIW_WSB_CLI_TIMEOUT:") =>
+                        {
+                            RunnerError::ProviderListTimeout(detail)
+                        }
+                        error => native_invocation_error(error),
+                    })?;
                 process_json_result(serde_json::json!({
                     "WindowsSandboxEnvironments": observed.session_ids.into_iter().map(|id| serde_json::json!({"Id": id})).collect::<Vec<_>>()
                 }))
@@ -2406,7 +2419,7 @@ fn finalize_attempt(
         }
     };
     let provider = Path::new(&request.provider.canonical_path);
-    let first = list_sessions(
+    let first = list_sessions_for_cleanup(
         process,
         provider,
         &context.lifecycle,
@@ -2418,12 +2431,11 @@ fn finalize_attempt(
             .iter()
             .any(|session| session.id != context.binding.session_id)
     });
-    let should_stop = match &first {
-        Ok(sessions) => sessions
+    let should_stop = first.as_ref().is_ok_and(|sessions| {
+        sessions
             .iter()
-            .any(|session| session.id == context.binding.session_id),
-        Err(_) => true,
-    };
+            .any(|session| session.id == context.binding.session_id)
+    });
     let mut stop_confirmed = false;
     if should_stop {
         if let Err(error) = stop_exact_session(
@@ -2434,21 +2446,18 @@ fn finalize_attempt(
             request.timeout_seconds,
         ) {
             observation_error.get_or_insert(error);
-        } else if first.as_ref().is_ok_and(|sessions| {
-            sessions
-                .iter()
-                .any(|session| session.id == context.binding.session_id)
-        }) {
+        } else {
             stop_confirmed = true;
         }
     }
-    let final_sessions = list_sessions(
+    let final_sessions = list_sessions_for_cleanup(
         process,
         provider,
         &context.lifecycle,
         request.timeout_seconds,
     );
     let physically_verified = (acknowledged || stop_confirmed)
+        && first.is_ok()
         && !unrelated_observed
         && final_sessions
             .as_ref()
@@ -2768,6 +2777,25 @@ fn list_sessions(
 ) -> Result<Vec<ObservedSession>, RunnerError> {
     let result = process.invoke(provider, &lifecycle.list.arguments, timeout_seconds)?;
     sessions(result)
+}
+
+// Retry only a transport timeout on the read-only cleanup observation. Each
+// observation gets at most two calls within its requested timeout (30s max,
+// excluding native process teardown). Mutation and protocol errors never retry.
+fn list_sessions_for_cleanup(
+    process: &impl ProcessBoundary,
+    provider: &Path,
+    lifecycle: &WindowsSandboxCliLifecyclePlan,
+    timeout_seconds: u32,
+) -> Result<Vec<ObservedSession>, RunnerError> {
+    let first_budget = timeout_seconds.min(PROVIDER_LIST_ATTEMPT_SECONDS);
+    let retry_budget = (timeout_seconds - first_budget).min(PROVIDER_LIST_ATTEMPT_SECONDS);
+    match list_sessions(process, provider, lifecycle, first_budget) {
+        Err(RunnerError::ProviderListTimeout(_)) if retry_budget != 0 => {
+            list_sessions(process, provider, lifecycle, retry_budget)
+        }
+        result => result,
+    }
 }
 
 fn stop_exact_session(
@@ -5001,6 +5029,88 @@ mod tests {
         );
         assert!(!request_path(&start).exists());
         assert!(layout.result_path().exists());
+    }
+
+    fn cleanup_list_timeout() -> Result<ProcessResult, RunnerError> {
+        Err(RunnerError::ProviderListTimeout("test deadline".to_owned()))
+    }
+
+    #[test]
+    fn cleanup_retries_timed_out_lists_before_and_after_exact_stop() {
+        let (_root, layout, mut start, readiness) = setup();
+        start.timeout_seconds = 30;
+        let id = deterministic_sandbox_id("w1-run");
+        let completion = start.clone();
+        let fake = FakeProcess::new(vec![
+            empty_list(),
+            started(&id),
+            list_with(&id, "running"),
+            cleanup_list_timeout(),
+            list_with(&id, "running"),
+            stopped(&id),
+            cleanup_list_timeout(),
+            empty_list(),
+        ])
+        .with_start_action(Box::new(move || write_valid_completion(&completion)));
+
+        execute_wsb_golden_probe(&start, &readiness, &layout, &fake, &TestLease::default())
+            .unwrap();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 9);
+        assert!(layout.read_result().unwrap().cleanup_complete);
+        assert!(!request_path(&start).exists());
+    }
+
+    #[test]
+    fn cleanup_retry_with_absence_does_not_issue_stop() {
+        let (_root, layout, mut start, readiness) = setup();
+        start.timeout_seconds = 16;
+        let id = deterministic_sandbox_id("w1-run");
+        let completion = start.clone();
+        let fake = FakeProcess::new(vec![
+            empty_list(),
+            started(&id),
+            list_with(&id, "running"),
+            cleanup_list_timeout(),
+            empty_list(),
+            empty_list(),
+        ])
+        .with_start_action(Box::new(move || write_valid_completion(&completion)));
+
+        execute_wsb_golden_probe(&start, &readiness, &layout, &fake, &TestLease::default())
+            .unwrap();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 7);
+        assert!(layout.read_result().unwrap().cleanup_complete);
+    }
+
+    #[test]
+    fn unverified_cleanup_list_retains_request_without_stopping_or_publishing() {
+        for second in [
+            Err(RunnerError::ProviderJson),
+            cleanup_list_timeout(),
+            list_with("11111111-2222-3333-4444-555555555555", "running"),
+        ] {
+            let (_root, layout, mut start, readiness) = setup();
+            start.timeout_seconds = 30;
+            let id = deterministic_sandbox_id("w1-run");
+            let completion = start.clone();
+            let fake = FakeProcess::new(vec![
+                empty_list(),
+                started(&id),
+                list_with(&id, "running"),
+                cleanup_list_timeout(),
+                second,
+                empty_list(),
+            ])
+            .with_start_action(Box::new(move || write_valid_completion(&completion)));
+
+            assert!(matches!(
+                execute_wsb_golden_probe(&start, &readiness, &layout, &fake, &TestLease::default()),
+                Err(RunnerError::RecoveryRequired(_))
+            ));
+            assert_eq!(fake.calls.load(Ordering::SeqCst), 7);
+            assert!(request_path(&start).exists());
+            assert!(!layout.result_path().exists());
+        }
     }
 
     #[test]
