@@ -317,3 +317,13 @@ test("legacy fixture controls are separate from the default generic Workflow", (
   assert.ok(html.indexOf('id="preparePortableReplay"') < legacy.index);
   assert.doesNotMatch(legacy[1], /id="reviewCard"/);
 });
+
+test("the desktop registers pinned replay preparation for the administrator window", () => {
+  const build = fs.readFileSync(require.resolve("../build.rs"), "utf8");
+  const command = fs.readFileSync(require.resolve("../src/main.rs"), "utf8");
+  const capability = require("../capabilities/administrator.json");
+  assert.match(build, /"prepare_portable_replay"/);
+  assert.match(command, /generate_handler!\[[\s\S]*?\bprepare_portable_replay,/);
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.ok(capability.permissions.includes("allow-prepare-portable-replay"));
+});
