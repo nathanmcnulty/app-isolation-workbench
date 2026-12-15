@@ -100,6 +100,46 @@ try {
     $cases.Add('published exact inert handoff')
     Assert-Refused 'existing destination' 'fresh output directory' $params -Existing
 
+    $signingParams = $params.Clone()
+    $signingParams.OutputDirectory = Join-Path $root 'signing-inputs'
+    $signingParams.StageSigningInputs = $true
+    $pending = & $assembler @signingParams | ConvertFrom-Json
+    $receipt = Get-Content -LiteralPath $pending.signingInputReceiptPath -Raw | ConvertFrom-Json
+    $expectedId = "aiw-assessment-signing-inputs-$sourceRevision-$manifestHash"
+    $outputNames = @(Get-ChildItem -LiteralPath $signingParams.OutputDirectory -Force -Name | Sort-Object)
+    if (($outputNames -join '|') -cne 'inventory.json|package|signing-inputs.json' -or
+        $pending.signingInputReceiptPath -cne (Join-Path $signingParams.OutputDirectory 'signing-inputs.json') -or
+        $pending.signingInputReceiptSha256 -cne (Get-LowerHash $pending.signingInputReceiptPath) -or
+        $pending.artifactId -cne $expectedId -or $pending.releaseReady -ne $false -or
+        $receipt.schemaVersion -cne 'aiw.dev/assessment-signing-inputs/v0alpha1' -or
+        $receipt.artifactId -cne $expectedId -or $receipt.sourceRevision -cne $sourceRevision -or
+        $receipt.target -cne 'x86_64-pc-windows-msvc' -or $receipt.package -cne 'package' -or
+        $receipt.inventory -cne 'inventory.json' -or $receipt.manifestSha256 -cne $manifestHash -or
+        $receipt.filesVerified -ne 7 -or $receipt.signingPerformed -ne $false -or
+        $receipt.signaturesVerified -ne $false -or $receipt.releaseReady -ne $false) {
+        throw 'Signing input receipt did not bind the exact inert handoff'
+    }
+    $observed = & $verifier -PackageRoot $pending.packageRoot -ManifestPath $pending.manifestPath `
+        -ManifestSha256 $manifestHash -SourceRevision $sourceRevision | ConvertFrom-Json
+    if (-not $observed.exactInventory -or $observed.filesVerified -ne 7) {
+        throw 'Published signing inputs did not verify against the reviewed inventory'
+    }
+    $cases.Add('verified signing input identity and receipt without release archive')
+    $wrong = $signingParams.Clone()
+    $wrong.OutputDirectory = Join-Path $root 'refused-signing-inputs'
+    $wrong.IncludeArchive = $true
+    try {
+        & $assembler @wrong | Out-Null
+        throw 'Signing input staging accepted release archive parameters'
+    } catch [System.Management.Automation.ParameterBindingException] {
+        if ($_.FullyQualifiedErrorId -notlike 'AmbiguousParameterSet*' -or
+            (Test-Path -LiteralPath $wrong.OutputDirectory)) { throw }
+        $cases.Add('signing inputs refuse the archive switch')
+    }
+    $wrong.Remove('IncludeArchive')
+    $wrong.ManifestSha256 = '2' * 64
+    Assert-Refused 'signing inputs require the independent manifest pin' 'independently supplied SHA-256' $wrong
+
     $archiveParams = $params.Clone()
     $archiveParams.OutputDirectory = Join-Path $root 'archived-handoff'
     $archiveParams.IncludeArchive = $true
