@@ -12,6 +12,10 @@ Before you start
   virtualization and a trusted Windows Sandbox Store registration (version
   0.8.107.0 or later) for the Windows account running AIW. Use a disposable
   Sandbox and non-sensitive inputs. Do not test on a production endpoint.
+- The desktop requires Microsoft Edge WebView2 Evergreen Runtime on the
+  host. It is normally present on Windows 11. The AIW ZIP does not include
+  it. If it is missing, obtain the Evergreen Runtime from Microsoft:
+  https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#deploying-the-evergreen-webview2-runtime
 - Verify the preview archive and the AIW publisher signatures against the
   release's verified inventory and provenance. Obtain the expected SHA-256
   of the signed aiw-guest-agent.exe independently from the trusted release
@@ -42,6 +46,11 @@ Prepare, review, and run
    to reopen the report. Where comparable, compare the same workflow under
    Ordinary and Classic AppContainer. A failed baseline or missing evidence
    does not show that isolation caused a failure.
+
+If the desktop window does not open, capture the startup error dialog if
+one appears. If it shows a Diagnostics path, preserve that log:
+%LOCALAPPDATA%\AppIsolationWorkbench\Diagnostics\startup-*.txt
+The log is not guaranteed; a failure before AIW starts may leave none.
 
 Replay and limits
 -----------------
