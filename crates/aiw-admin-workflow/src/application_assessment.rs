@@ -386,6 +386,13 @@ impl PreparedApplicationAssessment {
         )?)
     }
 
+    pub fn has_retained_replay_preparation(&self) -> bool {
+        matches!(
+            self.receipt_retention,
+            Some(ReplayPackageReceiptRetention::Retained)
+        )
+    }
+
     pub fn replay_package_output(&self) -> serde_json::Value {
         let mut output = serde_json::json!({
             "run": self.run,
