@@ -255,7 +255,7 @@ approval, prior workspace or raw logs.
 In desktop **Workflow → Review a replay package**, select **MSI replay**,
 choose the bundle, and enter the separately supplied manifest SHA-256. The
 verified view shows the installer hash and size and the reviewed executable
-path and hash. **Prepare from PowerShell** generates
+path and hash. **Generate preparation command** generates
 `application prepare-msi-replay-package` with the reviewed path and pin.
 Run it manually on the worker using an independently enrolled guest agent.
 It rechecks the package and guest agent before creating protected installer
@@ -867,12 +867,14 @@ registry or vendor asset manifest selects execution:
   shown in that combined review.
 - In the desktop Workflow view, choose a candidate under **Review a replay
   package** for the same in-place verification and compact review. A baseline
-  adds the change summary. **Prepare from PowerShell** generates a command
-  that carries the reviewed package path and manifest pin into
-  `prepare-assessment-package`. Supply the trusted CLI path, the enrolled
-  agent path and its independently recorded hash, the evidence parent and
-  your operator identity. Run the command manually in PowerShell 7.6 or
-  later. Preparation returns a plan for separate approval and Start.
+  adds the change summary. Under **Prepare the verified replay**, supply the
+  enrolled agent path, its independently recorded SHA-256, an existing local
+  evidence folder outside the package, and your operator identity. Select
+  **Prepare for approval**. The desktop rechecks the reviewed manifest and
+  package, prepares a fresh plan, and requires a retained preparation receipt
+  before offering review. Approve the new plan and select **Start** separately.
+  The result opens in the existing assessment view and can be used in retained
+  comparison. The MSI replay still uses a manual CLI handoff.
 - To require the exact previously reviewed `package.json` bytes, pass the
   review or comparison's `packageManifestSha256` as
   `--expected-manifest-sha256 <sha256>` to `verify-assessment-package` or
@@ -885,11 +887,11 @@ registry or vendor asset manifest selects execution:
   not publish the receipt. If the receipt is required, prepare again
   with the reviewed digest. The existing approval and Start steps still apply.
 
-### Verify the replay handoff before a live trial
+### Verify CLI replay preparation before a live trial
 
 Desktop review and optional baseline comparison are read-only. A fresh
-candidate review supplies the exact manifest SHA-256 for the preparation
-command. A changed candidate must pass a new review before it can be prepared
+candidate review supplies the exact manifest SHA-256 for desktop preparation
+or the optional CLI path. A changed candidate must pass a new review before it can be prepared
 with a new pin.
 
 AIW preparation requires x64 Windows build 26100 or later, available
@@ -914,16 +916,24 @@ preparation requires a fresh plan and approval for the updated provider.
 [Microsoft installation guidance](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install) ·
 [Microsoft Store upgrade guidance](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-versions)
 
-1. In PowerShell 7.6 or later, set `$aiwCli` to the trusted executable path
-   used in the desktop. Prefix the generated command with `$prepareJson = `
-   to capture its output, then run it manually. On success, parse the result
-   with `$prepared = ($prepareJson -join [Environment]::NewLine) | ConvertFrom-Json`.
+1. To verify the alternative CLI path, use PowerShell 7.6 or later and the
+   trusted AIW CLI. Supply the same reviewed package and pins:
+
+   ```powershell
+   $prepareJson = & $aiwCli application prepare-assessment-package `
+       --package $package --expected-manifest-sha256 $manifestSha256 `
+       --guest-agent $agent --guest-agent-sha256 $agentSha256 `
+       --evidence-parent $evidenceParent --operator $operator
+   if ($LASTEXITCODE -ne 0) { throw 'Portable replay preparation failed.' }
+   $prepared = ($prepareJson -join [Environment]::NewLine) | ConvertFrom-Json
+   ```
+
    Check that
    `approvalRecorded` and `executionStarted` are false and that
    `run.planSha256` agrees with `proposedApproval.planHash`. For the receipt
    acceptance check, require `receiptRetention` to be `retained`.
-2. Reopen the run using `$aiwCli`, the trusted executable path entered in
-   the desktop, and the workspace and run ID from the preparation response.
+2. Reopen the run using the same trusted CLI and the workspace and run ID
+   from the preparation response.
 
    ```powershell
    $run = $prepared.run

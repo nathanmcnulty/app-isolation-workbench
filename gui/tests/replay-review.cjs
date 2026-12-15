@@ -125,7 +125,7 @@ test("PowerShell on Windows forwards handoff arguments to an inert native record
   }
 });
 
-test("replay review uses only read-only package commands and invalidates the pin on input changes", async () => {
+test("portable replay verifies read-only, then submits only a pinned preparation; MSI keeps its manual handoff", async () => {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -144,13 +144,16 @@ test("replay review uses only read-only package commands and invalidates the pin
   };
   const calls = [];
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
-  let selected = candidate, finish;
+  let selected = candidate, finish, finishPreparation;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element },
     window: { AiwDisplay: display, AiwReplayHandoff: handoff, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({name, args});
       if (name === "choose_input") return selected;
+      if (name === "prepare_portable_replay") {
+        return new Promise((resolve) => { finishPreparation = resolve; });
+      }
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
       return pending;
     } } } },
@@ -175,31 +178,52 @@ test("replay review uses only read-only package commands and invalidates the pin
   assert.equal(element("replayReviewChanges").hidden, true);
   assert.match(element("replayReviewDetails").textContent, /<b>local fixture<\/b>/);
   assert.equal(element("replayReviewDetails").innerHTML, "untouched");
-  assert.equal(element("generateReplayCommand").disabled, false);
+  assert.equal(element("generateReplayCommand").hidden, true);
+  assert.equal(element("preparePortableReplay").disabled, true);
   for (const [id, input] of Object.entries({
     replayHandoffCli: "cli",
-    replayHandoffGuestAgent: "guestAgent",
     replayHandoffAgentSha256: "guestAgentSha256",
-    replayHandoffEvidence: "evidenceParent",
     replayHandoffOperator: "operator",
   })) element(id).value = preparationInputs[input];
 
-  const callsBeforeHandoff = calls.length;
-  await click("generateReplayCommand");
-  assert.equal(calls.length, callsBeforeHandoff);
-  assert.equal(element("replayHandoffOutput").hidden, false);
-  const command = element("replayHandoffCommand");
-  assert.ok(requestData(command.value).arguments.includes("--package=" + candidate));
-  assert.ok(requestData(command.value).arguments.includes("--expected-manifest-sha256=" + review.packageManifestSha256));
-  element("replayHandoffOperator").value = "new operator";
-  element("replayHandoffOperator").handlers.input();
-  assert.equal(command.value, "");
-  assert.equal(element("replayHandoffOutput").hidden, true);
-  await click("generateReplayCommand");
+  selected = preparationInputs.guestAgent;
+  await click("chooseReplayAgent");
+  assert.equal(calls.at(-1).args.kind, "assessment-agent");
+  selected = preparationInputs.evidenceParent;
+  await click("chooseReplayEvidence");
+  assert.equal(calls.at(-1).args.kind, "workspace");
+  assert.equal(element("replayReviewPin").value, review.packageManifestSha256);
 
+  const hashInput = element("replayHandoffAgentSha256");
+  hashInput.value = "0".repeat(64);
+  hashInput.handlers.input();
+  await click("preparePortableReplay");
+  assert.equal(calls.some(({ name }) => name === "prepare_portable_replay"), false);
+
+  hashInput.value = preparationInputs.guestAgentSha256;
+  hashInput.handlers.input();
+  assert.equal(element("preparePortableReplay").disabled, false);
   selected = null;
   await click("chooseReplayCandidate");
   assert.equal(element("replayReviewPin").value, review.packageManifestSha256);
+  const preparing = click("preparePortableReplay");
+  await click("preparePortableReplay");
+  assert.equal(element("preparePortableReplay").disabled, true);
+  assert.equal(calls.filter(({name}) => name === "prepare_portable_replay").length, 1);
+  assert.equal(calls.at(-1).name, "prepare_portable_replay");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args)), {
+    package: candidate,
+    expectedManifestSha256: review.packageManifestSha256,
+    guestAgent: preparationInputs.guestAgent,
+    guestAgentSha256: preparationInputs.guestAgentSha256.toLowerCase(),
+    evidenceParent: preparationInputs.evidenceParent,
+    operator: preparationInputs.operator,
+  });
+  finishPreparation();
+  await preparing;
+  assert.equal(element("replayReviewPin").value, "");
+  assert.equal(element("preparePortableReplay").disabled, true);
+  const command = element("replayHandoffCommand");
 
   selected = baseline;
   await click("chooseReplayBaseline");
@@ -214,8 +238,7 @@ test("replay review uses only read-only package commands and invalidates the pin
   assert.equal(element("replayReviewChanges").textContent, "Changed: inputs");
   assert.equal(element("replayReviewChanges").hidden, false);
 
-  await click("generateReplayCommand");
-  assert.ok(requestData(command.value).arguments.includes("--package=" + candidate));
+  assert.equal(element("preparePortableReplay").disabled, false);
   pending = { then(_, reject) { reject(new Error("replay file content differs")); } };
   await click("reviewReplay");
   assert.equal(element("replayReviewPin").value, "");
@@ -227,12 +250,13 @@ test("replay review uses only read-only package commands and invalidates the pin
   await click("clearReplayBaseline");
   assert.equal(element("replayBaseline").value, "");
   assert.equal(element("clearReplayBaseline").disabled, true);
-  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages"].includes(name)), true);
+  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages", "prepare_portable_replay"].includes(name)), true);
 
   const type = element("replayType");
   const hash = element("replayExpectedHash");
   type.value = "msi";
   type.handlers.change();
+  assert.equal(element("preparePortableReplay").hidden, true);
   assert.equal(element("reviewReplay").disabled, true);
   assert.equal(element("chooseReplayBaseline").disabled, true);
   hash.value = "b".repeat(64);
@@ -282,4 +306,24 @@ test("replay review uses only read-only package commands and invalidates the pin
   assert.equal(command.value, "");
   assert.equal(element("generateReplayCommand").disabled, true);
   assert.equal(element("replayReviewStatus").textContent, "MSI replay package payload or project differs");
+});
+
+test("legacy fixture controls are separate from the default generic Workflow", () => {
+  const html = fs.readFileSync(require.resolve("../ui/index.html"), "utf8");
+  const legacy = html.match(/<details>\s*<summary id="legacy-workflows-title">Legacy lab workflows<\/summary>([\s\S]*?)\n      <\/details>/);
+  assert.ok(legacy, "legacy fixtures must be inside a collapsed-by-default details section");
+  assert.match(legacy[1], /id="packageProduct"/);
+  assert.match(legacy[1], /id="setup-title"/);
+  assert.ok(html.indexOf('id="preparePortableReplay"') < legacy.index);
+  assert.doesNotMatch(legacy[1], /id="reviewCard"/);
+});
+
+test("the desktop registers pinned replay preparation for the administrator window", () => {
+  const build = fs.readFileSync(require.resolve("../build.rs"), "utf8");
+  const command = fs.readFileSync(require.resolve("../src/main.rs"), "utf8");
+  const capability = require("../capabilities/administrator.json");
+  assert.match(build, /"prepare_portable_replay"/);
+  assert.match(command, /generate_handler!\[[\s\S]*?\bprepare_portable_replay,/);
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.ok(capability.permissions.includes("allow-prepare-portable-replay"));
 });
