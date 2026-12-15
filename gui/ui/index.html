@@ -159,16 +159,18 @@
         <label class="field"><span>Verified candidate manifest SHA-256</span><input id="replayReviewPin" class="mono" type="text" readonly></label>
         <details class="advanced"><summary>Declared workflow details</summary><pre id="replayReviewDetails"></pre></details>
         <details class="advanced">
-          <summary>Prepare from PowerShell</summary>
-          <p class="helper">Enter the trusted AIW CLI and the guest agent SHA-256 from independent enrollment. Run the generated command manually in PowerShell 7.6 or later. Review the returned plan, then approve and Start separately.</p>
+          <summary>Prepare the verified replay</summary>
+          <p id="replayPortableHelp" class="helper">Use the enrolled guest agent and an existing evidence folder outside the package. Workbench rechecks the package and prepares a fresh plan. Review, approve and Start separately.</p>
+          <p id="replayMsiHelp" class="helper hidden">MSI preparation still uses the trusted AIW CLI. Run the generated command manually in PowerShell 7.6 or later. Review the returned plan, then approve and Start separately.</p>
           <div class="field-grid">
-            <label class="field"><span>AIW CLI executable path</span><input id="replayHandoffCli" type="text" spellcheck="false"></label>
-            <label class="field"><span>Enrolled guest agent path</span><input id="replayHandoffGuestAgent" type="text" spellcheck="false"></label>
+            <label id="replayHandoffCliField" class="field hidden"><span>AIW CLI executable path</span><input id="replayHandoffCli" type="text" spellcheck="false"></label>
+            <label class="field"><span>Enrolled guest agent path</span><div class="input-action"><input id="replayHandoffGuestAgent" type="text" spellcheck="false"><button id="chooseReplayAgent" class="secondary" type="button">Choose file</button></div></label>
             <label class="field"><span>Enrolled guest agent SHA-256</span><input id="replayHandoffAgentSha256" class="mono" type="text" spellcheck="false"></label>
-            <label class="field"><span>Existing evidence parent folder</span><input id="replayHandoffEvidence" type="text" spellcheck="false"></label>
-          <label id="replayHandoffOperatorField" class="field"><span>Operator identity</span><input id="replayHandoffOperator" type="text"></label>
+            <label class="field"><span>Existing evidence parent folder</span><div class="input-action"><input id="replayHandoffEvidence" type="text" spellcheck="false"><button id="chooseReplayEvidence" class="secondary" type="button">Choose folder</button></div></label>
+            <label id="replayHandoffOperatorField" class="field"><span>Operator identity</span><input id="replayHandoffOperator" type="text"></label>
           </div>
-          <button id="generateReplayCommand" class="secondary" type="button" disabled>Generate preparation command</button>
+          <button id="preparePortableReplay" class="primary" type="button" disabled>Prepare for approval</button>
+          <button id="generateReplayCommand" class="secondary hidden" type="button" disabled>Generate preparation command</button>
           <p id="replayHandoffStatus" role="status"></p>
           <label id="replayHandoffOutput" class="field hidden"><span>Pinned preparation command</span><textarea id="replayHandoffCommand" class="mono" rows="12" readonly spellcheck="false"></textarea></label>
         </details>
