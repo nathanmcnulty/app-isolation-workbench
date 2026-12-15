@@ -307,3 +307,13 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("generateReplayCommand").disabled, true);
   assert.equal(element("replayReviewStatus").textContent, "MSI replay package payload or project differs");
 });
+
+test("legacy fixture controls are separate from the default generic Workflow", () => {
+  const html = fs.readFileSync(require.resolve("../ui/index.html"), "utf8");
+  const legacy = html.match(/<details>\s*<summary id="legacy-workflows-title">Legacy lab workflows<\/summary>([\s\S]*?)\n      <\/details>/);
+  assert.ok(legacy, "legacy fixtures must be inside a collapsed-by-default details section");
+  assert.match(legacy[1], /id="packageProduct"/);
+  assert.match(legacy[1], /id="setup-title"/);
+  assert.ok(html.indexOf('id="preparePortableReplay"') < legacy.index);
+  assert.doesNotMatch(legacy[1], /id="reviewCard"/);
+});
