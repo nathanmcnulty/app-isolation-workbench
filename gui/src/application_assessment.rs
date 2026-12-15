@@ -70,6 +70,41 @@ pub fn prepare(
     })
 }
 
+pub fn prepare_portable_replay(
+    package: &Path,
+    expected_manifest_sha256: &str,
+    guest_agent: &Path,
+    guest_agent_sha256: &str,
+    evidence_parent: &Path,
+    operator: &str,
+) -> Result<PreparedApplicationAssessment> {
+    use LocalLocationKind::{Directory, File};
+
+    let package = hold_location("reviewed replay package", package, Directory)?;
+    let evidence_parent = hold_location("assessment evidence folder", evidence_parent, Directory)?;
+    if contains_path(package.resolved_path(), evidence_parent.resolved_path()) {
+        bail!("Choose an evidence folder outside the replay package.");
+    }
+    let guest_agent = hold_location("enrolled guest agent file", guest_agent, File)?;
+    let prepared = application_assessment::prepare_package_for_review_with_manifest_sha256(
+        package.resolved_path(),
+        Some(expected_manifest_sha256),
+        guest_agent.resolved_path(),
+        guest_agent_sha256,
+        evidence_parent.resolved_path(),
+        operator,
+    )
+    .map_err(|error| anyhow!("{error:#}"))?;
+    if !prepared.has_retained_replay_preparation() {
+        bail!(
+            "The replay preparation receipt was not retained. Do not start this run. Inspect workspace {} (run {}).",
+            prepared.run.workspace.display(),
+            prepared.run.run_id,
+        );
+    }
+    Ok(prepared)
+}
+
 pub fn run_with_gate(
     prepared: PreparedApplicationAssessment,
     gate: &dyn ApprovalGate,

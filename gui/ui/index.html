@@ -159,59 +159,67 @@
         <label class="field"><span>Verified candidate manifest SHA-256</span><input id="replayReviewPin" class="mono" type="text" readonly></label>
         <details class="advanced"><summary>Declared workflow details</summary><pre id="replayReviewDetails"></pre></details>
         <details class="advanced">
-          <summary>Prepare from PowerShell</summary>
-          <p class="helper">Enter the trusted AIW CLI and the guest agent SHA-256 from independent enrollment. Run the generated command manually in PowerShell 7.6 or later. Review the returned plan, then approve and Start separately.</p>
+          <summary>Prepare the verified replay</summary>
+          <p id="replayPortableHelp" class="helper">Use the enrolled guest agent and an existing evidence folder outside the package. Workbench rechecks the package and prepares a fresh plan. Review, approve and Start separately.</p>
+          <p id="replayMsiHelp" class="helper hidden">MSI preparation still uses the trusted AIW CLI. Run the generated command manually in PowerShell 7.6 or later. Review the returned plan, then approve and Start separately.</p>
           <div class="field-grid">
-            <label class="field"><span>AIW CLI executable path</span><input id="replayHandoffCli" type="text" spellcheck="false"></label>
-            <label class="field"><span>Enrolled guest agent path</span><input id="replayHandoffGuestAgent" type="text" spellcheck="false"></label>
+            <label id="replayHandoffCliField" class="field hidden"><span>AIW CLI executable path</span><input id="replayHandoffCli" type="text" spellcheck="false"></label>
+            <label class="field"><span>Enrolled guest agent path</span><div class="input-action"><input id="replayHandoffGuestAgent" type="text" spellcheck="false"><button id="chooseReplayAgent" class="secondary" type="button">Choose file</button></div></label>
             <label class="field"><span>Enrolled guest agent SHA-256</span><input id="replayHandoffAgentSha256" class="mono" type="text" spellcheck="false"></label>
-            <label class="field"><span>Existing evidence parent folder</span><input id="replayHandoffEvidence" type="text" spellcheck="false"></label>
-          <label id="replayHandoffOperatorField" class="field"><span>Operator identity</span><input id="replayHandoffOperator" type="text"></label>
+            <label class="field"><span>Existing evidence parent folder</span><div class="input-action"><input id="replayHandoffEvidence" type="text" spellcheck="false"><button id="chooseReplayEvidence" class="secondary" type="button">Choose folder</button></div></label>
+            <label id="replayHandoffOperatorField" class="field"><span>Operator identity</span><input id="replayHandoffOperator" type="text"></label>
           </div>
-          <button id="generateReplayCommand" class="secondary" type="button" disabled>Generate preparation command</button>
+          <button id="preparePortableReplay" class="primary" type="button" disabled>Prepare for approval</button>
+          <button id="generateReplayCommand" class="secondary hidden" type="button" disabled>Generate preparation command</button>
           <p id="replayHandoffStatus" role="status"></p>
           <label id="replayHandoffOutput" class="field hidden"><span>Pinned preparation command</span><textarea id="replayHandoffCommand" class="mono" rows="12" readonly spellcheck="false"></textarea></label>
         </details>
       </div>
     </section>
 
-    <section class="card" aria-labelledby="package-title">
-      <div class="card-heading"><div><p class="eyebrow">Package</p><h2 id="package-title">Build a Sandbox package</h2></div><span class="step-mark">No execution</span></div>
-      <p class="section-intro">Select the supported installer, analyze its identity, then choose a supported isolation recipe. Creating a package does not install the application or prove compatibility.</p>
-      <label class="field"><span>Supported application</span><select id="packageProduct"><option value="notepad">Notepad++ 8.9.8 x64 MSI</option><option value="bambu">Bambu Studio 2.8.2.60 x64 EXE</option></select></label>
-      <label class="field"><span>Installer for this application</span><div class="input-action"><input id="packageInstaller" type="text" readonly placeholder="Choose the supported installer"><button id="choosePackageInstaller" class="secondary" type="button">Choose installer</button></div></label>
-      <button id="analyzePackage" class="secondary" type="button">Analyze installer</button>
-      <p id="packageStatus" class="helper" aria-live="polite">No installer analyzed.</p>
-      <div id="packageSelection" class="hidden">
-        <div class="field-grid"><label class="field"><span>Isolation preset</span><select id="packageIsolation"><option value="offlineWindowsSandbox">Windows Sandbox · offline and ephemeral</option></select></label><label class="field"><span>Application workflow</span><select id="packageProfile"><option id="packageAssessmentOption" value="localSettingsAssessment">Fixed assessment with local settings</option><option id="packageInteractiveOption" value="interactiveDocument">Interactive document · input selected at launch</option><option id="packageBambuOption" value="bambuStudioExport">Fixed STL-to-3MF export</option></select></label></div>
-        <p id="packageDescription" class="helper"></p><p id="packageLimits" class="notice"></p>
-        <label class="field"><span>Package output folder</span><div class="input-action"><input id="packageOutput" type="text" readonly placeholder="Select an existing folder; a fresh child is created"><button id="choosePackageOutput" class="secondary" type="button">Choose folder</button></div></label>
-        <p class="helper">Output defaults to the Workbench evidence folder. Each package and its evidence use separate fresh child folders. Exact runtime settings are disclosed again before approval and Start.</p>
-        <button id="createPackage" class="primary" type="button">Create package</button>
-      </div>
-      <div id="packageResult" class="notice hidden"><strong>Package assembled and verified</strong><p id="packageResultSummary"></p><p id="packageResultPath" class="mono"></p><p id="packageResultHash" class="mono"></p><p>Identify the operator below. Interactive packages also require a text input. Validation prepares a fresh review; approve and Start separately.</p><label id="packageDocumentField" class="field hidden"><span>Text input for this validation</span><div class="input-action"><input id="packageDocumentInput" type="text" readonly placeholder="Choose a UTF-8 text file"><button id="choosePackageDocument" class="secondary" type="button">Choose text</button></div></label><button id="validatePackage" class="secondary" type="button">Prepare package validation</button></div>
-      <details id="packageAdvanced" class="advanced hidden"><summary>Analysis and package identity details</summary><pre id="packageAnalysisJson"></pre><pre id="packageResultJson"></pre></details>
-    </section>
+    <section class="card advanced-card" aria-labelledby="legacy-workflows-title">
+      <details>
+        <summary id="legacy-workflows-title">Legacy lab workflows</summary>
+        <p class="notice">These older lab controls are not the general assessment or packaging path. Use the application assessment or replay controls above for your own app.</p>
+        <section aria-labelledby="package-title">
+          <div class="card-heading"><div><p class="eyebrow">Legacy lab</p><h2 id="package-title">Build a fixed Sandbox bundle</h2></div><span class="step-mark">No execution</span></div>
+          <p class="section-intro">These bundles are tied to the old lab fixtures. Creating one does not install the application or prove compatibility.</p>
+          <label class="field"><span>Supported application</span><select id="packageProduct"><option value="notepad">Notepad++ 8.9.8 x64 MSI</option><option value="bambu">Bambu Studio 2.8.2.60 x64 EXE</option></select></label>
+          <label class="field"><span>Installer for this application</span><div class="input-action"><input id="packageInstaller" type="text" readonly placeholder="Choose the supported installer"><button id="choosePackageInstaller" class="secondary" type="button">Choose installer</button></div></label>
+          <button id="analyzePackage" class="secondary" type="button">Analyze installer</button>
+          <p id="packageStatus" class="helper" aria-live="polite">No installer analyzed.</p>
+          <div id="packageSelection" class="hidden">
+            <div class="field-grid"><label class="field"><span>Isolation preset</span><select id="packageIsolation"><option value="offlineWindowsSandbox">Windows Sandbox · offline and ephemeral</option></select></label><label class="field"><span>Application workflow</span><select id="packageProfile"><option id="packageAssessmentOption" value="localSettingsAssessment">Fixed assessment with local settings</option><option id="packageInteractiveOption" value="interactiveDocument">Interactive document · input selected at launch</option><option id="packageBambuOption" value="bambuStudioExport">Fixed STL-to-3MF export</option></select></label></div>
+            <p id="packageDescription" class="helper"></p><p id="packageLimits" class="notice"></p>
+            <label class="field"><span>Package output folder</span><div class="input-action"><input id="packageOutput" type="text" readonly placeholder="Select an existing folder; a fresh child is created"><button id="choosePackageOutput" class="secondary" type="button">Choose folder</button></div></label>
+            <p class="helper">Output defaults to the Workbench evidence folder. Each package and its evidence use separate fresh child folders. Exact runtime settings are disclosed again before approval and Start.</p>
+            <button id="createPackage" class="primary" type="button">Create package</button>
+          </div>
+          <div id="packageResult" class="notice hidden"><strong>Package assembled and verified</strong><p id="packageResultSummary"></p><p id="packageResultPath" class="mono"></p><p id="packageResultHash" class="mono"></p><p>Identify the operator below. Interactive packages also require a text input. Validation prepares a fresh review; approve and Start separately.</p><label id="packageDocumentField" class="field hidden"><span>Text input for this validation</span><div class="input-action"><input id="packageDocumentInput" type="text" readonly placeholder="Choose a UTF-8 text file"><button id="choosePackageDocument" class="secondary" type="button">Choose text</button></div></label><button id="validatePackage" class="secondary" type="button">Prepare package validation</button></div>
+          <details id="packageAdvanced" class="advanced hidden"><summary>Analysis and package identity details</summary><pre id="packageAnalysisJson"></pre><pre id="packageResultJson"></pre></details>
+        </section>
 
-    <section class="card" aria-labelledby="setup-title">
-      <div class="card-heading"><div><p class="eyebrow">Step 1</p><h2 id="setup-title">Choose the supported workflow</h2></div><span class="step-mark">Setup</span></div>
-      <div class="mode-switch" role="group" aria-label="Workflow type">
-        <label class="mode-option"><input type="radio" name="workflowKind" value="assessment" checked> <span><strong>Assessment</strong><small>Test install, open, edit, save, and close.</small></span></label>
-        <label class="mode-option"><input type="radio" name="workflowKind" value="interactive"> <span><strong>Interactive document</strong><small>Edit a bounded text input and export the verified result.</small></span></label>
-        <label class="mode-option"><input type="radio" name="workflowKind" value="bambu"> <span><strong>Bambu Studio export</strong><small>Run the fixed offline STL-to-3MF export assessment.</small></span></label>
-        <label class="mode-option"><input type="radio" name="workflowKind" value="msix"> <span><strong>Signed MSIX · VM107</strong><small>Install, edit, uninstall and cold restore the dedicated VM.</small></span></label>
-        <label class="mode-option"><input type="radio" name="workflowKind" value="sevenzip"> <span><strong>7-Zip archive assessment</strong><small>Install pinned 26.05 and compare create, test, extract and verify under standard-user and AppContainer modes.</small></span></label>
-        <label class="mode-option"><input type="radio" name="workflowKind" value="paired"> <span><strong>Fixed paired controls</strong><small>Compare ordinary-user and classic AppContainer file, registry and child observations.</small></span></label>
-      </div>
-      <div class="field-grid">
-        <label id="installerField" class="field"><span id="installerLabel">Supported Notepad++ installer</span><div class="input-action"><input id="installer" type="text" readonly placeholder="Choose the exact supported MSI"><button id="chooseInstaller" class="secondary" type="button">Choose MSI</button></div></label>
-        <label id="documentField" class="field hidden"><span>Bounded text input <em>interactive only</em></span><div class="input-action"><input id="documentInput" type="text" readonly placeholder="Choose a UTF-8 text file"><button id="chooseDocument" class="secondary" type="button">Choose text</button></div></label>
-        <label class="field"><span>Evidence folder</span><div class="input-action"><input id="evidence" type="text" readonly placeholder="Backend default will appear here"><button id="chooseEvidence" class="secondary" type="button">Choose folder</button></div></label>
-        <label class="field"><span>Operator identity</span><input id="operatorIdentity" type="text" autocomplete="off" placeholder="Name or administrator ID"></label>
-        <label id="pairedGuestWindowsField" class="field hidden"><span>Expected Windows version inside the test environment <em id="pairedGuestWindowsRequirement">optional</em></span><input id="pairedGuestWindows" type="text" autocomplete="off" maxlength="23" placeholder="major.minor.build.revision" aria-describedby="pairedGuestWindowsHint"><small id="pairedGuestWindowsHint">Use an exact version from retained diagnostics. 7-Zip requires this value. For fixed controls, leave blank to require the host's version. Both commitments appear in the plan; a mismatch stops the controls.</small></label>
-      </div>
-      <p id="setupHint" class="helper">Select the exact supported MSI and identify the operator before preparing.</p>
-      <button id="prepare" class="primary" type="button">Prepare review</button>
+        <section aria-labelledby="setup-title">
+          <div class="card-heading"><div><p class="eyebrow">Legacy lab</p><h2 id="setup-title">Choose a fixed control</h2></div><span class="step-mark">Setup</span></div>
+          <div class="mode-switch" role="group" aria-label="Workflow type">
+            <label class="mode-option"><input type="radio" name="workflowKind" value="assessment" checked> <span><strong>Assessment</strong><small>Test install, open, edit, save, and close.</small></span></label>
+            <label class="mode-option"><input type="radio" name="workflowKind" value="interactive"> <span><strong>Interactive document</strong><small>Edit a bounded text input and export the verified result.</small></span></label>
+            <label class="mode-option"><input type="radio" name="workflowKind" value="bambu"> <span><strong>Bambu Studio export</strong><small>Run the fixed offline STL-to-3MF export assessment.</small></span></label>
+            <label class="mode-option"><input type="radio" name="workflowKind" value="msix"> <span><strong>Signed MSIX · VM107</strong><small>Install, edit, uninstall and cold restore the dedicated VM.</small></span></label>
+            <label class="mode-option"><input type="radio" name="workflowKind" value="sevenzip"> <span><strong>7-Zip archive assessment</strong><small>Install pinned 26.05 and compare create, test, extract and verify under standard-user and AppContainer modes.</small></span></label>
+            <label class="mode-option"><input type="radio" name="workflowKind" value="paired"> <span><strong>Fixed paired controls</strong><small>Compare ordinary-user and classic AppContainer file, registry and child observations.</small></span></label>
+          </div>
+          <div class="field-grid">
+            <label id="installerField" class="field"><span id="installerLabel">Supported Notepad++ installer</span><div class="input-action"><input id="installer" type="text" readonly placeholder="Choose the exact supported MSI"><button id="chooseInstaller" class="secondary" type="button">Choose MSI</button></div></label>
+            <label id="documentField" class="field hidden"><span>Bounded text input <em>interactive only</em></span><div class="input-action"><input id="documentInput" type="text" readonly placeholder="Choose a UTF-8 text file"><button id="chooseDocument" class="secondary" type="button">Choose text</button></div></label>
+            <label class="field"><span>Evidence folder</span><div class="input-action"><input id="evidence" type="text" readonly placeholder="Backend default will appear here"><button id="chooseEvidence" class="secondary" type="button">Choose folder</button></div></label>
+            <label class="field"><span>Operator identity</span><input id="operatorIdentity" type="text" autocomplete="off" placeholder="Name or administrator ID"></label>
+            <label id="pairedGuestWindowsField" class="field hidden"><span>Expected Windows version inside the test environment <em id="pairedGuestWindowsRequirement">optional</em></span><input id="pairedGuestWindows" type="text" autocomplete="off" maxlength="23" placeholder="major.minor.build.revision" aria-describedby="pairedGuestWindowsHint"><small id="pairedGuestWindowsHint">Use an exact version from retained diagnostics. 7-Zip requires this value. For fixed controls, leave blank to require the host's version. Both commitments appear in the plan; a mismatch stops the controls.</small></label>
+          </div>
+          <p id="setupHint" class="helper">Select the exact supported MSI and identify the operator before preparing.</p>
+          <button id="prepare" class="primary" type="button">Prepare review</button>
+        </section>
+      </details>
     </section>
 
     <section id="reviewCard" tabindex="-1" class="card hidden" aria-labelledby="review-title">

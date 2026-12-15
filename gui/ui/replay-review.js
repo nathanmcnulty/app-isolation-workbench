@@ -15,6 +15,8 @@
     requestedRunConditions: "requested run conditions",
   };
   const chooseCandidate = $("chooseReplayCandidate");
+  const chooseAgent = $("chooseReplayAgent");
+  const chooseEvidence = $("chooseReplayEvidence");
   const chooseBaseline = $("chooseReplayBaseline");
   const clearBaseline = $("clearReplayBaseline");
   const reviewButton = $("reviewReplay");
@@ -30,6 +32,7 @@
   const status = $("replayReviewStatus");
   const pin = $("replayReviewPin");
   const changes = $("replayReviewChanges");
+  const preparePortable = $("preparePortableReplay");
   const generateCommand = $("generateReplayCommand");
   const handoffCommand = $("replayHandoffCommand");
   const handoffStatus = $("replayHandoffStatus");
@@ -49,18 +52,43 @@
     handoffStatus.textContent = "";
   }
 
+  function portableInputs() {
+    return {
+      guestAgent: handoffFields.guestAgent.value.trim(),
+      guestAgentSha256: handoffFields.guestAgentSha256.value.trim().toLowerCase(),
+      evidenceParent: handoffFields.evidenceParent.value.trim(),
+      operator: handoffFields.operator.value.trim(),
+    };
+  }
+
+  function canPreparePortable() {
+    const { guestAgent, guestAgentSha256, evidenceParent, operator } = portableInputs();
+    return !!invoke && !busy && !isMsi() && reviewedCandidate &&
+      /^[a-f0-9]{64}$/.test(reviewedCandidate.manifestSha256) &&
+      /^(?!0{64}$)[a-f0-9]{64}$/.test(guestAgentSha256) &&
+      !!guestAgent && !!evidenceParent && !!operator;
+  }
+
   function updateControls() {
     const msi = isMsi();
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
     $("replayHandoffOperatorField").classList.toggle("hidden", msi);
+    $("replayHandoffCliField").classList.toggle("hidden", !msi);
+    $("replayPortableHelp").classList.toggle("hidden", msi);
+    $("replayMsiHelp").classList.toggle("hidden", !msi);
+    preparePortable.classList.toggle("hidden", msi);
+    generateCommand.classList.toggle("hidden", !msi);
+    for (const field of Object.values(handoffFields)) field.disabled = busy || !invoke;
     clearBaseline.classList.toggle("hidden", msi);
     chooseCandidate.disabled = chooseBaseline.disabled = busy || !invoke;
+    chooseAgent.disabled = chooseEvidence.disabled = busy || !invoke;
     chooseBaseline.disabled ||= msi;
     clearBaseline.disabled = busy || msi || !baseline.value;
     reviewButton.disabled = busy || !invoke || !candidate.value || (msi && !/^[a-f0-9]{64}$/.test(manifestPin()));
-    generateCommand.disabled = busy || !reviewedCandidate;
+    preparePortable.disabled = !canPreparePortable();
+    generateCommand.disabled = busy || !msi || !reviewedCandidate;
   }
 
   function clearReview(message) {
@@ -98,17 +126,19 @@
     updateControls();
   }
 
-  function choose(input) {
+  function choose(input, kind = "workspace", onChange = selectionChanged) {
     return withBusy(async () => {
-      const selected = await invoke("choose_input", { kind: "workspace" });
+      const selected = await invoke("choose_input", { kind });
       if (selected != null) {
         input.value = selected;
-        selectionChanged();
+        onChange();
       }
     });
   }
 
   chooseCandidate.addEventListener("click", () => choose(candidate));
+  chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", clearCommand));
+  chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", clearCommand));
   packageType.addEventListener("change", selectionChanged);
   expectedHash.addEventListener("input", selectionChanged);
   chooseBaseline.addEventListener("click", () => choose(baseline));
@@ -117,9 +147,26 @@
     baseline.value = "";
     selectionChanged();
   });
-  Object.values(handoffFields).forEach((field) => field.addEventListener("input", clearCommand));
+  Object.values(handoffFields).forEach((field) => field.addEventListener("input", () => {
+    clearCommand();
+    updateControls();
+  }));
+  preparePortable.addEventListener("click", () => {
+    if (!canPreparePortable()) return;
+    const args = {
+      ...portableInputs(),
+      package: reviewedCandidate.path,
+      expectedManifestSha256: reviewedCandidate.manifestSha256,
+    };
+    return withBusy(async () => {
+      await invoke("prepare_portable_replay", args);
+      // The existing desktop workflow owns the new plan, approval and Start.
+      // Require a fresh package review before submitting another preparation.
+      clearReview("Preparation requested. Follow the desktop workflow to review the fresh plan.");
+    });
+  });
   generateCommand.addEventListener("click", () => {
-    if (busy || !reviewedCandidate) return;
+    if (generateCommand.disabled) return;
     clearCommand();
     try {
       const inputs = Object.fromEntries(Object.entries(handoffFields).map(([name, field]) => [name, field.value]));

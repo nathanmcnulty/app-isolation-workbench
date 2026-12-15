@@ -9,6 +9,7 @@ fn main() {
             "choose_input",
             "preview_application_assessment",
             "prepare_application_assessment",
+            "prepare_portable_replay",
             "compare_retained_assessments",
             "load_reviewed_msi_session",
             "load_msi_install_discovery",
