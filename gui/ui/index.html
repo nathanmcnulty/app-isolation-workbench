@@ -62,7 +62,7 @@
         </div>
       </section>
       <section aria-labelledby="assessment-comparison-title">
-        <h3 id="assessment-comparison-title">Compare retained application assessments</h3>
+        <h3 id="assessment-comparison-title" tabindex="-1">Compare retained application assessments</h3>
         <p>Use the workspace and run ID from each preparation. Select an Ordinary baseline and a Classic AppContainer candidate for the same workflow.</p>
         <div class="field-grid">
           <div class="field"><label for="comparisonBaselineWorkspace">Baseline workspace</label><div class="input-action"><input id="comparisonBaselineWorkspace" type="text" readonly><button id="chooseComparisonBaseline" class="secondary" type="button" disabled>Choose baseline folder</button></div></div>
@@ -272,6 +272,8 @@
         <div id="retainedAssessmentSteps" class="hidden"><h4>Recorded assessment steps</h4><ul id="retainedAssessmentStepList"></ul></div>
         <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
         <p id="retainedAssessmentNextStep"></p>
+        <button id="useAssessmentAsBaseline" class="secondary" type="button" disabled>Use as baseline</button>
+        <button id="useAssessmentAsCandidate" class="secondary" type="button" disabled>Use as candidate</button>
       </section>
       <div id="assessmentReportExport" class="advanced hidden">
         <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>

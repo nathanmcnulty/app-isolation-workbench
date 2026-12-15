@@ -788,13 +788,40 @@ declared workflow passed. Its broader outcome remains `insufficientEvidence`,
 including for descendants, network denial and effective isolation. The R5
 fixture matrix and independent holdout remain open.
 
+## Paired Windows Sort CLI control
+
+On December 12, 2026, the locked Windows CLI build from the tested [#203
+integration](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/49013504100)
+ran the same reviewed Sort executable and 25-byte input in fresh Ordinary and
+Classic AppContainer Sandboxes. The integration tree matches the #203 merge
+(`50e313bc54cbe0596167bc98ec45af18ca11393b`). Both used Windows Sandbox
+`0.8.114.0` with guest Windows `10.0.26100.10251`.
+
+Each run verified all four workflow steps, exit code zero, complete stdout and
+stderr capture, the expected root-token policy, and exact cleanup. Both
+produced the same 25-byte sorted output, SHA-256
+`0fb1f8951da003c502a4497ad6de2f3eb1c19b066260fbf61dadf03efad2c442`.
+`application compare-assessments` reopened both retained reports and marked
+them comparable, with both Start records authenticated.
+
+| Mode | Guest receipt SHA-256 |
+| --- | --- |
+| Ordinary | `fb6eb75c2437f5228eac4bd8c3fe5e9694a1cba83c9929b55798dfdc081ca89f` |
+| Classic AppContainer | `31f6ee176038270e967e32b60be39011e8b639a8bc2f16ea61659387d8366e50` |
+
+This records one standalone EXE workflow and the root process policy. It
+does not establish descendant coverage, network-denial behavior, general
+compatibility, or effective isolation, and it does not qualify VLC.
+
 ## Compare generic retained assessments in the desktop
 
-In **Results → Compare retained application assessments**, choose the workspace
-and enter the original run ID from each preparation. Put the Ordinary run in
-the baseline and the Classic AppContainer run in the candidate. The same
-verifier as `application compare-assessments` checks whether the two runs can
-be compared. The table shows each declared workflow result and historical
+From a displayed generic assessment report, select **Use as baseline** or
+**Use as candidate** to fill that slot in **Results → Compare retained
+application assessments**. You can also choose a workspace and enter its
+original run ID directly. Put the Ordinary run in the baseline and the Classic
+AppContainer run in the candidate. When you select **Compare retained runs**,
+the same verifier as `application compare-assessments` reopens and checks both
+runs. The table shows each declared workflow result and historical
 cleanup. A comparable candidate can still have a failed workflow. The scope
 and gap list explains what the comparison covers and what evidence is missing.
 Comparing retained runs leaves their evidence unchanged and performs no

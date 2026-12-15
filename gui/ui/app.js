@@ -3,13 +3,15 @@
 
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
-  let renderedAssessment = { report: null, runId: null };
+  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, stateReadError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
+  let renderedAssessment = { report: null, runId: null, visible: false };
+  let pickedRetainedWorkspace = null;
   let exportingAssessmentReport = false;
   const clean = window.AiwDisplay.clean;
   const text = (id, value) => { $(id).textContent = clean(value); };
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
   const value = (id) => $(id).value.trim();
+  const retainedWorkspace = () => pickedRetainedWorkspace ?? value("retainedWorkspace");
   const kind = () => document.querySelector("input[name=workflowKind]:checked").value;
   const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package" }[phase] || "Loading state");
 
@@ -242,15 +244,23 @@
   function setupAssessmentComparison() {
     const workspaces = { baseline: "", candidate: "" };
     const inputs = [
-      ["baseline", "chooseComparisonBaseline", "comparisonBaselineWorkspace", "comparisonBaselineRunId"],
-      ["candidate", "chooseComparisonCandidate", "comparisonCandidateWorkspace", "comparisonCandidateRunId"],
+      ["baseline", "chooseComparisonBaseline", "comparisonBaselineWorkspace", "comparisonBaselineRunId", "useAssessmentAsBaseline"],
+      ["candidate", "chooseComparisonCandidate", "comparisonCandidateWorkspace", "comparisonCandidateRunId", "useAssessmentAsCandidate"],
     ];
     let busy = false;
+    const reusableRun = () => {
+      const result = state.current?.result;
+      if (busy || !invoke || state.busy || state.stateReadError || !renderedAssessment.visible ||
+          !result?.workspace || result.runId !== renderedAssessment.runId) return null;
+      return result;
+    };
     const ready = () => inputs.every(([role, , , runId]) => workspaces[role] && value(runId));
     const updateControls = () => {
-      for (const [, button, , runId] of inputs) {
+      const reusable = !!reusableRun();
+      for (const [, button, , runId, useButton] of inputs) {
         $(button).disabled = busy || !invoke;
         $(runId).disabled = busy || !invoke;
+        $(useButton).disabled = !reusable;
       }
       $("compareAssessments").disabled = busy || !invoke || !ready();
     };
@@ -292,15 +302,27 @@
         element("td", Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured"), element("td", cleanup));
       return result;
     };
-    for (const [role, button, workspaceId, runId] of inputs) {
+    for (const [role, button, workspaceId, runId, useButton] of inputs) {
+      const setWorkspace = selected => {
+        workspaces[role] = selected;
+        $(workspaceId).value = clean(selected);
+      };
       $(button).addEventListener("click", () => withControls($(button), async () => {
         const selected = await call("choose_input", { kind: "workspace" });
         if (!selected || selected === workspaces[role]) return;
-        workspaces[role] = selected;
-        $(workspaceId).value = clean(selected);
+        setWorkspace(selected);
         edit();
       }));
       $(runId).addEventListener("input", edit);
+      $(useButton).addEventListener("click", () => {
+        const result = reusableRun();
+        if (!result) return;
+        setWorkspace(result.workspace);
+        $(runId).value = result.runId;
+        edit();
+        $("resultsView").click();
+        $("assessment-comparison-title").focus();
+      });
     }
     $("compareAssessments").addEventListener("click", () => withControls($("compareAssessments"), async () => {
       if (!ready()) return;
@@ -319,6 +341,7 @@
     }));
     if (!invoke) text("assessmentComparisonStatus", "Open the desktop application to compare retained runs.");
     updateControls();
+    return updateControls;
   }
 
   function setupRetainedMsiResults() {
@@ -457,6 +480,10 @@
       state.localError = null;
       renderError(state.current && state.current.error);
       if (selected != null) text(inputId, selected), $(inputId).value = clean(selected);
+      if (selected != null && inputId === "retainedWorkspace") {
+        pickedRetainedWorkspace = selected;
+        clearRetainedSelection();
+      }
       if (selected != null && inputId === "packageInstaller") {
         state.analysis = null; state.analyzedPath = null; state.packageResult = null;
         text("packageStatus", "Installer changed. Analyze before selecting a recipe.");
@@ -486,12 +513,16 @@
   function displayLocalError(error) {
     const newlyVisible = state.localError == null;
     state.localError = error;
+    renderLocalError(error, newlyVisible);
+  }
+
+  function renderLocalError(error, focus) {
     text("errorSummary", "The desktop action could not be completed");
     text("errorRemediation", errorText(error));
     text("errorDetail", "");
     text("errorLocation", "Check the current workflow state and retained evidence before retrying.");
     show("errorCard", true);
-    if (newlyVisible) { $("errorCard").scrollIntoView({ block: "nearest" }); $("errorCard").focus?.({ preventScroll: true }); }
+    if (focus) { $("errorCard").scrollIntoView({ block: "nearest" }); $("errorCard").focus?.({ preventScroll: true }); }
   }
 
   function setBusy(busy) {
@@ -501,6 +532,7 @@
 
   function applyControls(snapshot, busy) {
     updateAssessmentControls();
+    updateAssessmentComparisonControls();
     const phase = snapshot ? snapshot.phase : "idle";
     const editable = ["idle", "cancelled", "failed", "completed"].includes(phase);
     const pending = ["preparing", "review", "approved"].includes(phase);
@@ -631,15 +663,22 @@
     try { return clean(JSON.stringify(input, null, 2)); } catch (_) { return "(unavailable)"; }
   }
 
+  function clearRetainedSelection() {
+    state.retainedSelection = null;
+    renderRetainedAssessment(state.current?.result, state.current?.workflowId);
+    updateAssessmentComparisonControls();
+  }
+
   function renderRetainedAssessment(result, workflowId) {
     const selection = state.retainedSelection;
     const matches = result && workflowId && (result.liveGenericAssessment === true ||
-      (selection && workflowId !== selection.previousWorkflowId && result.workspace === selection.workspace && result.runId === selection.runId));
+      (selection?.acknowledged && workflowId !== selection.previousWorkflowId &&
+        result.workspace === selection.workspace && result.runId === selection.runId));
     const report = matches ? result.reportMarkdown : null;
     const runId = matches ? result.runId : null;
     if (report === renderedAssessment.report && runId === renderedAssessment.runId) return;
-    renderedAssessment = { report, runId };
     const overview = report ? window.AiwDisplay.retainedAssessmentSummary(report, runId) : null;
+    renderedAssessment = { report, runId, visible: !!overview };
     show("retainedAssessmentOverview", !!overview);
     text("retainedAssessmentEvidence", overview?.evidence);
     text("retainedAssessmentCleanup", overview?.cleanup);
@@ -676,7 +715,8 @@
   }
 
   function renderError(error) {
-    if (!error && state.localError) { displayLocalError(state.localError); return; }
+    const local = state.stateReadError || state.localError;
+    if (!error && local) { renderLocalError(local, false); return; }
     show("errorCard", !!error);
     if (!error) return;
     text("errorSummary", error.summary || "The workflow needs attention"); text("errorRemediation", error.remediation || "Inspect the retained evidence before taking another action."); text("errorDetail", error.detail || "No technical details were retained."); text("errorLocation", error.runId ? "Retained run: " + error.runId : "");
@@ -727,8 +767,18 @@
     state.polling = true;
     const epoch = state.epoch;
     state.pollPromise = (async () => {
-      try { const snapshot = await call("get_state"); if (epoch === state.epoch) render(snapshot); }
-      catch (error) { if (epoch === state.epoch) displayLocalError(error); }
+      try {
+        const snapshot = await call("get_state");
+        if (epoch !== state.epoch) return;
+        state.stateReadError = null;
+        render(snapshot);
+      } catch (error) {
+        if (epoch !== state.epoch) return;
+        const newlyVisible = state.stateReadError == null;
+        state.stateReadError = error;
+        renderLocalError(error, newlyVisible);
+        updateAssessmentComparisonControls();
+      }
       finally { state.polling = false; }
     })();
     return state.pollPromise;
@@ -738,23 +788,25 @@
     if (state.busy) return false;
     const loadsRetained = name === "load_retained_report";
     const retainedSelection = loadsRetained && args.kind === "genericAssessment"
-      ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId }
+      ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId, acknowledged: false }
       : null;
     if (loadsRetained) {
-      state.retainedSelection = null;
+      state.retainedSelection = retainedSelection;
       if (!state.current?.result?.liveGenericAssessment) renderRetainedAssessment(null);
     }
     state.epoch += 1;
     state.localError = null; state.busy = true; setBusy(true);
     updateAssessmentControls();
+    updateAssessmentComparisonControls();
     try {
       await call(name, args);
       if (state.polling) await state.pollPromise;
-      if (retainedSelection) state.retainedSelection = retainedSelection;
+      if (retainedSelection && state.retainedSelection === retainedSelection) retainedSelection.acknowledged = true;
       await poll();
       return true;
     }
     catch (error) {
+      if (loadsRetained && state.retainedSelection === retainedSelection) state.retainedSelection = null;
       if (errorStatus) text(errorStatus, errorText(error));
       else displayLocalError(error);
       return false;
@@ -769,6 +821,12 @@
   $("chooseEvidence").addEventListener("click", () => choose("evidence", "evidence"));
   $("chooseDestination").addEventListener("click", () => choose("destination", "destination"));
   $("chooseWorkspace").addEventListener("click", () => choose("workspace", "retainedWorkspace"));
+  $("retainedKind").addEventListener("change", clearRetainedSelection);
+  $("retainedRunId").addEventListener("input", clearRetainedSelection);
+  $("retainedWorkspace").addEventListener("input", () => {
+    pickedRetainedWorkspace = null;
+    clearRetainedSelection();
+  });
   $("prepare").addEventListener("click", () => action("prepare_workflow", { kind: kind(), installer: ["paired", "sevenzip"].includes(kind()) ? "" : value("installer"), documentInput: ["paired", "sevenzip"].includes(kind()) ? null : value("documentInput") || null, evidence: value("evidence"), operatorIdentity: value("operatorIdentity"), pairedGuestWindows: ["paired", "sevenzip"].includes(kind()) ? value("pairedGuestWindows") || null : null }));
   $("approve").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "review" && snapshot.review) return action("submit_approval", { workflowId: snapshot.workflowId, challengeId: snapshot.review.challengeId, confirmation: value("confirmation") }); });
   $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "approved") return action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
@@ -799,8 +857,8 @@
       applyControls(state.current, state.busy);
     }
   });
-  $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
-  $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: value("retainedWorkspace"), runId: value("retainedRunId") }));
+  $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: retainedWorkspace(), runId: value("retainedRunId") }));
+  $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: retainedWorkspace(), runId: value("retainedRunId") }));
   $("choosePackageInstaller").addEventListener("click", () => choose(value("packageProduct") === "bambu" ? "bambu-installer" : "installer", "packageInstaller"));
   $("packageProduct").addEventListener("change", () => {
     if (state.busy || $("packageProduct").disabled) return;
@@ -825,7 +883,7 @@
   document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
   renderMode();
   const updateAssessmentControls = setupAssessmentPreview();
-  setupAssessmentComparison();
+  const updateAssessmentComparisonControls = setupAssessmentComparison();
   setupRetainedMsiResults();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());
