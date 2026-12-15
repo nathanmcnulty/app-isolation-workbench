@@ -194,6 +194,36 @@ published candidate independently and supply its ZIP hash separately when
 verifying a handoff. Signing, provenance, and clean-environment operation
 require separate evidence.
 
+### Stage reviewed inputs for the separate signer
+
+Build the core tools and desktop independently from the same clean Windows x64
+source revision, using the approved build cache. Retain reviewed build
+identities and SHA-256 for each of the four executables. Supply the exact
+reviewed license, assessment-only README, and dependency notices; missing or
+unreviewed notices cannot be replaced with a placeholder for a real candidate.
+The inventory reviewer ties those inputs to their source/build records and
+supplies the expected inventory digest independently.
+
+Reuse the assembly arguments above, with a fresh signing input directory:
+
+```powershell
+$assembly.OutputDirectory = $freshSigningInputDirectory
+./scripts/assemble-assessment-distribution.ps1 @assembly -StageSigningInputs
+```
+
+This stages exactly seven pinned files and refuses `-IncludeArchive`. The
+sibling `signing-inputs.json` binds the content-derived artifact ID, exact
+source revision, target and inventory SHA-256; the command also returns the
+receipt SHA-256. Retain these hashes independently of the staged files.
+Transmit only this verified handoff to the separately authorized signer.
+Neither the receipt nor the inventory verifies existing signatures, performs
+signing, or marks the inputs release-ready.
+
+After authorized signing, independently verify the publisher and timestamps
+and create a **new** inventory for the final signed files. Assemble the release
+archive against that new pin. The clean operator's enrolled guest agent hash
+must identify the signed bytes, never the signing-input build hash.
+
 ## Optional replay and package gate
 
 Assessment release does not require this gate. When delivering an administrator's

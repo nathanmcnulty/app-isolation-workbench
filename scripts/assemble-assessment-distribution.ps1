@@ -1,6 +1,6 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Distribution')]
 param(
     [Parameter(Mandatory)] [string]$CoreDirectory,
     [Parameter(Mandatory)] [string]$DesktopDirectory,
@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)] [string]$ManifestSha256,
     [Parameter(Mandatory)] [string]$SourceRevision,
     [Parameter(Mandatory)] [string]$OutputDirectory,
-    [switch]$IncludeArchive
+    [Parameter(ParameterSetName = 'Distribution')] [switch]$IncludeArchive,
+    [Parameter(Mandatory, ParameterSetName = 'SigningInputs')] [switch]$StageSigningInputs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -288,6 +289,39 @@ try {
         target = $verification.target
         filesVerified = $verification.filesVerified
         exactInventory = $true
+    }
+    if ($StageSigningInputs) {
+        $receiptName = 'signing-inputs.json'
+        $artifactId = 'aiw-assessment-signing-inputs-' + $SourceRevision + '-' + $ManifestSha256
+        $receipt = [ordered]@{
+            schemaVersion = 'aiw.dev/assessment-signing-inputs/v0alpha1'
+            artifactId = $artifactId
+            sourceRevision = $verification.sourceRevision
+            target = $verification.target
+            package = 'package'
+            inventory = 'inventory.json'
+            manifestSha256 = $verification.manifestSha256
+            filesVerified = $verification.filesVerified
+            signingPerformed = $false
+            signaturesVerified = $false
+            releaseReady = $false
+        }
+        $receiptPath = Join-Path $stage $receiptName
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Compress))
+        $receiptFile = [IO.File]::Open($receiptPath, 'CreateNew', 'ReadWrite', 'None')
+        $createdFiles.Add($receiptPath)
+        try {
+            $receiptFile.Write($bytes, 0, $bytes.Length)
+            $receiptFile.Flush($true)
+            $receiptFile.Position = 0
+            $result.signingInputReceiptSha256 = [Convert]::ToHexString(
+                [Security.Cryptography.SHA256]::HashData($receiptFile)).ToLowerInvariant()
+        } finally {
+            $receiptFile.Dispose()
+        }
+        $result.signingInputReceiptPath = Join-Path $output $receiptName
+        $result.artifactId = $artifactId
+        $result.releaseReady = $false
     }
     if ($IncludeArchive) {
         $archiveName = 'aiw-assessment.zip'
