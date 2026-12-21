@@ -84,6 +84,9 @@ in the reviewed MSI. Each candidate includes the component GUID, an
 executable path relative to `C:\Program Files`, size and held-file SHA-256.
 `candidateScanComplete` describes this bounded key-path scan. Shortcuts,
 non-key-path files and other installation roots are outside this scan.
+A verified installation can have no eligible launch candidates, even when the
+scan completes. This is not an installation failure or proof the app has no
+executables. An incomplete scan reports only the candidates found so far.
 After inspecting the list, rerun the same retained report command with
 `--select-entry-point <relative-path>` to return exactly one candidate and its
 source run, receipt, evidence and package identities. Use the relative path
