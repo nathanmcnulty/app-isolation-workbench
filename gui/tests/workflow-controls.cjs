@@ -577,22 +577,32 @@ test("install discovery renders the bounded verified roster and discards refused
   assert.equal(element("msiDiscoveryProduct").textContent, productCode);
   assert.equal(element("msiDiscoveryRegistration").textContent, "Not registered → Installed");
   assert.equal(element("msiDiscoveryCleanup").textContent, "Verified");
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan complete\. No executable key paths were observed\./);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan complete. No eligible launch candidates found. Only executable MSI component key paths under C:\\Program Files are eligible.");
   assert.equal(element("msiDiscoveryTable").hidden, true);
 
   d.candidateScanComplete = false;
   await open.handlers.click();
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. No executable key paths were observed\./);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan incomplete. No eligible launch candidates found so far. Only executable MSI component key paths under C:\\Program Files are eligible.");
   d.candidates = ["Vendor\\a.EXE", "Vendor\\Mixed<fixture>\u202e.exe"].map((relativePath, i) =>
     ({ relativePath, componentCode: productCode, sizeBytes: 1024 + i, sha256: String(i + 1).repeat(64) }));
   await open.handlers.click();
   assert.equal(element("msiDiscoveryTable").hidden, false);
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. 2 executable key paths observed/);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan incomplete. 2 eligible launch candidates found. Only executable MSI component key paths under C:\\Program Files are eligible.");
   const rows = element("msiDiscoveryCandidates");
   assert.deepEqual(rows.children.map(row => row.children.map(cell => cell.textContent)), [
     ["Vendor\\a.EXE", productCode, "1024", "1".repeat(64)],
     ["Vendor\\Mixed<fixture>\\u202e.exe", productCode, "1025", "2".repeat(64)],
   ]);
+  d.candidateScanComplete = true;
+  d.candidates = d.candidates.slice(0, 1);
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan complete. 1 eligible launch candidate found. Only executable MSI component key paths under C:\\Program Files are eligible.");
+  assert.equal(rows.children.length, 1);
+
   respond = () => { throw new Error("run has no verified install discovery"); };
   await open.handlers.click();
   assert.equal(element("msiDiscoveryResult").hidden, true);
