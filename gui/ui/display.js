@@ -56,6 +56,22 @@
     }
     return { ...state, cleanup, gaps: report.gaps, workflow, steps };
   }
+  function assessmentComparisonFailure(run) {
+    if (run?.workflowStatus !== "failed" || !run.failure) return "";
+    const { step, assertionIndex, exitCode, timedOut } = run.failure;
+    const validIndex = index => Number.isSafeInteger(index) && index >= 0 && index < 64;
+    const facts = [];
+    if (validIndex(step?.index)) {
+      facts.push(`Step ${step.index + 1}: ${assessmentSteps.get(step.kind) ?? "Recorded operation"}`);
+    } else if (validIndex(assertionIndex)) {
+      facts.push(`Assertion ${assertionIndex + 1} failed`);
+    }
+    if (timedOut === true) facts.push("Application timed out");
+    else if (Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 0xffffffff) {
+      facts.push(`Application exited ${exitCode}`);
+    }
+    return facts.join(" · ");
+  }
   // Project existing backend prose only; this view grants no execution authority.
   function reviewSummary(input) {
     let source;
@@ -83,7 +99,7 @@
     }
     return null;
   }
-  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary });
+  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary, assessmentComparisonFailure });
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AiwDisplay = api;
 }(globalThis));

@@ -298,8 +298,10 @@
       const title = element("th", role);
       title.scope = "row";
       const result = document.createElement("tr");
+      const verdict = Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured";
+      const detail = window.AiwDisplay.assessmentComparisonFailure(run);
       result.replaceChildren(title, element("td", run.runId), element("td", mode),
-        element("td", Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured"), element("td", cleanup));
+        element("td", detail ? `${verdict} · ${detail}` : verdict), element("td", cleanup));
       return result;
     };
     for (const [role, button, workspaceId, runId, useButton] of inputs) {

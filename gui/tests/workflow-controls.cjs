@@ -401,7 +401,8 @@ test("retained comparison shows backend scope and clears the selected pair on ed
   const baselineWorkspace = "C:\\retained\\ordinary";
   const candidateWorkspace = "C:\\retained\\appcontainer";
   const ordinary = { runId: "assessment-ordinary", mode: "ordinary", workflowStatus: "passed", cleanupVerified: true };
-  const appContainer = { runId: "assessment-appcontainer", mode: "classicAppContainer", workflowStatus: "failed", cleanupVerified: true };
+  const appContainer = { runId: "assessment-appcontainer", mode: "classicAppContainer", workflowStatus: "failed", cleanupVerified: true,
+    failure: { step: { index: 2, kind: "expectExitCode" }, exitCode: 2 } };
   let chosen = baselineWorkspace;
   let comparison = { comparable: true, baseline: ordinary, candidate: appContainer, gaps: ["Descendants unmeasured <control>\u202e"] };
   const { element, calls, setResultsVisible, focused } = await retainedResultsFixture((name, args) => {
@@ -439,9 +440,16 @@ test("retained comparison shows backend scope and clears the selected pair on ed
   assert.equal(element("assessmentComparisonResult").hidden, false);
   assert.deepEqual(element("assessmentComparisonRuns").children.map(row => row.children.map(cell => cell.textContent)), [
     ["Baseline", ordinary.runId, "Ordinary", "Passed", "Verified"],
-    ["Candidate", appContainer.runId, "Classic AppContainer", "Failed", "Verified"],
+    ["Candidate", appContainer.runId, "Classic AppContainer", "Failed · Step 3: Check exit code · Application exited 2", "Verified"],
   ]);
   assert.equal(element("assessmentComparisonGaps").children[0].textContent, "Descendants unmeasured <control>\\u202e");
+
+  comparison = { ...comparison, candidate: { ...appContainer, failure: { assertionIndex: 0 } } };
+  await compare();
+  assert.equal(element("assessmentComparisonRuns").children[1].children[3].textContent, "Failed · Assertion 1 failed");
+  comparison = { ...comparison, candidate: { ...appContainer, failure: { step: { index: 1, kind: "launch" }, timedOut: true } } };
+  await compare();
+  assert.equal(element("assessmentComparisonRuns").children[1].children[3].textContent, "Failed · Step 2: Launch application · Application timed out");
 
   chosen = null;
   await element("chooseComparisonBaseline").handlers.click();
