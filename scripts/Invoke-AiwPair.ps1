@@ -1,4 +1,5 @@
 #Requires -Version 7.6
+#Requires -PSEdition Core
 <#
 .SYNOPSIS
 Prepare, run, or reopen a generic Ordinary/AppContainer development pair.
