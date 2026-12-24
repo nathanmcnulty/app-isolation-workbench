@@ -258,16 +258,45 @@ fn hold_location(label: &str, path: &Path, kind: LocalLocationKind) -> anyhow::R
 }
 
 fn assessment_row(report: &GenericApplicationRunReport) -> Value {
-    let workflow_status = report
+    let evidence = report
         .evidence
         .as_ref()
-        .filter(|_| report.has_authenticated_start_evidence())
+        .filter(|_| report.has_authenticated_start_evidence());
+    let workflow_status = evidence
         .map(|evidence| json!(evidence.workflow_status))
         .filter(|status| matches!(status.as_str(), Some("passed" | "failed" | "notRun")));
+    // Project only typed facts from the same authenticated report as the verdict.
+    let failure = evidence
+        .filter(|_| workflow_status.as_ref().and_then(Value::as_str) == Some("failed"))
+        .map(|evidence| {
+            let step = evidence
+                .steps
+                .iter()
+                .filter(|step| json!(step.status) == "failed")
+                .min_by_key(|step| step.index);
+            let assertion = evidence
+                .assertions
+                .iter()
+                .filter(|assertion| json!(assertion.status) == "failed")
+                .map(|assertion| assertion.index)
+                .min();
+            let mut launches = evidence
+                .steps
+                .iter()
+                .filter(|step| json!(step.kind) == "launch");
+            let launch = launches.next().filter(|_| launches.next().is_none());
+            json!({
+                "step": step.map(|step| json!({ "index": step.index, "kind": step.kind })),
+                "assertionIndex": assertion,
+                "exitCode": launch.and_then(|step| step.exit_code),
+                "timedOut": launch.and_then(|step| step.timed_out),
+            })
+        });
     json!({
         "runId": report.run_id,
         "mode": report.mode,
         "workflowStatus": workflow_status,
+        "failure": failure,
         "cleanupVerified": report.recorded_cleanup_verified,
     })
 }
