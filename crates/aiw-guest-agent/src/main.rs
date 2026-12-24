@@ -1451,6 +1451,56 @@ fn hash_file(path: &Path) -> Result<String> {
     Ok(hex::encode(digest.finalize()))
 }
 
+#[derive(Debug)]
+struct PublishedMsiFailure(String);
+impl std::fmt::Display for PublishedMsiFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "failed MSI attempt published: {}", self.0)
+    }
+}
+impl std::error::Error for PublishedMsiFailure {}
+
+#[derive(Debug)]
+struct PublishedBambuFailure(String);
+impl std::fmt::Display for PublishedBambuFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "failed Bambu attempt published: {}", self.0)
+    }
+}
+impl std::error::Error for PublishedBambuFailure {}
+
+#[cfg(windows)]
+fn stage_results(
+    stages: &[(
+        aiw_windows_platform::GuestMsiStage,
+        aiw_windows_platform::GuestMsiStageStatus,
+    )],
+) -> Vec<aiw_provider_wsb::MsiStageResult> {
+    use aiw_provider_wsb::{MsiExecutionStage, MsiStageResult, MsiStageStatus};
+    use aiw_windows_platform::{GuestMsiStage, GuestMsiStageStatus};
+    stages
+        .iter()
+        .map(|(stage, status)| MsiStageResult {
+            stage: match stage {
+                GuestMsiStage::BeforeInstallCapture => MsiExecutionStage::BeforeInstallCapture,
+                GuestMsiStage::Install => MsiExecutionStage::Install,
+                GuestMsiStage::AfterInstallCapture => MsiExecutionStage::AfterInstallCapture,
+                GuestMsiStage::PrepareDocument => MsiExecutionStage::PrepareDocument,
+                GuestMsiStage::Launch => MsiExecutionStage::Launch,
+                GuestMsiStage::OpenDocument => MsiExecutionStage::OpenDocument,
+                GuestMsiStage::EditSaveDocument => MsiExecutionStage::EditSaveDocument,
+                GuestMsiStage::Close => MsiExecutionStage::Close,
+                GuestMsiStage::AfterExerciseCapture => MsiExecutionStage::AfterExerciseCapture,
+            },
+            status: match status {
+                GuestMsiStageStatus::Passed => MsiStageStatus::Passed,
+                GuestMsiStageStatus::Failed => MsiStageStatus::Failed,
+                GuestMsiStageStatus::NotReached => MsiStageStatus::NotReached,
+            },
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2047,54 +2097,4 @@ mod tests {
         assert_eq!(fs::read(root.join("document-output.txt")).unwrap(), bytes);
         fs::remove_dir_all(root).unwrap();
     }
-}
-
-#[derive(Debug)]
-struct PublishedMsiFailure(String);
-impl std::fmt::Display for PublishedMsiFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "failed MSI attempt published: {}", self.0)
-    }
-}
-impl std::error::Error for PublishedMsiFailure {}
-
-#[derive(Debug)]
-struct PublishedBambuFailure(String);
-impl std::fmt::Display for PublishedBambuFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "failed Bambu attempt published: {}", self.0)
-    }
-}
-impl std::error::Error for PublishedBambuFailure {}
-
-#[cfg(windows)]
-fn stage_results(
-    stages: &[(
-        aiw_windows_platform::GuestMsiStage,
-        aiw_windows_platform::GuestMsiStageStatus,
-    )],
-) -> Vec<aiw_provider_wsb::MsiStageResult> {
-    use aiw_provider_wsb::{MsiExecutionStage, MsiStageResult, MsiStageStatus};
-    use aiw_windows_platform::{GuestMsiStage, GuestMsiStageStatus};
-    stages
-        .iter()
-        .map(|(stage, status)| MsiStageResult {
-            stage: match stage {
-                GuestMsiStage::BeforeInstallCapture => MsiExecutionStage::BeforeInstallCapture,
-                GuestMsiStage::Install => MsiExecutionStage::Install,
-                GuestMsiStage::AfterInstallCapture => MsiExecutionStage::AfterInstallCapture,
-                GuestMsiStage::PrepareDocument => MsiExecutionStage::PrepareDocument,
-                GuestMsiStage::Launch => MsiExecutionStage::Launch,
-                GuestMsiStage::OpenDocument => MsiExecutionStage::OpenDocument,
-                GuestMsiStage::EditSaveDocument => MsiExecutionStage::EditSaveDocument,
-                GuestMsiStage::Close => MsiExecutionStage::Close,
-                GuestMsiStage::AfterExerciseCapture => MsiExecutionStage::AfterExerciseCapture,
-            },
-            status: match status {
-                GuestMsiStageStatus::Passed => MsiStageStatus::Passed,
-                GuestMsiStageStatus::Failed => MsiStageStatus::Failed,
-                GuestMsiStageStatus::NotReached => MsiStageStatus::NotReached,
-            },
-        })
-        .collect()
 }

@@ -499,447 +499,6 @@ fn variant_verified(value: &PairedVariant, candidate: bool) -> bool {
         && value.child_stdout_bytes == Some(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aiw_probe::paired_controls::{PairedControlPolicy, paired_control_source_sha256};
-    use aiw_token::{ElevationType, IntegrityEvidence};
-    fn token(id: u32, candidate: bool) -> TokenEvidence {
-        let rid = if candidate { 4096 } else { 8192 };
-        TokenEvidence {
-            schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
-            process_id: id,
-            token_type: TokenType::Primary,
-            impersonation_level: None,
-            is_app_container: candidate,
-            app_container_sid: candidate.then(|| "S-1-15-2-1-2-3-4-5-6-7".into()),
-            user_sid: "S-1-5-21-11-22-33-1001".into(),
-            integrity: IntegrityEvidence {
-                sid: format!("S-1-16-{rid}"),
-                rid,
-                level: if candidate {
-                    IntegrityLevel::Low
-                } else {
-                    IntegrityLevel::Medium
-                },
-            },
-            elevation_type: ElevationType::Default,
-            is_elevated: false,
-            capabilities: vec![],
-            restricted_sid_count: 0,
-        }
-    }
-    fn invocation(id: u32, candidate: bool) -> PairedInvocation {
-        PairedInvocation {
-            process_id: id,
-            exit_code: Some(0),
-            timed_out: false,
-            held_token: Some(token(id, candidate)),
-            self_token: Some(token(id, candidate)),
-            job_empty: Some(true),
-        }
-    }
-    fn read(bytes: &[u8], candidate: bool) -> ControlReadObservation {
-        ControlReadObservation {
-            resource: if bytes == PAIRED_CONTROL_FILE_BYTES {
-                ControlResourceKind::FixedFile
-            } else {
-                ControlResourceKind::FixedRegistry64
-            },
-            stage: if bytes == PAIRED_CONTROL_FILE_BYTES {
-                ControlReadStage::FileRead
-            } else if candidate {
-                ControlReadStage::OpenKey
-            } else {
-                ControlReadStage::QueryValue
-            },
-            outcome: if candidate {
-                ControlAccess::AccessDenied
-            } else {
-                ControlAccess::Success
-            },
-            native_code: candidate.then_some(5),
-            size_bytes: (!candidate).then_some(29),
-            sha256: (!candidate).then(|| hex::encode(Sha256::digest(bytes))),
-        }
-    }
-    fn variant(id: u32, candidate: bool) -> PairedVariant {
-        PairedVariant {
-            file_process: invocation(id, candidate),
-            file: read(PAIRED_CONTROL_FILE_BYTES, candidate),
-            registry_process: invocation(id + 1, candidate),
-            registry: read(PAIRED_CONTROL_REGISTRY_BYTES, candidate),
-            child_process: invocation(id + 2, candidate),
-            child_id: Some(id + 3),
-            child_token: Some(token(id + 3, candidate)),
-            child_stdout_bytes: Some(0),
-            child_outcome: ControlAccess::Success,
-        }
-    }
-    fn fixture() -> (PairedControlsRequest, PairedControlResult) {
-        let windows = aiw_probe::WindowsVersionObservation {
-            major: 10,
-            minor: 0,
-            build: 28000,
-            revision: 1,
-            observer_architecture: "x86_64".into(),
-        };
-        let profile = PairedControlProfile {
-            revision: aiw_probe::PAIRED_CONTROL_REVISION.into(),
-            source_sha256: paired_control_source_sha256(),
-            fixture_sha256: "d".repeat(64),
-            fixture_size_bytes: 10,
-            launcher_sha256: "d".repeat(64),
-            launcher_size_bytes: 10,
-            origin: ControlEvidenceOrigin::SyntheticRehearsal,
-            expected_windows: windows.clone(),
-            expected_host_windows: Some(windows.clone()),
-            policy: PairedControlPolicy::ClassicAppContainerNoCapabilitiesFixedChildOutputGrant,
-        };
-        let request = PairedControlsRequest::new(
-            "paired-one",
-            "12345678-1234-4234-8234-123456789abc",
-            &"c".repeat(64),
-            &"d".repeat(64),
-            profile,
-        )
-        .unwrap();
-        let result = PairedControlResult {
-            schema_version: PAIRED_CONTROL_RESULT_SCHEMA.into(),
-            run_id: request.run_id.clone(),
-            sandbox_id: request.sandbox_id.clone(),
-            request_sha256: request.request_sha256.clone(),
-            profile_sha256: request.profile.hash().unwrap(),
-            origin: request.profile.origin,
-            windows,
-            resources: PairedControlResources {
-                file_path: r"C:\AIW\Control\SharedCanary\canary.txt".into(),
-                file_sha256: hex::encode(Sha256::digest(PAIRED_CONTROL_FILE_BYTES)),
-                file_size_bytes: 29,
-                file_dacl_before_sha256: "e".repeat(64),
-                file_dacl_after_sha256: "e".repeat(64),
-                registry_hive: "HKLM".into(),
-                registry_view: "registry64".into(),
-                registry_key: r"SOFTWARE\AIWControlCanary".into(),
-                registry_value: "Canary".into(),
-                registry_type: "binary".into(),
-                registry_sha256: hex::encode(Sha256::digest(PAIRED_CONTROL_REGISTRY_BYTES)),
-                registry_size_bytes: 29,
-                registry_dacl_before_sha256: "f".repeat(64),
-                registry_dacl_after_sha256: "f".repeat(64),
-            },
-            launcher_id: 10,
-            launcher_token: token(10, false),
-            user_sid: "S-1-5-21-11-22-33-1001".into(),
-            package_sid: "S-1-15-2-1-2-3-4-5-6-7".into(),
-            baseline: variant(20, false),
-            candidate: variant(30, true),
-            fixture_unchanged: true,
-            launcher_unchanged: true,
-            file_unchanged: true,
-            file_acl_unchanged: true,
-            registry_value_unchanged: true,
-            registry_acl_unchanged: true,
-            profile_deleted: Some(true),
-            driver_complete: true,
-        };
-        (request, result)
-    }
-    #[test]
-    fn synthetic_valid_pair_is_deterministic_but_never_production_acceptance() {
-        let (request, result) = fixture();
-        let compared = result.compare(&request, Some(true)).unwrap();
-        assert!(compared.eligible);
-        assert!(compared.baseline_verified && compared.candidate_verified);
-        assert!(!compared.production_acceptance);
-        assert_eq!(
-            request.profile.hash().unwrap(),
-            paired_controls_digest(&request.profile).unwrap()
-        );
-        assert_eq!(compared.origin, ControlEvidenceOrigin::SyntheticRehearsal);
-        assert_eq!(
-            digest(&compared).unwrap(),
-            digest(&result.compare(&request, Some(true)).unwrap()).unwrap()
-        );
-    }
-    #[test]
-    fn paired_guest_result_matches_guest_commitment_and_never_substitutes_host_version() {
-        let (original, mut result) = fixture();
-        let mut profile = original.profile.clone();
-        profile.expected_host_windows.as_mut().unwrap().revision += 1;
-        let request = PairedControlsRequest::new(
-            &original.run_id,
-            &original.sandbox_id,
-            &original.config_sha256,
-            &original.agent_sha256,
-            profile,
-        )
-        .unwrap();
-        result.profile_sha256 = request.profile.hash().unwrap();
-        result.request_sha256 = request.request_sha256.clone();
-        assert!(result.compare(&request, Some(true)).unwrap().eligible);
-        result.windows = request.profile.approved_host_windows().clone();
-        assert!(result.compare(&request, Some(true)).is_err());
-    }
-
-    #[test]
-    fn baseline_candidate_driver_and_cleanup_failures_are_inconclusive() {
-        let (request, result) = fixture();
-        let mut baseline = result.clone();
-        baseline.baseline.file = ControlReadObservation {
-            resource: ControlResourceKind::FixedFile,
-            stage: ControlReadStage::FileRead,
-            outcome: ControlAccess::NotFound,
-            native_code: Some(2),
-            sha256: None,
-            size_bytes: None,
-        };
-        assert_eq!(
-            baseline.compare(&request, Some(true)).unwrap().reason,
-            PairedComparisonReason::BaselineFailed
-        );
-        for outcome in [
-            ControlAccess::NotFound,
-            ControlAccess::Timeout,
-            ControlAccess::Failure,
-        ] {
-            let mut failed = result.clone();
-            failed.candidate.file = ControlReadObservation {
-                resource: ControlResourceKind::FixedFile,
-                stage: ControlReadStage::FileRead,
-                outcome,
-                native_code: if outcome == ControlAccess::NotFound {
-                    Some(2)
-                } else {
-                    None
-                },
-                sha256: None,
-                size_bytes: None,
-            };
-            let report = failed.compare(&request, Some(true)).unwrap();
-            assert!(!report.eligible);
-            assert_eq!(report.reason, PairedComparisonReason::CandidateFailed);
-        }
-        let mut broken = result.clone();
-        broken.driver_complete = false;
-        assert_eq!(
-            broken.compare(&request, Some(true)).unwrap().reason,
-            PairedComparisonReason::DriverIncomplete
-        );
-        assert_eq!(
-            result.compare(&request, None).unwrap().reason,
-            PairedComparisonReason::CleanupUnknown
-        );
-        let mut changed = result.clone();
-        changed.resources.registry_dacl_after_sha256 = "1".repeat(64);
-        assert_eq!(
-            changed.compare(&request, Some(true)).unwrap().reason,
-            PairedComparisonReason::DriverIncomplete
-        );
-    }
-    #[test]
-    fn denies_tampering_wrong_native_codes_resource_scope_and_token_provenance() {
-        let (request, result) = fixture();
-        for index in 0..12 {
-            let mut mutated = result.clone();
-            match index {
-                0 => mutated.candidate.file.native_code = Some(2),
-                1 => {
-                    mutated.candidate.child_token.as_mut().unwrap().user_sid =
-                        "S-1-5-21-9-8-7-1002".into()
-                }
-                2 => {
-                    mutated
-                        .candidate
-                        .file_process
-                        .self_token
-                        .as_mut()
-                        .unwrap()
-                        .process_id = 987
-                }
-                3 => {
-                    mutated
-                        .baseline
-                        .file_process
-                        .held_token
-                        .as_mut()
-                        .unwrap()
-                        .is_elevated = true
-                }
-                4 => mutated.resources.registry_view = "registry32".into(),
-                5 => mutated.resources.registry_key = "SOFTWARE\\Other".into(),
-                6 => mutated.origin = ControlEvidenceOrigin::NativeWorker,
-                7 => mutated.request_sha256 = "0".repeat(64),
-                8 => mutated.windows.build = 26100,
-                9 => mutated.candidate.child_id = Some(mutated.baseline.file_process.process_id),
-                10 => mutated.candidate.registry.resource = ControlResourceKind::FixedFile,
-                11 => mutated.candidate.registry.stage = ControlReadStage::FileRead,
-                _ => unreachable!(),
-            }
-            assert!(
-                mutated.compare(&request, Some(true)).is_err(),
-                "mutant {index}"
-            );
-        }
-    }
-    #[test]
-    fn driver_failure_versions_preserve_legacy_payloads_and_bind_private_diagnostics() {
-        fn evidence(payload: serde_json::Value) -> (Vec<u8>, String) {
-            let mut log = aiw_evidence::EvidenceLog::new();
-            log.append(aiw_evidence::EvidenceEvent {
-                observed_utc: "not-trusted".into(),
-                kind: "pairedControlsDriverFailure".into(),
-                source: "aiw-guest-agent".into(),
-                payload,
-            })
-            .unwrap();
-            let mut bytes = Vec::new();
-            for record in log.records() {
-                serde_json::to_writer(&mut bytes, record).unwrap();
-                bytes.push(b'\n');
-            }
-            (bytes, log.manifest().unwrap().root_hash)
-        }
-        let (request, _) = fixture();
-        let mut legacy = PairedControlDriverFailure::for_request(&request).unwrap();
-        legacy.schema_version = LEGACY_DRIVER_FAILURE_SCHEMA.into();
-        let legacy_json = serde_json::to_value(&legacy).unwrap();
-        assert!(legacy_json.get("diagnostic").is_none());
-        let roundtrip: PairedControlDriverFailure =
-            serde_json::from_value(legacy_json.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&roundtrip).unwrap(), legacy_json);
-        let (bytes, root) = evidence(legacy_json.clone());
-        verify_paired_driver_failure_evidence(&bytes, &root, &request, &roundtrip).unwrap();
-
-        // Explicit null is not part of the old receipt-bound payload, either.
-        let mut extra_null = legacy_json;
-        extra_null["diagnostic"] = serde_json::Value::Null;
-        let (bytes, root) = evidence(extra_null.clone());
-        let parsed: PairedControlDriverFailure = serde_json::from_value(extra_null).unwrap();
-        assert!(verify_paired_driver_failure_evidence(&bytes, &root, &request, &parsed).is_err());
-
-        let mut current = PairedControlDriverFailure::for_request(&request).unwrap();
-        current.diagnostic = Some("private diagnostic: input custody refused".into());
-        let (bytes, root) = evidence(serde_json::to_value(&current).unwrap());
-        verify_paired_driver_failure_evidence(&bytes, &root, &request, &current).unwrap();
-        assert!(current.progress.is_empty());
-        assert!(current.launcher_token.is_none());
-        let mut changed = current.clone();
-        changed.diagnostic = Some("different private diagnostic".into());
-        assert!(verify_paired_driver_failure_evidence(&bytes, &root, &request, &changed).is_err());
-        changed.schema_version = LEGACY_DRIVER_FAILURE_SCHEMA.into();
-        assert!(changed.validate(&request).is_err());
-        changed.diagnostic = None;
-        changed.schema_version = "aiw.dev/paired-controls-driver-failure/v0alpha99".into();
-        assert!(changed.validate(&request).is_err());
-    }
-
-    #[test]
-    fn driver_failure_diagnostics_have_a_unicode_scalar_and_control_character_bound() {
-        let (request, _) = fixture();
-        let mut failure = PairedControlDriverFailure::for_request(&request).unwrap();
-        failure.diagnostic = Some("🧪".repeat(MAX_PAIRED_DRIVER_DIAGNOSTIC_CHARS));
-        failure.validate(&request).unwrap();
-        failure.diagnostic = Some("🧪".repeat(MAX_PAIRED_DRIVER_DIAGNOSTIC_CHARS + 1));
-        assert!(failure.validate(&request).is_err());
-        for value in ["private\nline", "private\0value", "private\u{7f}value"] {
-            failure.diagnostic = Some(value.into());
-            assert!(failure.validate(&request).is_err());
-        }
-    }
-
-    #[test]
-    fn historical_source_commitments_remain_readable_but_cannot_prepare_new_requests() {
-        let (request, mut result) = fixture();
-        let mut historical = request.profile.clone();
-        historical.source_sha256 = "9".repeat(64);
-        assert!(historical.validate().is_err());
-        assert!(historical.validate_historical().is_ok());
-        assert!(
-            PairedControlsRequest::new(
-                &request.run_id,
-                &request.sandbox_id,
-                &request.config_sha256,
-                &request.agent_sha256,
-                historical.clone()
-            )
-            .is_err()
-        );
-        let retained = PairedControlsRequest::from_retained_binding(
-            &request.run_id,
-            &request.sandbox_id,
-            &request.config_sha256,
-            &request.agent_sha256,
-            historical,
-        )
-        .unwrap();
-        result.request_sha256 = retained.request_sha256.clone();
-        result.profile_sha256 = retained.profile.hash().unwrap();
-        assert!(result.compare(&retained, Some(true)).is_ok());
-        assert_eq!(retained.hash().unwrap(), retained.request_sha256);
-    }
-    #[test]
-    fn raw_native_mapping_preserves_missing_denied_timeout_and_validates_scope() {
-        let case = |id, mode: &str, result: serde_json::Value| CollectedControlCase {
-            process: invocation(id, true),
-            report: Some(
-                serde_json::json!({"schemaVersion":"aiw.dev/control-fixture-report/v0alpha1","mode":mode,"ownProcessToken":token(id,true),"result":result}),
-            ),
-        };
-        let file = case(
-            30,
-            "readCanary",
-            serde_json::json!({"status":"readCanary","outcome":{"kind":"accessDenied","nativeCode":5}}),
-        );
-        let registry = case(
-            31,
-            "readRegistry",
-            serde_json::json!({"status":"readRegistry","probe":{"scope":{"hive":"HKLM","view":"registry64","key":"SOFTWARE\\AIWControlCanary","value":"Canary"},"outcome":{"kind":"notFound","nativeCode":2,"stage":"openKey"}}}),
-        );
-        let child = case(
-            32,
-            "child",
-            serde_json::json!({"status":"childTimeout","childProcessId":33,"cleanupVerified":true}),
-        );
-        let observed =
-            normalize_control_variant(file.clone(), registry.clone(), child.clone()).unwrap();
-        assert_eq!(observed.file.outcome, ControlAccess::AccessDenied);
-        assert_eq!(observed.registry.outcome, ControlAccess::NotFound);
-        assert_eq!(observed.child_outcome, ControlAccess::Timeout);
-        assert!(observed.child_token.is_none());
-        let mut wrong = registry.clone();
-        wrong.report.as_mut().unwrap()["result"]["probe"]["scope"]["view"] =
-            serde_json::json!("registry32");
-        assert!(normalize_control_variant(file.clone(), wrong, child.clone()).is_err());
-        let mut timed_out = file;
-        timed_out.process.timed_out = true;
-        assert_eq!(
-            normalize_control_variant(timed_out, registry, child)
-                .unwrap()
-                .file
-                .outcome,
-            ControlAccess::Timeout
-        );
-    }
-    #[test]
-    fn incomplete_process_observations_never_gain_verified_functions() {
-        let (request, mut result) = fixture();
-        result.baseline.child_process.timed_out = true;
-        result.baseline.child_token = None;
-        let compared = result.compare(&request, Some(true)).unwrap();
-        assert!(!compared.baseline_verified);
-        assert!(!compared.eligible);
-        let (request, mut result) = fixture();
-        result.candidate.registry_process.self_token = None;
-        assert!(
-            !result
-                .compare(&request, Some(true))
-                .unwrap()
-                .candidate_verified
-        );
-    }
-}
-
 /// One exact receipt-bound event; accepts failed/inconclusive measurements as
 /// observations, never reconstructs success from a process exit code.
 pub fn verify_paired_controls_evidence(
@@ -1392,4 +951,445 @@ pub fn normalize_control_case(
     });
     result.outcome = outcome;
     Ok((case.process, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiw_probe::paired_controls::{PairedControlPolicy, paired_control_source_sha256};
+    use aiw_token::{ElevationType, IntegrityEvidence};
+    fn token(id: u32, candidate: bool) -> TokenEvidence {
+        let rid = if candidate { 4096 } else { 8192 };
+        TokenEvidence {
+            schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
+            process_id: id,
+            token_type: TokenType::Primary,
+            impersonation_level: None,
+            is_app_container: candidate,
+            app_container_sid: candidate.then(|| "S-1-15-2-1-2-3-4-5-6-7".into()),
+            user_sid: "S-1-5-21-11-22-33-1001".into(),
+            integrity: IntegrityEvidence {
+                sid: format!("S-1-16-{rid}"),
+                rid,
+                level: if candidate {
+                    IntegrityLevel::Low
+                } else {
+                    IntegrityLevel::Medium
+                },
+            },
+            elevation_type: ElevationType::Default,
+            is_elevated: false,
+            capabilities: vec![],
+            restricted_sid_count: 0,
+        }
+    }
+    fn invocation(id: u32, candidate: bool) -> PairedInvocation {
+        PairedInvocation {
+            process_id: id,
+            exit_code: Some(0),
+            timed_out: false,
+            held_token: Some(token(id, candidate)),
+            self_token: Some(token(id, candidate)),
+            job_empty: Some(true),
+        }
+    }
+    fn read(bytes: &[u8], candidate: bool) -> ControlReadObservation {
+        ControlReadObservation {
+            resource: if bytes == PAIRED_CONTROL_FILE_BYTES {
+                ControlResourceKind::FixedFile
+            } else {
+                ControlResourceKind::FixedRegistry64
+            },
+            stage: if bytes == PAIRED_CONTROL_FILE_BYTES {
+                ControlReadStage::FileRead
+            } else if candidate {
+                ControlReadStage::OpenKey
+            } else {
+                ControlReadStage::QueryValue
+            },
+            outcome: if candidate {
+                ControlAccess::AccessDenied
+            } else {
+                ControlAccess::Success
+            },
+            native_code: candidate.then_some(5),
+            size_bytes: (!candidate).then_some(29),
+            sha256: (!candidate).then(|| hex::encode(Sha256::digest(bytes))),
+        }
+    }
+    fn variant(id: u32, candidate: bool) -> PairedVariant {
+        PairedVariant {
+            file_process: invocation(id, candidate),
+            file: read(PAIRED_CONTROL_FILE_BYTES, candidate),
+            registry_process: invocation(id + 1, candidate),
+            registry: read(PAIRED_CONTROL_REGISTRY_BYTES, candidate),
+            child_process: invocation(id + 2, candidate),
+            child_id: Some(id + 3),
+            child_token: Some(token(id + 3, candidate)),
+            child_stdout_bytes: Some(0),
+            child_outcome: ControlAccess::Success,
+        }
+    }
+    fn fixture() -> (PairedControlsRequest, PairedControlResult) {
+        let windows = aiw_probe::WindowsVersionObservation {
+            major: 10,
+            minor: 0,
+            build: 28000,
+            revision: 1,
+            observer_architecture: "x86_64".into(),
+        };
+        let profile = PairedControlProfile {
+            revision: aiw_probe::PAIRED_CONTROL_REVISION.into(),
+            source_sha256: paired_control_source_sha256(),
+            fixture_sha256: "d".repeat(64),
+            fixture_size_bytes: 10,
+            launcher_sha256: "d".repeat(64),
+            launcher_size_bytes: 10,
+            origin: ControlEvidenceOrigin::SyntheticRehearsal,
+            expected_windows: windows.clone(),
+            expected_host_windows: Some(windows.clone()),
+            policy: PairedControlPolicy::ClassicAppContainerNoCapabilitiesFixedChildOutputGrant,
+        };
+        let request = PairedControlsRequest::new(
+            "paired-one",
+            "12345678-1234-4234-8234-123456789abc",
+            &"c".repeat(64),
+            &"d".repeat(64),
+            profile,
+        )
+        .unwrap();
+        let result = PairedControlResult {
+            schema_version: PAIRED_CONTROL_RESULT_SCHEMA.into(),
+            run_id: request.run_id.clone(),
+            sandbox_id: request.sandbox_id.clone(),
+            request_sha256: request.request_sha256.clone(),
+            profile_sha256: request.profile.hash().unwrap(),
+            origin: request.profile.origin,
+            windows,
+            resources: PairedControlResources {
+                file_path: r"C:\AIW\Control\SharedCanary\canary.txt".into(),
+                file_sha256: hex::encode(Sha256::digest(PAIRED_CONTROL_FILE_BYTES)),
+                file_size_bytes: 29,
+                file_dacl_before_sha256: "e".repeat(64),
+                file_dacl_after_sha256: "e".repeat(64),
+                registry_hive: "HKLM".into(),
+                registry_view: "registry64".into(),
+                registry_key: r"SOFTWARE\AIWControlCanary".into(),
+                registry_value: "Canary".into(),
+                registry_type: "binary".into(),
+                registry_sha256: hex::encode(Sha256::digest(PAIRED_CONTROL_REGISTRY_BYTES)),
+                registry_size_bytes: 29,
+                registry_dacl_before_sha256: "f".repeat(64),
+                registry_dacl_after_sha256: "f".repeat(64),
+            },
+            launcher_id: 10,
+            launcher_token: token(10, false),
+            user_sid: "S-1-5-21-11-22-33-1001".into(),
+            package_sid: "S-1-15-2-1-2-3-4-5-6-7".into(),
+            baseline: variant(20, false),
+            candidate: variant(30, true),
+            fixture_unchanged: true,
+            launcher_unchanged: true,
+            file_unchanged: true,
+            file_acl_unchanged: true,
+            registry_value_unchanged: true,
+            registry_acl_unchanged: true,
+            profile_deleted: Some(true),
+            driver_complete: true,
+        };
+        (request, result)
+    }
+    #[test]
+    fn synthetic_valid_pair_is_deterministic_but_never_production_acceptance() {
+        let (request, result) = fixture();
+        let compared = result.compare(&request, Some(true)).unwrap();
+        assert!(compared.eligible);
+        assert!(compared.baseline_verified && compared.candidate_verified);
+        assert!(!compared.production_acceptance);
+        assert_eq!(
+            request.profile.hash().unwrap(),
+            paired_controls_digest(&request.profile).unwrap()
+        );
+        assert_eq!(compared.origin, ControlEvidenceOrigin::SyntheticRehearsal);
+        assert_eq!(
+            digest(&compared).unwrap(),
+            digest(&result.compare(&request, Some(true)).unwrap()).unwrap()
+        );
+    }
+    #[test]
+    fn paired_guest_result_matches_guest_commitment_and_never_substitutes_host_version() {
+        let (original, mut result) = fixture();
+        let mut profile = original.profile.clone();
+        profile.expected_host_windows.as_mut().unwrap().revision += 1;
+        let request = PairedControlsRequest::new(
+            &original.run_id,
+            &original.sandbox_id,
+            &original.config_sha256,
+            &original.agent_sha256,
+            profile,
+        )
+        .unwrap();
+        result.profile_sha256 = request.profile.hash().unwrap();
+        result.request_sha256 = request.request_sha256.clone();
+        assert!(result.compare(&request, Some(true)).unwrap().eligible);
+        result.windows = request.profile.approved_host_windows().clone();
+        assert!(result.compare(&request, Some(true)).is_err());
+    }
+
+    #[test]
+    fn baseline_candidate_driver_and_cleanup_failures_are_inconclusive() {
+        let (request, result) = fixture();
+        let mut baseline = result.clone();
+        baseline.baseline.file = ControlReadObservation {
+            resource: ControlResourceKind::FixedFile,
+            stage: ControlReadStage::FileRead,
+            outcome: ControlAccess::NotFound,
+            native_code: Some(2),
+            sha256: None,
+            size_bytes: None,
+        };
+        assert_eq!(
+            baseline.compare(&request, Some(true)).unwrap().reason,
+            PairedComparisonReason::BaselineFailed
+        );
+        for outcome in [
+            ControlAccess::NotFound,
+            ControlAccess::Timeout,
+            ControlAccess::Failure,
+        ] {
+            let mut failed = result.clone();
+            failed.candidate.file = ControlReadObservation {
+                resource: ControlResourceKind::FixedFile,
+                stage: ControlReadStage::FileRead,
+                outcome,
+                native_code: if outcome == ControlAccess::NotFound {
+                    Some(2)
+                } else {
+                    None
+                },
+                sha256: None,
+                size_bytes: None,
+            };
+            let report = failed.compare(&request, Some(true)).unwrap();
+            assert!(!report.eligible);
+            assert_eq!(report.reason, PairedComparisonReason::CandidateFailed);
+        }
+        let mut broken = result.clone();
+        broken.driver_complete = false;
+        assert_eq!(
+            broken.compare(&request, Some(true)).unwrap().reason,
+            PairedComparisonReason::DriverIncomplete
+        );
+        assert_eq!(
+            result.compare(&request, None).unwrap().reason,
+            PairedComparisonReason::CleanupUnknown
+        );
+        let mut changed = result.clone();
+        changed.resources.registry_dacl_after_sha256 = "1".repeat(64);
+        assert_eq!(
+            changed.compare(&request, Some(true)).unwrap().reason,
+            PairedComparisonReason::DriverIncomplete
+        );
+    }
+    #[test]
+    fn denies_tampering_wrong_native_codes_resource_scope_and_token_provenance() {
+        let (request, result) = fixture();
+        for index in 0..12 {
+            let mut mutated = result.clone();
+            match index {
+                0 => mutated.candidate.file.native_code = Some(2),
+                1 => {
+                    mutated.candidate.child_token.as_mut().unwrap().user_sid =
+                        "S-1-5-21-9-8-7-1002".into()
+                }
+                2 => {
+                    mutated
+                        .candidate
+                        .file_process
+                        .self_token
+                        .as_mut()
+                        .unwrap()
+                        .process_id = 987
+                }
+                3 => {
+                    mutated
+                        .baseline
+                        .file_process
+                        .held_token
+                        .as_mut()
+                        .unwrap()
+                        .is_elevated = true
+                }
+                4 => mutated.resources.registry_view = "registry32".into(),
+                5 => mutated.resources.registry_key = "SOFTWARE\\Other".into(),
+                6 => mutated.origin = ControlEvidenceOrigin::NativeWorker,
+                7 => mutated.request_sha256 = "0".repeat(64),
+                8 => mutated.windows.build = 26100,
+                9 => mutated.candidate.child_id = Some(mutated.baseline.file_process.process_id),
+                10 => mutated.candidate.registry.resource = ControlResourceKind::FixedFile,
+                11 => mutated.candidate.registry.stage = ControlReadStage::FileRead,
+                _ => unreachable!(),
+            }
+            assert!(
+                mutated.compare(&request, Some(true)).is_err(),
+                "mutant {index}"
+            );
+        }
+    }
+    #[test]
+    fn driver_failure_versions_preserve_legacy_payloads_and_bind_private_diagnostics() {
+        fn evidence(payload: serde_json::Value) -> (Vec<u8>, String) {
+            let mut log = aiw_evidence::EvidenceLog::new();
+            log.append(aiw_evidence::EvidenceEvent {
+                observed_utc: "not-trusted".into(),
+                kind: "pairedControlsDriverFailure".into(),
+                source: "aiw-guest-agent".into(),
+                payload,
+            })
+            .unwrap();
+            let mut bytes = Vec::new();
+            for record in log.records() {
+                serde_json::to_writer(&mut bytes, record).unwrap();
+                bytes.push(b'\n');
+            }
+            (bytes, log.manifest().unwrap().root_hash)
+        }
+        let (request, _) = fixture();
+        let mut legacy = PairedControlDriverFailure::for_request(&request).unwrap();
+        legacy.schema_version = LEGACY_DRIVER_FAILURE_SCHEMA.into();
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("diagnostic").is_none());
+        let roundtrip: PairedControlDriverFailure =
+            serde_json::from_value(legacy_json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&roundtrip).unwrap(), legacy_json);
+        let (bytes, root) = evidence(legacy_json.clone());
+        verify_paired_driver_failure_evidence(&bytes, &root, &request, &roundtrip).unwrap();
+
+        // Explicit null is not part of the old receipt-bound payload, either.
+        let mut extra_null = legacy_json;
+        extra_null["diagnostic"] = serde_json::Value::Null;
+        let (bytes, root) = evidence(extra_null.clone());
+        let parsed: PairedControlDriverFailure = serde_json::from_value(extra_null).unwrap();
+        assert!(verify_paired_driver_failure_evidence(&bytes, &root, &request, &parsed).is_err());
+
+        let mut current = PairedControlDriverFailure::for_request(&request).unwrap();
+        current.diagnostic = Some("private diagnostic: input custody refused".into());
+        let (bytes, root) = evidence(serde_json::to_value(&current).unwrap());
+        verify_paired_driver_failure_evidence(&bytes, &root, &request, &current).unwrap();
+        assert!(current.progress.is_empty());
+        assert!(current.launcher_token.is_none());
+        let mut changed = current.clone();
+        changed.diagnostic = Some("different private diagnostic".into());
+        assert!(verify_paired_driver_failure_evidence(&bytes, &root, &request, &changed).is_err());
+        changed.schema_version = LEGACY_DRIVER_FAILURE_SCHEMA.into();
+        assert!(changed.validate(&request).is_err());
+        changed.diagnostic = None;
+        changed.schema_version = "aiw.dev/paired-controls-driver-failure/v0alpha99".into();
+        assert!(changed.validate(&request).is_err());
+    }
+
+    #[test]
+    fn driver_failure_diagnostics_have_a_unicode_scalar_and_control_character_bound() {
+        let (request, _) = fixture();
+        let mut failure = PairedControlDriverFailure::for_request(&request).unwrap();
+        failure.diagnostic = Some("🧪".repeat(MAX_PAIRED_DRIVER_DIAGNOSTIC_CHARS));
+        failure.validate(&request).unwrap();
+        failure.diagnostic = Some("🧪".repeat(MAX_PAIRED_DRIVER_DIAGNOSTIC_CHARS + 1));
+        assert!(failure.validate(&request).is_err());
+        for value in ["private\nline", "private\0value", "private\u{7f}value"] {
+            failure.diagnostic = Some(value.into());
+            assert!(failure.validate(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn historical_source_commitments_remain_readable_but_cannot_prepare_new_requests() {
+        let (request, mut result) = fixture();
+        let mut historical = request.profile.clone();
+        historical.source_sha256 = "9".repeat(64);
+        assert!(historical.validate().is_err());
+        assert!(historical.validate_historical().is_ok());
+        assert!(
+            PairedControlsRequest::new(
+                &request.run_id,
+                &request.sandbox_id,
+                &request.config_sha256,
+                &request.agent_sha256,
+                historical.clone()
+            )
+            .is_err()
+        );
+        let retained = PairedControlsRequest::from_retained_binding(
+            &request.run_id,
+            &request.sandbox_id,
+            &request.config_sha256,
+            &request.agent_sha256,
+            historical,
+        )
+        .unwrap();
+        result.request_sha256 = retained.request_sha256.clone();
+        result.profile_sha256 = retained.profile.hash().unwrap();
+        assert!(result.compare(&retained, Some(true)).is_ok());
+        assert_eq!(retained.hash().unwrap(), retained.request_sha256);
+    }
+    #[test]
+    fn raw_native_mapping_preserves_missing_denied_timeout_and_validates_scope() {
+        let case = |id, mode: &str, result: serde_json::Value| CollectedControlCase {
+            process: invocation(id, true),
+            report: Some(
+                serde_json::json!({"schemaVersion":"aiw.dev/control-fixture-report/v0alpha1","mode":mode,"ownProcessToken":token(id,true),"result":result}),
+            ),
+        };
+        let file = case(
+            30,
+            "readCanary",
+            serde_json::json!({"status":"readCanary","outcome":{"kind":"accessDenied","nativeCode":5}}),
+        );
+        let registry = case(
+            31,
+            "readRegistry",
+            serde_json::json!({"status":"readRegistry","probe":{"scope":{"hive":"HKLM","view":"registry64","key":"SOFTWARE\\AIWControlCanary","value":"Canary"},"outcome":{"kind":"notFound","nativeCode":2,"stage":"openKey"}}}),
+        );
+        let child = case(
+            32,
+            "child",
+            serde_json::json!({"status":"childTimeout","childProcessId":33,"cleanupVerified":true}),
+        );
+        let observed =
+            normalize_control_variant(file.clone(), registry.clone(), child.clone()).unwrap();
+        assert_eq!(observed.file.outcome, ControlAccess::AccessDenied);
+        assert_eq!(observed.registry.outcome, ControlAccess::NotFound);
+        assert_eq!(observed.child_outcome, ControlAccess::Timeout);
+        assert!(observed.child_token.is_none());
+        let mut wrong = registry.clone();
+        wrong.report.as_mut().unwrap()["result"]["probe"]["scope"]["view"] =
+            serde_json::json!("registry32");
+        assert!(normalize_control_variant(file.clone(), wrong, child.clone()).is_err());
+        let mut timed_out = file;
+        timed_out.process.timed_out = true;
+        assert_eq!(
+            normalize_control_variant(timed_out, registry, child)
+                .unwrap()
+                .file
+                .outcome,
+            ControlAccess::Timeout
+        );
+    }
+    #[test]
+    fn incomplete_process_observations_never_gain_verified_functions() {
+        let (request, mut result) = fixture();
+        result.baseline.child_process.timed_out = true;
+        result.baseline.child_token = None;
+        let compared = result.compare(&request, Some(true)).unwrap();
+        assert!(!compared.baseline_verified);
+        assert!(!compared.eligible);
+        let (request, mut result) = fixture();
+        result.candidate.registry_process.self_token = None;
+        assert!(
+            !result
+                .compare(&request, Some(true))
+                .unwrap()
+                .candidate_verified
+        );
+    }
 }
