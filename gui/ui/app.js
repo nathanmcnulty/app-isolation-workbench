@@ -298,8 +298,10 @@
       const title = element("th", role);
       title.scope = "row";
       const result = document.createElement("tr");
+      const verdict = Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured";
+      const detail = window.AiwDisplay.assessmentComparisonFailure(run);
       result.replaceChildren(title, element("td", run.runId), element("td", mode),
-        element("td", Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured"), element("td", cleanup));
+        element("td", detail ? `${verdict} · ${detail}` : verdict), element("td", cleanup));
       return result;
     };
     for (const [role, button, workspaceId, runId, useButton] of inputs) {
@@ -431,8 +433,11 @@
       text("msiDiscoveryRegistration", registration[d.beforeInstall.status] + " → " + registration[d.afterInstall.status]);
       text("msiDiscoveryCleanup", result.recordedCleanupVerified ? "Verified" : "Unverified");
       const count = d.candidates.length;
+      const summary = count === 0
+        ? (d.candidateScanComplete ? "No eligible launch candidates found." : "No eligible launch candidates found so far.")
+        : count + (count === 1 ? " eligible launch candidate found." : " eligible launch candidates found.");
       text("msiDiscoveryScan", (d.candidateScanComplete ? "Scan complete. " : "Scan incomplete. ") +
-        (count === 0 ? "No executable key paths were observed." : count + (count === 1 ? " executable key path observed." : " executable key paths observed.")));
+        summary + " Only executable MSI component key paths under C:\\Program Files are eligible.");
       $("msiDiscoveryCandidates").replaceChildren(...d.candidates.map(candidate => {
         const row = document.createElement("tr");
         row.replaceChildren(...[candidate.relativePath, candidate.componentCode, candidate.sizeBytes, candidate.sha256].map(value => {

@@ -401,7 +401,8 @@ test("retained comparison shows backend scope and clears the selected pair on ed
   const baselineWorkspace = "C:\\retained\\ordinary";
   const candidateWorkspace = "C:\\retained\\appcontainer";
   const ordinary = { runId: "assessment-ordinary", mode: "ordinary", workflowStatus: "passed", cleanupVerified: true };
-  const appContainer = { runId: "assessment-appcontainer", mode: "classicAppContainer", workflowStatus: "failed", cleanupVerified: true };
+  const appContainer = { runId: "assessment-appcontainer", mode: "classicAppContainer", workflowStatus: "failed", cleanupVerified: true,
+    failure: { step: { index: 2, kind: "expectExitCode" }, exitCode: 2 } };
   let chosen = baselineWorkspace;
   let comparison = { comparable: true, baseline: ordinary, candidate: appContainer, gaps: ["Descendants unmeasured <control>\u202e"] };
   const { element, calls, setResultsVisible, focused } = await retainedResultsFixture((name, args) => {
@@ -439,9 +440,16 @@ test("retained comparison shows backend scope and clears the selected pair on ed
   assert.equal(element("assessmentComparisonResult").hidden, false);
   assert.deepEqual(element("assessmentComparisonRuns").children.map(row => row.children.map(cell => cell.textContent)), [
     ["Baseline", ordinary.runId, "Ordinary", "Passed", "Verified"],
-    ["Candidate", appContainer.runId, "Classic AppContainer", "Failed", "Verified"],
+    ["Candidate", appContainer.runId, "Classic AppContainer", "Failed · Step 3: Check exit code · Application exited 2", "Verified"],
   ]);
   assert.equal(element("assessmentComparisonGaps").children[0].textContent, "Descendants unmeasured <control>\\u202e");
+
+  comparison = { ...comparison, candidate: { ...appContainer, failure: { assertionIndex: 0 } } };
+  await compare();
+  assert.equal(element("assessmentComparisonRuns").children[1].children[3].textContent, "Failed · Assertion 1 failed");
+  comparison = { ...comparison, candidate: { ...appContainer, failure: { step: { index: 1, kind: "launch" }, timedOut: true } } };
+  await compare();
+  assert.equal(element("assessmentComparisonRuns").children[1].children[3].textContent, "Failed · Step 2: Launch application · Application timed out");
 
   chosen = null;
   await element("chooseComparisonBaseline").handlers.click();
@@ -577,22 +585,32 @@ test("install discovery renders the bounded verified roster and discards refused
   assert.equal(element("msiDiscoveryProduct").textContent, productCode);
   assert.equal(element("msiDiscoveryRegistration").textContent, "Not registered → Installed");
   assert.equal(element("msiDiscoveryCleanup").textContent, "Verified");
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan complete\. No executable key paths were observed\./);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan complete. No eligible launch candidates found. Only executable MSI component key paths under C:\\Program Files are eligible.");
   assert.equal(element("msiDiscoveryTable").hidden, true);
 
   d.candidateScanComplete = false;
   await open.handlers.click();
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. No executable key paths were observed\./);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan incomplete. No eligible launch candidates found so far. Only executable MSI component key paths under C:\\Program Files are eligible.");
   d.candidates = ["Vendor\\a.EXE", "Vendor\\Mixed<fixture>\u202e.exe"].map((relativePath, i) =>
     ({ relativePath, componentCode: productCode, sizeBytes: 1024 + i, sha256: String(i + 1).repeat(64) }));
   await open.handlers.click();
   assert.equal(element("msiDiscoveryTable").hidden, false);
-  assert.match(element("msiDiscoveryScan").textContent, /^Scan incomplete\. 2 executable key paths observed/);
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan incomplete. 2 eligible launch candidates found. Only executable MSI component key paths under C:\\Program Files are eligible.");
   const rows = element("msiDiscoveryCandidates");
   assert.deepEqual(rows.children.map(row => row.children.map(cell => cell.textContent)), [
     ["Vendor\\a.EXE", productCode, "1024", "1".repeat(64)],
     ["Vendor\\Mixed<fixture>\\u202e.exe", productCode, "1025", "2".repeat(64)],
   ]);
+  d.candidateScanComplete = true;
+  d.candidates = d.candidates.slice(0, 1);
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan complete. 1 eligible launch candidate found. Only executable MSI component key paths under C:\\Program Files are eligible.");
+  assert.equal(rows.children.length, 1);
+
   respond = () => { throw new Error("run has no verified install discovery"); };
   await open.handlers.click();
   assert.equal(element("msiDiscoveryResult").hidden, true);
