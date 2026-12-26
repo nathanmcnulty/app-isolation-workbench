@@ -44,7 +44,7 @@ function New-Descriptor([string]$Version = '7.6.9') {
     [pscustomobject]@{edition='Core';version=$Version;prerelease='';architecture='X64';executable='C:\Program Files\PowerShell\7\pwsh.exe';psHome='C:\Program Files\PowerShell\7'}
 }
 $accepted = 0
-foreach ($version in @('7.6.0','7.6.5','7.6.7','7.6.9','7.6.123')) {
+foreach ($version in @('7.6.0','7.6.5','7.6.11','7.6.9','7.6.123')) {
     if ((Get-AiwCiRuntimeDisposition (New-Descriptor $version)) -cne 'reuse') { throw "Compatible patch rejected: $version" }
     $accepted++
 }
@@ -63,12 +63,12 @@ foreach ($change in @(
 }
 if ((Get-AiwCiRuntimeDisposition $null) -cne 'install' -or (Get-AiwCiRuntimeDisposition (New-Descriptor '7.5.4')) -cne 'install') { throw 'Missing/older selection did not choose the pinned fallback' }
 
-function Invoke-SelectionCase([object]$Before, [object]$After, [string]$Hash = 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0', [int]$ExitCode = 0) {
+function Invoke-SelectionCase([object]$Before, [object]$After, [string]$Hash = '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87', [int]$ExitCode = 0) {
     $state = @{reads=0;downloads=0;installs=0;error=$null}
     function Read-AiwCiRuntime { $state.reads++; if ($state.reads -eq 1) { $Before } else { $After } }
     function Invoke-WebRequest {
         param($Uri,$OutFile)
-        if ($Uri -cne 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi') { throw 'Unexpected fallback download' }
+        if ($Uri -cne 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi') { throw 'Unexpected fallback download' }
         $state.downloads++
     }
     function Get-FileHash { param($LiteralPath,$Algorithm) [pscustomobject]@{Hash=$Hash} }
@@ -76,7 +76,7 @@ function Invoke-SelectionCase([object]$Before, [object]$After, [string]$Hash = '
         param($FilePath,$ArgumentList,[switch]$Wait,[switch]$PassThru)
         if ($FilePath -cne 'msiexec.exe' -or -not $Wait -or -not $PassThru -or
             @('/quiet','/norestart','/L*v','ENABLE_PSREMOTING=0','REGISTER_MANIFEST=0','ADD_PATH=1' | Where-Object { $_ -notin $ArgumentList }).Count) { throw 'Unsafe fallback installer arguments' }
-        if ($ArgumentList[1] -cne ('"' + (Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi') + '"') -or
+        if ($ArgumentList[1] -cne ('"' + (Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi') + '"') -or
             $ArgumentList[5] -cne ('"' + (Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log') + '"')) { throw 'Installer paths are not quoted' }
         $state.installs++
         [pscustomobject]@{ExitCode=$ExitCode}
@@ -92,8 +92,8 @@ function Invoke-SelectionCase([object]$Before, [object]$After, [string]$Hash = '
 }
 $cases = @(
     @{name='reuse';before=(New-Descriptor);after=$null;downloads=0;installs=0;reads=1;error=$null},
-    @{name='older';before=(New-Descriptor '7.5.4');after=(New-Descriptor '7.6.7');downloads=1;installs=1;reads=2;error=$null},
-    @{name='missing after bootstrap';before=$null;after=(New-Descriptor '7.6.7');downloads=1;installs=1;reads=2;error=$null},
+    @{name='older';before=(New-Descriptor '7.5.4');after=(New-Descriptor '7.6.11');downloads=1;installs=1;reads=2;error=$null},
+    @{name='missing after bootstrap';before=$null;after=(New-Descriptor '7.6.11');downloads=1;installs=1;reads=2;error=$null},
     @{name='reboot exit';before=$null;after=(New-Descriptor);exit=3010;downloads=1;installs=1;reads=2;error=$null},
     @{name='newer series';before=(New-Descriptor '7.7.0');after=$null;downloads=0;installs=0;reads=1;error='no automatic downgrade'},
     @{name='hash mismatch';before=$null;after=(New-Descriptor);hash=('0'*64);downloads=1;installs=0;reads=1;error='hash differs'},

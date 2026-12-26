@@ -23,7 +23,7 @@ Choose a concrete slice and the checks relevant to its changes. Run selected che
 ./scripts/check-local.ps1 -Check Governance
 ```
 
-Stable x64 PowerShell Core 7.6 or later is required; previews and compatibility sessions are rejected. Recommend 7.6.7. Inert local tests may explicitly select an already available validated Core image through the test-only `AIW_TEST_PWSH` path; privileged execution always selects the fixed machine runtime and proves its identity. See the [runtime migration record](handoffs/2026-10-24-powershell76/VALIDATION.md). The helper runs from its own checkout, deduplicates checks, runs them sequentially, and stops on the first failure with exit 1. Cargo checks use locked offline dependencies; missing cached dependencies/toolchains are prerequisites, not permission to install or alter the lockfile automatically. `Msrv` uses Rust 1.88.0 for the core. Hosted CI checks the desktop separately at its Rust 1.92 minimum. Keep these aligned with manifests and CI.
+Stable x64 PowerShell Core 7.6 or later is required; previews and compatibility sessions are rejected. Recommend 7.6.11. Inert local tests may explicitly select an already available validated Core image through the test-only `AIW_TEST_PWSH` path; privileged execution always selects the fixed machine runtime and proves its identity. See the [runtime migration record](handoffs/2026-10-24-powershell76/VALIDATION.md). The helper runs from its own checkout, deduplicates checks, runs them sequentially, and stops on the first failure with exit 1. Cargo checks use locked offline dependencies; missing cached dependencies/toolchains are prerequisites, not permission to install or alter the lockfile automatically. `Msrv` uses Rust 1.88.0 for the core. Hosted CI checks the desktop separately at its Rust 1.92 minimum. Keep these aligned with manifests and CI.
 
 Each invocation writes a fresh `%TEMP%\aiw-local-checks-<uuid>` directory containing full stdout/stderr files, incremental `checks.json`, and final `summary.json`. The console contains a short JSON result and bounded excerpts on failure. Inspect the relevant log if the excerpt is insufficient. Logs are not uploaded, automatically deleted, or reused to skip checks. HEAD and before/after status are diagnostic context, not a hash of uncommitted contents or proof that another process left files untouched. An interrupted invocation can retain partial logs without a final summary; do not count it as passed.
 
@@ -100,7 +100,7 @@ That check asserts the process is unelevated before acquiring the mutex; an elev
 
 `ci.yml` accepts any stable x64 Core **7.6.x** patch at the canonical machine path.
 It reuses a compatible installed runtime without downloading or reinstalling it.
-The reviewed 7.6.7 MSI/hash is only a fallback for an older or missing selected
+The reviewed 7.6.11 MSI/hash is only a fallback for an older or missing selected
 runtime after the trusted bootstrap is staged. Installation failures include the
 MSI exit code and log tail. A missing/broken initial Core bootstrap, prerelease,
 unexpected identity, or newer incompatible series requires a supported hosted
