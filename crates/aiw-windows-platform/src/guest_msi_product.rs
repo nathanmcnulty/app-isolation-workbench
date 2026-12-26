@@ -604,6 +604,32 @@ pub fn execute_reviewed_msi_launch(
     })
 }
 
+// INSTALLSTATE values from the Windows SDK msi.h.
+const INSTALLSTATE_NOTUSED: i32 = -7;
+const INSTALLSTATE_ABSENT: i32 = 2;
+const INSTALLSTATE_LOCAL: i32 = 3;
+const INSTALLSTATE_SOURCE: i32 = 4;
+
+/// A successful nonlocal result is not a candidate. Unexpected lookup results
+/// and malformed local paths leave the inventory incomplete.
+fn decode_component_path(state: i32, buffer: &[u16], length: u32) -> Result<Option<String>, ()> {
+    match state {
+        INSTALLSTATE_NOTUSED | INSTALLSTATE_ABSENT | INSTALLSTATE_SOURCE => Ok(None),
+        INSTALLSTATE_LOCAL => {
+            let length = length as usize;
+            // On insufficient space MSI reports the required count excluding
+            // the terminator; a complete result must include room for it.
+            if length == 0 || buffer.get(length) != Some(&0) || buffer[..length].contains(&0) {
+                return Err(());
+            }
+            String::from_utf16(&buffer[..length])
+                .map(Some)
+                .map_err(|_| ())
+        }
+        _ => Err(()),
+    }
+}
+
 fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchCandidate>, bool) {
     use aiw_provider_wsb::{MAX_MSI_LAUNCH_CANDIDATES, MsiLaunchCandidate};
     use std::path::Path;
@@ -695,15 +721,13 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
                 &mut length,
             )
         };
-        if state != 3 {
-            continue;
-        } // INSTALLSTATE_LOCAL
-        let Some(text) = buffer
-            .get(..length as usize)
-            .and_then(|slice| String::from_utf16(slice).ok())
-        else {
-            complete = false;
-            continue;
+        let text = match decode_component_path(state, &buffer, length) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(()) => {
+                complete = false;
+                continue;
+            }
         };
         let path = Path::new(&text);
         let Ok(relative) = path.strip_prefix(r"C:\Program Files") else {
@@ -789,6 +813,33 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(failed.contains(original) && failed.contains("containment cleanup also failed"));
+    }
+
+    #[test]
+    fn component_path_distinguishes_nonlocal_candidates_from_incomplete_lookup() {
+        let path = r"C:\Program Files\Example\example.exe";
+        let buffer: Vec<_> = path.encode_utf16().chain(Some(0)).collect();
+        let length = (buffer.len() - 1) as u32;
+        assert_eq!(
+            decode_component_path(INSTALLSTATE_LOCAL, &buffer, length),
+            Ok(Some(path.to_owned()))
+        );
+        for state in [
+            INSTALLSTATE_NOTUSED,
+            INSTALLSTATE_ABSENT,
+            INSTALLSTATE_SOURCE,
+        ] {
+            assert_eq!(decode_component_path(state, &[], 0), Ok(None));
+        }
+        for state in [-6, -4, -3, -2, -1, 0] {
+            assert!(decode_component_path(state, &buffer, length).is_err());
+        }
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &buffer, 0).is_err());
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &buffer, length + 1).is_err());
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &buffer, length + 2).is_err());
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &[65, 66], 1).is_err());
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &[65, 0, 66, 0], 3).is_err());
+        assert!(decode_component_path(INSTALLSTATE_LOCAL, &[0xd800, 0], 1).is_err());
     }
 
     #[test]
