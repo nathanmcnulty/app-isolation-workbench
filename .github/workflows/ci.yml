@@ -107,7 +107,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit.exe
-          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.23.0
 
       - name: Run repository verification
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
@@ -132,7 +132,7 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          cargo install cargo-audit --version 0.22.2 --locked
+          cargo install cargo-audit --version 0.23.0 --locked
           if ($LASTEXITCODE -ne 0) { throw 'Native tool invocation failed' }
 
       - name: Audit dependencies
@@ -210,7 +210,7 @@ jobs:
           [ordered]@{qualificationArtifactBytes=$assemblyBytes;availableBytesBefore=$assemblyFreeBefore;availableBytesAfter=$assemblyFreeAfter;maximumArtifactBytes=129MB;minimumFreeBytes=10GB} | ConvertTo-Json -Compress | Write-Host
 
       - name: Retain bounded unsigned assessment tools
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assessment-tools-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: |
@@ -426,7 +426,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit.exe
-          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.23.0
       - name: Install cargo-audit
         if: steps.desktop-cargo-audit-cache.outputs.cache-hit != 'true'
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
@@ -438,7 +438,7 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          cargo +stable install cargo-audit --version 0.22.2 --locked
+          cargo +stable install cargo-audit --version 0.23.0 --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo-audit installation failed' }
       - name: Audit desktop dependencies
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
