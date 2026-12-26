@@ -8,6 +8,7 @@ Run on the Sandbox host under the usual interactive operator account. Use one
 job folder per scenario. Report reopens completed work without starting a guest.
 Test uses AIW's native review prompt for new approvals; Start only runs a
 previously approved lane. A failed application is a result, not a runner error.
+Authenticated failed lanes include a failure summary with zero-based indexes.
 Use ordinary/candidate IDs from the project (override the defaults if needed).
 .EXAMPLE
 ./Invoke-AiwPair.ps1 -Action Test @job
@@ -93,6 +94,21 @@ function Add-ReportFacts($Row,$Report) {
     $Row.cleanup=$Report.recordedCleanupVerified
     $Row.receiptSha256=$Report.receiptSha256
     $Row.exitCodes=@($Report.evidence.steps|Where-Object {$null -ne $_.exitCode}|ForEach-Object exitCode)
+    if($Row.evidence -ceq 'authenticatedLocalStart' -and $Row.workflow -ceq 'failed'){
+        # Describe the same recorded failure as the desktop, without exporting
+        # command output, paths or guessing a cause from the runner exit code.
+        $step=$Report.evidence.steps | Where-Object status -CEQ 'failed' | Sort-Object index | Select-Object -First 1
+        $assertion=$Report.evidence.assertions | Where-Object status -CEQ 'failed' | Sort-Object index | Select-Object -First 1
+        $launches=@($Report.evidence.steps | Where-Object kind -CEQ 'launch')
+        $failure=[ordered]@{}
+        if($step){$failure.step=[ordered]@{index=$step.index;kind=$step.kind}}
+        if($assertion){$failure.assertionIndex=$assertion.index}
+        if($launches.Count -eq 1){
+            if($launches[0].timedOut -eq $true){$failure.timedOut=$true}
+            if($null -ne $launches[0].exitCode){$failure.exitCode=$launches[0].exitCode}
+        }
+        if($failure.Count){$Row.failure=$failure}
+    }
 }
 function Compare-Runs($Baseline,$Candidate) {
     Invoke-AiwJson @('application','compare-assessments','--baseline-workspace',$Baseline.workspace,'--baseline-run-id',$Baseline.runId,'--candidate-workspace',$Candidate.workspace,'--candidate-run-id',$Candidate.runId)
@@ -154,8 +170,13 @@ foreach($name in $lanes) {
         if($Action -in 'Start','Test' -and $row.state -eq 'ready'){
             if($state.core.approval.planHash -cne $run.planSha256 -or $state.core.approval.runId -cne $run.runId -or $state.windowsSandbox.status -cne 'none'){throw 'Not a fresh approved Sandbox run.'}
             if($GuestAgentSha256 -cnotmatch '^[0-9a-f]{64}$' -or $GuestAgentSha256 -cne $run.agentSha256){throw 'Start needs the independently enrolled GuestAgentSha256.'}
-            & $script:Cli run start @common --project $run.projectPath --guest-agent-sha256 $GuestAgentSha256 --timeout-seconds $TimeoutSeconds | Out-Host
-            $row.startExit=$LASTEXITCODE
+            $row.startExit=& {
+                # A caller's strict native-error preference must not skip a
+                # verified report when AIW returns a nonzero Start result.
+                $PSNativeCommandUseErrorActionPreference=$false
+                & $script:Cli run start @common --project $run.projectPath --guest-agent-sha256 $GuestAgentSha256 --timeout-seconds $TimeoutSeconds | Out-Host
+                $LASTEXITCODE
+            }
             # Even a nonzero Start may have useful persisted evidence.
             $state=Invoke-AiwJson (@('run','status')+$common)
             $row.state=$state.core.status
