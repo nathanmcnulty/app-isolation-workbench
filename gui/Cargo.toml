@@ -2,11 +2,11 @@
 name = "aiw-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.94"
 license = "Unlicense"
 description = "Local administrator surface for verified Windows Sandbox workflows"
 
-# Keep desktop dependencies separate from the core workspace's Rust 1.88 contract.
+# Keep desktop dependencies separate from the core workspace's Rust 1.89 contract.
 [workspace]
 
 # This is a separate workspace, so it needs the same bounded local defaults.
@@ -35,7 +35,7 @@ aiw-runner = { path = "../crates/aiw-runner" }
 aiw-windows-platform = { path = "../crates/aiw-windows-platform" }
 tauri = "2.13"
 # The dialog plugin's default feature selects its Linux GTK backend.
-tauri-plugin-dialog = { version = "~2.7.3", default-features = false }
+tauri-plugin-dialog = { version = "~2.9.0", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.build-dependencies]
