@@ -71,10 +71,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }
@@ -107,7 +107,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit.exe
-          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.23.0
 
       - name: Run repository verification
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
@@ -132,7 +132,7 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          cargo install cargo-audit --version 0.22.2 --locked
+          cargo install cargo-audit --version 0.23.0 --locked
           if ($LASTEXITCODE -ne 0) { throw 'Native tool invocation failed' }
 
       - name: Audit dependencies
@@ -210,7 +210,7 @@ jobs:
           [ordered]@{qualificationArtifactBytes=$assemblyBytes;availableBytesBefore=$assemblyFreeBefore;availableBytesAfter=$assemblyFreeAfter;maximumArtifactBytes=129MB;minimumFreeBytes=10GB} | ConvertTo-Json -Compress | Write-Host
 
       - name: Retain bounded unsigned assessment tools
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assessment-tools-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: |
@@ -274,10 +274,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }
@@ -290,7 +290,7 @@ jobs:
           'C:\Program Files\PowerShell\7' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Check all targets with Rust 1.88
+      - name: Check all targets with Rust 1.89
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -300,12 +300,12 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          rustup toolchain install 1.88.0 --profile minimal --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.88 installation failed' }
-          cargo +1.88.0 check --workspace --all-targets --locked
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.89 installation failed' }
+          cargo +1.89.0 check --workspace --all-targets --locked
           if ($LASTEXITCODE -ne 0) { throw 'Native tool invocation failed' }
 
-      - name: Check desktop targets with Rust 1.92
+      - name: Check desktop targets with Rust 1.94
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -315,9 +315,9 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          rustup toolchain install 1.92.0 --profile minimal --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.92 installation failed' }
-          cargo +1.92.0 check --manifest-path gui/Cargo.toml --locked --all-targets --release
+          rustup toolchain install 1.94.0 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.94 installation failed' }
+          cargo +1.94.0 check --manifest-path gui/Cargo.toml --locked --all-targets --release
           if ($LASTEXITCODE -ne 0) { throw 'Desktop minimum Rust check failed' }
 
   desktop:
@@ -373,10 +373,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }
@@ -426,7 +426,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit.exe
-          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.23.0
       - name: Install cargo-audit
         if: steps.desktop-cargo-audit-cache.outputs.cache-hit != 'true'
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
@@ -438,7 +438,7 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          cargo +stable install cargo-audit --version 0.22.2 --locked
+          cargo +stable install cargo-audit --version 0.23.0 --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo-audit installation failed' }
       - name: Audit desktop dependencies
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
