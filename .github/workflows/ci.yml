@@ -71,10 +71,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }
@@ -274,10 +274,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }
@@ -373,10 +373,10 @@ jobs:
           $observed = Read-AiwCiRuntime
           $disposition = Get-AiwCiRuntimeDisposition $observed
           if ($disposition -eq 'install') {
-              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.7-win-x64.msi'
+              $msi = Join-Path $env:RUNNER_TEMP 'PowerShell-7.6.11-win-x64.msi'
               $msiLog = Join-Path $env:RUNNER_TEMP 'aiw-powershell-install.log'
-              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.msi' -OutFile $msi
-              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0') { throw 'PowerShell MSI hash differs from the reviewed release' }
+              Invoke-WebRequest -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi' -OutFile $msi
+              if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -cne '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87') { throw 'PowerShell MSI hash differs from the reviewed release' }
               $install = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/quiet', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'ENABLE_PSREMOTING=0', 'REGISTER_MANIFEST=0', 'ADD_PATH=1') -Wait -PassThru
               if ($install.ExitCode -notin @(0,3010)) {
                   if (Test-Path -LiteralPath $msiLog) { Get-Content -LiteralPath $msiLog -Tail 80 | Write-Host }

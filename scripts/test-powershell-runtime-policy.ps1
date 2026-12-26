@@ -42,8 +42,8 @@ foreach ($file in $rustSources) {
 }
 foreach ($workflow in Get-ChildItem (Join-Path $repo '.github/workflows') -Filter '*.yml') {
     $source = [IO.File]::ReadAllText($workflow.FullName)
-    $selectionName = if ($workflow.Name -ceq 'ci.yml') { 'Select stable PowerShell 7.6.x' } else { 'Provision stable PowerShell 7.6.7' }
-    if (-not $source.Contains($selectionName) -or $source -notmatch 'ec575cef9ec56fcd905de0d5eeac9cb7f81a0a65abb87bb5cd0e87fdfe2b8cc0' -or $source -notmatch 'PowerShell\\7\\pwsh\.exe') { throw "Unpinned workflow runtime: $($workflow.Name)" }
+    $selectionName = if ($workflow.Name -ceq 'ci.yml') { 'Select stable PowerShell 7.6.x' } else { 'Provision stable PowerShell 7.6.11' }
+    if (-not $source.Contains($selectionName) -or $source -notmatch '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87' -or $source -notmatch 'PowerShell\\7\\pwsh\.exe') { throw "Unpinned workflow runtime: $($workflow.Name)" }
     $jobSection = ($source -split '(?m)^jobs:\r?\n',2)[1]
     $jobs = [regex]::Matches($jobSection,'(?ms)^  ([a-zA-Z][a-zA-Z0-9_-]*):\r?\n(.*?)(?=^  [a-zA-Z][a-zA-Z0-9_-]*:\r?\n|\z)')
     foreach ($job in $jobs) {
@@ -75,7 +75,7 @@ foreach ($workflow in Get-ChildItem (Join-Path $repo '.github/workflows') -Filte
         [void][Management.Automation.Language.Parser]::ParseInput($inline,[ref]$tokens,[ref]$errors)
         if ($errors.Count) { throw "Workflow PowerShell parser errors: $($workflow.Name): $($errors -join '; ')" }
         $stagingOnly = $inline -match 'Copy-Item -LiteralPath \$PSHOME -Destination \$bootstrap' -and $inline -match 'Copied bootstrap image hash differs' -and $inline -notmatch 'Start-Process|scripts\\|scripts/'
-        if (-not $stagingOnly -and $inline -notmatch 'PowerShell-7\.6\.7-win-x64\.msi' -and $inline -notmatch 'AIW inline runtime assertion') { throw "Workflow run block lacks runtime assertion: $($workflow.Name)" }
+        if (-not $stagingOnly -and $inline -notmatch 'PowerShell-7\.6\.11-win-x64\.msi' -and $inline -notmatch 'AIW inline runtime assertion') { throw "Workflow run block lacks runtime assertion: $($workflow.Name)" }
         if ($inline -match 'Hosted step native command failed') { throw 'Broad stale native exit checks must not decide in-process script success' }
     }
 }

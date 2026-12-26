@@ -36,7 +36,7 @@ aiw-windows-platform = { path = "../crates/aiw-windows-platform" }
 tauri = "2.13"
 # The dialog plugin's default feature selects its Linux GTK backend.
 tauri-plugin-dialog = { version = "~2.9.0", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-build = "2.8"

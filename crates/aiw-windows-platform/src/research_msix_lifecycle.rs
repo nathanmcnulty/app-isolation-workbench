@@ -653,7 +653,7 @@ fn run_vm_parent(image_hash: &str, launch_control: bool) -> TrialResult<()> {
             let _held = unsafe { OwnedHandle::from_raw_handle(thread_token.0) };
             return Err("Impersonated VM controller refused".into());
         }
-        Err(error) if error.code() == windows::core::HRESULT::from_win32(1008) => {}
+        Err(error) if error.code() == windows::core::WIN32_ERROR(1008).to_hresult() => {}
         Err(error) => return Err(error.into()),
     }
     let mut computer = [0u16; 256];

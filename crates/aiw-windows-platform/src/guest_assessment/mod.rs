@@ -38,7 +38,7 @@ use windows::{
         },
         System::Threading::{GetCurrentThread, OpenThreadToken},
     },
-    core::{HRESULT, PCWSTR, PWSTR},
+    core::{PCWSTR, PWSTR},
 };
 type Result<T> = std::result::Result<T, String>;
 const ROOT: &str = r"C:\AIW\Assessment";
@@ -68,7 +68,7 @@ fn observe_unimpersonated() -> Result<bool> {
             let _owned = unsafe { OwnedHandle::from_raw_handle(token.0) };
             Ok(false)
         }
-        Err(error) if error.code() == HRESULT::from_win32(1008) => Ok(true),
+        Err(error) if error.code() == windows::core::WIN32_ERROR(1008).to_hresult() => Ok(true),
         Err(error) => Err(format!("collector thread identity query: {error}")),
     }
 }

@@ -727,7 +727,7 @@ fn verify_shape(
         ));
     }
     let standard = map_exact(standard_info(file))?;
-    if standard.Directory || standard.DeletePending || standard.NumberOfLinks != 1 {
+    if standard.Directory != 0 || standard.DeletePending != 0 || standard.NumberOfLinks != 1 {
         return Err(DispositionProgressError::Rejected(
             "disposition record type, disposition, or link count changed".to_owned(),
         ));

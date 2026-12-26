@@ -1303,11 +1303,11 @@ fn package_query_error(error: windows::core::Error) -> ProviderReadinessError {
 
 fn validate_package(package: &Package) -> Result<(WindowsPackageIdentity, PathBuf), String> {
     let id = package.Id().map_err(package_error)?;
-    let name = id.Name().map_err(package_error)?.to_string();
-    let full_name = id.FullName().map_err(package_error)?.to_string();
-    let family_name = id.FamilyName().map_err(package_error)?.to_string();
-    let publisher = id.Publisher().map_err(package_error)?.to_string();
-    let publisher_id = id.PublisherId().map_err(package_error)?.to_string();
+    let name = id.Name().map_err(package_error)?.to_string_lossy();
+    let full_name = id.FullName().map_err(package_error)?.to_string_lossy();
+    let family_name = id.FamilyName().map_err(package_error)?.to_string_lossy();
+    let publisher = id.Publisher().map_err(package_error)?.to_string_lossy();
+    let publisher_id = id.PublisherId().map_err(package_error)?.to_string_lossy();
     let architecture = id.Architecture().map_err(package_error)?;
     let version = id.Version().map_err(package_error)?;
     let signature_kind = package.SignatureKind().map_err(package_error)?;
@@ -1319,7 +1319,7 @@ fn validate_package(package: &Package) -> Result<(WindowsPackageIdentity, PathBu
         .InstalledLocation()
         .and_then(|folder| folder.Path())
         .map_err(package_error)?
-        .to_string();
+        .to_string_lossy();
 
     if name != PACKAGE_NAME
         || family_name != PACKAGE_FAMILY
@@ -2303,7 +2303,7 @@ pub fn observe_windows_version() -> Result<aiw_probe::WindowsVersionObservation,
         .DeviceFamilyVersion()
         .map_err(|e| format!("Windows version value unavailable: {e}"))?;
     aiw_probe::WindowsVersionObservation::from_device_family_version(
-        &value.to_string(),
+        &value.to_string_lossy(),
         std::env::consts::ARCH,
     )
 }
