@@ -103,14 +103,14 @@ jobs:
           @{ sourceRevision = $env:SOURCE_REVISION; receiptSha256 = $package.receiptSha256; files = $files } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $signing 'unsigned-build.json')
           "receipt=$($package.receiptSha256)" >> $env:GITHUB_OUTPUT
       - name: Preserve unsigned assembly input
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-unsigned-${{ github.sha }}
           path: ${{ runner.temp }}\aiw-unsigned-desktop/
           if-no-files-found: error
           retention-days: 7
       - name: Transfer only fixed signing inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-signing-inputs-${{ github.sha }}
           path: ${{ runner.temp }}\aiw-signing-inputs/
@@ -164,7 +164,7 @@ jobs:
           'C:\Program Files\PowerShell\7' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aiw-desktop-signing-inputs-${{ github.sha }}
           path: inputs
@@ -196,7 +196,7 @@ jobs:
             if ($file.PSIsContainer -or $file.Length -gt 128MB -or $records.Count -ne 1 -or $records[0].sizeBytes -ne $file.Length -or $records[0].sha256 -cne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Unsigned signing input differs' }
           }
       - name: Authenticate only the dedicated profile signer
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AIW_SIGNING_CLIENT_ID }}
           tenant-id: 847b5907-ca15-40f4-b171-eb18619dbfab
@@ -223,7 +223,7 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-signed-inputs-${{ github.sha }}
           path: inputs/
@@ -279,11 +279,11 @@ jobs:
           'C:\Program Files\PowerShell\7' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aiw-desktop-unsigned-${{ github.sha }}
           path: ${{ runner.temp }}\unsigned-package
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aiw-desktop-signed-inputs-${{ github.sha }}
           path: ${{ runner.temp }}\signed-inputs
@@ -382,7 +382,7 @@ jobs:
           $inventory = @(Get-ChildItem -LiteralPath $handoff -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } }) | ConvertTo-Json -Compress
           "inventory=$inventory" >> $env:GITHUB_OUTPUT
       - name: Retain candidate for independent download testing
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-candidate-${{ github.sha }}
           path: ${{ runner.temp }}\desktop-handoff/
@@ -391,7 +391,7 @@ jobs:
 
       - name: Retain signature and assembly records even on failure
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-candidate-evidence-${{ github.sha }}
           path: ${{ runner.temp }}\signed-evidence/
@@ -447,7 +447,7 @@ jobs:
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Fetch only this run's assembled candidate
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aiw-desktop-candidate-${{ github.sha }}
           path: release
