@@ -22,7 +22,7 @@ use windows::{
             THREAD_ACCESS_RIGHTS, THREAD_QUERY_INFORMATION,
         },
     },
-    core::{HRESULT, PWSTR},
+    core::PWSTR,
 };
 
 fn raw(h: &OwnedHandle) -> HANDLE {
@@ -370,7 +370,9 @@ impl ProtectionHold {
                         drop(unsafe { OwnedHandle::from_raw_handle(h.0) });
                         (Some(0), Some(false), None)
                     }
-                    Err(e) if e.code() == HRESULT::from_win32(5) => (Some(5), Some(true), None),
+                    Err(e) if e.code() == windows::core::WIN32_ERROR(5).to_hresult() => {
+                        (Some(5), Some(true), None)
+                    }
                     Err(e) => {
                         let hr = e.code().0 as u32;
                         let code = if (hr >> 16) & 0x1fff == 7 {

@@ -54,7 +54,7 @@ use windows::{
             Variant::VARIANT,
         },
     },
-    core::{BOOL, BSTR, HRESULT, Interface, PCWSTR, PWSTR},
+    core::{BOOL, BSTR, Interface, PCWSTR, PWSTR},
 };
 
 const AGENT: &str = r"C:\AIW\Tools\aiw-guest-agent.exe";
@@ -462,7 +462,7 @@ fn verify_definition(task: &IRegisteredTask) -> Result<String> {
         win(principal.UserId(&mut user))?;
         win(principal.LogonType(&mut logon))?;
         win(principal.RunLevel(&mut level))?;
-        let raw_user = user.to_string();
+        let raw_user = user.display().to_string();
         require(
             !raw_user.is_empty() && raw_user.len() <= 256 && !raw_user.contains('\0'),
             "registered SYSTEM principal encoding refused",
@@ -526,7 +526,7 @@ fn verify_definition(task: &IRegisteredTask) -> Result<String> {
         flag!(StopIfGoingOnBatteries, false);
         flag!(RunOnlyIfNetworkAvailable, false);
         flag!(RunOnlyIfIdle, false);
-        verify_task_dacl(&win(task.GetSecurityDescriptor(4))?.to_string())?;
+        verify_task_dacl(&win(task.GetSecurityDescriptor(4))?.display().to_string())?;
         let raw_xml = win(task.Xml())?;
         let xml =
             String::from_utf16(&raw_xml).map_err(|_| "registered SYSTEM XML encoding refused")?;
@@ -682,7 +682,7 @@ pub(super) fn bootstrap(request: &ApplicationAssessmentGuestRequest) -> Result<(
     let _directory = files::Directories::hold(Path::new(BOOTSTRAP))?;
     let intent = serde_json::to_vec(&BootstrapIntent {
         schema: "aiw.dev/assessment-system-bootstrap-intent/v0alpha1".into(),
-        task_name: name.to_string(),
+        task_name: name.display().to_string(),
         request_sha256: request.request_sha256.clone(),
         agent_sha256: request.agent_sha256.clone(),
         original_request_sha256: hex::encode(Sha256::digest(&held.original)),
@@ -716,7 +716,7 @@ pub(super) fn bootstrap(request: &ApplicationAssessmentGuestRequest) -> Result<(
     let folder: ITaskFolder = win(unsafe { service.GetFolder(&BSTR::from("\\")) })?;
     match unsafe { folder.GetTask(&name) } {
         Ok(_) => return Err("SYSTEM task already exists; never replace/replay".into()),
-        Err(e) if e.code() == HRESULT::from_win32(2) => {}
+        Err(e) if e.code() == windows::core::WIN32_ERROR(2).to_hresult() => {}
         Err(e) => {
             return Err(format!(
                 "SYSTEM task absence unknown {:08x}",
@@ -790,7 +790,7 @@ pub(super) fn bootstrap(request: &ApplicationAssessmentGuestRequest) -> Result<(
     // application result. CreateNew only; active/unknown tasks remain untouched.
     let diagnostic = serde_json::to_vec(&serde_json::json!({
         "schema":"aiw.dev/assessment-system-bootstrap-outcome/v0alpha1",
-        "requestSha256":request.request_sha256,"taskName":name.to_string(),
+        "requestSha256":request.request_sha256,"taskName":name.display().to_string(),
         "outcomeError":outcome.as_ref().err(),"cleanupError":cleanup.as_ref().err(),
         "custodyError":custody.as_ref().err(),"assessmentAuthority":false
     }))

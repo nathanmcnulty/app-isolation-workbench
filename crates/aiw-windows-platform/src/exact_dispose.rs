@@ -1189,7 +1189,7 @@ impl HeldFixedWsbTree {
             .as_ref()
             .ok_or_else(|| ExactDisposeError::Rejected("object was already consumed".into()))?;
         mark_delete(file)?;
-        if !standard_info(file)?.DeletePending {
+        if standard_info(file)?.DeletePending == 0 {
             return Err(ExactDisposeError::Rejected(format!(
                 "classic disposition did not mark {key:?} delete-pending"
             )));
@@ -1711,7 +1711,7 @@ fn verify_object_shape(
         )));
     }
     let standard = standard_info(file)?;
-    if standard.Directory != key.is_directory() || standard.DeletePending {
+    if (standard.Directory != 0) != key.is_directory() || standard.DeletePending != 0 {
         return Err(ExactDisposeError::Rejected(format!(
             "fixed {:?} is delete-pending or has the wrong type",
             key
@@ -2046,11 +2046,11 @@ fn query_extended_attributes_with_policy(
             &mut io_status,
             buffer.as_mut_ptr().cast(),
             EA_BUFFER_BYTES as u32,
-            false,
+            0,
             None,
             0,
             None,
-            true,
+            1,
         )
     };
     if status == STATUS_NO_EAS_ON_FILE {
@@ -3231,7 +3231,7 @@ fn build_relative_rename_info(
     let mut storage = vec![0_usize; information_length.div_ceil(size_of::<usize>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).Anonymous.ReplaceIfExists = 0;
         (*info).RootDirectory = raw_handle(parent);
         (*info).FileNameLength = u32::try_from(name_bytes)
             .map_err(|_| ExactDisposeError::Contract("tombstone is too long".into()))?;
@@ -3245,7 +3245,7 @@ fn build_relative_rename_info(
 }
 
 pub(crate) fn mark_delete(file: &File) -> Result<(), ExactDisposeError> {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     unsafe {
         SetFileInformationByHandle(
             raw_handle(file),
@@ -4585,7 +4585,7 @@ mod tests {
             (buffer.information_length as usize).next_multiple_of(size_of::<usize>())
         );
         let info = unsafe { &*buffer.storage.as_ptr().cast::<FILE_RENAME_INFO>() };
-        assert!(!unsafe { info.Anonymous.ReplaceIfExists });
+        assert_eq!(unsafe { info.Anonymous.ReplaceIfExists }, 0);
         assert_eq!(info.RootDirectory, raw_handle(&parent));
         assert_eq!(info.FileNameLength as usize, name.len() * size_of::<u16>());
         let actual_name = unsafe {

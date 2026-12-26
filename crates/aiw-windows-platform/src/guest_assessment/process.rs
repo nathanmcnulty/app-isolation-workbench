@@ -740,13 +740,13 @@ mod tests {
             let actual = checked_target_create(&expected, deadline, || {
                 calls += 1;
                 Err(windows::core::Error::from(
-                    windows::core::HRESULT::from_win32(2),
+                    windows::core::WIN32_ERROR(2).to_hresult(),
                 ))
             })
             .unwrap();
             assert_eq!(
                 actual.unwrap_err().code(),
-                windows::core::HRESULT::from_win32(2)
+                windows::core::WIN32_ERROR(2).to_hresult()
             );
             assert_eq!(calls, 1);
             Ok(())

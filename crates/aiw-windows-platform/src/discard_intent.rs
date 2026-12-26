@@ -564,7 +564,7 @@ fn verify_intent(
         ));
     }
     let standard = standard_info(file).map_err(exact_error)?;
-    if standard.Directory || standard.DeletePending || standard.NumberOfLinks != 1 {
+    if standard.Directory != 0 || standard.DeletePending != 0 || standard.NumberOfLinks != 1 {
         return Err(DiscardIntentError::Rejected(
             "discard-intent type, disposition, or link count changed".to_owned(),
         ));

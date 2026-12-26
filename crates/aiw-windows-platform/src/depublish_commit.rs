@@ -550,8 +550,8 @@ pub fn locate_depublish_commit_from_persisted_root(
     if basic.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
         || basic.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
         || basic.dwFileAttributes & FORBIDDEN_ATTRIBUTES != 0
-        || standard.Directory
-        || standard.DeletePending
+        || standard.Directory != 0
+        || standard.DeletePending != 0
         || standard.NumberOfLinks != 1
     {
         return Err(DepublishCommitError::Rejected(
@@ -746,7 +746,7 @@ fn verify_shape(
         ));
     }
     let standard = map_exact(standard_info(file))?;
-    if standard.Directory || standard.DeletePending || standard.NumberOfLinks != 1 {
+    if standard.Directory != 0 || standard.DeletePending != 0 || standard.NumberOfLinks != 1 {
         return Err(DepublishCommitError::Rejected(
             "depublish-commit type, disposition, or link count changed".to_owned(),
         ));
