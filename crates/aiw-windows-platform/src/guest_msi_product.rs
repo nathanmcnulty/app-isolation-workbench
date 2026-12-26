@@ -282,13 +282,15 @@ pub fn execute_generic_msi_install(
             ERROR_INVALID_DATA,
         ));
     }
-    let (candidates, candidate_scan_complete) = component_candidates(&registration.product_code);
+    let (candidates, candidate_scan_complete, reported_executable_outside_launch_root) =
+        component_candidates(&registration.product_code);
     Ok(aiw_provider_wsb::MsiInstallDiscovery {
         product_code: registration.product_code,
         before_install: registration.before_install,
         after_install: registration.after_install,
         candidates,
         candidate_scan_complete,
+        reported_executable_outside_launch_root,
     })
 }
 
@@ -630,7 +632,33 @@ fn decode_component_path(state: i32, buffer: &[u16], length: u32) -> Result<Opti
     }
 }
 
-fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchCandidate>, bool) {
+/// This is a lexical observation only. Never open an outside path or report
+/// its name. Ignore ambiguous paths rather than misclassifying them.
+fn executable_outside_launch_root(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        || bytes.get(1..3) != Some(b":\\")
+        || !text.to_ascii_lowercase().ends_with(".exe")
+    {
+        return false;
+    }
+    if !text[3..].split('\\').all(|part| {
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !part.contains([':', '/', '"', '<', '>', '|', '*', '?'])
+            && !part.chars().any(char::is_control)
+    }) {
+        return false;
+    }
+    let root = r"C:\Program Files\";
+    !text
+        .get(..root.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(root))
+}
+
+fn component_candidates(
+    product_code: &str,
+) -> (Vec<aiw_provider_wsb::MsiLaunchCandidate>, bool, bool) {
     use aiw_provider_wsb::{MAX_MSI_LAUNCH_CANDIDATES, MsiLaunchCandidate};
     use std::path::Path;
 
@@ -656,7 +684,7 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
         )
     };
     let Ok(database) = handle_result(code, database, "component database open") else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     };
     let mut view = 0;
     // SAFETY: a live database and a fixed read-only join over component key files.
@@ -670,22 +698,23 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
         )
     };
     let Ok(view) = handle_result(code, view, "component view open") else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     };
     // SAFETY: valid view with no parameter record.
     if unsafe { MsiViewExecute(view.0, 0) } != ERROR_SUCCESS {
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     }
     let product: Vec<u16> = product_code.encode_utf16().chain(Some(0)).collect();
     let mut candidates: Vec<MsiLaunchCandidate> = Vec::new();
     let mut hits = 0;
     let mut complete = true;
+    let mut outside_launch_root = false;
     for _ in 0..4096 {
         let mut record = 0;
         // SAFETY: live executed view and writable record handle.
         let code = unsafe { MsiViewFetch(view.0, &mut record) };
         if code == ERROR_NO_MORE_ITEMS {
-            return (candidates, complete);
+            return (candidates, complete, outside_launch_root);
         }
         let Ok(record) = handle_result(code, record, "component fetch") else {
             break;
@@ -731,6 +760,7 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
         };
         let path = Path::new(&text);
         let Ok(relative) = path.strip_prefix(r"C:\Program Files") else {
+            outside_launch_root |= executable_outside_launch_root(&text);
             continue;
         };
         let Some(relative) = relative.to_str() else {
@@ -759,7 +789,7 @@ fn component_candidates(product_code: &str) -> (Vec<aiw_provider_wsb::MsiLaunchC
             });
         }
     }
-    (candidates, false)
+    (candidates, false, outside_launch_root)
 }
 #[cfg(test)]
 mod tests {
@@ -840,6 +870,31 @@ mod tests {
         assert!(decode_component_path(INSTALLSTATE_LOCAL, &[65, 66], 1).is_err());
         assert!(decode_component_path(INSTALLSTATE_LOCAL, &[65, 0, 66, 0], 3).is_err());
         assert!(decode_component_path(INSTALLSTATE_LOCAL, &[0xd800, 0], 1).is_err());
+    }
+
+    #[test]
+    fn outside_launch_root_is_a_bounded_path_free_observation() {
+        assert!(executable_outside_launch_root(
+            r"C:\Users\Example\AppData\Local\Vendor\tool.EXE"
+        ));
+        assert!(executable_outside_launch_root(r"D:\Apps\tool.exe"));
+        assert!(executable_outside_launch_root(
+            r"C:\Program Files (x86)\Tool\tool.exe"
+        ));
+        for path in [
+            r"c:\program files\Tool\tool.exe",
+            r"C:\Program Files\Tool\tool.exe",
+            r"C:\Apps\..\Tool\tool.exe",
+            r"C:\Apps\.\tool.exe",
+            r"C:\Apps\\tool.exe",
+            r"C:\Apps\tool.exe:stream.exe",
+            r"C:\Apps\not-an-executable.dll",
+            r"C:tool.exe",
+            r"\\server\share\tool.exe",
+            r"\\?\C:\Apps\tool.exe",
+        ] {
+            assert!(!executable_outside_launch_root(path), "{path}");
+        }
     }
 
     #[test]

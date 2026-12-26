@@ -1159,6 +1159,7 @@ mod tests {
             after_install: crate::MsiMachineProductState::Installed,
             candidates: vec![reviewed.candidate],
             candidate_scan_complete: true,
+            reported_executable_outside_launch_root: false,
         };
         let result = crate::ImportedMsiScenarioResult::reviewed_launch(
             &request,
@@ -1262,6 +1263,7 @@ mod tests {
             after_install: crate::MsiMachineProductState::Installed,
             candidates: vec![reviewed.candidate],
             candidate_scan_complete: true,
+            reported_executable_outside_launch_root: false,
         };
         let edit = crate::ReviewedMsiDocumentEdit {
             initial_sha256: contract.initial_sha256,

@@ -82,8 +82,11 @@ Inspect `scenario.installDiscovery` in the Start or retained JSON report.
 The candidate scan queries registered local file key paths for components
 in the reviewed MSI. Each candidate includes the component GUID, an
 executable path relative to `C:\Program Files`, size and held-file SHA-256.
-`candidateScanComplete` describes this bounded key-path scan. Shortcuts,
-non-key-path files and other installation roots are outside this scan.
+`candidateScanComplete` describes this bounded key-path scan. Shortcuts and
+non-key-path files are outside this scan. If Windows Installer reports an
+executable key path outside Program Files, the report may include the
+boolean `reportedExecutableOutsideLaunchRoot`. It does not include the
+path, verify the file, or make it a launch candidate.
 A verified installation can have no eligible launch candidates, even when the
 scan completes. This is not an installation failure or proof the app has no
 executables. An incomplete scan reports only the candidates found so far.
