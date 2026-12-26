@@ -290,7 +290,7 @@ jobs:
           'C:\Program Files\PowerShell\7' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Check all targets with Rust 1.88
+      - name: Check all targets with Rust 1.89
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -300,12 +300,12 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          rustup toolchain install 1.88.0 --profile minimal --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.88 installation failed' }
-          cargo +1.88.0 check --workspace --all-targets --locked
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.89 installation failed' }
+          cargo +1.89.0 check --workspace --all-targets --locked
           if ($LASTEXITCODE -ne 0) { throw 'Native tool invocation failed' }
 
-      - name: Check desktop targets with Rust 1.92
+      - name: Check desktop targets with Rust 1.94
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -315,9 +315,9 @@ jobs:
           $PSModuleAutoLoadingPreference = 'None'
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
-          rustup toolchain install 1.92.0 --profile minimal --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.92 installation failed' }
-          cargo +1.92.0 check --manifest-path gui/Cargo.toml --locked --all-targets --release
+          rustup toolchain install 1.94.0 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.94 installation failed' }
+          cargo +1.94.0 check --manifest-path gui/Cargo.toml --locked --all-targets --release
           if ($LASTEXITCODE -ne 0) { throw 'Desktop minimum Rust check failed' }
 
   desktop:
