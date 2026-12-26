@@ -135,6 +135,7 @@ fn reviewed_msi_operator_session_markdown_preserves_scratch_only_coverage() {
             after_install: MsiMachineProductState::Installed,
             candidates: vec![candidate],
             candidate_scan_complete: true,
+            reported_executable_outside_launch_root: false,
         },
         42,
         0,

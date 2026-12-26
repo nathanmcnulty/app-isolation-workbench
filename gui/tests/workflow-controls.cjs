@@ -611,6 +611,14 @@ test("install discovery renders the bounded verified roster and discards refused
     "Scan complete. 1 eligible launch candidate found. Only executable MSI component key paths under C:\\Program Files are eligible.");
   assert.equal(rows.children.length, 1);
 
+  d.candidates = [];
+  d.reportedExecutableOutsideLaunchRoot = true;
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryScan").textContent,
+    "Scan complete. No eligible launch candidates found. Only executable MSI component key paths under C:\\Program Files are eligible. Windows Installer reported an executable key path outside Program Files. It was not inspected or offered for launch.");
+  assert.equal(element("msiDiscoveryTable").hidden, true);
+  assert.equal(rows.children.length, 0);
+
   respond = () => { throw new Error("run has no verified install discovery"); };
   await open.handlers.click();
   assert.equal(element("msiDiscoveryResult").hidden, true);

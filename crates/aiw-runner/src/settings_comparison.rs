@@ -659,6 +659,7 @@ mod tests {
             after_install: Installed,
             candidates: vec![candidate.clone()],
             candidate_scan_complete: true,
+            reported_executable_outside_launch_root: false,
         });
 
         // A prior launch cannot substitute for the install-only source.

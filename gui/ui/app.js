@@ -437,7 +437,10 @@
         ? (d.candidateScanComplete ? "No eligible launch candidates found." : "No eligible launch candidates found so far.")
         : count + (count === 1 ? " eligible launch candidate found." : " eligible launch candidates found.");
       text("msiDiscoveryScan", (d.candidateScanComplete ? "Scan complete. " : "Scan incomplete. ") +
-        summary + " Only executable MSI component key paths under C:\\Program Files are eligible.");
+        summary + " Only executable MSI component key paths under C:\\Program Files are eligible." +
+        (d.reportedExecutableOutsideLaunchRoot === true
+          ? " Windows Installer reported an executable key path outside Program Files. It was not inspected or offered for launch."
+          : ""));
       $("msiDiscoveryCandidates").replaceChildren(...d.candidates.map(candidate => {
         const row = document.createElement("tr");
         row.replaceChildren(...[candidate.relativePath, candidate.componentCode, candidate.sizeBytes, candidate.sha256].map(value => {

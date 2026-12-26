@@ -118,6 +118,10 @@ pub struct MsiInstallDiscovery {
     pub after_install: crate::MsiMachineProductState,
     pub candidates: Vec<MsiLaunchCandidate>,
     pub candidate_scan_complete: bool,
+    /// Windows Installer reported a local executable key path outside Program
+    /// Files. No path, file identity, or launch authority is exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reported_executable_outside_launch_root: bool,
 }
 
 /// Check that receipt-bound evidence contains exactly the discovery reported by
@@ -168,8 +172,23 @@ fn install_discovery_requires_registration_and_bounded_candidate_paths() {
         after_install: Installed,
         candidates: vec![candidate.clone()],
         candidate_scan_complete: true,
+        reported_executable_outside_launch_root: false,
     };
     assert!(discovery.validate().is_ok());
+    let legacy = serde_json::to_value(&discovery).unwrap();
+    assert!(legacy.get("reportedExecutableOutsideLaunchRoot").is_none());
+    assert_eq!(
+        serde_json::from_value::<MsiInstallDiscovery>(legacy.clone()).unwrap(),
+        discovery
+    );
+    discovery.reported_executable_outside_launch_root = true;
+    let observed = serde_json::to_value(&discovery).unwrap();
+    assert_eq!(observed["reportedExecutableOutsideLaunchRoot"], true);
+    assert_eq!(observed["candidates"], legacy["candidates"]);
+    assert_eq!(
+        serde_json::from_value::<MsiInstallDiscovery>(observed).unwrap(),
+        discovery
+    );
     assert_eq!(
         discovery.select_candidate(r"Vendor\Tool.exe"),
         Some(&candidate)
