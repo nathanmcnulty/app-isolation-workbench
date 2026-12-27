@@ -189,7 +189,7 @@ pub fn run_msi_replay(
         project.resolved_path(),
         guest_agent_sha256,
         operator,
-        serde_json::json!({"packageManifestSha256":manifest_sha256}),
+        MsiInstallInput::Replay(manifest_sha256),
         gate,
     )
 }
@@ -223,9 +223,17 @@ pub fn run_new_msi(
         project.resolved_path(),
         pin,
         operator,
-        serde_json::json!({"installerSha256":hash,"requestedInstallScope":scope}),
+        MsiInstallInput::New { hash: &hash, scope },
         gate,
     )
+}
+
+enum MsiInstallInput<'a> {
+    Replay(&'a str),
+    New {
+        hash: &'a str,
+        scope: aiw_admin_workflow::msi_replay_package::InstallScope,
+    },
 }
 
 fn run_prepared_msi(
@@ -233,22 +241,34 @@ fn run_prepared_msi(
     project_path: &Path,
     guest_agent_sha256: &str,
     operator: &str,
-    source_identity: serde_json::Value,
+    source: MsiInstallInput<'_>,
     gate: &dyn ApprovalGate,
 ) -> Result<(Phase, ResultView)> {
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
     let run_id = prepared.receipt.run_id;
     let evidence_root = workspace.clone();
+    let (mut recipe, project_hint, failure_code, failure_stage) = match source {
+        MsiInstallInput::Replay(pin) => (
+            serde_json::json!({"packageManifestSha256":pin}),
+            "the reviewed bundle's install.jsn",
+            "AIW_DESKTOP_MSI_REPLAY_FAILED",
+            "desktopMsiReplay",
+        ),
+        MsiInstallInput::New { hash, scope } => (
+            serde_json::json!({"installerSha256":hash,"requestedInstallScope":scope}),
+            "install.jsn in the run's sibling -inputs folder",
+            "AIW_DESKTOP_MSI_PREPARATION_FAILED",
+            "desktopMsiAssessment",
+        ),
+    };
+    recipe["scope"] = "install-only MSI discovery; no application launch".into();
+    recipe["guestAgentSha256"] = guest_agent_sha256.into();
+    recipe["mappings"] = serde_json::to_value(&prepared.wsb_plan.mappings)?;
     let review = ApprovalReview {
         run_id,
         workspace,
         evidence_root,
-        recipe: serde_json::json!({
-            "scope": "install-only MSI discovery; no application launch",
-            "source": source_identity,
-            "guestAgentSha256": guest_agent_sha256,
-            "mappings": prepared.wsb_plan.mappings,
-        }),
+        recipe,
         proposed_approval: aiw_orchestrator::ApprovalRecord::for_plan(
             &prepared.run_plan,
             operator.trim(),
@@ -317,15 +337,11 @@ fn run_prepared_msi(
                 "The bounded candidate scan was incomplete."
             };
             format!(
-                "# MSI installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the install project {}, and the same enrolled guest-agent pin.",
-                report.discovery.candidates.len(),
-                project_path.display()
+                "# MSI installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the install project ({project_hint}), and the same enrolled guest-agent pin.",
+                report.discovery.candidates.len()
             )
         } else {
-            format!(
-                "{summary}\n\nRetained install project: {}",
-                project_path.display()
-            )
+            summary.to_owned()
         };
         Ok((
             phase,
@@ -344,9 +360,9 @@ fn run_prepared_msi(
     })();
     operation.map_err(|error: anyhow::Error| {
         anyhow!(AiwError {
-            code: "AIW_DESKTOP_MSI_REPLAY_FAILED".into(),
+            code: failure_code.into(),
             summary: "The staged MSI installation needs attention".into(),
-            stage: "desktopMsiReplay".into(),
+            stage: failure_stage.into(),
             run_id: Some(review.run_id.into()),
             retryable: false,
             remediation: "Inspect this retained run before retrying.".into(),

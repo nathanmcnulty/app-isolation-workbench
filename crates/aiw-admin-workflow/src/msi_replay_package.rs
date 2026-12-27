@@ -58,20 +58,37 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn incomplete_preparation(run_id: &str, inputs: &Path, state: &str, cause: &str) -> AiwError {
+fn incomplete_preparation(
+    fresh: bool,
+    run_id: &str,
+    inputs: &Path,
+    state: &str,
+    cause: &str,
+) -> AiwError {
     let intake = inputs.join(INTAKE);
     let detail = format!(
         "Protected inputs location: {}. Installer intake location: {}. {state} {cause}",
         inputs.display(),
         intake.display(),
     );
+    let (code, summary, stage) = if fresh {
+        (
+            "AIW_MSI_PREPARATION_INCOMPLETE",
+            "MSI install preparation did not complete",
+            "msiPreparation",
+        )
+    } else {
+        (
+            "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE",
+            "MSI replay preparation did not complete",
+            "msiReplayPreparation",
+        )
+    };
     AiwError {
-        code: "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE".into(),
-        summary: "MSI replay preparation did not complete".into(),
-        stage: "msiReplayPreparation".into(),
+        code: code.into(), summary: summary.into(), stage: stage.into(),
         run_id: Some(run_id.into()),
         retryable: false,
-        remediation: "Preserve the reported paths and inspect their receipts before retrying. Do not approve or start an incomplete replay preparation.".into(),
+        remediation: "Preserve the reported paths and inspect their receipts before retrying. Do not approve or start an incomplete preparation.".into(),
         detail: detail.into(),
     }
 }
@@ -212,7 +229,7 @@ fn stage_install(
         Ok(parent) => parent,
         Err(WorkspaceError::PartialWorkspace { path, detail }) => {
             return Err(incomplete_preparation(
-                    run_id,
+                    fresh, run_id,
                     Path::new(&path),
                     "The protected inputs directory was created, but validation failed. Installer intake and workspace preparation did not begin.",
                     &detail,
@@ -223,7 +240,7 @@ fn stage_install(
     let intake_parent_path = intake_parent.final_path().to_path_buf();
 
     let retained_inputs = |state: &str, cause: &str| {
-        incomplete_preparation(run_id, &intake_parent_path, state, cause)
+        incomplete_preparation(fresh, run_id, &intake_parent_path, state, cause)
     };
     if fresh {
         let write_project = || -> Result<()> {

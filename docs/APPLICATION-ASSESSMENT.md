@@ -12,7 +12,7 @@ Payloads and generated packages remain outside the repository and AIW distributi
 
 ## Start with an MSI in Workbench
 
-Select **Assess a Windows installer**, choose the x64 MSI and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Current-user scope tests registration only. Machine scope can also report eligible executable key paths. Neither launches the installed app. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
+Select **Assess a Windows installer**, choose a known x64 MSI (architecture is declared, not detected) and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Current-user scope tests registration only. Machine scope can also report eligible executable key paths. Neither launches the installed app. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
 
 ## Review a machine MSI install
 

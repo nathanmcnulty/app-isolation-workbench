@@ -126,7 +126,7 @@
 
     <section class="card" aria-labelledby="new-msi-title">
       <h2 id="new-msi-title">Assess a Windows installer</h2>
-      <p>Choose an x64 MSI to test installation in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
+      <p>Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
       <div class="field-grid">
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
         <label class="field">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation; registration only)</option></select></label>
