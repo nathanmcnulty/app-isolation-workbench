@@ -53,7 +53,18 @@ pub struct Review {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MsiDiscoveryLocator {
+    pub project: std::path::PathBuf,
+    pub guest_agent_sha256: String,
+    pub receipt_sha256: String,
+    pub evidence_root_hash: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResultView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msi_discovery: Option<MsiDiscoveryLocator>,
     pub outcome: ResultOutcome,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live_generic_assessment: bool,
@@ -738,6 +749,7 @@ mod tests {
         let mut result = ResultView {
             outcome: ResultOutcome::Incomplete,
             live_generic_assessment: true,
+            msi_discovery: None,
             assessment_report_run: None,
             run_id: run.run_id.clone(),
             workspace: "retained-workspace".into(),
@@ -1054,6 +1066,7 @@ mod tests {
         let id = c.begin().unwrap();
         let result = ResultView {
             live_generic_assessment: false,
+            msi_discovery: None,
             #[cfg(windows)]
             assessment_report_run: None,
             outcome: ResultOutcome::Verified,

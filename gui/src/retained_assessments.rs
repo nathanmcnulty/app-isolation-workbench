@@ -86,8 +86,8 @@ fn hold_msi_inputs(
 pub struct DesktopInstallDiscovery {
     #[serde(flatten)]
     pub report: aiw_runner::WsbMsiInstallDiscoveryReport,
-    receipt_sha256: String,
-    evidence_root_hash: String,
+    pub(crate) receipt_sha256: String,
+    pub(crate) evidence_root_hash: String,
 }
 
 pub fn load_msi_install_discovery(

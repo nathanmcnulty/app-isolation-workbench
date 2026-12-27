@@ -154,6 +154,7 @@ fn demonstrate_paired_workflow() {
         Phase::Completed,
         Some(ResultView {
             live_generic_assessment: false,
+            msi_discovery: None,
             assessment_report_run: None,
             outcome: ResultOutcome::Incomplete,
             run_id: run.run_id.clone(),
