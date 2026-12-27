@@ -704,6 +704,27 @@ test("install discovery renders the bounded verified roster and discards refused
   assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery"].includes(call.name)));
 });
 
+test("new MSI preparation takes an installer and scope without a project, approval or Start", async () => {
+  const pin = "a".repeat(64);
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") return { installer:"C:\\app.msi", "assessment-agent":"C:\\agent.exe", workspace:"C:\\runs" }[args.kind];
+    assert.equal(name, "prepare_new_msi");
+    assert.deepEqual({ ...args }, { source:"C:\\app.msi", guestAgent:"C:\\agent.exe", evidenceParent:"C:\\runs",
+      scope:"currentUser", guestAgentSha256:pin, operator:"operator" });
+  });
+  for (const id of ["pickNewMsi", "pickNewMsiAgent", "pickNewMsiEvidence"]) await element(id).handlers.click();
+  for (const [id, value] of [["newMsiPin",pin], ["newMsiOperator","operator"]]) {
+    element(id).value = value;
+    element(id).handlers.input();
+  }
+  element("newMsiScope").value = "currentUser";
+  assert.equal(element("prepareNewMsi").disabled, false);
+  await element("prepareNewMsi").handlers.click();
+  assert.equal(calls.filter(call => call.name === "prepare_new_msi").length, 1);
+  assert.ok(calls.every(call => ["get_state","choose_input","prepare_new_msi"].includes(call.name)));
+});
+
 test("reviewed machine MSI export reuses retained inputs and never prepares or starts a replay", async () => {
   const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
   let refuseExport = false;

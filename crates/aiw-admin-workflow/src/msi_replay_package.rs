@@ -116,6 +116,183 @@ fn validate_installer_size(size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallScope {
+    Machine,
+    CurrentUser,
+}
+
+fn install_project(
+    installer_sha256: &str,
+    version: &str,
+    provider_sha256: &str,
+    scope: InstallScope,
+) -> Result<Project> {
+    let mut project: Project = serde_json::from_value(serde_json::json!({
+        "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
+        "metadata":{"name":"msi-install","displayName":"MSI install-only assessment","owner":"workbench"},
+        "application":{"type":"msi","path":"app.msi","sha256":installer_sha256,"architecture":"x64"},
+        "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked"},
+        "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":version,"executableSha256":provider_sha256}],
+        "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
+        "scenarios":[{"id":"install","description":"Assess installation without launching an application.","required":true,"steps":[{"type":"install"}]}]
+    }))?;
+    let standard = compile_generic_msi_install(&project, "install", None, true)?;
+    if matches!(scope, InstallScope::CurrentUser) {
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: standard.install_timeout_seconds,
+        }];
+        aiw_provider_wsb::compile_current_user_msi_install(&project, "install")?;
+    }
+    Ok(project)
+}
+
+/// Measure the selected file once, save its generated project, and enter the same
+/// protected install preparation used by replay. No approval or Start is implied.
+pub fn prepare_new_install(
+    source: &Path,
+    scope: InstallScope,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
+    if !source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    {
+        bail!("Choose an x64 MSI file.");
+    }
+    if !valid_sha256(pin) {
+        bail!("An independently enrolled guest agent SHA-256 is required.");
+    }
+    let installer =
+        HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
+    validate_installer_size(installer.observation().size_bytes)?;
+    let hash = installer.observation().sha256.clone();
+    let readiness = aiw_windows_platform::assess_windows_sandbox();
+    let binary = readiness.provider_binary.ok_or_else(|| {
+        anyhow!("Windows Sandbox provider identity is unavailable; check host readiness.")
+    })?;
+    let package = readiness
+        .provider_package
+        .ok_or_else(|| anyhow!("Windows Sandbox package version is unavailable."))?;
+    let project = install_project(&hash, &package.version, &binary.sha256, scope)?;
+    let id = format!("msi-install-{}", nonce());
+    let prepared = stage_install(
+        &id, &installer, &project, "install", None, agent, pin, parent, true,
+    )?;
+    Ok((
+        prepared,
+        parent.join(format!("{id}-inputs")).join(INSTALL_PROJECT),
+        hash,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_install(
+    run_id: &str,
+    installer: &HeldApplicationFile,
+    project: &Project,
+    scenario_id: &str,
+    verified_entry_point: Option<&aiw_runner::VerifiedWsbMsiEntryPoint>,
+    guest_agent: &Path,
+    guest_agent_sha256: &str,
+    evidence_parent: &Path,
+    fresh: bool,
+) -> Result<aiw_runner::PreparedWsbArtifacts> {
+    aiw_runner::preflight_windows_sandbox_guest_agent(guest_agent, guest_agent_sha256)?;
+
+    // Intake verification retains a read-only lease on its immediate
+    // parent. Workspace creation needs write authority on a different one.
+    let intake_parent = match CreatedWorkspaceDirectory::create_protected_with_recovery(
+        evidence_parent,
+        &format!("{run_id}-inputs"),
+    ) {
+        Ok(parent) => parent,
+        Err(WorkspaceError::PartialWorkspace { path, detail }) => {
+            return Err(incomplete_preparation(
+                    run_id,
+                    Path::new(&path),
+                    "The protected inputs directory was created, but validation failed. Installer intake and workspace preparation did not begin.",
+                    &detail,
+                ).into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let intake_parent_path = intake_parent.final_path().to_path_buf();
+
+    let retained_inputs = |state: &str, cause: &str| {
+        incomplete_preparation(run_id, &intake_parent_path, state, cause)
+    };
+    if fresh {
+        let write_project = || -> Result<()> {
+            let mut file = intake_parent.create_file_new(INSTALL_PROJECT)?;
+            serde_json::to_writer_pretty(file.as_file_mut(), project)?;
+            file.as_file_mut().sync_all()?;
+            intake_parent.revalidate()?;
+            Ok(())
+        };
+        write_project().map_err(|e| {
+            retained_inputs(
+                "Saving the generated install project failed before import.",
+                &e.to_string(),
+            )
+        })?;
+    }
+    drop(intake_parent);
+    let intake = aiw_windows_platform::import_application_file_with_metadata(
+        &intake_parent_path,
+        INTAKE,
+        ApplicationInspectionKind::Msi,
+        installer,
+        fresh,
+    )
+    .map_err(|error| {
+        retained_inputs(
+            "Installer intake completion is unconfirmed. No preparation workspace was created.",
+            &error.to_string(),
+        )
+    })?;
+    let prepared = aiw_runner::prepare_windows_sandbox_msi_bundle(
+            run_id,
+            project,
+            guest_agent,
+            guest_agent_sha256,
+            evidence_parent,
+            &now_rfc3339(),
+            aiw_runner::WsbMsiPreparationInput {
+                import_receipt: &intake,
+                scenario_id,
+                reviewed_entry_point: verified_entry_point,
+                document_input: None,
+                launch_profile: None,
+            },
+        )
+        .map_err(|error| {
+            let recovery_state = if matches!(error, aiw_runner::WsbPreparationError::WorkspacePreserved { .. }) {
+                "Installer intake is published. The preserved preparation workspace requires inspection."
+            } else {
+                "Installer intake is published. No new preparation workspace was reported."
+            };
+            retained_inputs(recovery_state, &error.to_string())
+        })?;
+    let workspace = Path::new(&prepared.receipt.workspace.root.final_path);
+    aiw_runner::import_windows_sandbox_preparation(
+            workspace,
+            project,
+            guest_agent_sha256,
+            &now_rfc3339(),
+        )
+        .map_err(|error| {
+            retained_inputs(
+                "Installer intake and preparation are published. Pending-approval import completion is unconfirmed.",
+                &format!("Preparation workspace: {}. {error}", workspace.display()),
+            )
+        })?;
+    Ok(prepared)
+}
+
 impl VerifiedMsiReplay {
     pub fn into_review(self) -> MsiReplayReview {
         self.review
@@ -146,85 +323,22 @@ impl VerifiedMsiReplay {
         {
             bail!("MSI replay installer changed");
         }
-        aiw_runner::preflight_windows_sandbox_guest_agent(guest_agent, guest_agent_sha256)?;
-        let run_id = format!("msi-replay-{}", nonce());
-        // Intake verification retains a read-only lease on its immediate
-        // parent. Workspace creation needs write authority on a different one.
-        let intake_parent = match CreatedWorkspaceDirectory::create_protected_with_recovery(
-            evidence_parent,
-            &format!("{run_id}-inputs"),
-        ) {
-            Ok(parent) => parent,
-            Err(WorkspaceError::PartialWorkspace { path, detail }) => {
-                return Err(incomplete_preparation(
-                    &run_id,
-                    Path::new(&path),
-                    "The protected inputs directory was created, but validation failed. Installer intake and workspace preparation did not begin.",
-                    &detail,
-                ).into());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let intake_parent_path = intake_parent.final_path().to_path_buf();
-        drop(intake_parent);
-        let retained_inputs = |state: &str, cause: &str| {
-            incomplete_preparation(&run_id, &intake_parent_path, state, cause)
-        };
-        let intake = aiw_windows_platform::import_application_file_with_metadata(
-            &intake_parent_path,
-            INTAKE,
-            ApplicationInspectionKind::Msi,
-            &installer,
-            false,
-        )
-        .map_err(|error| {
-            retained_inputs(
-                "Installer intake completion is unconfirmed. No preparation workspace was created.",
-                &error.to_string(),
-            )
-        })?;
         let (project, scenario_id) = if verified_entry_point.is_some() {
             (&self.launch_project, manifest.launch_scenario.as_str())
         } else {
             (&self.install_project, manifest.install_scenario.as_str())
         };
-        let prepared = aiw_runner::prepare_windows_sandbox_msi_bundle(
-            &run_id,
+        stage_install(
+            &format!("msi-replay-{}", nonce()),
+            &installer,
             project,
+            scenario_id,
+            verified_entry_point.as_ref(),
             guest_agent,
             guest_agent_sha256,
             evidence_parent,
-            &now_rfc3339(),
-            aiw_runner::WsbMsiPreparationInput {
-                import_receipt: &intake,
-                scenario_id,
-                reviewed_entry_point: verified_entry_point.as_ref(),
-                document_input: None,
-                launch_profile: None,
-            },
+            false,
         )
-        .map_err(|error| {
-            let recovery_state = if matches!(error, aiw_runner::WsbPreparationError::WorkspacePreserved { .. }) {
-                "Installer intake is published. The preserved preparation workspace requires inspection."
-            } else {
-                "Installer intake is published. No new preparation workspace was reported."
-            };
-            retained_inputs(recovery_state, &error.to_string())
-        })?;
-        let workspace = Path::new(&prepared.receipt.workspace.root.final_path);
-        aiw_runner::import_windows_sandbox_preparation(
-            workspace,
-            project,
-            guest_agent_sha256,
-            &now_rfc3339(),
-        )
-        .map_err(|error| {
-            retained_inputs(
-                "Installer intake and preparation are published. Pending-approval import completion is unconfirmed.",
-                &format!("Preparation workspace: {}. {error}", workspace.display()),
-            )
-        })?;
-        Ok(prepared)
     }
 
     /// Independently reopen new install-only evidence. The original selection
@@ -437,6 +551,22 @@ mod tests {
                 size_bytes: 1024,
                 sha256: "e".repeat(64),
             },
+        }
+    }
+
+    #[test]
+    fn new_install_compiles_only_selected_scope_and_has_no_launch() {
+        for scope in [InstallScope::Machine, InstallScope::CurrentUser] {
+            let project =
+                install_project(&"a".repeat(64), "0.8.0", &"b".repeat(64), scope).unwrap();
+            let op = aiw_provider_wsb::compile_imported_msi_scenario(&project, "install").unwrap();
+            assert!(op.is_generic_install_only());
+            assert!(op.launch_path.is_empty());
+            assert_eq!(
+                op.is_current_user_msi(),
+                matches!(scope, InstallScope::CurrentUser)
+            );
+            assert_eq!(op.application_sha256, "a".repeat(64));
         }
     }
 

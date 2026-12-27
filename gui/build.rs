@@ -12,6 +12,7 @@ fn main() {
             "prepare_application_assessment",
             "prepare_portable_replay",
             "prepare_msi_replay",
+            "prepare_new_msi",
             "compare_retained_assessments",
             "load_reviewed_msi_session",
             "load_msi_install_discovery",

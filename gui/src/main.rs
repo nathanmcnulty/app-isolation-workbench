@@ -463,6 +463,39 @@ mod desktop {
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
+    fn prepare_new_msi(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        source: PathBuf,
+        scope: service::msi_replay_package::InstallScope,
+        guest_agent: PathBuf,
+        guest_agent_sha256: String,
+        evidence_parent: PathBuf,
+        operator: String,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "MSI install assessment".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::application_assessment::run_new_msi(
+                &source,
+                scope,
+                &guest_agent,
+                &guest_agent_sha256,
+                &evidence_parent,
+                &operator,
+                &gate,
+            )
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     fn prepare_msi_replay(
         app: tauri::AppHandle,
         c: State<'_, Controller>,
@@ -1441,6 +1474,7 @@ mod desktop {
                 export_reviewed_msi_package,
                 prepare_portable_replay,
                 prepare_msi_replay,
+                prepare_new_msi,
                 review_replay_packages,
                 review_msi_replay_package,
                 analyze_package,
