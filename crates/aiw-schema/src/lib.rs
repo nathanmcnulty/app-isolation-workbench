@@ -482,6 +482,10 @@ pub enum ScenarioStep {
     InstallMsiForDiscovery {
         timeout_seconds: u32,
     },
+    /// An ordinary-user MSI installation, without launch or replay authority.
+    InstallMsiForCurrentUser {
+        timeout_seconds: u32,
+    },
     Launch {
         entrypoint: String,
         #[serde(default)]
@@ -1591,6 +1595,19 @@ fn validate_scenario_steps(
     for (step_index, step) in steps.iter().enumerate() {
         let path = format!("$.scenarios[{index}].steps[{step_index}]");
         match step {
+            ScenarioStep::InstallMsiForCurrentUser { timeout_seconds } => {
+                if !matches!(application, ApplicationSource::Msi(_))
+                    || steps.len() != 1
+                    || !(1..=300).contains(timeout_seconds)
+                {
+                    issue(
+                        issues,
+                        &path,
+                        "invalidCurrentUserMsiInstall",
+                        "current-user MSI install requires one MSI install step with a timeout of 1 to 300 seconds",
+                    );
+                }
+            }
             ScenarioStep::InstallMsiForDiscovery { timeout_seconds } => {
                 if !matches!(application, ApplicationSource::Msi(_))
                     || steps.len() != 1

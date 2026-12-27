@@ -149,6 +149,10 @@ const REVIEWED_MSI_OPERATOR_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha14";
 const REVIEWED_MSI_DOCUMENT_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha15";
+const CURRENT_USER_MSI_INSTALL_PROFILE: &str =
+    "aiw.dev/windows-sandbox/msi-current-user-install/v0alpha1";
+const CURRENT_USER_MSI_SCENARIO_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha17";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
 const MAX_LEGACY_MSI_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_GENERIC_MSI_BYTES: u64 = 512 * 1024 * 1024;
@@ -208,6 +212,32 @@ pub fn compile_generic_msi_install(
     let mut operation = generic_msi_operation(project, scenario_id, seconds, buffered)?;
     operation.schema_version = version.into();
     operation.validate()?;
+    Ok(operation)
+}
+
+/// Compile the proposed current-user install-only operation. Machine
+/// preparation and guest validation do not presently admit this profile.
+pub fn compile_current_user_msi_install(
+    project: &Project,
+    scenario_id: &str,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    let scenario = project
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.id == scenario_id)
+        .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    let [ScenarioStep::InstallMsiForCurrentUser { timeout_seconds }] = scenario.steps.as_slice()
+    else {
+        return Err(ScenarioCompileError::UnsupportedScenario);
+    };
+    let mut operation = generic_msi_operation(project, scenario_id, *timeout_seconds, true)?;
+    operation.schema_version = CURRENT_USER_MSI_SCENARIO_VERSION.into();
+    operation.profile = CURRENT_USER_MSI_INSTALL_PROFILE.into();
+    // Preserve authored per-user scope and add no caller properties, log path,
+    // elevation request, launch command or replay authority.
+    operation.install_arguments = ["/i", GENERIC_MSI_LOCAL_PACKAGE, "/qn", "/norestart"]
+        .map(str::to_owned)
+        .to_vec();
     Ok(operation)
 }
 
@@ -956,6 +986,33 @@ mod tests {
             },
         };
         (project, reviewed)
+    }
+
+    #[test]
+    fn current_user_install_cannot_fall_through_to_machine_or_reviewed_launch() {
+        let (mut project, reviewed) = reviewed_test_project();
+        project.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let op = compile_current_user_msi_install(&project, "first-run").unwrap();
+        assert_eq!(op.schema_version, CURRENT_USER_MSI_SCENARIO_VERSION);
+        assert_eq!(op.profile, CURRENT_USER_MSI_INSTALL_PROFILE);
+        assert_eq!(
+            op.install_arguments,
+            ["/i", GENERIC_MSI_LOCAL_PACKAGE, "/qn", "/norestart"].map(str::to_owned)
+        );
+        assert!(op.launch_path.is_empty());
+        assert!(!op.is_generic_install_only());
+        assert!(op.validate().is_err());
+        assert!(compile_generic_msi_install(&project, "first-run", None, true).is_err());
+        assert!(compile_imported_msi_scenario(&project, "first-run").is_err());
+        assert!(compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).is_err());
+        for invalid in [0, 301] {
+            project.scenarios[0].steps[0] = ScenarioStep::InstallMsiForCurrentUser {
+                timeout_seconds: invalid,
+            };
+            assert!(compile_current_user_msi_install(&project, "first-run").is_err());
+        }
     }
 
     #[test]
