@@ -187,14 +187,16 @@ pub fn prepare_new_install(
         HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
     validate_installer_size(installer.observation().size_bytes)?;
     let hash = installer.observation().sha256.clone();
-    let readiness = aiw_windows_platform::assess_windows_sandbox();
-    let binary = readiness.provider_binary.ok_or_else(|| {
-        anyhow!("Windows Sandbox provider identity is unavailable; check host readiness.")
-    })?;
-    let package = readiness
-        .provider_package
-        .ok_or_else(|| anyhow!("Windows Sandbox package version is unavailable."))?;
-    let project = install_project(&hash, &package.version, &binary.sha256, scope)?;
+    // Building the project only needs the local provider identity, not another
+    // live readiness/session probe. The shared runner still validates preparation.
+    let identity =
+        aiw_windows_platform::inspect_windows_sandbox_static().map_err(anyhow::Error::msg)?;
+    let project = install_project(
+        &hash,
+        &identity.package.version,
+        &identity.provider.sha256,
+        scope,
+    )?;
     let id = format!("msi-install-{}", nonce());
     let prepared = stage_install(
         &id, &installer, &project, "install", None, agent, pin, parent, true,
