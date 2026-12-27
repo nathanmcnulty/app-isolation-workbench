@@ -371,7 +371,7 @@ enum ApplicationCommand {
         #[arg(long)]
         log: PathBuf,
     },
-    /// Preview one bounded, offline machine MSI install from existing protected intake.
+    /// Preview one bounded, offline MSI install from existing protected intake.
     PlanMsiInstall {
         #[arg(long)]
         project: PathBuf,
