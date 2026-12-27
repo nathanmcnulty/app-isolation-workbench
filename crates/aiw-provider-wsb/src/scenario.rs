@@ -1051,6 +1051,104 @@ mod tests {
     }
 
     #[test]
+    fn current_user_msi_evidence_rejects_scope_sid_and_candidate_drift() {
+        use crate::MsiMachineProductState::{Installed, NotRegistered};
+        let mut input = project();
+        input.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let bind = |operation| {
+            crate::ImportedMsiGuestRequest::new(
+                "fresh",
+                "00112233-4455-6677-8899-aabbccddeeff",
+                "b".repeat(64),
+                "c".repeat(64),
+                operation,
+                "a".repeat(64),
+                4096,
+                "d".repeat(64),
+            )
+            .unwrap()
+        };
+        let request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
+        input.scenarios[0].steps = vec![ScenarioStep::Install];
+        let machine_request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
+        let sid = "S-1-5-21-110-220-330-1001";
+        let discovery = crate::MsiInstallDiscovery {
+            product_code: "{A1234567-89AB-CDEF-0123-456789ABCDEF}".into(),
+            before_install: NotRegistered,
+            after_install: NotRegistered,
+            candidates: Vec::new(),
+            candidate_scan_complete: false,
+            reported_executable_outside_launch_root: false,
+            current_user: Some(crate::MsiCurrentUserRegistration {
+                context: crate::StandardUserRuntimeContext {
+                    user_sid: sid.into(),
+                    profile_path: r"C:\Users\AiwStandardUser".into(),
+                    roaming_app_data: r"C:\Users\AiwStandardUser\AppData\Roaming".into(),
+                    local_app_data: r"C:\Users\AiwStandardUser\AppData\Local".into(),
+                    administrators_enabled: false,
+                },
+                installer_token: aiw_token::TokenEvidence {
+                    schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
+                    process_id: 42,
+                    token_type: aiw_token::TokenType::Primary,
+                    impersonation_level: None,
+                    is_app_container: false,
+                    app_container_sid: None,
+                    user_sid: sid.into(),
+                    integrity: aiw_token::IntegrityEvidence {
+                        sid: "S-1-16-8192".into(),
+                        rid: 8192,
+                        level: aiw_token::IntegrityLevel::Medium,
+                    },
+                    elevation_type: aiw_token::ElevationType::Default,
+                    is_elevated: false,
+                    capabilities: Vec::new(),
+                    restricted_sid_count: 0,
+                },
+                before: NotRegistered,
+                after: Installed,
+            }),
+        };
+        let publish =
+            crate::ImportedMsiScenarioResult::discovered(&request, discovery.clone()).unwrap();
+        assert!(publish.validate_for_request(&request).is_ok());
+        assert!(publish.validate_for_request(&machine_request).is_err());
+        for change in 0..5 {
+            let mut drift = discovery.clone();
+            match change {
+                0 => {
+                    drift
+                        .current_user
+                        .as_mut()
+                        .unwrap()
+                        .installer_token
+                        .user_sid = "S-1-5-21-110-220-330-1002".into()
+                }
+                1 => {
+                    drift
+                        .current_user
+                        .as_mut()
+                        .unwrap()
+                        .installer_token
+                        .is_elevated = true
+                }
+                2 => drift.current_user.as_mut().unwrap().before = Installed,
+                3 => drift.after_install = Installed,
+                _ => drift.candidate_scan_complete = true,
+            }
+            assert!(crate::ImportedMsiScenarioResult::discovered(&request, drift).is_err());
+        }
+        let mut machine_discovery = discovery;
+        machine_discovery.current_user = None;
+        machine_discovery.after_install = Installed;
+        let wrong =
+            crate::ImportedMsiScenarioResult::discovered(&request, machine_discovery).unwrap();
+        assert!(wrong.validate_for_request(&request).is_err());
+    }
+
+    #[test]
     fn discovery_duration_is_project_bound_and_preserves_the_original_digest() {
         let mut install = project();
         install.scenarios[0].steps.truncate(1);
