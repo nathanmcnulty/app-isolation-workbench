@@ -125,7 +125,7 @@ test("PowerShell on Windows forwards handoff arguments to an inert native record
   }
 });
 
-test("portable replay verifies read-only, then submits only a pinned preparation; MSI keeps its manual handoff", async () => {
+test("portable replay verifies read-only, then submits only a pinned preparation; MSI supports native preparation and optional manual handoff", async () => {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -151,7 +151,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
     window: { AiwDisplay: display, AiwReplayHandoff: handoff, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({name, args});
       if (name === "choose_input") return selected;
-      if (name === "prepare_portable_replay") {
+      if (["prepare_portable_replay", "prepare_msi_replay"].includes(name)) {
         return new Promise((resolve) => { finishPreparation = resolve; });
       }
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
@@ -256,7 +256,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const hash = element("replayExpectedHash");
   type.value = "msi";
   type.handlers.change();
-  assert.equal(element("preparePortableReplay").hidden, true);
+  assert.equal(element("preparePortableReplay").disabled, true);
   assert.equal(element("reviewReplay").disabled, true);
   assert.equal(element("chooseReplayBaseline").disabled, true);
   hash.value = "b".repeat(64);
@@ -294,6 +294,17 @@ test("portable replay verifies read-only, then submits only a pinned preparation
     "--expected-manifest-sha256=" + "a".repeat(64),
   ]);
   assert.equal(args.some((arg) => arg.startsWith("--operator=")), false);
+  assert.equal(element("preparePortableReplay").disabled, false);
+  const prepareMsi = click("preparePortableReplay");
+  assert.equal(calls.at(-1).name, "prepare_msi_replay");
+  assert.equal(calls.at(-1).args.expectedManifestSha256, "a".repeat(64));
+  assert.equal(calls.at(-1).args.package, candidate);
+  assert.ok(calls.at(-1).args.operator);
+  assert.equal(calls.at(-1).args.cli, undefined);
+  finishPreparation();
+  await prepareMsi;
+  assert.equal(element("preparePortableReplay").disabled, true);
+  assert.equal(calls.some(({name}) => name === "start_approved_workflow" || name === "submit_approval"), false);
 
   hash.value = "b".repeat(64);
   hash.handlers.input();
@@ -326,4 +337,5 @@ test("the desktop registers pinned replay preparation for the administrator wind
   assert.match(command, /generate_handler!\[[\s\S]*?\bprepare_portable_replay,/);
   assert.deepEqual(capability.windows, ["main"]);
   assert.ok(capability.permissions.includes("allow-prepare-portable-replay"));
+  assert.ok(capability.permissions.includes("allow-prepare-msi-replay"));
 });

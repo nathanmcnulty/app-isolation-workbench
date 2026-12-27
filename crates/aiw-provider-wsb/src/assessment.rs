@@ -682,6 +682,7 @@ fn compile(
                 let operation = match step {
                     ScenarioStep::Install => "install",
                     ScenarioStep::InstallMsiForDiscovery { .. } => "installMsiForDiscovery",
+                    ScenarioStep::InstallMsiForCurrentUser { .. } => "installMsiForCurrentUser",
                     ScenarioStep::Launch { .. } => "launch",
                     ScenarioStep::ExpectExitCode { .. } => "expectExitCode",
                     ScenarioStep::ObserveFile { .. } => "observeFile",

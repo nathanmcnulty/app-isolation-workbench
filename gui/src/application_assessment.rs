@@ -105,6 +105,159 @@ pub fn prepare_portable_replay(
     Ok(prepared)
 }
 
+/// Recheck the package, prepare install-only, and reuse the desktop's two explicit gates.
+pub fn run_msi_replay(
+    package: &Path,
+    manifest_sha256: &str,
+    guest_agent: &Path,
+    guest_agent_sha256: &str,
+    evidence_parent: &Path,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    if operator.trim().is_empty() {
+        bail!("Enter the operator identity.");
+    }
+    let package = hold_location("reviewed MSI replay package", package, Directory)?;
+    let evidence_parent = hold_location("assessment evidence folder", evidence_parent, Directory)?;
+    if contains_path(package.resolved_path(), evidence_parent.resolved_path()) {
+        bail!("Choose an evidence folder outside the replay package.");
+    }
+    let agent = hold_location("enrolled guest agent file", guest_agent, File)?;
+    let verified = aiw_admin_workflow::msi_replay_package::verify_package(
+        package.resolved_path(),
+        manifest_sha256,
+    )?;
+    let project = hold_location(
+        "reviewed MSI replay installation project",
+        &package.resolved_path().join("install.jsn"),
+        File,
+    )?;
+    gate.progress("Preparing a fresh install-only MSI replay.");
+    let prepared = verified.prepare(
+        agent.resolved_path(),
+        guest_agent_sha256,
+        evidence_parent.resolved_path(),
+        None,
+    )?;
+    let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
+    let run_id = prepared.receipt.run_id;
+    let evidence_root = workspace.clone();
+    let review = ApprovalReview {
+        run_id,
+        workspace,
+        evidence_root,
+        recipe: serde_json::json!({
+            "scope": "install-only MSI discovery; no application launch",
+            "packageManifestSha256": manifest_sha256,
+            "guestAgentSha256": guest_agent_sha256,
+            "mappings": prepared.wsb_plan.mappings,
+        }),
+        proposed_approval: aiw_orchestrator::ApprovalRecord::for_plan(
+            &prepared.run_plan,
+            operator.trim(),
+            prepared.receipt.created_at,
+        )?,
+        plan: prepared.run_plan,
+    };
+    let operation = (|| {
+        let mut discovery = None;
+        let dispatch = dispatch_with_gate(gate, &review, || {
+            gate.progress("Starting the approved install-only MSI replay.");
+            let parsed = serde_json::from_slice(&std::fs::read(project.resolved_path())?)?;
+            let result = aiw_runner::start_approved_windows_sandbox(
+                &review.workspace,
+                project.resolved_path(),
+                &parsed,
+                guest_agent_sha256,
+                1200,
+            )?;
+            let aiw_runner::WsbApprovedExecution::ImportedMsi(result) = result else {
+                bail!("Start returned a different workflow kind");
+            };
+            if result.scenario.install_exit_code != 0 || !result.cleanup_complete {
+                bail!("Successful MSI installation or verified cleanup is missing");
+            }
+            // Use the same retained verifier as Results. It also requires a
+            // successful scenario, no application launch, and authenticated evidence.
+            discovery = Some(
+                crate::retained_assessments::load_msi_install_discovery(
+                    &review.workspace,
+                    &review.run_id,
+                    project.resolved_path(),
+                    guest_agent_sha256,
+                )
+                .map_err(anyhow::Error::msg)?,
+            );
+            Ok(())
+        })?;
+        let (phase, outcome, summary) = match dispatch {
+            AssessmentDispatch::ApprovalDeclined => (
+                Phase::Cancelled,
+                ResultOutcome::NotRun,
+                "Approval was not recorded. No installer ran.",
+            ),
+            AssessmentDispatch::StartDeclined => (
+                Phase::Cancelled,
+                ResultOutcome::NotRun,
+                "Start was not requested. No installer ran.",
+            ),
+            AssessmentDispatch::Attempted(result) => {
+                result?;
+                (
+                    Phase::Completed,
+                    ResultOutcome::Verified,
+                    "Install-only discovery and cleanup verified. No application was launched.",
+                )
+            }
+        };
+        let report_markdown = if let Some(report) = discovery {
+            let scan = if report.discovery.candidate_scan_complete {
+                "The bounded candidate scan completed."
+            } else {
+                "The bounded candidate scan was incomplete."
+            };
+            format!(
+                "# MSI replay installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the reviewed bundle's install.jsn, and the same enrolled guest-agent pin.",
+                report.discovery.candidates.len()
+            )
+        } else {
+            summary.to_owned()
+        };
+        Ok((
+            phase,
+            ResultView {
+                outcome,
+                live_generic_assessment: false,
+                assessment_report_run: None,
+                run_id: review.run_id.clone(),
+                workspace: review.workspace.display().to_string(),
+                evidence_root: review.evidence_root.display().to_string(),
+                summary: summary.into(),
+                can_export_document: false,
+                report_markdown,
+            },
+        ))
+    })();
+    operation.map_err(|error: anyhow::Error| {
+        anyhow!(AiwError {
+            code: "AIW_DESKTOP_MSI_REPLAY_FAILED".into(),
+            summary: "The staged MSI replay needs attention".into(),
+            stage: "desktopMsiReplay".into(),
+            run_id: Some(review.run_id.into()),
+            retryable: false,
+            remediation: "Inspect this retained run before retrying.".into(),
+            detail: format!(
+                "{error:#}\nWorkspace {}\nEvidence {}",
+                review.workspace.display(),
+                review.evidence_root.display()
+            )
+            .into(),
+        })
+    })
+}
+
 pub fn run_with_gate(
     prepared: PreparedApplicationAssessment,
     gate: &dyn ApprovalGate,
