@@ -136,6 +136,7 @@ fn reviewed_msi_operator_session_markdown_preserves_scratch_only_coverage() {
             candidates: vec![candidate],
             candidate_scan_complete: true,
             reported_executable_outside_launch_root: false,
+            current_user: None,
         },
         42,
         0,

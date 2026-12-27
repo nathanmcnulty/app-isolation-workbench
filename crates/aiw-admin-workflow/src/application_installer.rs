@@ -31,7 +31,7 @@ pub struct MsiInstallPreview {
     limitations: &'static [&'static str],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowsInstallerOperation {
     worker: &'static str,
@@ -82,15 +82,23 @@ pub fn plan_msi_install(
         intake_receipt_sha256: held.verification().receipt_sha256.clone(),
         installer_sha256: receipt.sha256.clone(),
         installer_size_bytes: receipt.size_bytes,
-        installation,
+        installation: installation.clone(),
         provider_calls: 0,
         installer_executions: 0,
-        limitations: &[
-            "Review only. This preview grants no execution authority and is not an importable run plan.",
-            "Architecture and machine scope are requested. Package metadata, embedded media, dependencies, custom actions and actual registration are unmeasured.",
-            "The planned worker keeps Installer logging guest-local. The observation limit caps diagnostic reads.",
-            "Application entry points, compatibility and effective isolation are unmeasured.",
-        ],
+        limitations: if installation.requested_scope == "perUser" {
+            &[
+                "Review only. This preview grants no execution authority and is not an importable run plan.",
+                "The installer must be authored for current-user installation. No caller-supplied properties, machine elevation, launch, or replay are permitted.",
+                "This operation observes registration, not installed executable paths or effective isolation.",
+            ]
+        } else {
+            &[
+                "Review only. This preview grants no execution authority and is not an importable run plan.",
+                "Architecture and machine scope are requested. Package metadata, embedded media, dependencies, custom actions and actual registration are unmeasured.",
+                "The planned worker keeps Installer logging guest-local. The observation limit caps diagnostic reads.",
+                "Application entry points, compatibility and effective isolation are unmeasured.",
+            ]
+        },
     };
     held.revalidate()
         .map_err(|_| blocked(INTAKE_DRIFT, "Protected MSI intake changed during preview"))?;
@@ -196,12 +204,29 @@ fn compile_operation(
             "Selected MSI install scenario does not exist",
         ));
     }
-    let operation = aiw_provider_wsb::compile_generic_msi_install(
-        project,
-        scenario_id,
-        timeout_seconds,
-        matches!(log_mode, MsiInstallLogMode::BufferedVerbose),
-    )
+    let operator_install = project.scenarios.iter().any(|scenario| {
+        scenario.id == scenario_id
+            && matches!(
+                scenario.steps.as_slice(),
+                [aiw_schema::ScenarioStep::InstallMsiForCurrentUser { .. }]
+            )
+    });
+    let operation = if operator_install {
+        let operation = aiw_provider_wsb::compile_current_user_msi_install(project, scenario_id);
+        match operation {
+            Ok(operation) if timeout_seconds.is_some_and(|value| value != operation.install_timeout_seconds) => {
+                Err(aiw_provider_wsb::ScenarioCompileError::ConflictingDiscoveryTimeout(operation.install_timeout_seconds))
+            }
+            other => other,
+        }
+    } else {
+        aiw_provider_wsb::compile_generic_msi_install(
+            project,
+            scenario_id,
+            timeout_seconds,
+            matches!(log_mode, MsiInstallLogMode::BufferedVerbose),
+        )
+    }
     .map_err(|error| match error {
         aiw_provider_wsb::ScenarioCompileError::UnsupportedScenario => blocked(
             UNSUPPORTED,
@@ -216,11 +241,23 @@ fn compile_operation(
     Ok(WindowsInstallerOperation {
         worker: "disposableWindowsSandbox",
         network: NetworkIntent::Blocked,
-        privilege: "elevatedInsideWorker",
-        requested_scope: "perMachine",
+        privilege: if operator_install {
+            "ordinaryUserInsideWorker"
+        } else {
+            "elevatedInsideWorker"
+        },
+        requested_scope: if operator_install {
+            "perUser"
+        } else {
+            "perMachine"
+        },
         executable: r"C:\Windows\System32\msiexec.exe",
         arguments: operation.install_arguments,
-        max_install_log_observation_bytes: MAX_MSI_INSTALL_LOG_BYTES,
+        max_install_log_observation_bytes: if operator_install {
+            0
+        } else {
+            MAX_MSI_INSTALL_LOG_BYTES
+        },
         timeout_seconds: operation.install_timeout_seconds,
         expected_exit_code: 0,
         reboot_exit_codes: [1641, 3010],
