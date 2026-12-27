@@ -124,6 +124,21 @@
     </section>
     <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Operation in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
 
+    <section class="card" aria-labelledby="new-msi-title">
+      <h2 id="new-msi-title">Assess a Windows installer</h2>
+      <p>Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
+      <div class="field-grid">
+        <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
+        <label class="field">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation; registration only)</option></select></label>
+        <div class="field"><label for="newMsiAgent">Enrolled guest agent</label><div class="input-action"><input id="newMsiAgent" readonly><button type="button" id="pickNewMsiAgent">Choose EXE</button></div></div>
+        <label class="field">Independently recorded agent SHA-256<input id="newMsiPin" maxlength="64" spellcheck="false"></label>
+        <div class="field"><label for="newMsiEvidence">Evidence folder</label><div class="input-action"><input id="newMsiEvidence" readonly><button type="button" id="pickNewMsiEvidence">Choose folder</button></div></div>
+        <label class="field">Operator identity<input id="newMsiOperator"></label>
+      </div>
+      <button id="prepareNewMsi" class="primary" type="button" disabled>Prepare install assessment for review</button>
+      <p id="newMsiStatus" role="status"></p>
+    </section>
+
     <section class="card" aria-labelledby="assessment-preview-title">
       <h2 id="assessment-preview-title">Prepare an application assessment</h2>
       <p class="section-intro">Check a project and its assessment settings against a portable app folder or standalone EXE before preparing a run.</p>

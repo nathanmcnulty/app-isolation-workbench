@@ -262,6 +262,42 @@
     return updateControls;
   }
 
+  function setupNewMsi() {
+    const paths = {};
+    let selecting = false;
+    const fields = [["pickNewMsi","newMsiFile","installer","source"],
+      ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
+      ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
+    function controls() {
+      const busy = selecting || !invoke || state.busy || state.stateReadError ||
+        !["idle","completed","cancelled","failed"].includes(state.current?.phase);
+      for (const [button] of fields) $(button).disabled = !!busy;
+      for (const id of ["newMsiScope","newMsiPin","newMsiOperator"]) $(id).disabled = !!busy;
+      $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
+        !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator");
+    }
+    for (const [button, field, kind, key] of fields) {
+      $(button).addEventListener("click", async () => {
+        if ($(button).disabled) return;
+        selecting = true; controls();
+        try {
+          const path = await call("choose_input", { kind });
+          if (path) { paths[key] = path; $(field).value = clean(path); }
+        } catch (error) { text("newMsiStatus", errorText(error)); }
+        finally { selecting = false; controls(); }
+      });
+    }
+    for (const id of ["newMsiPin","newMsiOperator"]) $(id).addEventListener("input", controls);
+    $("prepareNewMsi").addEventListener("click", async () => {
+      if ($("prepareNewMsi").disabled) return;
+      text("newMsiStatus", "Preparing protected installer inputs for review…");
+      await action("prepare_new_msi", { ...paths, scope: value("newMsiScope"),
+        guestAgentSha256: value("newMsiPin").toLowerCase(), operator: value("newMsiOperator") }, "newMsiStatus");
+    });
+    controls();
+    return controls;
+  }
+
   function setupAssessmentComparison() {
     const workspaces = { baseline: "", candidate: "" };
     const inputs = [
@@ -633,6 +669,7 @@
   }
 
   function applyControls(snapshot, busy) {
+    updateNewMsiControls();
     updateAssessmentControls();
     updateAssessmentComparisonControls();
     const phase = snapshot ? snapshot.phase : "idle";
@@ -985,6 +1022,7 @@
   ["packageProfile", "packageIsolation"].forEach((id) => $(id).addEventListener("change", () => { renderPackage(); applyControls(state.current, state.busy); }));
   document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
   renderMode();
+  const updateNewMsiControls = setupNewMsi();
   const updateAssessmentControls = setupAssessmentPreview();
   const updateAssessmentComparisonControls = setupAssessmentComparison();
   setupRetainedMsiResults();

@@ -184,19 +184,94 @@ pub fn run_msi_replay(
         evidence_parent.resolved_path(),
         None,
     )?;
+    run_prepared_msi(
+        prepared,
+        project.resolved_path(),
+        guest_agent_sha256,
+        operator,
+        MsiInstallInput::Replay(manifest_sha256),
+        gate,
+    )
+}
+
+pub fn run_new_msi(
+    source: &Path,
+    scope: aiw_admin_workflow::msi_replay_package::InstallScope,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    if operator.trim().is_empty() {
+        bail!("Enter the operator identity.");
+    }
+    let parent = hold_location("evidence folder", parent, Directory)?;
+    let agent = hold_location("enrolled guest agent file", agent, File)?;
+    gate.progress("Measuring the MSI and staging an install-only assessment.");
+    let (prepared, path, hash) = {
+        let source = hold_location("selected MSI", source, File)?;
+        aiw_admin_workflow::msi_replay_package::prepare_new_install(
+            source.resolved_path(),
+            scope,
+            agent.resolved_path(),
+            pin,
+            parent.resolved_path(),
+        )?
+    };
+    let project = hold_location("generated install project", &path, File)?;
+    run_prepared_msi(
+        prepared,
+        project.resolved_path(),
+        pin,
+        operator,
+        MsiInstallInput::New { hash: &hash, scope },
+        gate,
+    )
+}
+
+enum MsiInstallInput<'a> {
+    Replay(&'a str),
+    New {
+        hash: &'a str,
+        scope: aiw_admin_workflow::msi_replay_package::InstallScope,
+    },
+}
+
+fn run_prepared_msi(
+    prepared: aiw_runner::PreparedWsbArtifacts,
+    project_path: &Path,
+    guest_agent_sha256: &str,
+    operator: &str,
+    source: MsiInstallInput<'_>,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
     let run_id = prepared.receipt.run_id;
     let evidence_root = workspace.clone();
+    let (mut recipe, project_hint, failure_code, failure_stage) = match source {
+        MsiInstallInput::Replay(pin) => (
+            serde_json::json!({"packageManifestSha256":pin}),
+            "the reviewed bundle's install.jsn",
+            "AIW_DESKTOP_MSI_REPLAY_FAILED",
+            "desktopMsiReplay",
+        ),
+        MsiInstallInput::New { hash, scope } => (
+            serde_json::json!({"installerSha256":hash,"requestedInstallScope":scope}),
+            "install.jsn in the run's sibling -inputs folder",
+            "AIW_DESKTOP_MSI_PREPARATION_FAILED",
+            "desktopMsiAssessment",
+        ),
+    };
+    recipe["scope"] = "install-only MSI discovery; no application launch".into();
+    recipe["guestAgentSha256"] = guest_agent_sha256.into();
+    recipe["mappings"] = serde_json::to_value(&prepared.wsb_plan.mappings)?;
     let review = ApprovalReview {
         run_id,
         workspace,
         evidence_root,
-        recipe: serde_json::json!({
-            "scope": "install-only MSI discovery; no application launch",
-            "packageManifestSha256": manifest_sha256,
-            "guestAgentSha256": guest_agent_sha256,
-            "mappings": prepared.wsb_plan.mappings,
-        }),
+        recipe,
         proposed_approval: aiw_orchestrator::ApprovalRecord::for_plan(
             &prepared.run_plan,
             operator.trim(),
@@ -207,11 +282,11 @@ pub fn run_msi_replay(
     let operation = (|| {
         let mut discovery = None;
         let dispatch = dispatch_with_gate(gate, &review, || {
-            gate.progress("Starting the approved install-only MSI replay.");
-            let parsed = serde_json::from_slice(&std::fs::read(project.resolved_path())?)?;
+            gate.progress("Starting the approved install-only MSI assessment.");
+            let parsed = serde_json::from_slice(&std::fs::read(project_path)?)?;
             let result = aiw_runner::start_approved_windows_sandbox(
                 &review.workspace,
-                project.resolved_path(),
+                project_path,
                 &parsed,
                 guest_agent_sha256,
                 1200,
@@ -228,7 +303,7 @@ pub fn run_msi_replay(
                 crate::retained_assessments::load_msi_install_discovery(
                     &review.workspace,
                     &review.run_id,
-                    project.resolved_path(),
+                    project_path,
                     guest_agent_sha256,
                 )
                 .map_err(anyhow::Error::msg)?
@@ -257,13 +332,15 @@ pub fn run_msi_replay(
             }
         };
         let report_markdown = if let Some(report) = discovery {
-            let scan = if report.discovery.candidate_scan_complete {
+            let scan = if report.discovery.current_user.is_some() {
+                "Launch candidate scanning is not performed for per-user installs."
+            } else if report.discovery.candidate_scan_complete {
                 "The bounded candidate scan completed."
             } else {
                 "The bounded candidate scan was incomplete."
             };
             format!(
-                "# MSI replay installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the reviewed bundle's install.jsn, and the same enrolled guest-agent pin.",
+                "# MSI installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the install project ({project_hint}), and the same enrolled guest-agent pin.",
                 report.discovery.candidates.len()
             )
         } else {
@@ -286,9 +363,9 @@ pub fn run_msi_replay(
     })();
     operation.map_err(|error: anyhow::Error| {
         anyhow!(AiwError {
-            code: "AIW_DESKTOP_MSI_REPLAY_FAILED".into(),
-            summary: "The staged MSI replay needs attention".into(),
-            stage: "desktopMsiReplay".into(),
+            code: failure_code.into(),
+            summary: "The staged MSI installation needs attention".into(),
+            stage: failure_stage.into(),
             run_id: Some(review.run_id.into()),
             retryable: false,
             remediation: "Inspect this retained run before retrying.".into(),

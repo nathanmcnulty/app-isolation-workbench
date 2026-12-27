@@ -356,6 +356,14 @@ impl HeldApplicationFile {
         Self::open_inner(path, true, None)
     }
 
+    /// Apply the source-size limit before reading a downloaded installer.
+    pub fn open_bounded_with_download_metadata(
+        path: &Path,
+        maximum_bytes: u64,
+    ) -> Result<Self, SourceInspectionError> {
+        Self::open_inner(path, true, Some(maximum_bytes))
+    }
+
     fn open_inner(
         path: &Path,
         allow_download_metadata: bool,
