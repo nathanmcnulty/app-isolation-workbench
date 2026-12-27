@@ -255,6 +255,14 @@ Entry-point selection and approval remain separate.
 
 ### Package and replay a reviewed MSI
 
+In Workbench **Results → Open install discovery**, a verified machine installation
+with measured entry points offers **Export a replay package**. Choose the executable,
+original MSI, launch project and its scenario, and a new package folder. The
+install scenario comes from the verified source. Export rechecks the retained
+selection and installer bytes. **Open in package review** verifies the saved
+bundle with the returned manifest pin; it does not prepare, approve, or start it.
+Registration alone (including a per-user install) does not enable export.
+
 `application export-msi-replay-package` reopens a completed install-only
 report for the requested entry point and copies the exact MSI plus the
 install and launch projects into a new protected directory. For example:

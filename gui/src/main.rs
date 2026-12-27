@@ -519,7 +519,7 @@ mod desktop {
         run_id: String,
         project: PathBuf,
         guest_agent_sha256: String,
-    ) -> std::result::Result<aiw_runner::WsbMsiInstallDiscoveryReport, String> {
+    ) -> std::result::Result<aiw_desktop::retained_assessments::DesktopInstallDiscovery, String> {
         tauri::async_runtime::spawn_blocking(move || {
             aiw_desktop::retained_assessments::load_msi_install_discovery(
                 &workspace,
@@ -530,6 +530,18 @@ mod desktop {
         })
         .await
         .map_err(|_| "The desktop could not finish verifying MSI install discovery.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn export_reviewed_msi_package(
+        inputs: aiw_desktop::retained_assessments::MsiExportInputs,
+    ) -> std::result::Result<service::msi_replay_package::MsiReplayReview, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::export_reviewed_msi_package(inputs)
+                .map_err(|error| format!("{error:#}"))
+        })
+        .await
+        .map_err(|_| "The desktop could not finish exporting the MSI replay package.".to_owned())?
     }
 
     #[tauri::command]
@@ -1425,6 +1437,7 @@ mod desktop {
                 compare_retained_assessments,
                 load_reviewed_msi_session,
                 load_msi_install_discovery,
+                export_reviewed_msi_package,
                 prepare_portable_replay,
                 prepare_msi_replay,
                 review_replay_packages,

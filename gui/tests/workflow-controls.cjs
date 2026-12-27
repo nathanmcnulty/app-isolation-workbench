@@ -701,6 +701,48 @@ test("install discovery renders the bounded verified roster and discards refused
   assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery"].includes(call.name)));
 });
 
+test("reviewed machine MSI export reuses retained inputs and never prepares or starts a replay", async () => {
+  const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
+  const candidate = { relativePath: "Vendor\\app.exe", componentCode: "{GUID}", sizeBytes: 3, sha256: pin };
+  const selected = { workspace: "C:\\runs", "assessment-project": "C:\\install.json",
+    installer: "C:\\app.msi", "package-output": "C:\\packages" };
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") return selected[args.kind];
+    if (name === "load_msi_install_discovery") return {
+      runId: "source", installerSha256: pin, recordedCleanupVerified: true, receiptSha256: receipt, evidenceRootHash: evidence,
+      discovery: { productCode: "{GUID}", beforeInstall: { status: "notRegistered" }, afterInstall: { status: "installed" },
+        candidateScanComplete: true, candidates: [candidate] },
+    };
+    assert.equal(name, "export_reviewed_msi_package");
+    assert.deepEqual({ ...args.inputs }, {
+      workspace: selected.workspace, runId: "source", project: "C:\\install.json", guestAgentSha256: pin,
+      receiptSha256: receipt, evidenceRootHash: evidence, entryPoint: candidate.relativePath, installer: selected.installer,
+      launchProject: "C:\\launch.json", launchScenario: "edit", outputParent: "C:\\packages", packageId: "demo",
+    });
+    return { package: "C:\\packages\\demo", manifestSha256: pin };
+  });
+  const click = id => element(id).handlers.click();
+  const set = (id, value) => { element(id).value = value; element(id).handlers.input(); };
+  await click("chooseReviewedMsiWorkspace"); await click("chooseReviewedMsiProject");
+  set("reviewedMsiRunId", "source"); set("reviewedMsiGuestHash", pin);
+  await click("openMsiDiscovery");
+  assert.equal(element("msiExportPanel").hidden, false);
+  assert.equal(element("msiExportButton").disabled, true);
+  selected["assessment-project"] = "C:\\launch.json";
+  await click("chooseExportInstaller"); await click("chooseExportProject"); await click("chooseExportParent");
+  set("msiExportEntry", candidate.relativePath); set("msiExportScenario", "edit"); set("msiExportName", "demo");
+  assert.equal(element("msiExportButton").disabled, false);
+  await click("msiExportButton");
+  assert.equal(element("msiExportReview").hidden, false);
+  assert.ok(element("msiExportStatus").textContent.includes(pin));
+  set("reviewedMsiRunId", "other");
+  assert.equal(element("msiExportPanel").hidden, true);
+  assert.equal(element("msiExportReview").hidden, true);
+  assert.equal(element("msiExportButton").disabled, true);
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery", "export_reviewed_msi_package"].includes(call.name)));
+});
+
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
   return {
     phase: "completed", workflowId,
