@@ -259,18 +259,19 @@ authorizes a run. The package does not contain a guest agent, runnable
 approval, prior workspace or raw logs.
 
 In desktop **Workflow → Review a replay package**, select **MSI replay**,
-choose the bundle, and enter the separately supplied manifest SHA-256. The
-verified view shows the installer hash and size and the reviewed executable
-path and hash. **Generate preparation command** generates
-`application prepare-msi-replay-package` with the reviewed path and pin.
-Run it manually on the worker using an independently enrolled guest agent.
-It rechecks the package and guest agent before creating protected installer
-intake. The runner independently verifies the held guest-agent file when
-preparing the bundle, then imports the prepared install-only plan in a fresh
-workspace. Save the preparation JSON and use its `workspaceRoot` and `runId`
-for `run review-approval` and `run start`. If preparation reports incomplete
-state, preserve the exact paths in the error and inspect their receipts
-before retrying.
+choose the bundle, and enter the separately supplied manifest SHA-256.
+The verified view shows the installer hash and size and the reviewed executable
+path and hash. Supply an independently enrolled guest agent, its SHA-256, an
+existing evidence folder outside the bundle, and your operator identity.
+Select **Prepare for approval** to recheck those inputs and create a fresh
+install-only plan. The desktop presents the plan for explicit approval and
+waits for a separate **Start** action. Start performs only installation and
+discovery, not application launch. If preparation is incomplete, inspect
+the retained locations reported by the desktop before trying again.
+
+For command-line use, **Generate preparation command** remains available
+with the trusted CLI path. Save the preparation JSON and use its
+`workspaceRoot` and `runId` for `run review-approval` and `run start`.
 For Start, pass `install.jsn` from the reviewed bundle as the project and
 use the same independently enrolled guest agent SHA-256.
 

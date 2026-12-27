@@ -63,7 +63,7 @@
 
   function canPreparePortable() {
     const { guestAgent, guestAgentSha256, evidenceParent, operator } = portableInputs();
-    return !!invoke && !busy && !isMsi() && reviewedCandidate &&
+    return !!invoke && !busy && reviewedCandidate &&
       /^[a-f0-9]{64}$/.test(reviewedCandidate.manifestSha256) &&
       /^(?!0{64}$)[a-f0-9]{64}$/.test(guestAgentSha256) &&
       !!guestAgent && !!evidenceParent && !!operator;
@@ -74,11 +74,11 @@
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
-    $("replayHandoffOperatorField").classList.toggle("hidden", msi);
+    $("replayHandoffOperatorField").classList.toggle("hidden", false);
     $("replayHandoffCliField").classList.toggle("hidden", !msi);
     $("replayPortableHelp").classList.toggle("hidden", msi);
     $("replayMsiHelp").classList.toggle("hidden", !msi);
-    preparePortable.classList.toggle("hidden", msi);
+    preparePortable.classList.toggle("hidden", false);
     generateCommand.classList.toggle("hidden", !msi);
     for (const field of Object.values(handoffFields)) field.disabled = busy || !invoke;
     clearBaseline.classList.toggle("hidden", msi);
@@ -159,7 +159,7 @@
       expectedManifestSha256: reviewedCandidate.manifestSha256,
     };
     return withBusy(async () => {
-      await invoke("prepare_portable_replay", args);
+      await invoke(isMsi() ? "prepare_msi_replay" : "prepare_portable_replay", args);
       // The existing desktop workflow owns the new plan, approval and Start.
       // Require a fresh package review before submitting another preparation.
       clearReview("Preparation requested. Follow the desktop workflow to review the fresh plan.");

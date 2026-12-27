@@ -161,7 +161,7 @@
         <details class="advanced">
           <summary>Prepare the verified replay</summary>
           <p id="replayPortableHelp" class="helper">Use the enrolled guest agent and an existing evidence folder outside the package. Workbench rechecks the package and prepares a fresh plan. Review, approve and Start separately.</p>
-          <p id="replayMsiHelp" class="helper hidden">MSI preparation still uses the trusted AIW CLI. Run the generated command manually in PowerShell 7.6 or later. Review the returned plan, then approve and Start separately.</p>
+          <p id="replayMsiHelp" class="helper hidden">Workbench rechecks the MSI package and prepares a fresh install-only plan. Verify the plan, approve it, then choose Start separately. Start installs and discovers entry points; it does not launch the application.</p>
           <div class="field-grid">
             <label id="replayHandoffCliField" class="field hidden"><span>AIW CLI executable path</span><input id="replayHandoffCli" type="text" spellcheck="false"></label>
             <label class="field"><span>Enrolled guest agent path</span><div class="input-action"><input id="replayHandoffGuestAgent" type="text" spellcheck="false"><button id="chooseReplayAgent" class="secondary" type="button">Choose file</button></div></label>
