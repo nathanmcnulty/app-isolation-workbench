@@ -782,11 +782,14 @@ test("generic retained evidence guidance follows the selected report and clears 
   });
 
   const hostileGap = "Descendants <script>inert</script>\u202e";
-  nextSnapshot = completedRetainedResult("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap]);
+  nextSnapshot = completedRetainedResult("first", "incompleteOrUnauthenticatedPublication", true, [hostileGap], "incomplete", {
+    cleanup: { status: "passed" },
+  });
   await load();
   assert.equal(element("retainedAssessmentOverview").hidden, false);
   assert.equal(element("useAssessmentAsBaseline").disabled, false);
   assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("retainedAssessmentGuestCleanup").textContent, "Unmeasured");
   assert.equal(element("resultBadge").textContent, "Needs review");
   assert.match(element("retainedAssessmentNextStep").textContent, /original preparation record/);
   assert.deepEqual(element("retainedAssessmentGaps").children.map(gap => [gap.tag, gap.textContent]),
@@ -809,6 +812,16 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("retainedAssessmentSteps").hidden, false);
   assert.equal(element("retainedAssessmentStepList").children[0].textContent, "Step 1 · Launch application · Passed (exit code 0)");
   assert.match(element("retainedAssessmentNextStep").textContent, /function results and coverage/);
+  assert.equal(element("retainedAssessmentGuestCleanup").textContent, "Unmeasured");
+
+  nextSnapshot = completedRetainedResult("guest-cleanup-failed", "authenticatedLocalStart", true, [], "incomplete", {
+    workflowStatus: "passed", cleanup: { status: "failed" },
+  });
+  await load();
+  assert.equal(element("retainedAssessmentWorkflowStatus").textContent, "Passed");
+  assert.equal(element("retainedAssessmentCleanup").textContent, "Verified");
+  assert.equal(element("retainedAssessmentGuestCleanup").textContent, "Failed");
+  assert.equal(element("resultBadge").textContent, "Needs review");
 
   loadError = new Error("Retained report rejected");
   await load();
@@ -817,6 +830,7 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("retainedAssessmentGaps").children.length, 0);
   assert.equal(element("retainedAssessmentStepList").children.length, 0);
   assert.match(element("errorRemediation").textContent, /Retained report rejected/);
+  assert.equal(element("retainedAssessmentGuestCleanup").textContent, "");
 
   loadError = null;
   nextSnapshot = { phase: "failed", workflowId: "fourth", error: { summary: "Retained verification failed" } };
@@ -833,7 +847,8 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.deepEqual(calls.map(call => call.name), [
     "get_state", "load_retained_report", "get_state", "load_retained_report", "get_state",
-    "load_retained_report", "get_state", "load_retained_report", "load_retained_report", "get_state",
+    "load_retained_report", "get_state", "load_retained_report", "get_state", // two authenticated reports
+    "load_retained_report", "load_retained_report", "get_state",
     "load_retained_report", "get_state",
   ]);
 });

@@ -784,6 +784,7 @@
     show("retainedAssessmentOverview", !!overview);
     text("retainedAssessmentEvidence", overview?.evidence);
     text("retainedAssessmentCleanup", overview?.cleanup);
+    text("retainedAssessmentGuestCleanup", overview?.guestCleanup);
     text("retainedAssessmentNextStep", overview?.nextStep);
     show("retainedAssessmentWorkflow", !!overview?.workflow);
     text("retainedAssessmentWorkflowStatus", overview?.workflow);
