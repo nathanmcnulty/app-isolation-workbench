@@ -797,7 +797,7 @@
     if (!review) { state.reviewChallenge = null; return; }
     const newReview = state.reviewChallenge !== review.challengeId;
     if (newReview) { $("confirmation").value = ""; state.reviewChallenge = review.challengeId; }
-    const summary = genericReviewSummary(review) ?? window.AiwDisplay.reviewSummary(review.recipeJson);
+    const summary = assessmentReviewSummary(review) ?? window.AiwDisplay.reviewSummary(review.recipeJson);
     show("reviewSummary", !!summary);
     show("reviewSummaryUnavailable", !summary);
     text("reviewExecution", summary ? summary.execution : "");
@@ -816,14 +816,32 @@
     text("recipeJson", pretty(review.recipeJson)); text("planJson", pretty(review.planJson)); text("approvalJson", pretty(review.approvalJson));
   }
 
-  function genericReviewSummary(review) {
+  function assessmentReviewSummary(review) {
     let recipe, approval;
     try { recipe = JSON.parse(review.recipeJson); approval = JSON.parse(review.approvalJson); } catch (_) { return null; }
+    if (!Array.isArray(approval?.trustDeltas) || !approval.trustDeltas.every(delta => typeof delta === "string")) return null;
+    if (recipe?.schemaVersion === "aiw.dev/msi-install-review/v0alpha1") {
+      const { installScope, installTimeoutSeconds } = recipe;
+      if (approval.trustDeltas.length === 0 ||
+          !["currentUser", "machine"].includes(installScope) ||
+          !Number.isSafeInteger(installTimeoutSeconds) || installTimeoutSeconds <= 0) return null;
+      const currentUser = installScope === "currentUser";
+      return {
+        execution: [
+          "Install the MSI in a disposable Windows Sandbox with networking blocked. AIW will not launch the installed app.",
+          `Install as ${currentUser ? "an ordinary user" : "an administrator inside the Sandbox"}; the installer has up to ${installTimeoutSeconds} seconds.`,
+          currentUser
+            ? "Check installation registration for that user only and confirm no machine registration. Do not check file placement or look for launch candidates."
+            : "Check machine installation registration and look for eligible executable components. This does not test whether the app works.",
+        ].join("\n"),
+        changes: approval.trustDeltas.join("\n\n"),
+        lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
+      };
+    }
     const plan = recipe?.assessment;
     if (recipe?.schemaVersion !== "aiw.dev/application-assessment-review/v0alpha2" ||
         typeof recipe.application !== "string" || typeof recipe.scope !== "string" ||
-        !Array.isArray(plan?.steps) || !plan.steps.every(step => step && typeof step.type === "string") ||
-        !Array.isArray(approval?.trustDeltas) || !approval.trustDeltas.every(delta => typeof delta === "string")) return null;
+        !Array.isArray(plan?.steps) || !plan.steps.every(step => step && typeof step.type === "string")) return null;
     return {
       execution: [`${recipe.application} in a disposable Windows Sandbox`, assessmentConditions(plan),
         ...plan.steps.map((step, index) => `${index + 1}. ${assessmentStep(step)}`)].join("\n"),
