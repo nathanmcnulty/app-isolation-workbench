@@ -403,6 +403,13 @@
     return updateControls;
   }
 
+  function completedMsiResult(snapshot) {
+    const result = snapshot?.result, locator = result?.msiDiscovery;
+    return snapshot?.phase === "completed" && snapshot.workflowId && result?.outcome === "verified" &&
+      result.workspace && result.runId && locator?.project &&
+      [locator.guestAgentSha256, locator.receiptSha256, locator.evidenceRootHash].every(v => typeof v === "string" && /^[a-f0-9]{64}$/i.test(v)) ? result : null;
+  }
+
   function setupRetainedMsiResults() {
     const locations = [
       { kind: "workspace", button: $("chooseReviewedMsiWorkspace"), input: $("reviewedMsiWorkspace"), selected: null },
@@ -514,7 +521,7 @@
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
     function openReport(button, command, pending, render) {
-      button.addEventListener("click", () => withControls(button, async () => {
+      const verify = (handoff = null) => withControls(button, async () => {
         if (!ready()) return;
         reset();
         const requested = revision;
@@ -532,10 +539,25 @@
         }
         if (revision !== requested) return;
         if (result?.runId !== runId) throw new Error("The returned report does not match the selected run ID.");
+        if (handoff) {
+          const current = completedMsiResult(state.current);
+          if (!current || state.current.workflowId !== handoff.workflowId || current.runId !== runId ||
+              current.workspace !== handoff.workspace || current.msiDiscovery.project !== handoff.locator.project ||
+              current.msiDiscovery.guestAgentSha256 !== handoff.locator.guestAgentSha256 ||
+              current.msiDiscovery.receiptSha256 !== handoff.locator.receiptSha256 ||
+              current.msiDiscovery.evidenceRootHash !== handoff.locator.evidenceRootHash || state.stateReadError) {
+            throw new Error("The selected workflow changed. Open the current result again.");
+          }
+          if (result.receiptSha256 !== handoff.locator.receiptSha256 || result.evidenceRootHash !== handoff.locator.evidenceRootHash) {
+            throw new Error("The retained install result no longer matches the completed run.");
+          }
+        }
         render(result);
-      }));
+      });
+      button.addEventListener("click", () => verify());
+      return verify;
     }
-    openReport(discovery, "load_msi_install_discovery", "Verifying retained MSI install discovery…", result => {
+    const verifyDiscovery = openReport(discovery, "load_msi_install_discovery", "Verifying retained MSI install discovery…", result => {
       const d = result.discovery;
       const registration = { notRegistered: "Not registered", installed: "Installed" };
       text("msiDiscoveryProduct", d.productCode);
@@ -583,6 +605,21 @@
       }
       show("msiDiscoveryResult", true);
       text(status, "Retained install discovery verified.");
+    });
+    $("viewInstallResults").addEventListener("click", () => {
+      const result = completedMsiResult(state.current);
+      if (!result || busy || state.busy || state.stateReadError) return;
+      const locator = result.msiDiscovery;
+      for (const [i, path] of [result.workspace, locator.project].entries()) {
+        locations[i].selected = path;
+        locations[i].input.value = clean(path);
+      }
+      run.value = result.runId;
+      hash.value = locator.guestAgentSha256;
+      reset();
+      $("resultsView").click();
+      discovery.focus();
+      return verifyDiscovery({ workflowId: state.current.workflowId, workspace: result.workspace, locator });
     });
     openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI operator session…", result => {
       if (result.outcome !== "interactiveSession" && result.outcome !== "unsuccessfulAttempt") {
@@ -841,6 +878,7 @@
 
   function renderResult(result, workflowId) {
     show("resultCard", !!result);
+    show("viewInstallResults", !!completedMsiResult(state.current));
     show("assessmentReportExport", result?.canExportAssessmentReport === true);
     renderRetainedAssessment(result, workflowId);
     if (!result) return;

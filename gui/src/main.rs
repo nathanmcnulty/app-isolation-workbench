@@ -814,6 +814,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -858,6 +859,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -903,6 +905,7 @@ mod desktop {
                     },
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: if verified {
                             ResultOutcome::Verified
@@ -984,6 +987,7 @@ mod desktop {
                     phase,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: bambu_report_outcome(&report),
                         run_id: result.run_id.clone(),
@@ -1009,6 +1013,7 @@ mod desktop {
                     phase,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::NotRun,
                         run_id: result.run_id.clone(),
@@ -1025,6 +1030,7 @@ mod desktop {
                 phase,
                 ResultView {
                     live_generic_assessment: false,
+                    msi_discovery: None,
                     assessment_report_run: None,
                     outcome: report_outcome(&report),
                     run_id: result.run_id.clone(),
@@ -1159,6 +1165,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id: run.run_id.clone(),
@@ -1185,6 +1192,7 @@ mod desktop {
                 Phase::Completed,
                 ResultView {
                     live_generic_assessment: false,
+                    msi_discovery: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id: run.run_id.clone(),
@@ -1272,6 +1280,7 @@ mod desktop {
                 Phase::Completed,
                 ResultView {
                     live_generic_assessment: false,
+                    msi_discovery: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id,
@@ -1332,6 +1341,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: Some(run),
                         outcome,
                         run_id,
@@ -1359,6 +1369,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1386,6 +1397,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1407,6 +1419,7 @@ mod desktop {
                     Phase::Completed,
                     ResultView {
                         live_generic_assessment: false,
+                        msi_discovery: None,
                         assessment_report_run: None,
                         outcome: if report["workflowVerified"] == true {
                             ResultOutcome::Verified
@@ -1426,6 +1439,7 @@ mod desktop {
                 let report = service::report_bambu(Path::new(&workspace), &run_id)?;
                 return Ok((Phase::Completed, ResultView {
                     live_generic_assessment: false,
+                    msi_discovery: None,
                     assessment_report_run: None,
                     outcome: bambu_report_outcome(&report),
                     run_id,
@@ -1442,7 +1456,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { live_generic_assessment: false, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { live_generic_assessment: false, msi_discovery: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }

@@ -306,8 +306,7 @@ fn run_prepared_msi(
                     project_path,
                     guest_agent_sha256,
                 )
-                .map_err(anyhow::Error::msg)?
-                .report,
+                .map_err(anyhow::Error::msg)?,
             );
             Ok(())
         })?;
@@ -331,7 +330,8 @@ fn run_prepared_msi(
                 )
             }
         };
-        let report_markdown = if let Some(report) = discovery {
+        let report_markdown = if let Some(verified) = &discovery {
+            let report = &verified.report;
             let scan = if report.discovery.current_user.is_some() {
                 "Launch candidate scanning is not performed for per-user installs."
             } else if report.discovery.candidate_scan_complete {
@@ -340,7 +340,7 @@ fn run_prepared_msi(
                 "The bounded candidate scan was incomplete."
             };
             format!(
-                "# MSI installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the install project ({project_hint}), and the same enrolled guest-agent pin.",
+                "# MSI installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nSelect View install results to reopen verified discovery. To reopen later, use this workspace and run ID, the install project ({project_hint}), and the same enrolled guest-agent pin.",
                 report.discovery.candidates.len()
             )
         } else {
@@ -351,6 +351,12 @@ fn run_prepared_msi(
             ResultView {
                 outcome,
                 live_generic_assessment: false,
+                msi_discovery: discovery.map(|verified| crate::MsiDiscoveryLocator {
+                    project: project_path.to_owned(),
+                    guest_agent_sha256: guest_agent_sha256.to_owned(),
+                    receipt_sha256: verified.receipt_sha256,
+                    evidence_root_hash: verified.evidence_root_hash,
+                }),
                 assessment_report_run: None,
                 run_id: review.run_id.clone(),
                 workspace: review.workspace.display().to_string(),
@@ -540,6 +546,7 @@ fn assessment_result(
         ResultView {
             outcome,
             live_generic_assessment: true,
+            msi_discovery: None,
             assessment_report_run,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),

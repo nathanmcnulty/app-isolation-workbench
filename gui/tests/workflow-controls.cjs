@@ -1258,3 +1258,49 @@ test("phase transitions focus their destination without stealing focus on repeat
   snapshot={phase:"completed",workflowId:"owned",result:{outcome:"incomplete",canExportDocument:false}};await poll();assert.equal(focused,"resultCard");
   fail=true;await poll();assert.equal(focused,"errorCard");
 });
+
+test("View install results rechecks only the completed MSI selection and refuses stale evidence", async () => {
+  const workspace = "C:\\evidence\\install", project = "C:\\inputs\\install.jsn";
+  const guestAgentSha256 = "a".repeat(64), receiptSha256 = "b".repeat(64), evidenceRootHash = "c".repeat(64);
+  const result = { outcome: "verified", runId: "msi-install-10", workspace,
+    msiDiscovery: { project, guestAgentSha256, receiptSha256, evidenceRootHash } };
+  const completed = { phase: "completed", workflowId: "first", result };
+  let snapshot = completed, response, pending;
+  const { element, calls, poll } = await retainedResultsFixture(async (name, args) => {
+    if (name === "get_state") return snapshot;
+    assert.equal(name, "load_msi_install_discovery");
+    assert.deepEqual({ ...args }, { workspace, project, runId: result.runId, guestAgentSha256 });
+    return pending ?? response;
+  });
+  const open = element("viewInstallResults");
+  const report = { runId: result.runId, receiptSha256, evidenceRootHash, recordedCleanupVerified: true,
+    discovery: { beforeInstall: { status: "notRegistered" }, afterInstall: { status: "installed" }, candidates: [], candidateScanComplete: true } };
+  assert.equal(open.hidden, false);
+  response = report;
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryResult").hidden, false);
+  assert.equal(element("reviewedMsiProject").value, project);
+  assert.equal(element("reviewedMsiStatus").textContent, "Retained install discovery verified.");
+  response = { ...report, receiptSha256: "d".repeat(64) };
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryResult").hidden, true);
+  assert.match(element("reviewedMsiStatus").textContent, /no longer matches/);
+  let finish;
+  pending = new Promise(resolve => { finish = resolve; });
+  const flight = open.handlers.click();
+  snapshot = { phase: "cancelled", workflowId: "second", result: { ...result, outcome: "notRun" } };
+  await poll();
+  finish(report);
+  await flight;
+  assert.equal(element("msiDiscoveryResult").hidden, true);
+  assert.match(element("reviewedMsiStatus").textContent, /workflow changed/);
+  for (const replacement of [snapshot, { ...completed, phase: "failed" },
+    { ...completed, result: { ...result, msiDiscovery: undefined } }]) {
+    snapshot = replacement;
+    await poll();
+    assert.equal(open.hidden, true);
+    await open.handlers.click();
+  }
+  assert.equal(calls.filter(c => c.name === "load_msi_install_discovery").length, 3);
+  assert.ok(calls.every(c => ["get_state", "load_msi_install_discovery"].includes(c.name)));
+});
