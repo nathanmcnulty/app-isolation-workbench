@@ -64,7 +64,7 @@ test("generic retained results use only the read-only load action", async () => 
 
 const retainedRunId = "assessment-control", retainedWorkspace = "C:\\owned\\retained";
 
-async function retainedResultsFixture(invoke) {
+async function retainedResultsFixture(invoke, includeReplayReview = false) {
   const elements = new Map(), calls = [], intervals = [];
   const body = {};
   let activeElement = body, resultsVisible = false;
@@ -74,7 +74,7 @@ async function retainedResultsFixture(invoke) {
       classList: { toggle(name, hidden) { if (name === "hidden") element(id).hidden = hidden; } },
       scrollIntoView() {}, replaceChildren(...children) { this.children = children; },
       focus() { activeElement = this; },
-      click() { if (id === "resultsView") resultsVisible = true; },
+      click() { if (id === "resultsView") resultsVisible = true; else if (id === "workflowView") resultsVisible = false; return this.handlers.click?.(); },
       getAttribute(name) { if (id === "resultsView" && name === "aria-pressed") return String(resultsVisible); },
       set innerHTML(_) { throw new Error("HTML injection"); },
       addEventListener(event, handler) { this.handlers[event] = handler; },
@@ -97,6 +97,7 @@ async function retainedResultsFixture(invoke) {
   };
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
   await new Promise(setImmediate);
+  if (includeReplayReview) vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"), "utf8"), context);
   element("retainedKind").value = "genericAssessment";
   element("retainedWorkspace").value = retainedWorkspace;
   element("retainedRunId").value = retainedRunId;
@@ -676,6 +677,8 @@ test("install discovery renders the bounded verified roster and discards refused
   await open.handlers.click();
   assert.equal(element("msiDiscoveryRegistration").textContent, "Not registered → Not registered");
   assert.equal(element("msiDiscoveryCurrentUserFact").hidden, false);
+  assert.equal(element("msiExportPanel").hidden, true);
+  assert.equal(element("msiExportButton").disabled, true);
   assert.equal(element("msiDiscoveryCurrentUserRegistration").textContent, "Not registered → Installed");
   assert.equal(element("msiDiscoveryScan").textContent, "Launch candidate scan not performed for this per-user install.");
   assert.equal(element("msiDiscoveryTable").hidden, true);
@@ -703,6 +706,7 @@ test("install discovery renders the bounded verified roster and discards refused
 
 test("reviewed machine MSI export reuses retained inputs and never prepares or starts a replay", async () => {
   const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
+  let refuseExport = false;
   const candidate = { relativePath: "Vendor\\app.exe", componentCode: "{GUID}", sizeBytes: 3, sha256: pin };
   const selected = { workspace: "C:\\runs", "assessment-project": "C:\\install.json",
     installer: "C:\\app.msi", "package-output": "C:\\packages" };
@@ -714,14 +718,20 @@ test("reviewed machine MSI export reuses retained inputs and never prepares or s
       discovery: { productCode: "{GUID}", beforeInstall: { status: "notRegistered" }, afterInstall: { status: "installed" },
         candidateScanComplete: true, candidates: [candidate] },
     };
+    if (name === "review_msi_replay_package") {
+      assert.deepEqual({ ...args }, { candidate: "C:\\packages\\demo", expectedManifestSha256: pin });
+      return { manifestSha256: pin, manifest: { installScenario: "install", installerSizeBytes: 1200,
+        originalSelection: { installerSha256: pin, candidate } } };
+    }
     assert.equal(name, "export_reviewed_msi_package");
+    if (refuseExport) throw new Error("MSI bytes differ from verified source evidence");
     assert.deepEqual({ ...args.inputs }, {
       workspace: selected.workspace, runId: "source", project: "C:\\install.json", guestAgentSha256: pin,
       receiptSha256: receipt, evidenceRootHash: evidence, entryPoint: candidate.relativePath, installer: selected.installer,
       launchProject: "C:\\launch.json", launchScenario: "edit", outputParent: "C:\\packages", packageId: "demo",
     });
     return { package: "C:\\packages\\demo", manifestSha256: pin };
-  });
+  }, true);
   const click = id => element(id).handlers.click();
   const set = (id, value) => { element(id).value = value; element(id).handlers.input(); };
   await click("chooseReviewedMsiWorkspace"); await click("chooseReviewedMsiProject");
@@ -736,11 +746,20 @@ test("reviewed machine MSI export reuses retained inputs and never prepares or s
   await click("msiExportButton");
   assert.equal(element("msiExportReview").hidden, false);
   assert.ok(element("msiExportStatus").textContent.includes(pin));
+  await click("msiExportReview");
+  await new Promise(setImmediate);
+  assert.equal(calls.filter(call => call.name === "review_msi_replay_package").length, 1);
+  assert.equal(element("replayReviewPin").value, pin);
+  assert.equal(element("replayReviewResult").hidden, false);
+  refuseExport = true;
+  await click("msiExportButton");
+  assert.equal(element("msiExportReview").hidden, true);
+  assert.match(element("reviewedMsiStatus").textContent, /MSI bytes differ/);
   set("reviewedMsiRunId", "other");
   assert.equal(element("msiExportPanel").hidden, true);
   assert.equal(element("msiExportReview").hidden, true);
   assert.equal(element("msiExportButton").disabled, true);
-  assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery", "export_reviewed_msi_package"].includes(call.name)));
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_msi_install_discovery", "export_reviewed_msi_package", "review_msi_replay_package"].includes(call.name)));
 });
 
 function completedRetainedResult(workflowId, evidenceStatus, recordedCleanupVerified, gaps, outcome = "incomplete", evidence) {
