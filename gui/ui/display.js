@@ -54,7 +54,8 @@
       const detail = details.length ? ` (${details.join(", ")})` : "";
       steps.push(`Step ${step.index + 1} · ${kind} · ${status}${detail}`);
     }
-    return { ...state, cleanup, gaps: report.gaps, workflow, steps };
+    const guestCleanup = factStatuses.get(evidence?.cleanup?.status) ?? "Unmeasured";
+    return { ...state, cleanup, guestCleanup, gaps: report.gaps, workflow, steps };
   }
   function assessmentComparisonFailure(run) {
     if (run?.workflowStatus !== "failed" || !run.failure) return "";
