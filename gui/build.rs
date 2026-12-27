@@ -8,6 +8,7 @@ fn main() {
             "get_state",
             "choose_input",
             "preview_application_assessment",
+            "export_portable_replay",
             "prepare_application_assessment",
             "prepare_portable_replay",
             "prepare_msi_replay",

@@ -176,6 +176,51 @@ test("generic assessment preview chooses inputs and renders a plan or blockers w
   assert.ok(calls.every(call => ["get_state", "choose_input", "preview_application_assessment"].includes(call.name)));
 });
 
+test("portable package export reuses selected inputs and cannot approve or start", async () => {
+  const project = "C:\\reviews\\app.yaml";
+  const settings = "C:\\reviews\\settings.json";
+  const source = "C:\\apps\\portable";
+  const input = "C:\\reviews\\example.txt";
+  const outputParent = "D:\\packages";
+  const packageId = "trial";
+  const hash = "42".repeat(32);
+  let destination = null;
+  let choosingSource = true;
+  let refuse = true;
+  const { element, calls } = await retainedResultsFixture((name, args) => {
+    if (name === "get_state") return { phase: "idle" };
+    if (name === "choose_input") return {
+      "assessment-project": project, "assessment-settings": settings,
+      "assessment-input": input, workspace: choosingSource ? source : destination,
+    }[args.kind];
+    if (name === "preview_application_assessment") return { blockers: [],
+      compiled: { steps: [{ type: "stagePortable" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
+    assert.equal(name, "export_portable_replay");
+    assert.deepEqual(JSON.parse(JSON.stringify(args)),
+      { project, settings, source, outputParent, packageId, inputs: { notes: input } });
+    if (refuse) throw new Error("package input content differs");
+    return { package: "D:\\packages\\trial", review: { packageManifestSha256: hash } };
+  });
+  const click = id => element(id).handlers.click();
+  for (const id of ["chooseAssessmentProject", "chooseAssessmentSettings", "chooseAssessmentFolder", "previewAssessment"]) await click(id);
+  choosingSource = false;
+  element("assessmentPackageId").value = packageId;
+  element("assessmentPackageId").handlers.input();
+  assert.equal(element("exportAssessmentPackage").disabled, true);
+  const [field] = element("assessmentFixtureFields").children;
+  await field.children[1].children[1].handlers.click();
+  assert.equal(element("exportAssessmentPackage").disabled, false);
+  await click("exportAssessmentPackage");
+  assert.equal(calls.filter(x => x.name === "export_portable_replay").length, 0);
+  destination = outputParent;
+  await click("exportAssessmentPackage");
+  assert.match(element("assessmentPackageStatus").textContent, /package input content differs/);
+  refuse = false;
+  await click("exportAssessmentPackage");
+  assert.ok(element("assessmentPackageStatus").textContent.includes(hash));
+  assert.equal(calls.some(x => ["submit_approval", "start_approved_workflow"].includes(x.name)), false);
+});
+
 test("generic assessment prepares selected files, then requires separate approval and Start", async () => {
   const project = "C:\\reviews\\app.yaml", settings = "C:\\reviews\\assessment.json", source = "C:\\apps\\control.exe";
   const guestAgent = "C:\\enrolled\\agent.exe", evidenceParent = "C:\\evidence";

@@ -121,7 +121,7 @@ fn is_local_disk_path(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn read_assessment_configuration(
+pub fn read_assessment_configuration(
     project: &Path,
     settings: &Path,
 ) -> Result<(Project, AssessmentSettings)> {

@@ -505,10 +505,23 @@ pub fn export_package(
     parent: &Path,
     leaf: &str,
 ) -> Result<PathBuf> {
+    export_package_with_pin(project, settings, source, inputs, parent, leaf).map(|(path, _)| path)
+}
+
+#[cfg(windows)]
+pub fn export_package_with_pin(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    inputs: &BTreeMap<String, PathBuf>,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
     use aiw_probe::PortableContentEntryKind as Kind;
     use aiw_windows_platform::{
         CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory,
     };
+    use sha2::{Digest, Sha256};
     let held = HeldPortableDirectory::open(source)?;
     let compiled = compile_assessment(project, settings, held.manifest())
         .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
@@ -579,9 +592,10 @@ pub fn export_package(
     drop(directories);
     root.revalidate()?;
     drop(root);
-    let verified = verify_package(&destination)?;
+    let manifest_sha256 = hex::encode(Sha256::digest(&manifest_bytes));
+    let verified = verify_package_with_manifest_sha256(&destination, Some(&manifest_sha256))?;
     verified.revalidate()?;
-    Ok(destination)
+    Ok((destination, manifest_sha256))
 }
 
 #[cfg(test)]
