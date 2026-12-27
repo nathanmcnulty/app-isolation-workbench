@@ -148,3 +148,23 @@ and the [Windows owner readback API](https://learn.microsoft.com/windows/win32/a
 - Consolidate documentation around a single evidence record and links. Report what changed, what passed, and the remaining gap; omit routine tool transcripts.
 
 These changes should reduce repeated context reconstruction and log output. Actual quota savings have not been measured, and shorter final answers alone do not remove the cost of repeated investigation or agent work.
+
+## Get a desktop build for development testing
+
+To build an unsigned Windows desktop executable without using the local Rust
+cache, request it from an existing branch. Use the run for the exact revision
+you intend to test:
+
+```powershell
+gh workflow run ci.yml --ref <branch> -f desktop_development_artifact=true
+gh run watch <run-id> --exit-status
+gh run download <run-id> --pattern 'desktop-development-*' --dir <new-directory>
+```
+
+Find the run ID in GitHub Actions. In the downloaded folder, compare
+`measurement.json`'s `sourceRevision` with that run's full commit SHA and
+`sizeBytes` with `(Get-Item ./aiw-desktop.exe).Length`. Compare its `sha256`
+with `(Get-FileHash ./aiw-desktop.exe -Algorithm SHA256).Hash.ToLowerInvariant()`.
+This one-day artifact is an unsigned development executable, not a signed
+desktop distribution, installer, or guest-agent enrollment. Use a development
+Windows machine with the existing WebView2 runtime.
