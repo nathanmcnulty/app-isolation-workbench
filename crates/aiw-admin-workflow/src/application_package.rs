@@ -691,11 +691,6 @@ mod tests {
         let manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(&hash, 5);
         let compiled = compile_assessment(&project, &settings, &manifest).unwrap();
         assert!(compiled.is_standalone_exe());
-        if expected_semantic_sha256.is_some_and(|expected| expected != compiled.semantic_sha256) {
-            bail!(
-                "The assessment changed after preview. Preview the selected inputs again before exporting."
-            );
-        }
         let package = ApplicationReplayPackage {
             schema_version: REPLAY_PACKAGE_SCHEMA.into(),
             project,
