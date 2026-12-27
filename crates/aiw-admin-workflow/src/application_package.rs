@@ -505,13 +505,33 @@ pub fn export_package(
     parent: &Path,
     leaf: &str,
 ) -> Result<PathBuf> {
+    export_package_with_pin(project, settings, source, inputs, parent, leaf, None)
+        .map(|(path, _)| path)
+}
+
+#[cfg(windows)]
+pub fn export_package_with_pin(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    inputs: &BTreeMap<String, PathBuf>,
+    parent: &Path,
+    leaf: &str,
+    expected_semantic_sha256: Option<&str>,
+) -> Result<(PathBuf, String)> {
     use aiw_probe::PortableContentEntryKind as Kind;
     use aiw_windows_platform::{
         CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory,
     };
+    use sha2::{Digest, Sha256};
     let held = HeldPortableDirectory::open(source)?;
     let compiled = compile_assessment(project, settings, held.manifest())
         .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
+    if expected_semantic_sha256.is_some_and(|expected| expected != compiled.semantic_sha256) {
+        bail!(
+            "The assessment changed after preview. Preview the selected inputs again before exporting."
+        );
+    }
     let package = ApplicationReplayPackage {
         schema_version: REPLAY_PACKAGE_SCHEMA.into(),
         project: project.clone(),
@@ -579,9 +599,10 @@ pub fn export_package(
     drop(directories);
     root.revalidate()?;
     drop(root);
-    let verified = verify_package(&destination)?;
+    let manifest_sha256 = hex::encode(Sha256::digest(&manifest_bytes));
+    let verified = verify_package_with_manifest_sha256(&destination, Some(&manifest_sha256))?;
     verified.revalidate()?;
-    Ok(destination)
+    Ok((destination, manifest_sha256))
 }
 
 #[cfg(test)]
@@ -709,9 +730,37 @@ mod tests {
         source_spec.content_manifest_sha256 = held.manifest().manifest_sha256.clone();
         drop(held);
 
-        let destination =
-            export_package(&project, &settings, &source, &inputs, &root, "package").unwrap();
-        let verified = verify_package(&destination).unwrap();
+        let reviewed = super::super::application_assessment::preview(&project, &settings, &source)
+            .unwrap()
+            .compiled
+            .unwrap()
+            .semantic_sha256;
+        let mut changed = settings.clone();
+        changed.process_timeout_seconds -= 1;
+        let mismatch = export_package_with_pin(
+            &project,
+            &changed,
+            &source,
+            &inputs,
+            &root,
+            "unreviewed",
+            Some(&reviewed),
+        )
+        .unwrap_err();
+        assert!(mismatch.to_string().contains("changed after preview"));
+        assert!(!root.join("unreviewed").exists());
+        let (destination, manifest_pin) = export_package_with_pin(
+            &project,
+            &settings,
+            &source,
+            &inputs,
+            &root,
+            "package",
+            Some(&reviewed),
+        )
+        .unwrap();
+        let verified =
+            verify_package_with_manifest_sha256(&destination, Some(&manifest_pin)).unwrap();
         assert_eq!(
             std::fs::read(
                 verified

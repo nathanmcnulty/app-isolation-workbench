@@ -70,6 +70,49 @@ pub fn prepare(
     })
 }
 
+/// Export selected portable inputs, not an assessment result or approval.
+pub fn export_portable_replay(
+    project: &Path,
+    settings: &Path,
+    source: &Path,
+    inputs: &BTreeMap<String, PathBuf>,
+    output_parent: &Path,
+    package_id: &str,
+    expected_semantic_sha256: &str,
+) -> Result<(PathBuf, String)> {
+    use LocalLocationKind::{Directory, File};
+    use aiw_admin_workflow::application_package::export_package_with_pin;
+
+    let project = hold_location("assessment project file", project, File)?;
+    let settings = hold_location("assessment settings file", settings, File)?;
+    let source = hold_location("portable application folder", source, Directory)?;
+    let parent = hold_location("package destination", output_parent, Directory)?;
+    if contains_path(source.resolved_path(), parent.resolved_path()) {
+        bail!("Choose a destination outside the application folder.");
+    }
+    let held_inputs = inputs
+        .iter()
+        .map(|(id, path)| hold_location("assessment input file", path, File).map(|file| (id, file)))
+        .collect::<Result<Vec<_>>>()?;
+    let inputs = held_inputs
+        .iter()
+        .map(|(id, file)| (id.to_string(), file.resolved_path().to_path_buf()))
+        .collect();
+    let (project, settings) = application_assessment::read_assessment_configuration(
+        project.resolved_path(),
+        settings.resolved_path(),
+    )?;
+    export_package_with_pin(
+        &project,
+        &settings,
+        source.resolved_path(),
+        &inputs,
+        parent.resolved_path(),
+        package_id,
+        Some(expected_semantic_sha256),
+    )
+}
+
 pub fn prepare_portable_replay(
     package: &Path,
     expected_manifest_sha256: &str,

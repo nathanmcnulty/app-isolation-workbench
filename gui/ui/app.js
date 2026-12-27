@@ -80,11 +80,14 @@
     ];
     let busy = false;
     let previewReady = false;
+    let portableSource = false;
+    let previewSemanticSha256 = "";
     let fixtures = [];
     let preparationStatus = null;
     const ready = () => Object.values(paths).every(Boolean);
     const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
       !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
+    const exportReady = () => previewReady && portableSource && /^[a-f0-9]{64}$/.test(previewSemanticSha256) && !!value("assessmentPackageId") && fixtures.every(fixture => fixture.path);
     const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
@@ -117,6 +120,9 @@
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
       $("previewAssessment").disabled = disabled || !ready();
       $("prepareAssessment").disabled = disabled || !preparationReady();
+      $("assessmentPackageId").disabled = disabled;
+      $("exportAssessmentPackage").disabled = disabled || !exportReady();
+      show("assessmentReplayExport", previewReady && portableSource);
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
       const item = document.createElement("li");
@@ -126,6 +132,8 @@
     const reset = () => {
       preparationStatus = null;
       previewReady = false;
+      previewSemanticSha256 = "";
+      text("assessmentPackageStatus", "");
       fixtures = [];
       $("assessmentFixtureFields").replaceChildren();
       text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
@@ -183,6 +191,7 @@
         const selected = await call("choose_input", { kind });
         if (!selected || selected === paths[key]) return;
         paths[key] = selected;
+        if (key === "source") portableSource = kind === "workspace";
         $(input).value = clean(selected);
         reset();
         text("assessmentPreviewStatus", ready() ? "Inputs selected. Preview the assessment." : "Choose the remaining inputs.");
@@ -213,6 +222,7 @@
         renderExpectedOutputs("previewOutputs", plan.assertions);
         $("assessmentFixtureFields").replaceChildren(...(plan.inputs ?? []).map(fixtureField));
         previewReady = true;
+        previewSemanticSha256 = plan.semanticSha256 ?? "";
       }
       setList("assessmentPreviewBlockers", blockers);
       show("assessmentPreviewConditions", !!plan);
@@ -221,6 +231,17 @@
       show("assessmentPreviewResult", true);
       show("assessmentPreparation", previewReady);
       text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
+    }));
+    $("assessmentPackageId").addEventListener("input", updateControls);
+    $("exportAssessmentPackage").addEventListener("click", () => withControls("assessmentPackageStatus", async () => {
+      if (!exportReady()) return;
+      const outputParent = await call("choose_input", { kind: "workspace" });
+      if (!outputParent) return;
+      const result = await call("export_portable_replay", {
+        ...paths, outputParent, packageId: value("assessmentPackageId"), expectedSemanticSha256: previewSemanticSha256,
+        inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
+      });
+      text("assessmentPackageStatus", `Verified package: ${result.package} · Manifest SHA-256: ${result.packageManifestSha256}. Open this folder in Review a replay package to reuse it.`);
     }));
     $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
       if (!preparationReady()) return;

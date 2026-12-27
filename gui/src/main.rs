@@ -313,6 +313,26 @@ mod desktop {
         returned
     }
     #[tauri::command]
+    async fn export_portable_replay(
+        project: PathBuf,
+        settings: PathBuf,
+        source: PathBuf,
+        inputs: BTreeMap<String, PathBuf>,
+        output_parent: PathBuf,
+        package_id: String,
+        expected_semantic_sha256: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let (package, pin) = aiw_desktop::application_assessment::export_portable_replay(
+                &project, &settings, &source, &inputs, &output_parent, &package_id, &expected_semantic_sha256,
+            ).map_err(|error| format!("{error:#}"))?;
+            Ok(serde_json::json!({"package": path_text(&package).map_err(|err| err.to_string())?, "packageManifestSha256": pin}))
+        })
+        .await
+        .map_err(|_| "The desktop could not finish the package export.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn preview_application_assessment(
         project: String,
         settings: String,
@@ -334,6 +354,7 @@ mod desktop {
                     .collect();
                 serde_json::json!({
                     "mode": plan.mode,
+                    "semanticSha256": plan.semantic_sha256,
                     "userContext": plan.user_context,
                     "networkBlocked": plan.network_blocked,
                     "steps": plan.steps,
@@ -1399,6 +1420,7 @@ mod desktop {
                 get_state,
                 choose_input,
                 preview_application_assessment,
+                export_portable_replay,
                 prepare_application_assessment,
                 compare_retained_assessments,
                 load_reviewed_msi_session,

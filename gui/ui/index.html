@@ -134,6 +134,13 @@
           <div class="field"><label for="assessmentEvidence">Evidence parent</label><div class="input-action"><input id="assessmentEvidence" type="text" readonly><button id="chooseAssessmentEvidence" class="secondary" type="button">Choose folder</button></div></div>
           <label class="field">Operator identity<input id="assessmentOperator" type="text"></label>
         </div>
+        <details id="assessmentReplayExport" class="advanced hidden">
+          <summary>Export a portable replay package</summary>
+          <p class="helper">Copies the selected portable application and scenario inputs. Choose a new folder name and a local destination. No approval or run is included.</p>
+          <label class="field"><span>New package folder name</span><input id="assessmentPackageId" type="text" spellcheck="false"></label>
+          <button id="exportAssessmentPackage" class="secondary" type="button" disabled>Choose destination and export…</button>
+          <p id="assessmentPackageStatus" role="status"></p>
+        </details>
         <button id="prepareAssessment" class="primary" type="button" disabled>Prepare for review</button>
         <p id="assessmentPreparationStatus" role="status">Choose the required files and enter the operator identity.</p>
       </section>
