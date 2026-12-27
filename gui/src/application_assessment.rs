@@ -162,7 +162,7 @@ pub fn run_msi_replay(
         plan: prepared.run_plan,
     };
     let operation = (|| {
-        let mut execution = None;
+        let mut discovery = None;
         let dispatch = dispatch_with_gate(gate, &review, || {
             gate.progress("Starting the approved install-only MSI replay.");
             let parsed = serde_json::from_slice(&std::fs::read(project.resolved_path())?)?;
@@ -176,10 +176,20 @@ pub fn run_msi_replay(
             let aiw_runner::WsbApprovedExecution::ImportedMsi(result) = result else {
                 bail!("Start returned a different workflow kind");
             };
-            if result.scenario.install_discovery.is_none() || !result.cleanup_complete {
-                bail!("Install-only discovery or verified cleanup is missing");
+            if result.scenario.install_exit_code != 0 || !result.cleanup_complete {
+                bail!("Successful MSI installation or verified cleanup is missing");
             }
-            execution = Some(result);
+            // Use the same retained verifier as Results. It also requires a
+            // successful scenario, no application launch, and authenticated evidence.
+            discovery = Some(
+                crate::retained_assessments::load_msi_install_discovery(
+                    &review.workspace,
+                    &review.run_id,
+                    project.resolved_path(),
+                    guest_agent_sha256,
+                )
+                .map_err(anyhow::Error::msg)?,
+            );
             Ok(())
         })?;
         let (phase, outcome, summary) = match dispatch {
@@ -202,10 +212,15 @@ pub fn run_msi_replay(
                 )
             }
         };
-        let report_markdown = if let Some(execution) = execution {
+        let report_markdown = if let Some(report) = discovery {
+            let scan = if report.discovery.candidate_scan_complete {
+                "The bounded candidate scan completed."
+            } else {
+                "The bounded candidate scan was incomplete."
+            };
             format!(
-                "# MSI replay installation\n\n{summary}\n\n```json\n{}\n```",
-                serde_json::to_string_pretty(&execution)?
+                "# MSI replay installation\n\n{summary}\n\n{scan} {} eligible launch candidates.\n\nIn Results, open MSI install discovery using this workspace and run ID, the reviewed bundle's install.jsn, and the same enrolled guest-agent pin.",
+                report.discovery.candidates.len()
             )
         } else {
             summary.to_owned()
