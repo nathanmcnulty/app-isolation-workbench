@@ -121,6 +121,12 @@ fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
             selection.source_run_id, selection.candidate.relative_path, selection.candidate.sha256,
         );
     }
+    if msi.scenario.is_current_user_msi() {
+        return format!(
+            "installs the approved MSI as a fresh ordinary user inside one offline disposable Windows Sandbox for up to {} seconds, verifies same-user unmanaged registration and requires machine registration to remain absent; does not measure file placement, select or launch an executable, or grant host trust",
+            msi.scenario.install_timeout_seconds,
+        );
+    }
     if msi.scenario.is_generic_install_only() {
         return format!(
             "installs the approved MSI elevated inside one offline disposable Windows Sandbox for up to {} seconds, observes fresh machine registration, and reports executable component candidates for a separate operator choice; installation grants no host execution or trust and selects no executable",
@@ -4434,6 +4440,38 @@ pub(crate) mod tests {
             staged_identity: identity(&staged_path, '9'),
             scenario,
         }
+    }
+
+    #[test]
+    fn msi_approval_describes_the_exact_privilege_and_scope() {
+        let mut project = msi_project();
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::Install];
+        let mut msi = fake_msi_application();
+        msi.scenario =
+            aiw_provider_wsb::compile_imported_msi_scenario(&project, "install-launch-close")
+                .unwrap();
+        let machine = msi_trust_delta(&msi);
+        assert_eq!(
+            machine,
+            "installs the approved MSI elevated inside one offline disposable Windows Sandbox for up to 300 seconds, observes fresh machine registration, and reports executable component candidates for a separate operator choice; installation grants no host execution or trust and selects no executable",
+        );
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        msi.scenario =
+            aiw_provider_wsb::compile_imported_msi_scenario(&project, "install-launch-close")
+                .unwrap();
+        let ordinary_user = msi_trust_delta(&msi);
+        assert!(ordinary_user.contains("as a fresh ordinary user"));
+        assert!(ordinary_user.contains("same-user unmanaged registration"));
+        assert!(ordinary_user.contains("machine registration to remain absent"));
+        assert!(
+            ordinary_user
+                .contains("does not measure file placement, select or launch an executable")
+        );
+        assert!(!ordinary_user.contains("elevated"));
+        assert!(!ordinary_user.contains("reports executable component candidates"));
+        assert_ne!(ordinary_user, machine);
     }
 
     #[test]
