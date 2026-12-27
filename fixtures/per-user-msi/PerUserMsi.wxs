@@ -1,0 +1,22 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AIW Per-user MSI Control" Manufacturer="AIW Test Fixtures"
+           Version="1.0.0" UpgradeCode="8B216112-9420-4D09-9450-AB462DA444A6"
+           Scope="perUser" Language="1033">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="InstallFolder" Name="AiwPerUserMsiControl">
+        <Component Id="LocalPayload" Guid="DE9595A3-C7EC-4B9A-B67B-D9E857F257A4">
+          <File Id="ControlExecutable" Name="aiw-control-fixture.exe"
+                Source="$(var.ControlExecutable)" />
+          <RegistryValue Id="UserKeyPath" Root="HKCU"
+                         Key="Software\AiwTestFixtures\PerUserMsiControl"
+                         Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveInstallFolder" Directory="InstallFolder" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="AIW Per-user MSI Control">
+      <ComponentRef Id="LocalPayload" />
+    </Feature>
+  </Package>
+</Wix>
