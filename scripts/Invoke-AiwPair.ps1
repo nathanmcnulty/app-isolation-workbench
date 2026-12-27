@@ -10,6 +10,8 @@ Test uses AIW's native review prompt for new approvals; Start only runs a
 previously approved lane. A failed application is a result, not a runner error.
 Authenticated failed lanes include a failure summary with zero-based indexes.
 Use ordinary/candidate IDs from the project (override the defaults if needed).
+Use a new job folder for new preparation inputs. For saved work, use Report
+or Start without preparation inputs, or Test without inputs to resume.
 .EXAMPLE
 ./Invoke-AiwPair.ps1 -Action Test @job
 In a local terminal, supply a splat with JobDirectory, Aiw, Project, Settings,
@@ -37,9 +39,25 @@ param(
     [ValidateRange(1,3600)][int]$TimeoutSeconds=300
 )
 $ErrorActionPreference='Stop'
-$script:Cli=(Get-Item -LiteralPath $Aiw).FullName
 $job=[IO.Path]::GetFullPath($JobDirectory)
 $lanes=if($Lane -eq 'Both'){@('ordinary','candidate')}else{@($Lane.ToLowerInvariant())}
+
+# Reject new preparation inputs before either lane can prepare or Start.
+# A saved lane also reserves the job when only its other lane was requested.
+if($Action -in 'Prepare','Test'){
+    $hasNewInputs=$false
+    foreach($name in @('Project','Settings','Source','Inputs','GuestAgent','OrdinaryId','CandidateId','Operator')){
+        if($PSBoundParameters.ContainsKey($name)){$hasNewInputs=$true;break}
+    }
+    if($hasNewInputs){
+        foreach($name in @('ordinary','candidate')){
+            if(Test-Path -LiteralPath (Join-Path $job "$name/review.json")){
+                throw 'This job already has a saved lane. Use a new JobDirectory for new inputs, or omit preparation inputs to resume the saved run.'
+            }
+        }
+    }
+}
+$script:Cli=(Get-Item -LiteralPath $Aiw).FullName
 
 function Invoke-AiwJson([string[]]$Arguments) {
     $json=& $script:Cli @Arguments
