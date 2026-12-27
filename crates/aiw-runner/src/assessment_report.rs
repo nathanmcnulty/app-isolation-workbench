@@ -9,7 +9,12 @@ fn verify_historical_scenario(
     recorded
         .validate()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let generic = if recorded.is_generic_install_only() {
+    let generic = if recorded.is_current_user_msi() {
+        Some(aiw_provider_wsb::compile_current_user_msi_install(
+            project,
+            &recorded.scenario_id,
+        ))
+    } else if recorded.is_generic_install_only() {
         // Earlier discovery receipts may carry either approved log mode.
         // Extended discovery preparation always emits buffered logging.
         let buffered = aiw_schema::EXTENDED_MSI_DISCOVERY_SECONDS

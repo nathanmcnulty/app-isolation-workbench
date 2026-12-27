@@ -112,6 +112,15 @@ impl MsiReviewedEntryPoint {
 
 #[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MsiCurrentUserRegistration {
+    pub context: crate::StandardUserRuntimeContext,
+    pub installer_token: aiw_token::TokenEvidence,
+    pub before: crate::MsiMachineProductState,
+    pub after: crate::MsiMachineProductState,
+}
+
+#[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MsiInstallDiscovery {
     pub product_code: String,
     pub before_install: crate::MsiMachineProductState,
@@ -122,6 +131,9 @@ pub struct MsiInstallDiscovery {
     /// Files. No path, file identity, or launch authority is exported.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reported_executable_outside_launch_root: bool,
+    /// Independently measured registration under the exact ordinary installer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_user: Option<MsiCurrentUserRegistration>,
 }
 
 /// Check that receipt-bound evidence contains exactly the discovery reported by
@@ -173,6 +185,7 @@ fn install_discovery_requires_registration_and_bounded_candidate_paths() {
         candidates: vec![candidate.clone()],
         candidate_scan_complete: true,
         reported_executable_outside_launch_root: false,
+        current_user: None,
     };
     assert!(discovery.validate().is_ok());
     let legacy = serde_json::to_value(&discovery).unwrap();
@@ -298,10 +311,22 @@ impl MsiInstallDiscovery {
     fn validate(&self) -> Result<(), ImportedMsiRequestError> {
         use crate::MsiMachineProductState::{Installed, NotRegistered};
 
+        let scope_valid = if let Some(user) = &self.current_user {
+            self.after_install == NotRegistered
+                && user.before == NotRegistered
+                && user.after == Installed
+                && user.installer_token.process_id != 0
+                && user.context.validate_token(&user.installer_token).is_ok()
+                && self.candidates.is_empty()
+                && !self.candidate_scan_complete
+                && !self.reported_executable_outside_launch_root
+        } else {
+            self.after_install == Installed
+        };
         let mut paths = std::collections::BTreeSet::new();
         if crate::validate_msi_product_code(&self.product_code).is_err()
             || self.before_install != NotRegistered
-            || self.after_install != Installed
+            || !scope_valid
             || self.candidates.len() > MAX_MSI_LAUNCH_CANDIDATES
             || self.candidates.iter().any(|candidate| {
                 !candidate.structurally_valid()
@@ -785,6 +810,14 @@ impl ImportedMsiScenarioResult {
             || self.scenario_sha256 != request.scenario_sha256
             || self.installer_sha256 != request.installer_sha256
             || self.launch_exit_code != request.scenario.expected_exit_code
+        {
+            return Err(ImportedMsiRequestError::ResultBindingMismatch);
+        }
+        if self
+            .install_discovery
+            .as_ref()
+            .is_some_and(|item| item.current_user.is_some())
+            != request.scenario.is_current_user_msi()
         {
             return Err(ImportedMsiRequestError::ResultBindingMismatch);
         }

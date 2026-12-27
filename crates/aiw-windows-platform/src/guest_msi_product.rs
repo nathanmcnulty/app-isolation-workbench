@@ -35,6 +35,8 @@ const ERROR_SUCCESS: u32 = 0;
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NO_MORE_ITEMS: u32 = 259;
 const ERROR_UNKNOWN_PRODUCT: u32 = 1605;
+const MSIINSTALLCONTEXT_USERMANAGED: u32 = 1;
+const MSIINSTALLCONTEXT_USERUNMANAGED: u32 = 2;
 const MSIINSTALLCONTEXT_MACHINE: u32 = 4;
 
 struct MsiHandle(u32);
@@ -149,17 +151,27 @@ fn decode_machine_state(code: u32, buffer: &[u16], length: u32) -> MsiMachinePro
 }
 
 fn machine_state(product_code: &str) -> MsiMachineProductState {
+    scoped_product_state(product_code, None, MSIINSTALLCONTEXT_MACHINE)
+}
+
+fn scoped_product_state(
+    product_code: &str,
+    user_sid: Option<&str>,
+    context: u32,
+) -> MsiMachineProductState {
+    let sid = user_sid.map(|value| value.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let product: Vec<u16> = product_code.encode_utf16().chain(Some(0)).collect();
     let mut value = [0u16; 8];
     let mut length = value.len() as u32;
-    // SAFETY: canonical terminated GUID, explicit machine context with null
-    // SID, fixed INSTALLPROPERTY_PRODUCTSTATE, bounded writable output. This
+    // SAFETY: canonical terminated GUID, an explicit context and its matching
+    // terminated account SID (null for machine), and bounded writable output. This
     // query neither installs nor repairs the product and is called outside MSI execution.
     let code = unsafe {
         MsiGetProductInfoExW(
             PCWSTR(product.as_ptr()),
-            PCWSTR::null(),
-            MSIINSTALLCONTEXT_MACHINE,
+            sid.as_ref()
+                .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+            context,
             w!("State"),
             PWSTR(value.as_mut_ptr()),
             &mut length,
@@ -249,6 +261,9 @@ pub fn execute_generic_msi_install(
             ERROR_INVALID_DATA,
         ));
     }
+    if operation.is_current_user_msi() {
+        return execute_current_user_msi_install(operation, &local, capture);
+    }
     let process = GuestProcess::start(
         r"C:\Windows\System32\msiexec.exe",
         &operation.install_arguments,
@@ -291,6 +306,139 @@ pub fn execute_generic_msi_install(
         candidates,
         candidate_scan_complete,
         reported_executable_outside_launch_root,
+        current_user: None,
+    })
+}
+
+fn refuse_elevated_installer_policy(
+    context: &aiw_provider_wsb::StandardUserRuntimeContext,
+) -> Result<(), GuestMsiExecutionError> {
+    use windows::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, HKEY_USERS, RRF_RT_REG_DWORD, RegGetValueW,
+    };
+    const POLICY: &str = r"Software\Policies\Microsoft\Windows\Installer";
+    for (key, path) in [
+        (HKEY_LOCAL_MACHINE, POLICY.to_owned()),
+        (HKEY_USERS, format!(r"{}\{POLICY}", context.user_sid)),
+    ] {
+        let path: Vec<_> = path.encode_utf16().chain(Some(0)).collect();
+        let mut value = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: the fixed policy name and SID-scoped path are terminated, and
+        // the output size and pointer describe one writable DWORD.
+        let status = unsafe {
+            RegGetValueW(
+                key,
+                PCWSTR(path.as_ptr()),
+                w!("AlwaysInstallElevated"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut size),
+            )
+        }
+        .0;
+        if !matches!(status, 2 | 3) && !(status == 0 && value == 0 && size == 4) {
+            return Err(failure(
+                "ordinary-user elevation policy",
+                ERROR_INVALID_DATA,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn execute_current_user_msi_install(
+    operation: &aiw_provider_wsb::CompiledMsiScenario,
+    local: &crate::HeldApplicationFile,
+    capture: ProductCapture,
+) -> Result<aiw_provider_wsb::MsiInstallDiscovery, GuestMsiExecutionError> {
+    use crate::guest_msi::GuestProcess;
+    use crate::guest_standard_user::StandardUserSession;
+    use MsiMachineProductState::{Installed, NotRegistered};
+
+    let session = StandardUserSession::establish()?;
+    let context = session.context().clone();
+    context
+        .validate()
+        .map_err(GuestMsiExecutionError::Process)?;
+    refuse_elevated_installer_policy(&context)?;
+    // Require the exact held stage to be readable by the same account that
+    // will launch the client. The held handle prevents mutation throughout.
+    session.impersonate(|| {
+        std::fs::File::open(aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE)
+            .map(drop)
+            .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))
+    })?;
+    let user_state = || {
+        scoped_product_state(
+            &capture.product_code,
+            Some(&context.user_sid),
+            MSIINSTALLCONTEXT_USERUNMANAGED,
+        )
+    };
+    let managed_state = || {
+        scoped_product_state(
+            &capture.product_code,
+            Some(&context.user_sid),
+            MSIINSTALLCONTEXT_USERMANAGED,
+        )
+    };
+    let before = user_state();
+    if before != NotRegistered || managed_state() != NotRegistered {
+        return Err(failure(
+            "fresh ordinary-user registration",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    let (process, installer_token) = GuestProcess::start_standard_user_measured(
+        r"C:\Windows\System32\msiexec.exe",
+        &operation.install_arguments,
+        &session,
+    )?;
+    let exit = process.wait_for_exit(std::time::Duration::from_secs(
+        operation.install_timeout_seconds.into(),
+    ));
+    let cleanup = if exit.is_ok() {
+        process.verify_empty_after_success()
+    } else {
+        process.cleanup()
+    };
+    let code = complete_install_wait(false, exit, cleanup, || None)?;
+    if code != 0 {
+        return Err(GuestMsiExecutionError::Process(format!(
+            "current-user MSI exited with {code}"
+        )));
+    }
+    context
+        .validate_token(&installer_token)
+        .map_err(GuestMsiExecutionError::Process)?;
+    local
+        .revalidate()
+        .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
+    let after = user_state();
+    if after != Installed
+        || managed_state() != NotRegistered
+        || machine_state(&capture.product_code) != NotRegistered
+    {
+        return Err(failure(
+            "completed ordinary-user registration",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    Ok(aiw_provider_wsb::MsiInstallDiscovery {
+        product_code: capture.product_code,
+        before_install: capture.before_install,
+        after_install: NotRegistered,
+        candidates: Vec::new(),
+        candidate_scan_complete: false,
+        reported_executable_outside_launch_root: false,
+        current_user: Some(aiw_provider_wsb::MsiCurrentUserRegistration {
+            context,
+            installer_token,
+            before,
+            after,
+        }),
     })
 }
 

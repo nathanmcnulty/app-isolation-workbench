@@ -160,6 +160,12 @@ pub const GENERIC_MSI_LOCAL_ROOT: &str = r"C:\AIW\InstallerStage";
 pub const GENERIC_MSI_LOCAL_PACKAGE: &str = r"C:\AIW\InstallerStage\application.msi";
 pub const GENERIC_MSI_LOCAL_LOG: &str = r"C:\AIW\InstallerStage\install.log";
 
+fn current_user_msi_arguments() -> Vec<String> {
+    ["/i", GENERIC_MSI_LOCAL_PACKAGE, "/qn", "/norestart"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 fn generic_install_arguments(buffered: bool) -> Vec<String> {
     [
         "/i",
@@ -215,8 +221,7 @@ pub fn compile_generic_msi_install(
     Ok(operation)
 }
 
-/// Compile the proposed current-user install-only operation. Machine
-/// preparation and guest validation do not presently admit this profile.
+/// Compile a distinct current-user install-only operation.
 pub fn compile_current_user_msi_install(
     project: &Project,
     scenario_id: &str,
@@ -235,9 +240,8 @@ pub fn compile_current_user_msi_install(
     operation.profile = CURRENT_USER_MSI_INSTALL_PROFILE.into();
     // Preserve authored per-user scope and add no caller properties, log path,
     // elevation request, launch command or replay authority.
-    operation.install_arguments = ["/i", GENERIC_MSI_LOCAL_PACKAGE, "/qn", "/norestart"]
-        .map(str::to_owned)
-        .to_vec();
+    operation.install_arguments = current_user_msi_arguments();
+    operation.validate()?;
     Ok(operation)
 }
 
@@ -392,8 +396,12 @@ impl CompiledMsiScenario {
         Ok(compiled)
     }
 
+    pub fn is_current_user_msi(&self) -> bool {
+        self.profile == CURRENT_USER_MSI_INSTALL_PROFILE
+    }
+
     pub fn is_generic_install_only(&self) -> bool {
-        self.profile == GENERIC_MSI_INSTALL_PROFILE
+        self.profile == GENERIC_MSI_INSTALL_PROFILE || self.is_current_user_msi()
     }
 
     pub fn uses_generic_installer(&self) -> bool {
@@ -471,21 +479,30 @@ impl CompiledMsiScenario {
     }
 
     fn validate_generic_install(&self) -> Result<(), ScenarioCompileError> {
-        let valid_timeout = match self.schema_version.as_str() {
-            GENERIC_MSI_SCENARIO_VERSION => {
-                (1..=CURRENT_INSTALL_TIMEOUT_SECONDS).contains(&self.install_timeout_seconds)
+        let valid_timeout = if self.is_current_user_msi() {
+            self.schema_version == CURRENT_USER_MSI_SCENARIO_VERSION
+                && (1..=CURRENT_INSTALL_TIMEOUT_SECONDS).contains(&self.install_timeout_seconds)
+        } else {
+            match self.schema_version.as_str() {
+                GENERIC_MSI_SCENARIO_VERSION => {
+                    (1..=CURRENT_INSTALL_TIMEOUT_SECONDS).contains(&self.install_timeout_seconds)
+                }
+                EXTENDED_MSI_DISCOVERY_VERSION => aiw_schema::EXTENDED_MSI_DISCOVERY_SECONDS
+                    .contains(&self.install_timeout_seconds),
+                _ => false,
             }
-            EXTENDED_MSI_DISCOVERY_VERSION => {
-                aiw_schema::EXTENDED_MSI_DISCOVERY_SECONDS.contains(&self.install_timeout_seconds)
-            }
-            _ => false,
+        };
+        let valid_arguments = if self.is_current_user_msi() {
+            self.install_arguments == current_user_msi_arguments()
+        } else {
+            self.install_arguments == generic_install_arguments(true)
+                || self.install_arguments == generic_install_arguments(false)
         };
         if !valid_timeout
             || !valid_id(&self.scenario_id)
             || !lower_hex_sha256(&self.application_sha256)
             || self.installer_path != STAGED_INSTALLER_PATH
-            || (self.install_arguments != generic_install_arguments(true)
-                && self.install_arguments != generic_install_arguments(false))
+            || !valid_arguments
             || !self.launch_path.is_empty()
             || !self.launch_arguments.is_empty()
             || !self.process_image.is_empty()
@@ -747,6 +764,14 @@ pub fn compile_imported_msi_scenario(
         scenario.id == scenario_id
             && matches!(
                 scenario.steps.as_slice(),
+                [ScenarioStep::InstallMsiForCurrentUser { .. }]
+            )
+    }) {
+        compile_current_user_msi_install(project, scenario_id)
+    } else if project.scenarios.iter().any(|scenario| {
+        scenario.id == scenario_id
+            && matches!(
+                scenario.steps.as_slice(),
                 [ScenarioStep::Install | ScenarioStep::InstallMsiForDiscovery { .. }]
             )
     }) {
@@ -1002,10 +1027,20 @@ mod tests {
             ["/i", GENERIC_MSI_LOCAL_PACKAGE, "/qn", "/norestart"].map(str::to_owned)
         );
         assert!(op.launch_path.is_empty());
-        assert!(!op.is_generic_install_only());
-        assert!(op.validate().is_err());
+        assert!(op.is_current_user_msi());
+        assert!(op.is_generic_install_only());
+        assert!(op.validate().is_ok());
+        let mut elevated = op.clone();
+        elevated.install_arguments = generic_install_arguments(true);
+        assert!(elevated.validate().is_err());
+        let mut rebound = op.clone();
+        rebound.profile = GENERIC_MSI_INSTALL_PROFILE.into();
+        assert!(rebound.validate().is_err());
         assert!(compile_generic_msi_install(&project, "first-run", None, true).is_err());
-        assert!(compile_imported_msi_scenario(&project, "first-run").is_err());
+        assert_eq!(
+            compile_imported_msi_scenario(&project, "first-run").unwrap(),
+            op
+        );
         assert!(compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).is_err());
         for invalid in [0, 301] {
             project.scenarios[0].steps[0] = ScenarioStep::InstallMsiForCurrentUser {
@@ -1217,6 +1252,7 @@ mod tests {
             candidates: vec![reviewed.candidate],
             candidate_scan_complete: true,
             reported_executable_outside_launch_root: false,
+            current_user: None,
         };
         let result = crate::ImportedMsiScenarioResult::reviewed_launch(
             &request,
@@ -1321,6 +1357,7 @@ mod tests {
             candidates: vec![reviewed.candidate],
             candidate_scan_complete: true,
             reported_executable_outside_launch_root: false,
+            current_user: None,
         };
         let edit = crate::ReviewedMsiDocumentEdit {
             initial_sha256: contract.initial_sha256,

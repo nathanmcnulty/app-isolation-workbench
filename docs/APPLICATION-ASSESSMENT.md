@@ -98,6 +98,23 @@ approval. Worker observations describe the measured installation. An elevated MS
 actions share the guest boundary, and the result establishes no effective
 application isolation.
 
+### Review a per-user MSI installation
+
+For an MSI authored to install for the current user, use one explicit step:
+
+    - type: installMsiForCurrentUser
+      timeoutSeconds: 300
+
+Preview using the same protected MSI intake and prepare it as an install-only
+Sandbox run. Review the ordinary-user scope before approval and Start. This
+request does not grant elevation or alter the package's authored properties.
+The worker rejects machine or managed registration, records the ordinary
+installer client token and requires the same user's unmanaged product to
+transition from not registered to installed. The retained result labels this
+under `installDiscovery.currentUser`. Machine registration is checked
+separately. It does not verify LocalAppData file placement or expose an eligible
+executable, and cannot be used to prepare a reviewed launch or replay package.
+
 ### Launch a reviewed MSI entry point
 
 For the next run, use the same installer and a new scenario. Declare these
