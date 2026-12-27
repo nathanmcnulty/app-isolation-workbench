@@ -664,11 +664,29 @@ test("install discovery renders the bounded verified roster and discards refused
   assert.equal(element("msiDiscoveryTable").hidden, true);
   assert.equal(rows.children.length, 0);
 
+  // The native per-user install path measures registration, not executable candidates.
+  const perUserReport = { ...report, discovery: { ...d, afterInstall: { status: "notRegistered" },
+    candidateScanComplete: false, reportedExecutableOutsideLaunchRoot: false, currentUser: {
+      before: { status: "notRegistered" }, after: { status: "installed" },
+      context: { userSid: "S-1-5-21-11-22-33-1001" }, installerToken: {},
+    },
+  } };
+  assert.equal(element("msiDiscoveryCurrentUserFact").hidden, true);
+  respond = () => perUserReport;
+  await open.handlers.click();
+  assert.equal(element("msiDiscoveryRegistration").textContent, "Not registered → Not registered");
+  assert.equal(element("msiDiscoveryCurrentUserFact").hidden, false);
+  assert.equal(element("msiDiscoveryCurrentUserRegistration").textContent, "Not registered → Installed");
+  assert.equal(element("msiDiscoveryScan").textContent, "Launch candidate scan not performed for this per-user install.");
+  assert.equal(element("msiDiscoveryTable").hidden, true);
+
   respond = () => { throw new Error("run has no verified install discovery"); };
   await open.handlers.click();
   assert.equal(element("msiDiscoveryResult").hidden, true);
   assert.equal(rows.children.length, 0);
   assert.match(element("reviewedMsiStatus").textContent, /no verified install discovery/);
+  assert.equal(element("msiDiscoveryCurrentUserFact").hidden, true);
+  assert.equal(element("msiDiscoveryCurrentUserRegistration").textContent, "");
 
   let finish;
   respond = () => new Promise(resolve => { finish = resolve; });

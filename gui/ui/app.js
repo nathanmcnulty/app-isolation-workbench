@@ -388,8 +388,9 @@
       revision++;
       show("msiDiscoveryResult", false);
       show("msiDiscoveryTable", false);
+      show("msiDiscoveryCurrentUserFact", false);
       $("msiDiscoveryCandidates").replaceChildren();
-      for (const id of ["Product", "Installer", "Registration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
+      for (const id of ["Product", "Installer", "Registration", "CurrentUserRegistration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
       show("reviewedMsiResult", false);
       show("reviewedMsiEdit", false);
       show("reviewedMsiDiagnostic", false);
@@ -453,11 +454,18 @@
       text("msiDiscoveryInstaller", result.installerSha256);
       text("msiDiscoveryRegistration", registration[d.beforeInstall.status] + " → " + registration[d.afterInstall.status]);
       text("msiDiscoveryCleanup", result.recordedCleanupVerified ? "Verified" : "Unverified");
+      const currentUser = d.currentUser;
+      if (currentUser) {
+        text("msiDiscoveryCurrentUserRegistration", registration[currentUser.before.status] + " → " +
+          registration[currentUser.after.status]);
+        show("msiDiscoveryCurrentUserFact", true);
+      }
       const count = d.candidates.length;
       const summary = count === 0
         ? (d.candidateScanComplete ? "No eligible launch candidates found." : "No eligible launch candidates found so far.")
         : count + (count === 1 ? " eligible launch candidate found." : " eligible launch candidates found.");
-      text("msiDiscoveryScan", (d.candidateScanComplete ? "Scan complete. " : "Scan incomplete. ") +
+      text("msiDiscoveryScan", currentUser ? "Launch candidate scan not performed for this per-user install." :
+        (d.candidateScanComplete ? "Scan complete. " : "Scan incomplete. ") +
         summary + " Only executable MSI component key paths under C:\\Program Files are eligible." +
         (d.reportedExecutableOutsideLaunchRoot === true
           ? " Windows Installer reported an executable key path outside Program Files. It was not inspected or offered for launch."
