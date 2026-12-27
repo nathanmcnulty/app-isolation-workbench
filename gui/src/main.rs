@@ -519,7 +519,8 @@ mod desktop {
         run_id: String,
         project: PathBuf,
         guest_agent_sha256: String,
-    ) -> std::result::Result<aiw_desktop::retained_assessments::DesktopInstallDiscovery, String> {
+    ) -> std::result::Result<aiw_desktop::retained_assessments::DesktopInstallDiscovery, String>
+    {
         tauri::async_runtime::spawn_blocking(move || {
             aiw_desktop::retained_assessments::load_msi_install_discovery(
                 &workspace,
