@@ -847,7 +847,8 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.deepEqual(calls.map(call => call.name), [
     "get_state", "load_retained_report", "get_state", "load_retained_report", "get_state",
-    "load_retained_report", "get_state", "load_retained_report", "load_retained_report", "get_state",
+    "load_retained_report", "get_state", "load_retained_report", "get_state", // two authenticated reports
+    "load_retained_report", "load_retained_report", "get_state",
     "load_retained_report", "get_state",
   ]);
 });
