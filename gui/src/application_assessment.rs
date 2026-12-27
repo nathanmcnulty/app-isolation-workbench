@@ -210,13 +210,16 @@ pub fn run_new_msi(
     let parent = hold_location("evidence folder", parent, Directory)?;
     let agent = hold_location("enrolled guest agent file", agent, File)?;
     gate.progress("Measuring the MSI and staging an install-only assessment.");
-    let (prepared, path, hash) = aiw_admin_workflow::msi_replay_package::prepare_new_install(
-        source,
-        scope,
-        agent.resolved_path(),
-        pin,
-        parent.resolved_path(),
-    )?;
+    let (prepared, path, hash) = {
+        let source = hold_location("selected MSI", source, File)?;
+        aiw_admin_workflow::msi_replay_package::prepare_new_install(
+            source.resolved_path(),
+            scope,
+            agent.resolved_path(),
+            pin,
+            parent.resolved_path(),
+        )?
+    };
     let project = hold_location("generated install project", &path, File)?;
     run_prepared_msi(
         prepared,
