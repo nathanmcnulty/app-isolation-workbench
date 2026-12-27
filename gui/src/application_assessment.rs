@@ -231,7 +231,8 @@ pub fn run_msi_replay(
                     project.resolved_path(),
                     guest_agent_sha256,
                 )
-                .map_err(anyhow::Error::msg)?,
+                .map_err(anyhow::Error::msg)?
+                .report,
             );
             Ok(())
         })?;

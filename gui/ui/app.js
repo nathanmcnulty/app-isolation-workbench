@@ -374,6 +374,20 @@
     ];
     const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
     const discovery = $("openMsiDiscovery");
+    const pickers = [
+      ["chooseExportInstaller", "msiExportInstaller", "installer"],
+      ["chooseExportProject", "msiExportProject", "assessment-project"],
+      ["chooseExportParent", "msiExportParent", "package-output"],
+    ];
+    let source = null, exported = null;
+    const paths = new Map();
+    const entry = $("msiExportEntry"), scenario = $("msiExportScenario"), folder = $("msiExportName");
+    const exportButton = $("msiExportButton");
+    function clearExport() {
+      exported = null;
+      text("msiExportStatus", "");
+      show("msiExportReview", false);
+    }
     const status = "reviewedMsiStatus";
     let revision = 0;
     let busy = false;
@@ -381,6 +395,10 @@
       /^[a-f0-9]{64}$/i.test(hash.value.trim());
     function controls() {
       for (const { button } of locations) button.disabled = !invoke || busy;
+      for (const [button] of pickers) $(button).disabled = !source || busy;
+      entry.disabled = scenario.disabled = folder.disabled = !source || busy;
+      exportButton.disabled = !invoke || busy || !source || !entry.value || !scenario.value.trim() ||
+        !folder.value.trim() || pickers.some(([, id]) => !paths.get(id));
       run.disabled = hash.disabled = !invoke || busy;
       discovery.disabled = open.disabled = !invoke || busy || !ready();
     }
@@ -389,6 +407,13 @@
       show("msiDiscoveryResult", false);
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
+      source = null;
+      clearExport();
+      paths.clear();
+      for (const [, id] of pickers) $(id).value = "";
+      entry.replaceChildren();
+      entry.value = scenario.value = folder.value = "";
+      show("msiExportPanel", false);
       $("msiDiscoveryCandidates").replaceChildren();
       for (const id of ["Product", "Installer", "Registration", "CurrentUserRegistration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
       show("reviewedMsiResult", false);
@@ -423,6 +448,33 @@
         reset();
       }));
     }
+    for (const [button, id, kind] of pickers) {
+      $(button).addEventListener("click", () => withControls($(button), async () => {
+        const selected = await call("choose_input", { kind });
+        if (!selected) return;
+        clearExport();
+        paths.set(id, selected);
+        $(id).value = clean(selected);
+      }));
+    }
+    for (const field of [entry, scenario, folder]) {
+      field.addEventListener("input", () => { clearExport(); controls(); });
+    }
+    exportButton.addEventListener("click", () => withControls(exportButton, async () => {
+      clearExport();
+      const inputs = { ...source, entryPoint: entry.value, installer: paths.get("msiExportInstaller"),
+        launchProject: paths.get("msiExportProject"), launchScenario: scenario.value.trim(),
+        outputParent: paths.get("msiExportParent"), packageId: folder.value.trim() };
+      const requested = revision;
+      const review = await call("export_reviewed_msi_package", { inputs });
+      if (revision !== requested) return;
+      exported = review;
+      text("msiExportStatus", "Saved " + review.package + ". Manifest SHA-256: " + review.manifestSha256);
+      show("msiExportReview", true);
+    }));
+    $("msiExportReview").addEventListener("click", () => {
+      if (exported) window.AiwOpenExportedMsi?.(exported.package, exported.manifestSha256);
+    });
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
     function openReport(button, command, pending, render) {
@@ -480,6 +532,19 @@
         return row;
       }));
       show("msiDiscoveryTable", count > 0);
+      if (!currentUser && count && /^[a-f0-9]{64}$/.test(result.receiptSha256) &&
+          /^[a-f0-9]{64}$/.test(result.evidenceRootHash)) {
+        source = { workspace: locations[0].selected, runId: result.runId, project: locations[1].selected,
+          guestAgentSha256: hash.value.trim(), receiptSha256: result.receiptSha256, evidenceRootHash: result.evidenceRootHash };
+        entry.replaceChildren(...d.candidates.map(candidate => {
+          const option = document.createElement("option");
+          option.value = candidate.relativePath;
+          option.textContent = clean(candidate.relativePath);
+          return option;
+        }));
+        if (count > 1) entry.selectedIndex = -1;
+        show("msiExportPanel", true);
+      }
       show("msiDiscoveryResult", true);
       text(status, "Retained install discovery verified.");
     });

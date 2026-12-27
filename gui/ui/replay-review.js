@@ -136,6 +136,17 @@
     });
   }
 
+  window.AiwOpenExportedMsi = (path, digest) => {
+    if (busy || !invoke) return;
+    packageType.value = "msi";
+    candidate.value = path;
+    expectedHash.value = digest;
+    selectionChanged();
+    $("workflowView").click();
+    reviewButton.focus();
+    reviewButton.click();
+  };
+
   chooseCandidate.addEventListener("click", () => choose(candidate));
   chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", clearCommand));
   chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", clearCommand));

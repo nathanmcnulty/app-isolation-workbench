@@ -151,12 +151,19 @@ pub type WsbMsiEntryPointSelection = aiw_provider_wsb::MsiReviewedEntryPoint;
 /// Cannot be constructed from caller-supplied selection JSON. This is still
 /// evidence only; constructing or using it never approves a fresh run.
 #[cfg(windows)]
-pub struct VerifiedWsbMsiEntryPoint(WsbMsiEntryPointSelection);
+pub struct VerifiedWsbMsiEntryPoint {
+    selection: WsbMsiEntryPointSelection,
+    install_scenario: String,
+}
 
 #[cfg(windows)]
 impl VerifiedWsbMsiEntryPoint {
     pub fn selection(&self) -> &WsbMsiEntryPointSelection {
-        &self.0
+        &self.selection
+    }
+
+    pub fn install_scenario(&self) -> &str {
+        &self.install_scenario
     }
 }
 
@@ -168,9 +175,11 @@ pub fn verify_windows_sandbox_msi_entry_point(
     expected_guest_agent_sha256: &str,
     relative_path: &str,
 ) -> Result<VerifiedWsbMsiEntryPoint, RunnerError> {
-    report_windows_sandbox_msi(root, run_id, project, expected_guest_agent_sha256)?
-        .select_entry_point(relative_path)
-        .map(VerifiedWsbMsiEntryPoint)
+    let report = report_windows_sandbox_msi(root, run_id, project, expected_guest_agent_sha256)?;
+    Ok(VerifiedWsbMsiEntryPoint {
+        selection: report.select_entry_point(relative_path)?,
+        install_scenario: report.scenario.scenario_id,
+    })
 }
 
 #[derive(Debug, Serialize)]

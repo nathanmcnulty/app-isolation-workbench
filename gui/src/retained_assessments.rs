@@ -81,12 +81,21 @@ fn hold_msi_inputs(
     Ok((workspace, project))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInstallDiscovery {
+    #[serde(flatten)]
+    pub report: aiw_runner::WsbMsiInstallDiscoveryReport,
+    receipt_sha256: String,
+    evidence_root_hash: String,
+}
+
 pub fn load_msi_install_discovery(
     workspace: &Path,
     run_id: &str,
     project: &Path,
     guest_agent_sha256: &str,
-) -> Result<aiw_runner::WsbMsiInstallDiscoveryReport, String> {
+) -> Result<DesktopInstallDiscovery, String> {
     let (workspace, project) = hold_msi_inputs(workspace, run_id, project, guest_agent_sha256)?;
     let project_document = application_assessment::read_assessment_project(project.resolved_path())
         .map_err(|error| format!("{error:#}"))?;
@@ -96,8 +105,75 @@ pub fn load_msi_install_discovery(
         &project_document,
         &guest_agent_sha256.to_ascii_lowercase(),
     )
-    .and_then(|report| report.install_discovery_report())
+    .and_then(|source| {
+        Ok(DesktopInstallDiscovery {
+            report: source.install_discovery_report()?,
+            receipt_sha256: source.receipt_sha256,
+            evidence_root_hash: source.evidence_root_hash,
+        })
+    })
     .map_err(|error| format!("{error:#}"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MsiExportInputs {
+    workspace: std::path::PathBuf,
+    run_id: String,
+    project: std::path::PathBuf,
+    guest_agent_sha256: String,
+    receipt_sha256: String,
+    evidence_root_hash: String,
+    entry_point: String,
+    installer: std::path::PathBuf,
+    launch_project: std::path::PathBuf,
+    launch_scenario: String,
+    output_parent: std::path::PathBuf,
+    package_id: String,
+}
+
+pub fn export_reviewed_msi_package(
+    inputs: MsiExportInputs,
+) -> anyhow::Result<aiw_admin_workflow::msi_replay_package::MsiReplayReview> {
+    use aiw_admin_workflow::msi_replay_package::{MsiReplayExport, export_package};
+
+    let (workspace, project) = hold_msi_inputs(
+        &inputs.workspace,
+        &inputs.run_id,
+        &inputs.project,
+        &inputs.guest_agent_sha256,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let install = application_assessment::read_assessment_project(project.resolved_path())?;
+    let verified = aiw_runner::verify_windows_sandbox_msi_entry_point(
+        workspace.resolved_path(),
+        &inputs.run_id,
+        &install,
+        &inputs.guest_agent_sha256.to_ascii_lowercase(),
+        &inputs.entry_point,
+    )?;
+    let selection = verified.selection();
+    anyhow::ensure!(
+        selection.source_receipt_sha256 == inputs.receipt_sha256
+            && selection.source_evidence_root_hash == inputs.evidence_root_hash,
+        "The retained result changed. Reopen install discovery and select the entry point again."
+    );
+    let launch = hold_location(
+        "launch project",
+        &inputs.launch_project,
+        LocalLocationKind::File,
+    )?;
+    let launch = application_assessment::read_assessment_project(launch.resolved_path())?;
+    export_package(MsiReplayExport {
+        installer: &inputs.installer,
+        install_project: &install,
+        install_scenario: verified.install_scenario(),
+        launch_project: &launch,
+        launch_scenario: &inputs.launch_scenario,
+        verified_selection: &verified,
+        output_parent: &inputs.output_parent,
+        package_id: &inputs.package_id,
+    })
 }
 
 pub fn load_reviewed_msi_session(

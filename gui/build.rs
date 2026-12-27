@@ -15,6 +15,7 @@ fn main() {
             "compare_retained_assessments",
             "load_reviewed_msi_session",
             "load_msi_install_discovery",
+            "export_reviewed_msi_package",
             "review_replay_packages",
             "review_msi_replay_package",
             "analyze_package",
