@@ -765,6 +765,60 @@ mod tests {
     }
 
     #[test]
+    fn fresh_intake_refuses_wrong_agent_without_writes_and_preserves_project_after_import() {
+        let root = Fixture::new();
+        let path = root.0.join("unknown.msi");
+        let bytes = b"inert installer fixture";
+        std::fs::write(&path, bytes).unwrap();
+        let source =
+            HeldApplicationFile::open_bounded_with_download_metadata(&path, MAX_GENERIC_MSI_BYTES)
+                .unwrap();
+        let agent = root.0.join("agent.exe");
+        let agent_bytes = b"inert guest agent";
+        std::fs::write(&agent, agent_bytes).unwrap();
+        let evidence = root.0.join("evidence");
+        std::fs::create_dir(&evidence).unwrap();
+        let mut project = install_project(
+            &digest(bytes),
+            "0.8.114.0",
+            &"a".repeat(64),
+            InstallScope::CurrentUser,
+        )
+        .unwrap();
+        // Force the planner to refuse without probing or acquiring a Sandbox.
+        project.schema_version.clear();
+        let stage = |pin: &str| {
+            stage_install(
+                "fresh-intake",
+                &source,
+                &project,
+                "install",
+                None,
+                &agent,
+                pin,
+                &evidence,
+                true,
+            )
+        };
+        assert!(stage(&"0".repeat(64)).is_err());
+        assert_eq!(evidence.read_dir().unwrap().count(), 0);
+        let err = stage(&digest(agent_bytes))
+            .unwrap_err()
+            .downcast::<AiwError>()
+            .unwrap();
+        assert_eq!(&*err.code, "AIW_MSI_PREPARATION_INCOMPLETE");
+        assert!(err.detail.contains("Installer intake is published"));
+        assert!(!err.retryable);
+        let inputs = evidence.join("fresh-intake-inputs");
+        assert_eq!(
+            std::fs::read(inputs.join(INSTALL_PROJECT)).unwrap(),
+            serde_json::to_vec_pretty(&project).unwrap()
+        );
+        assert!(inputs.join(INTAKE).join("intake.json").is_file());
+        assert_eq!(evidence.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
     fn replay_reports_published_intake_when_planning_fails() {
         let root = Fixture::new();
         let package = root.0.join("package");
