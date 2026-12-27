@@ -320,12 +320,13 @@ mod desktop {
         inputs: BTreeMap<String, PathBuf>,
         output_parent: PathBuf,
         package_id: String,
+        expected_semantic_sha256: String,
     ) -> std::result::Result<serde_json::Value, String> {
         tauri::async_runtime::spawn_blocking(move || {
-            let (package, review) = aiw_desktop::application_assessment::export_portable_replay(
-                &project, &settings, &source, &inputs, &output_parent, &package_id,
+            let (package, pin) = aiw_desktop::application_assessment::export_portable_replay(
+                &project, &settings, &source, &inputs, &output_parent, &package_id, &expected_semantic_sha256,
             ).map_err(|error| format!("{error:#}"))?;
-            Ok(serde_json::json!({"package": path_text(&package).map_err(|err| err.to_string())?, "review": review}))
+            Ok(serde_json::json!({"package": path_text(&package).map_err(|err| err.to_string())?, "packageManifestSha256": pin}))
         })
         .await
         .map_err(|_| "The desktop could not finish the package export.".to_owned())?
@@ -353,6 +354,7 @@ mod desktop {
                     .collect();
                 serde_json::json!({
                     "mode": plan.mode,
+                    "semanticSha256": plan.semantic_sha256,
                     "userContext": plan.user_context,
                     "networkBlocked": plan.network_blocked,
                     "steps": plan.steps,

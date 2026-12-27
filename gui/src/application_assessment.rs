@@ -78,11 +78,10 @@ pub fn export_portable_replay(
     inputs: &BTreeMap<String, PathBuf>,
     output_parent: &Path,
     package_id: &str,
-) -> Result<(PathBuf, serde_json::Value)> {
+    expected_semantic_sha256: &str,
+) -> Result<(PathBuf, String)> {
     use LocalLocationKind::{Directory, File};
-    use aiw_admin_workflow::application_package::{
-        export_package_with_pin, review_package_with_manifest_sha256,
-    };
+    use aiw_admin_workflow::application_package::export_package_with_pin;
 
     let project = hold_location("assessment project file", project, File)?;
     let settings = hold_location("assessment settings file", settings, File)?;
@@ -103,21 +102,15 @@ pub fn export_portable_replay(
         project.resolved_path(),
         settings.resolved_path(),
     )?;
-    let (package, pin) = export_package_with_pin(
+    export_package_with_pin(
         &project,
         &settings,
         source.resolved_path(),
         &inputs,
         parent.resolved_path(),
         package_id,
-    )?;
-    let review = review_package_with_manifest_sha256(&package, Some(&pin)).map_err(|e| {
-        anyhow!(
-            "Package written to {}; verification failed: {e:#}. Do not use this package.",
-            package.display()
-        )
-    })?;
-    Ok((package, serde_json::to_value(review)?))
+        Some(expected_semantic_sha256),
+    )
 }
 
 pub fn prepare_portable_replay(

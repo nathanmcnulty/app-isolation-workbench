@@ -534,7 +534,7 @@ In the desktop, preview an assessment with a portable application folder and
 select its declared input files. In **Export a portable replay package**, name
 the new folder and choose an existing local destination outside the application
 folder. Workbench reopens the selected inputs, writes the bundle to a fresh
-folder, and verifies it before displaying the path and manifest SHA-256.
+folder only if the recompiled assessment still matches the preview, and verifies it before displaying the path and manifest SHA-256.
 Keep that digest separately and open the new folder in **Review a replay
 package** to prepare a fresh run. Export packages the selected inputs; it does
 not attest to a previous run, start a worker, or include approval.

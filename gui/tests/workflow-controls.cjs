@@ -194,12 +194,12 @@ test("portable package export reuses selected inputs and cannot approve or start
       "assessment-input": input, workspace: choosingSource ? source : destination,
     }[args.kind];
     if (name === "preview_application_assessment") return { blockers: [],
-      compiled: { steps: [{ type: "stagePortable" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
+      compiled: { semanticSha256: "57".repeat(32), steps: [{ type: "stagePortable" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
     assert.equal(name, "export_portable_replay");
     assert.deepEqual(JSON.parse(JSON.stringify(args)),
-      { project, settings, source, outputParent, packageId, inputs: { notes: input } });
+      { project, settings, source, outputParent, packageId, expectedSemanticSha256: "57".repeat(32), inputs: { notes: input } });
     if (refuse) throw new Error("package input content differs");
-    return { package: "D:\\packages\\trial", review: { packageManifestSha256: hash } };
+    return { package: "D:\\packages\\trial", packageManifestSha256: hash };
   });
   const click = id => element(id).handlers.click();
   for (const id of ["chooseAssessmentProject", "chooseAssessmentSettings", "chooseAssessmentFolder", "previewAssessment"]) await click(id);
