@@ -48,12 +48,14 @@
           </table></div>
           <section id="msiExportPanel" class="hidden" aria-labelledby="msiExportHeading">
             <h4 id="msiExportHeading">Export a replay package</h4>
-            <p>Choose a measured executable and the project that describes how to exercise it. Export copies the MSI and projects; it does not run or approve them.</p>
+            <p>Choose a measured executable and what the replay package should check. Export copies the MSI and projects; it does not run or approve them.</p>
             <div class="field-grid">
               <label class="field">Measured executable<select id="msiExportEntry"></select></label>
               <label class="field">Original MSI<div class="input-action"><input id="msiExportInstaller" readonly><button type="button" id="chooseExportInstaller" class="secondary">Choose MSI</button></div></label>
-              <label class="field">Launch project<div class="input-action"><input id="msiExportProject" readonly><button type="button" id="chooseExportProject" class="secondary">Choose project</button></div></label>
-              <label class="field">Scenario ID from the launch project<input id="msiExportScenario" autocomplete="off"></label>
+              <label class="field">Launch check<select id="msiExportMode"><option value="openAndClose">Open and close (basic check)</option><option value="custom">Use my own project</option></select></label>
+              <p id="msiExportBasicDetails" class="helper">Open the selected executable without arguments. Wait for its window, request a normal close, and check for exit code 0. This does not test what the app does.</p>
+              <label id="msiExportCustomProject" class="field hidden">Launch project<div class="input-action"><input id="msiExportProject" readonly><button type="button" id="chooseExportProject" class="secondary">Choose project</button></div></label>
+              <label id="msiExportCustomScenario" class="field hidden">Scenario ID from the launch project<input id="msiExportScenario" autocomplete="off"></label>
               <label class="field">Save under<div class="input-action"><input id="msiExportParent" readonly><button type="button" id="chooseExportParent" class="secondary">Choose folder</button></div></label>
               <label class="field">New package folder name<input id="msiExportName" autocomplete="off"></label>
             </div>
