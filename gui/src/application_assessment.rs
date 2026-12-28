@@ -267,6 +267,23 @@ fn run_prepared_msi(
     recipe["scope"] = "install-only MSI discovery; no application launch".into();
     recipe["guestAgentSha256"] = guest_agent_sha256.into();
     recipe["mappings"] = serde_json::to_value(&prepared.wsb_plan.mappings)?;
+    // The prepared compiler output supplies the actual scope and guest time limit,
+    // including a custom install deadline in a reviewed replay bundle.
+    if let Some(msi) = &prepared.receipt.msi {
+        use aiw_admin_workflow::msi_replay_package::InstallScope;
+        let scope = if msi.scenario.is_current_user_msi() {
+            Some(InstallScope::CurrentUser)
+        } else if msi.scenario.is_generic_install_only() {
+            Some(InstallScope::Machine)
+        } else {
+            None
+        };
+        if let Some(scope) = scope {
+            recipe["schemaVersion"] = "aiw.dev/msi-install-review/v0alpha1".into();
+            recipe["installScope"] = serde_json::to_value(scope)?;
+            recipe["installTimeoutSeconds"] = msi.scenario.install_timeout_seconds.into();
+        }
+    }
     let review = ApprovalReview {
         run_id,
         workspace,

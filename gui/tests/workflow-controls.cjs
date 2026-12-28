@@ -1136,6 +1136,35 @@ test("review overview stays inert, preserves expanded details, and resets on a n
   assert.equal(element("reviewExecution").textContent, "");
   assert.equal(element("confirmation").value, "");
   assert.match(element("planJson").textContent, /"fixed": true/);
+
+  for (const [installScope, installTimeoutSeconds, expected, source] of [
+    ["machine", 420, /machine installation registration.*eligible executable components/, { packageManifestSha256: "replay" }],
+    ["currentUser", 300, /registration for that user only.*no machine registration/, { requestedInstallScope: "machine" }],
+  ]) {
+    snapshot.review = {
+      ...snapshot.review,
+      challengeId: installScope,
+      recipeJson: JSON.stringify({ ...source, schemaVersion: "aiw.dev/msi-install-review/v0alpha1", installScope, installTimeoutSeconds }),
+      approvalJson: JSON.stringify({ trustDeltas: ["Approved <mapping>"] }),
+    };
+    await poll();
+    assert.equal(element("reviewSummary").hidden, false);
+    assert.equal(element("reviewSummaryUnavailable").hidden, true);
+    assert.equal(element("reviewDetails").open, false);
+    assert.match(element("reviewExecution").textContent, /networking blocked.*will not launch/);
+    assert.match(element("reviewExecution").textContent, new RegExp(`up to ${installTimeoutSeconds} seconds`));
+    assert.match(element("reviewExecution").textContent, expected);
+    assert.equal(element("reviewChanges").textContent, "Approved <mapping>");
+    assert.match(element("reviewLifetime").textContent, /temporary.*collected evidence stay/);
+    assert.equal(element("reviewExecution").innerHTML, "untouched");
+    assert.equal(element("exactConfirmation").textContent, "approve exact-hash");
+    assert.equal(element("confirmation").value, "");
+  }
+  snapshot.review = { ...snapshot.review, challengeId: "invalid-msi", approvalJson: "{}" };
+  await poll();
+  assert.equal(element("reviewSummary").hidden, true);
+  assert.equal(element("reviewDetails").open, true);
+  assert.equal(element("reviewLifetime").textContent, "");
 });
 
 test("Bambu mode selects the EXE path and dispatches the fixed workflow without export", async () => {
