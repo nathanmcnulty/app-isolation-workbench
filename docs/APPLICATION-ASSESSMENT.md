@@ -261,11 +261,18 @@ Entry-point selection and approval remain separate.
 
 In Workbench **Results → Open install discovery**, a verified machine installation
 with measured entry points offers **Export a replay package**. Choose the executable,
-original MSI, launch project and its scenario, and a new package folder. The
-install scenario comes from the verified source. Export rechecks the retained
-selection and installer bytes. **Open in package review** verifies the saved
-bundle with the returned manifest pin; it does not prepare, approve, or start it.
-Registration alone (including a per-user install) does not enable export.
+original MSI, and a new package folder. **Open and close (basic check)** uses the
+selected executable without arguments, waits for its window, requests a normal
+close, and checks for exit code 0. It does not check app functionality. To use an
+existing scenario instead, choose **Use my own project** and select the project
+and scenario ID.
+
+The install scenario comes from the verified source. Export rechecks the
+retained selection and installer bytes. **Open in package review** verifies the
+saved bundle with the returned manifest pin; it does not prepare, approve, or
+start it. Workbench starts with a new install-only replay; launching the app is
+a separate operation after fresh matching evidence and approval. Registration
+alone (including a per-user install) does not enable export.
 
 `application export-msi-replay-package` reopens a completed install-only
 report for the requested entry point and copies the exact MSI plus the
