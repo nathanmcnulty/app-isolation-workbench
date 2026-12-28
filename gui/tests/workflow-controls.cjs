@@ -727,7 +727,8 @@ test("new MSI preparation takes an installer and scope without a project, approv
 
 test("reviewed machine MSI export reuses retained inputs and never prepares or starts a replay", async () => {
   const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
-  let refuseExport = false;
+  let refuseExport = false, pendingExport = null;
+  let expectedLaunch = { type: "openAndClose" };
   const candidate = { relativePath: "Vendor\\app.exe", componentCode: "{GUID}", sizeBytes: 3, sha256: pin };
   const selected = { workspace: "C:\\runs", "assessment-project": "C:\\install.json",
     installer: "C:\\app.msi", "package-output": "C:\\packages" };
@@ -746,12 +747,12 @@ test("reviewed machine MSI export reuses retained inputs and never prepares or s
     }
     assert.equal(name, "export_reviewed_msi_package");
     if (refuseExport) throw new Error("MSI bytes differ from verified source evidence");
-    assert.deepEqual({ ...args.inputs }, {
+    assert.deepEqual({ ...args.inputs, launch: { ...args.inputs.launch } }, {
       workspace: selected.workspace, runId: "source", project: "C:\\install.json", guestAgentSha256: pin,
       receiptSha256: receipt, evidenceRootHash: evidence, entryPoint: candidate.relativePath, installer: selected.installer,
-      launchProject: "C:\\launch.json", launchScenario: "edit", outputParent: "C:\\packages", packageId: "demo",
+      launch: expectedLaunch, outputParent: "C:\\packages", packageId: "demo",
     });
-    return { package: "C:\\packages\\demo", manifestSha256: pin };
+    return pendingExport ?? { package: "C:\\packages\\demo", manifestSha256: pin };
   }, true);
   const click = id => element(id).handlers.click();
   const set = (id, value) => { element(id).value = value; element(id).handlers.input(); };
@@ -760,9 +761,11 @@ test("reviewed machine MSI export reuses retained inputs and never prepares or s
   await click("openMsiDiscovery");
   assert.equal(element("msiExportPanel").hidden, false);
   assert.equal(element("msiExportButton").disabled, true);
-  selected["assessment-project"] = "C:\\launch.json";
-  await click("chooseExportInstaller"); await click("chooseExportProject"); await click("chooseExportParent");
-  set("msiExportEntry", candidate.relativePath); set("msiExportScenario", "edit"); set("msiExportName", "demo");
+  assert.equal(element("msiExportMode").value, "openAndClose");
+  assert.equal(element("msiExportCustomProject").hidden, true);
+  assert.equal(element("chooseExportProject").disabled, true);
+  await click("chooseExportInstaller"); await click("chooseExportParent");
+  set("msiExportEntry", candidate.relativePath); set("msiExportName", "demo");
   assert.equal(element("msiExportButton").disabled, false);
   await click("msiExportButton");
   assert.equal(element("msiExportReview").hidden, false);
@@ -772,6 +775,29 @@ test("reviewed machine MSI export reuses retained inputs and never prepares or s
   assert.equal(calls.filter(call => call.name === "review_msi_replay_package").length, 1);
   assert.equal(element("replayReviewPin").value, pin);
   assert.equal(element("replayReviewResult").hidden, false);
+  set("msiExportMode", "custom");
+  assert.equal(element("msiExportCustomProject").hidden, false);
+  assert.equal(element("msiExportButton").disabled, true);
+  assert.equal(element("msiExportReview").hidden, true);
+  selected["assessment-project"] = "C:\\launch.json";
+  await click("chooseExportProject");
+  assert.equal(element("msiExportButton").disabled, true);
+  set("msiExportScenario", "edit");
+  assert.equal(element("msiExportButton").disabled, false);
+  expectedLaunch = { type: "custom", project: selected["assessment-project"], scenario: "edit" };
+  await click("msiExportButton");
+  assert.equal(element("msiExportReview").hidden, false);
+
+  let finishExport;
+  pendingExport = new Promise(resolve => { finishExport = resolve; });
+  const pending = click("msiExportButton");
+  set("msiExportMode", "openAndClose");
+  finishExport({ package: "C:\\packages\\demo", manifestSha256: pin });
+  await pending;
+  assert.equal(element("msiExportReview").hidden, true);
+  assert.equal(element("msiExportStatus").textContent, "");
+  pendingExport = null;
+  expectedLaunch = { type: "openAndClose" };
   refuseExport = true;
   await click("msiExportButton");
   assert.equal(element("msiExportReview").hidden, true);
