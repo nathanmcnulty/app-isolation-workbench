@@ -126,16 +126,27 @@ pub struct MsiExportInputs {
     evidence_root_hash: String,
     entry_point: String,
     installer: std::path::PathBuf,
-    launch_project: std::path::PathBuf,
-    launch_scenario: String,
+    launch: MsiExportLaunch,
     output_parent: std::path::PathBuf,
     package_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum MsiExportLaunch {
+    OpenAndClose {},
+    Custom {
+        project: std::path::PathBuf,
+        scenario: String,
+    },
 }
 
 pub fn export_reviewed_msi_package(
     inputs: MsiExportInputs,
 ) -> anyhow::Result<aiw_admin_workflow::msi_replay_package::MsiReplayReview> {
-    use aiw_admin_workflow::msi_replay_package::{MsiReplayExport, export_package};
+    use aiw_admin_workflow::msi_replay_package::{
+        BASIC_MSI_LAUNCH_SCENARIO, MsiReplayExport, basic_launch_project, export_package,
+    };
 
     let (workspace, project) = hold_msi_inputs(
         &inputs.workspace,
@@ -158,18 +169,25 @@ pub fn export_reviewed_msi_package(
             && selection.source_evidence_root_hash == inputs.evidence_root_hash,
         "The retained result changed. Reopen install discovery and select the entry point again."
     );
-    let launch = hold_location(
-        "launch project",
-        &inputs.launch_project,
-        LocalLocationKind::File,
-    )?;
-    let launch = application_assessment::read_assessment_project(launch.resolved_path())?;
+    let (launch, launch_scenario) = match &inputs.launch {
+        MsiExportLaunch::OpenAndClose {} => (
+            basic_launch_project(&install, &verified)?,
+            BASIC_MSI_LAUNCH_SCENARIO,
+        ),
+        MsiExportLaunch::Custom { project, scenario } => {
+            let held = hold_location("launch project", project, LocalLocationKind::File)?;
+            (
+                application_assessment::read_assessment_project(held.resolved_path())?,
+                scenario.as_str(),
+            )
+        }
+    };
     export_package(MsiReplayExport {
         installer: &inputs.installer,
         install_project: &install,
         install_scenario: verified.install_scenario(),
         launch_project: &launch,
-        launch_scenario: &inputs.launch_scenario,
+        launch_scenario,
         verified_selection: &verified,
         output_parent: &inputs.output_parent,
         package_id: &inputs.package_id,
@@ -380,6 +398,24 @@ fn assessment_row(report: &GenericApplicationRunReport) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msi_export_modes_have_no_independent_launch_path() {
+        assert!(matches!(
+            serde_json::from_str::<MsiExportLaunch>(r#"{"type":"openAndClose"}"#).unwrap(),
+            MsiExportLaunch::OpenAndClose {}
+        ));
+        assert!(
+            serde_json::from_str::<MsiExportLaunch>(
+                r#"{"type":"openAndClose","path":"other.exe","arguments":["other"]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<MsiExportLaunch>(r#"{"type":"custom","scenario":"edit"}"#)
+                .is_err()
+        );
+    }
     use std::{fs, path::PathBuf};
 
     struct OwnedFixture(PathBuf);

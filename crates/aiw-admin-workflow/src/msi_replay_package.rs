@@ -489,6 +489,55 @@ pub fn verify_package(path: &Path, expected_manifest_sha256: &str) -> Result<Ver
     })
 }
 
+pub const BASIC_MSI_LAUNCH_SCENARIO: &str = "open-and-close";
+
+/// Describe a basic launch for the exact executable from retained discovery.
+/// Export still compiles and verifies this project through the normal path.
+pub fn basic_launch_project(
+    install: &Project,
+    verified: &aiw_runner::VerifiedWsbMsiEntryPoint,
+) -> Result<Project> {
+    build_basic_launch_project(install, verified.selection())
+}
+
+fn build_basic_launch_project(
+    install: &Project,
+    selection: &MsiReviewedEntryPoint,
+) -> Result<Project> {
+    use aiw_schema::{EntryPoint, Scenario, ScenarioStep};
+    const ENTRYPOINT: &str = "reviewed-executable";
+    let path = &selection.candidate.relative_path;
+    let mut launch = install.clone();
+    launch.metadata.display_name = "MSI open and close check".into();
+    let ApplicationSource::Msi(application) = &mut launch.application else {
+        bail!("The basic launch check needs an MSI install project");
+    };
+    application.entry_points = vec![EntryPoint {
+        id: ENTRYPOINT.into(),
+        path: path.clone(),
+        arguments: Vec::new(),
+    }];
+    launch.scenarios = vec![Scenario {
+        id: BASIC_MSI_LAUNCH_SCENARIO.into(),
+        description: "Open the selected executable without arguments and close it.".into(),
+        required: true,
+        steps: vec![
+            ScenarioStep::Install,
+            ScenarioStep::Launch {
+                entrypoint: ENTRYPOINT.into(),
+                arguments: Vec::new(),
+            },
+            ScenarioStep::WaitForProcess {
+                image: path.rsplit('\\').next().unwrap_or_default().into(),
+                timeout_seconds: 30,
+            },
+            ScenarioStep::GracefulClose,
+            ScenarioStep::ExpectExitCode { value: 0 },
+        ],
+    }];
+    Ok(launch)
+}
+
 /// Reuse a verified source observation to export exact, non-authorizing bytes.
 pub struct MsiReplayExport<'a> {
     pub installer: &'a Path,
@@ -646,6 +695,14 @@ mod tests {
     }
 
     fn write_package(package: &Path, install_step: ScenarioStep) -> String {
+        write_package_fixture(package, install_step, false)
+    }
+
+    fn write_package_fixture(
+        package: &Path,
+        install_step: ScenarioStep,
+        basic_launch: bool,
+    ) -> String {
         std::fs::create_dir(package).unwrap();
         let installer = b"inert fixture bytes";
         let mut original_selection = selection();
@@ -665,10 +722,25 @@ mod tests {
             panic!("expected a window readiness step");
         };
         *image = "Tool.exe".into();
-        let mut install = launch.clone();
+        let mut install = if basic_launch {
+            install_project(
+                &original_selection.installer_sha256,
+                "0.8.0",
+                &"b".repeat(64),
+                InstallScope::Machine,
+            )
+            .unwrap()
+        } else {
+            launch.clone()
+        };
         install.scenarios[0].steps = vec![install_step];
         original_selection.source_project_revision_sha256 =
             aiw_orchestrator::project_revision_hash(&install).unwrap();
+        let launch = if basic_launch {
+            build_basic_launch_project(&install, &original_selection).unwrap()
+        } else {
+            launch
+        };
         let install_bytes = serde_json::to_vec(&install).unwrap();
         let launch_bytes = serde_json::to_vec(&launch).unwrap();
         let manifest = serde_json::to_vec(&MsiReplayManifest {
@@ -690,6 +762,46 @@ mod tests {
             std::fs::write(package.join(name), bytes).unwrap();
         }
         digest(&manifest)
+    }
+
+    #[test]
+    fn generated_basic_launch_is_reviewable_and_bound_to_the_selected_executable() {
+        let fixture = Fixture::new();
+        let package = fixture.0.join("package");
+        let pin = write_package_fixture(&package, ScenarioStep::Install, true);
+        let verified = verify_package(&package, &pin).unwrap();
+        let manifest = &verified.review.manifest;
+        assert_eq!(manifest.launch_scenario, BASIC_MSI_LAUNCH_SCENARIO);
+        assert!(!verified.review.approval_included);
+        assert_eq!(verified.review.application_executions, 0);
+        assert_eq!(
+            verified.install_project.scenarios[0].steps,
+            vec![ScenarioStep::Install]
+        );
+        let operation = compile_reviewed_msi_launch(
+            &verified.launch_project,
+            &manifest.launch_scenario,
+            "replay",
+            &manifest.original_selection,
+        )
+        .unwrap();
+        assert!(operation.launch_path.ends_with(r"\Example\Tool.exe"));
+        assert_eq!(operation.process_image, "Tool.exe");
+        assert_eq!(operation.process_wait_timeout_seconds, 30);
+        assert!(operation.launch_arguments.is_empty());
+        assert!(operation.graceful_close_timeout_seconds > 0);
+        assert!(operation.interactive_session_seconds.is_none());
+        let mut changed = manifest.original_selection.clone();
+        changed.candidate.relative_path = r"Example\Different.exe".into();
+        assert!(
+            compile_reviewed_msi_launch(
+                &verified.launch_project,
+                &manifest.launch_scenario,
+                "replay",
+                &changed,
+            )
+            .is_err()
+        );
     }
 
     #[test]
