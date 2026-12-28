@@ -425,8 +425,9 @@
     let source = null, exported = null;
     const paths = new Map();
     const entry = $("msiExportEntry"), scenario = $("msiExportScenario"), folder = $("msiExportName");
-    const exportButton = $("msiExportButton");
+    const mode = $("msiExportMode"), exportButton = $("msiExportButton");
     function clearExport() {
+      revision++;
       exported = null;
       text("msiExportStatus", "");
       show("msiExportReview", false);
@@ -439,14 +440,21 @@
     function controls() {
       for (const { button } of locations) button.disabled = !invoke || busy;
       for (const [button] of pickers) $(button).disabled = !source || busy;
-      entry.disabled = scenario.disabled = folder.disabled = !source || busy;
-      exportButton.disabled = !invoke || busy || !source || !entry.value || !scenario.value.trim() ||
-        !folder.value.trim() || pickers.some(([, id]) => !paths.get(id));
+      const custom = mode.value === "custom";
+      const basic = mode.value === "openAndClose";
+      show("msiExportBasicDetails", basic);
+      show("msiExportCustomProject", custom);
+      show("msiExportCustomScenario", custom);
+      $("chooseExportProject").disabled = !custom || !source || busy;
+      scenario.disabled = !custom || !source || busy;
+      entry.disabled = mode.disabled = folder.disabled = !source || busy;
+      exportButton.disabled = !invoke || busy || !source || !entry.value ||
+        !(basic || (custom && paths.get("msiExportProject") && scenario.value.trim())) ||
+        !folder.value.trim() || !paths.get("msiExportInstaller") || !paths.get("msiExportParent");
       run.disabled = hash.disabled = !invoke || busy;
       discovery.disabled = open.disabled = !invoke || busy || !ready();
     }
     function reset() {
-      revision++;
       show("msiDiscoveryResult", false);
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
@@ -456,6 +464,7 @@
       for (const [, id] of pickers) $(id).value = "";
       entry.replaceChildren();
       entry.value = scenario.value = folder.value = "";
+      mode.value = "openAndClose";
       show("msiExportPanel", false);
       $("msiDiscoveryCandidates").replaceChildren();
       for (const id of ["Product", "Installer", "Registration", "CurrentUserRegistration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
@@ -500,16 +509,23 @@
         $(id).value = clean(selected);
       }));
     }
-    for (const field of [entry, scenario, folder]) {
+    for (const field of [entry, mode, scenario, folder]) {
       field.addEventListener("input", () => { clearExport(); controls(); });
     }
     exportButton.addEventListener("click", () => withControls(exportButton, async () => {
       clearExport();
+      const launch = mode.value === "custom"
+        ? { type: "custom", project: paths.get("msiExportProject"), scenario: scenario.value.trim() }
+        : { type: "openAndClose" };
       const inputs = { ...source, entryPoint: entry.value, installer: paths.get("msiExportInstaller"),
-        launchProject: paths.get("msiExportProject"), launchScenario: scenario.value.trim(),
-        outputParent: paths.get("msiExportParent"), packageId: folder.value.trim() };
+        launch, outputParent: paths.get("msiExportParent"), packageId: folder.value.trim() };
       const requested = revision;
-      const review = await call("export_reviewed_msi_package", { inputs });
+      let review;
+      try { review = await call("export_reviewed_msi_package", { inputs }); }
+      catch (error) {
+        if (revision === requested) throw error;
+        return;
+      }
       if (revision !== requested) return;
       exported = review;
       text("msiExportStatus", "Saved " + review.package + ". Manifest SHA-256: " + review.manifestSha256);
