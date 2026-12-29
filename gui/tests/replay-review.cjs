@@ -7,6 +7,24 @@ const { spawnSync } = require("node:child_process");
 const vm = require("node:vm");
 const display = require("../ui/display.js");
 const handoff = require("../ui/replay-handoff.js");
+const msix = require("../ui/portable-msix-handoff.js");
+
+test("MSIX handoff keeps paths literal and will not select an argument-only or unreviewed entry", () => {
+  const review = {path:"C:\\review\\O'Neil & $(literal)", manifestSha256:"a".repeat(64),
+    steps:[{type:"launch",argumentCount:0,relativePath:"bin/a.exe"},
+      {type:"launch",argumentCount:0,relativePath:"bin/a.exe"},
+      {type:"launch",argumentCount:1,relativePath:"arg.exe"},
+      {type:"launch",argumentCount:0,relativePath:"../bad.exe"}]};
+  const input = {checkout:"C:\\Developer's folder\\AIW",cli:"C:\\Trusted\\aiw.exe",
+    output:"C:\\out\\example.msix",executable:"bin/a.exe",name:"Example.Tool",publisher:"CN=Developer",version:"1.0.0.0"};
+  assert.deepEqual(msix.choices(review.steps), ["bin/a.exe"]);
+  assert.equal(requestData(msix.command(review, input)).parameters.Package, review.path);
+  for (const overrides of [{executable:"arg.exe"}, {checkout:review.path}, {checkout:review.path + "\\nested"},
+    {cli:review.path + "\\aiw.exe"}, {output:review.path + "\\output.msix"}, {checkout:"..\\checkout"},
+    {cli:"C:\\evil\r\n'@\\aiw.exe"}, {publisher:"CN=Good\n"}, {version:"1.2.3.65536"}]) {
+    assert.throws(() => msix.command(review, {...input, ...overrides}));
+  }
+});
 
 function requestData(command) {
   const json = command.match(/-InputObject @'\n([\s\S]+)\n'@/)[1];
@@ -131,6 +149,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
     if (!elements.has(id)) elements.set(id, {
       value: "", textContent: "", innerHTML: "untouched", disabled: false, hidden: false,
       handlers: {},
+      replaceChildren(...children) { this.children = children; this.value = children[0]?.value || ""; },
       classList: { toggle(name, on) { if (name === "hidden") element(id).hidden = on; } },
       addEventListener(name, handler) { this.handlers[name] = handler; },
     });
@@ -139,7 +158,9 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const click = (id) => element(id).handlers.click();
   const review = {
     packageManifestSha256: "a".repeat(64), scenarioId: "inert-fixture",
-    mode: "ordinary", inputs: [], steps: [{type: "observeFile", path: "<b>local fixture</b>"}],
+    mode: "ordinary", inputs: [], steps: [{type: "observeFile", path: "<b>local fixture</b>"},
+      {type: "launch", relativePath: "bin/tool.exe", argumentCount: 0},
+      {type: "launch", relativePath: "bin/argument-only.exe", argumentCount: 1}],
     expectedOutputs: [],
   };
   const calls = [];
@@ -147,8 +168,8 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   let selected = candidate, finish, finishPreparation;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
-    document: { getElementById: element },
-    window: { AiwDisplay: display, AiwReplayHandoff: handoff, __TAURI__: { core: { invoke: async (name, args) => {
+    document: { getElementById: element, createElement: tag => ({tag}) },
+    window: { AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({name, args});
       if (name === "choose_input") return selected;
       if (["prepare_portable_replay", "prepare_msi_replay"].includes(name)) {
@@ -178,6 +199,25 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("replayReviewChanges").hidden, true);
   assert.match(element("replayReviewDetails").textContent, /<b>local fixture<\/b>/);
   assert.equal(element("replayReviewDetails").innerHTML, "untouched");
+  assert.equal(element("msixBridge").hidden, false);
+  assert.deepEqual(element("msixExecutable").children.map(o => o.value), ["bin/tool.exe"]);
+  for (const [id, path, kind] of [["chooseMsixCli", "C:\\AIW\\aiw.exe", "msix-cli"],
+    ["chooseMsixCheckout", "C:\\trusted\\AIW", "workspace"], ["chooseMsixOutput", "C:\\out\\test.msix", "msix-output"]]) {
+    selected = path; await click(id);
+    assert.deepEqual([calls.at(-1).name, calls.at(-1).args.kind], ["choose_input", kind]);
+  }
+  element("msixPublisher").value = "CN=AIW Test";
+  element("msixName").value = "Example.Tool";
+  const beforeMsix = calls.length;
+  await click("generateMsixHandoff");
+  const request = requestData(element("msixCommand").value);
+  assert.equal(request.parameters.Package, candidate);
+  assert.equal(request.parameters.PackageSha256, review.packageManifestSha256);
+  assert.equal(request.parameters.Executable, "bin/tool.exe");
+  assert.equal(request.parameters.Output, "C:\\out\\test.msix");
+  assert.equal(calls.length, beforeMsix, "generating the handoff cannot run code");
+  element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();
+  assert.equal(element("msixCommand").value, "");
   assert.equal(element("generateReplayCommand").hidden, true);
   assert.equal(element("preparePortableReplay").disabled, true);
   for (const [id, input] of Object.entries({
@@ -244,6 +284,9 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("replayReviewPin").value, "");
   assert.equal(element("replayReviewResult").hidden, true);
   assert.equal(element("replayReviewStatus").textContent, "replay file content differs");
+  assert.equal(element("msixBridge").hidden, true);
+  assert.equal(element("msixCommand").value, "");
+  assert.equal(element("msixExecutable").children.length, 0);
   assert.equal(command.value, "");
   assert.equal(element("generateReplayCommand").disabled, true);
 
@@ -284,6 +327,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).args.expectedManifestSha256, "a".repeat(64));
   assert.equal(calls.at(-1).args.baseline, undefined);
   assert.match(element("replayMsiInstaller").textContent, /app\.msi.*4096.*c{64}/);
+  assert.equal(element("msixBridge").hidden, true);
   assert.match(element("replayMsiEntryPoint").textContent, /Example\\Tool\.exe.*d{64}/);
   const callsBeforeMsiHandoff = calls.length;
   await click("generateReplayCommand");
