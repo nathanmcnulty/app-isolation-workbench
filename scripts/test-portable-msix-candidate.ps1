@@ -63,7 +63,7 @@ try {
         $native=$observed | ConvertFrom-Json
         if ($native.contentSha256 -cne $receipts[0].contentSha256 -or
             (Get-FileHash -LiteralPath $nativeTarget).Hash -ine $native.sha256) {
-            throw 'Native Workbench assembly differs from the independent CLI controls.'
+            throw "Native Workbench assembly differs from the independent CLI controls. Native content $($native.contentSha256); CLI content $($receipts[0].contentSha256)."
         }
         Write-Host "Native Workbench assembly: $($native.sha256), content $($native.contentSha256)"
     }

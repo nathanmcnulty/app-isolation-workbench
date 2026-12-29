@@ -52,6 +52,9 @@ function Invoke-AiwPortableMsixCandidate {
         -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose an exact executable launched without arguments by the reviewed replay project.' }
     Assert-AiwMsixX64 (Join-Path (Join-Path $root 'payload') $Executable)
     $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable
+    # Preserve the original Windows manifest bytes whether the shared function
+    # came from a CRLF checkout or LF embedded native transport.
+    $manifest = $manifest.Replace([string][char]13+[char]10,[string][char]10).Replace([string][char]10,[string][char]13+[char]10)
     $utf8 = [Text.UTF8Encoding]::new($false)
     $manifestBytes = $utf8.GetBytes($manifest)
     $plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackage=$root; sourcePackageSha256=$PackageSha256; name=$Name;
