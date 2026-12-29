@@ -1,8 +1,11 @@
 #Requires -Version 7.6
+#Requires -PSEdition Core
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
+$null = Assert-AiwPowerShellRuntime
 $root=Join-Path ([IO.Path]::GetTempPath()) ('aiw-portable-msix-test-'+[guid]::NewGuid().ToString('N'))
 $src=Join-Path $root 'source'
 $null=[IO.Directory]::CreateDirectory($src)

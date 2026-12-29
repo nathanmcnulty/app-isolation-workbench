@@ -1,4 +1,5 @@
 #Requires -Version 7.6
+#Requires -PSEdition Core
 # Candidate assembly only; an MSIX archive is not an isolation or installation result.
 [CmdletBinding()]
 param(
@@ -14,6 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
+$null = Assert-AiwPowerShellRuntime
 . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
 if (-not $IsWindows -or $Version.Revision -lt 0 -or $Version.Major -lt 1 -or
     @($Version.Major,$Version.Minor,$Version.Build,$Version.Revision | Where-Object { $_ -gt 65535 }).Count) {

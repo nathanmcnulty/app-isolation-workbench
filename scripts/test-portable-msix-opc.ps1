@@ -1,3 +1,5 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
