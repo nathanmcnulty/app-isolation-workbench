@@ -29,13 +29,13 @@ function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$Reviewed
         $testPlan.publisher=$ReviewedPlan.publisher
     } finally { $held.Dispose() }
     foreach ($type in 'duplicate','missing') {
-        $bad=Join-Path $Root "$type.msix"; [IO.File]::Copy($out,$bad)
-        $z=[IO.Compression.ZipFile]::Open($bad,'Update')
+        $bad=[IO.MemoryStream]::new(); $bytes=[IO.File]::ReadAllBytes($out); $bad.Write($bytes); $bad.Position=0
+        $z=[IO.Compression.ZipArchive]::new($bad,'Update',$true)
         try {
             if ($type -ceq 'duplicate') { $null=$z.CreateEntry('App/data+.txt') }
             else { $z.GetEntry('App/data%2B.txt').Delete() }
         } finally { $z.Dispose() }
-        $held=[IO.File]::OpenRead($bad)
+        $bad.Position=0; $held=$bad
         try { Expect-Refusal { Test-AiwPortableMsixArchive $held $testPlan } 'Duplicate logical|entry is missing' }
         finally { $held.Dispose() }
     }

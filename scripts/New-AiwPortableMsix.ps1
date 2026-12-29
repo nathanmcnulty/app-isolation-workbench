@@ -26,6 +26,7 @@ if ([IO.Path]::GetFileName($cli) -ine 'aiw.exe' -or $cli.StartsWith($root.TrimEn
 }
 $out = [IO.Path]::GetFullPath($Output)
 $parent = [IO.Path]::GetDirectoryName($out)
+Assert-AiwPortableMsixPath ([IO.Path]::GetFileName($out))
 if ([IO.Path]::GetExtension($out) -ine '.msix' -or -not [IO.Directory]::Exists($parent) -or
     (Test-Path -LiteralPath $out) -or $out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
     throw 'Choose a new .msix file outside the replay package in an existing local directory.'
