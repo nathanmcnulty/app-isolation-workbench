@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe)
+param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe,[switch]$WorkbenchHandoff)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
@@ -52,6 +52,25 @@ try {
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
+    if ($WorkbenchHandoff) {
+        $target=Join-Path $root 'desktop-handoff.msix'
+        $request=@{
+            review=@{path=$package; manifestSha256=$pin; steps=@(@{type='launch';relativePath='control.exe';argumentCount=0})}
+            inputs=@{cli=$Aiw;checkout=(Split-Path -Parent $PSScriptRoot);output=$target;executable='control.exe';name='AIW.PortableControl';publisher='CN=AIW Control';version='1.0.0.0'}
+        }
+        $generated = $request | ConvertTo-Json -Depth 8 | node (Join-Path $PSScriptRoot '../gui/tests/fixtures/render-msix-handoff.cjs')
+        if ($LASTEXITCODE -ne 0) { throw 'Workbench handoff generation failed.' }
+        $saved=Join-Path $root 'from-workbench.ps1'
+        [IO.File]::WriteAllLines($saved,[string[]]$generated)
+        $cancelled = & { function Read-Host { '' }; & $saved }
+        if ($cancelled -or (Test-Path -LiteralPath $target)) { throw 'Cancelled review produced output.' }
+        $assembled = & { function Read-Host { 'BUILD' }; & $saved }
+        if ($assembled.contentSha256 -cne $receipts[0].contentSha256 -or
+            $assembled.path -cne $target -or (Get-FileHash -LiteralPath $target).Hash -ine $assembled.sha256) {
+            throw 'Workbench output differs from independently verified command-line package.'
+        }
+        Write-Host "Workbench handoff: cancel kept output absent; BUILD produced $($assembled.sha256), content $($assembled.contentSha256)"
+    }
     . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
     $opcPin=Test-AiwPortableMsixOpc $root $receipts[1].path $review.plan
     $argsForCandidate.Output=Join-Path $root 'refused.msix'

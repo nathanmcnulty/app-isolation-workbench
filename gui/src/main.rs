@@ -253,6 +253,10 @@ mod desktop {
                     .add_filter("Standalone EXE", &["exe"])
                     .blocking_pick_file(),
                 "assessment-input" => builder.blocking_pick_file(),
+                "msix-cli" => builder.add_filter("AIW CLI", &["exe"]).blocking_pick_file(),
+                "msix-output" => builder
+                    .add_filter("Unsigned MSIX", &["msix"])
+                    .blocking_save_file(),
                 "assessment-agent" => builder
                     .add_filter("Workbench guest agent", &["exe"])
                     .blocking_pick_file(),

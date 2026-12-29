@@ -10,6 +10,7 @@ records merged revisions, checks and issue dispositions.
 ## Measured scope
 
 - [Portable MSIX candidate assembly](PORTABLE-MSIX-CANDIDATE.md) takes a verified portable replay package to a reviewed pre-sign output. Full-trust delivery only: no app launch, signing, installation or isolation verdict.
+  Workbench can generate the two-step review/build command from a verified portable replay. Assembly still runs in PowerShell using a trusted AIW checkout, not inside the distributed desktop.
 
 - A verified desktop ZIP ran the generic Windows Sort workflow through the GUI
   on VM107. The operator reviewed the plan, approved it, started the Sandbox,

@@ -45,6 +45,32 @@
   };
   let busy = false;
   let reviewedCandidate = null;
+  let msixReview = null;
+  const msixInputs = { executable: $("msixExecutable"), name: $("msixName"), publisher: $("msixPublisher"),
+    version: $("msixVersion"), checkout: $("msixCheckout"), cli: $("msixCli"), output: $("msixOutput") };
+  function clearMsixCommand() {
+    $("msixCommand").value = "";
+    $("msixCommandField").classList.toggle("hidden", true);
+    $("msixStatus").textContent = "";
+  }
+  function setMsixReview(review) {
+    clearMsixCommand();
+    msixReview = null;
+    $("msixBridge").open = false;
+    $("msixBridge").classList.toggle("hidden", true);
+    for (const field of ["name", "publisher", "output"]) msixInputs[field].value = "";
+    msixInputs.version.value = "1.0.0.0";
+    const paths = review ? window.AiwPortableMsix.choices(review.steps) : [];
+    msixInputs.executable.replaceChildren(...paths.map(path => {
+      const option = document.createElement("option");
+      option.value = option.textContent = path;
+      return option;
+    }));
+    if (paths.length) {
+      msixReview = review;
+      $("msixBridge").classList.toggle("hidden", false);
+    }
+  }
 
   function clearCommand() {
     handoffCommand.value = "";
@@ -71,6 +97,7 @@
 
   function updateControls() {
     const msi = isMsi();
+    for (const el of [...Object.values(msixInputs), $("generateMsixHandoff"), $("chooseMsixCheckout"), $("chooseMsixCli"), $("chooseMsixOutput")]) el.disabled = !msixReview || busy || !invoke;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
@@ -92,6 +119,7 @@
   }
 
   function clearReview(message) {
+    setMsixReview(null);
     reviewedCandidate = null;
     clearCommand();
     result.classList.toggle("hidden", true);
@@ -148,6 +176,22 @@
   };
 
   chooseCandidate.addEventListener("click", () => choose(candidate));
+  for (const field of Object.values(msixInputs)) {
+    field.addEventListener("input", clearMsixCommand);
+    field.addEventListener("change", clearMsixCommand);
+  }
+  for (const [id, field, kind] of [["chooseMsixCheckout","checkout","workspace"],["chooseMsixCli","cli","msix-cli"],["chooseMsixOutput","output","msix-output"]]) {
+    $(id).addEventListener("click", () => { if (msixReview) return choose(msixInputs[field], kind, clearMsixCommand); });
+  }
+  $("generateMsixHandoff").addEventListener("click", () => {
+    clearMsixCommand();
+    if (!msixReview || busy) return;
+    try {
+      const inputs = Object.fromEntries(Object.entries(msixInputs).map(([key, el]) => [key, el.value]));
+      $("msixCommand").value = window.AiwPortableMsix.command(msixReview, inputs);
+      $("msixCommandField").classList.toggle("hidden", false);
+    } catch (error) { $("msixStatus").textContent = clean(error.message); }
+  });
   chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", clearCommand));
   chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", clearCommand));
   packageType.addEventListener("change", selectionChanged);
@@ -215,6 +259,7 @@
       const response = await invoke("review_replay_packages", selection);
       const review = response.candidateReview || response;
       reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256 };
+      setMsixReview({ ...reviewedCandidate, steps: review.steps });
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;
       $("replayReviewMode").textContent = clean("Requested mode: " + mode + " · Scenario: " + review.scenarioId);
       if (response.changes) {

@@ -2,7 +2,9 @@
 
 Use this when you already have a verified **portable assessment replay package** and want a first Windows delivery candidate. It does not run the application, install anything, or prove the app works in MSIX. It does not convert an MSI or package test inputs. If you only need to repeat an isolated assessment, keep using the replay package.
 
-On Windows, open x64 PowerShell 7.6 or newer. Supply your trusted AIW CLI and the package manifest SHA-256 you recorded when you reviewed or exported the package. Choose a local output file that doesn't exist. Use a folder where only trusted operators can write. The first invocation is read-only:
+**From Workbench (development handoff):** choose **Review a replay package → Portable assessment → Verify and review**. Compare its manifest hash with your trusted export record. For a replay with a suitable no-argument executable, expand **Build an unsigned MSIX**. Choose the executable, intended identity, a trusted AIW source checkout and CLI, and a new output file. Generate the command and paste it into your trusted machine x64 PowerShell 7.6+ session. Review the full file map, publisher and output; pressing Enter cancels without creating a package. Only typing BUILD approves the displayed plan. This is a development bridge, not an in-app build. The packaged desktop does not yet distribute the assembler. Native integration should ship this same assembler and its helpers/artwork in the verified desktop distribution, resolve the trusted sibling CLI and pinned SDK, and offer narrowly typed review/build operations for the same plan, rather than accepting arbitrary scripts.
+
+**Direct PowerShell:** on Windows, open x64 PowerShell 7.6 or newer. Supply your trusted AIW CLI and the package manifest SHA-256 you recorded when you reviewed or exported the package. Choose a local output file that doesn't exist. Use a folder where only trusted operators can write. The first invocation is read-only:
 
 ```powershell
 $candidate = @{
