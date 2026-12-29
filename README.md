@@ -15,7 +15,13 @@ Users obtain applications from their publishers and keep installers, application
 
 ## Current state
 
-AIW is experimental alpha software with a Windows desktop app and CLI. The first [application-neutral CLI path](docs/APPLICATION-ASSESSMENT.md) accepts an administrator-supplied portable x64 application, explicit offline workflow and test inputs. It reuses protected intake, approval and separate Start, records bounded process/output facts, reopens retained reports and creates data-only replay packages. Native acceptance is in progress. MSI/EXE installation, GUI automation and the desktop intake migration remain unfinished; existing fixed adapters retain their original scope. The [recovery roadmap](docs/ROADMAP.md) tracks their eventual retirement. Unknown application names never select behavior in the new path, and exact payloads bind each approved run. [Repository scope](docs/REPOSITORY-SCOPE.md) records the distribution boundary.
+AIW is experimental alpha software with a Windows desktop app and CLI.
+
+- **Assess a Windows installer.** [Start with an MSI in Workbench](docs/APPLICATION-ASSESSMENT.md#start-with-an-msi-in-workbench), choose a known x64 MSI and its intended install scope, then review and approve the plan. A separate **Start** runs the installation. **View install results** reopens verified evidence without rerunning the installer. Current-user assessment checks installation only.
+- **Export a reviewed replay.** A verified machine install with an eligible executable can [export a replay bundle](docs/APPLICATION-ASSESSMENT.md#package-and-replay-a-reviewed-msi) using the original MSI. Choose the built-in open-and-close check or supply your own project. Export does not run the check, and the bundle is not an installable MSIX.
+- **Compare a portable app.** The [application-neutral CLI](docs/APPLICATION-ASSESSMENT.md) takes an administrator-supplied x64 portable application, offline workflow and test inputs. It records bounded process and output evidence, reopens retained reports, and can create data-only replay packages.
+
+EXE installer assessment and broader GUI automation remain in development. Fixed legacy adapters keep their original scope; the [roadmap](docs/ROADMAP.md) tracks their retirement. Application names do not select behavior in the generic paths, and approvals bind exact inputs. [Repository scope](docs/REPOSITORY-SCOPE.md) records what AIW distributes.
 
 Testing has included Notepad++, Bambu Studio, and 7-Zip. These are historical test subjects, not products distributed or endorsed by this project and not a supported-application catalog. Previous results apply only to their recorded versions, inputs, and workflows.
 
