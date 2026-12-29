@@ -129,13 +129,17 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
         .context("Output parent must be valid Unicode")?
         .trim_end_matches('\\')
         .to_lowercase();
-    let package_root = package_root
+    let package_spelling = package_root
         .to_str()
-        .context("Replay root must be valid Unicode")?
-        .trim_end_matches('\\')
-        .to_lowercase();
+        .context("Replay root must be valid Unicode")?;
+    let package_compare = package_spelling.trim_end_matches('\\').to_lowercase();
+    // Use the held verified replay's canonical local DOS spelling, not a
+    // second resolution of the originally supplied UI path in PowerShell.
+    let package = package_spelling
+        .strip_prefix(r"\\?\")
+        .unwrap_or(package_spelling);
     // Compare canonical parents as well as the shared assembler's ordinary DOS path test.
-    if output_parent == package_root || output_parent.starts_with(&(package_root + "\\")) {
+    if output_parent == package_compare || output_parent.starts_with(&(package_compare + "\\")) {
         bail!("Choose a new output file outside the replay package.");
     }
     // This native executable already contains the same replay verifier used by
@@ -144,7 +148,7 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     let runtime = aiw_windows_platform::observe_machine_powershell()
         .map_err(|error| anyhow::anyhow!("Stable machine PowerShell 7.6+ is required: {error}"))?;
     let input = serde_json::to_vec(&json!({
-        "package": request.package, "manifestSha256": request.manifest_sha256,
+        "package": package, "manifestSha256": request.manifest_sha256,
         "executable": request.executable, "name": request.name, "publisher": request.publisher,
         "version": request.version, "output": request.output, "approval": approval,
         "verifiedSource": source.package, "logo": LOGO,
