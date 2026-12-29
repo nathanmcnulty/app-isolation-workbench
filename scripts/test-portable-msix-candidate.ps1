@@ -54,7 +54,11 @@ try {
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
     if ($WorkbenchNativeControl) {
         $nativeTarget=Join-Path $root 'native-workbench.msix'
-        $observed=& $WorkbenchNativeControl $package $pin $nativeTarget
+        # Cargo may hard-link its example executable. The desktop contract uses
+        # an ordinary file; reproduce that layout in this owned scratch root.
+        $nativeExe=Join-Path $root 'native-control.exe'
+        Copy-Item -LiteralPath $WorkbenchNativeControl -Destination $nativeExe
+        $observed=& $nativeExe $package $pin $nativeTarget
         if ($LASTEXITCODE) { throw 'Native Workbench control failed.' }
         $native=$observed | ConvertFrom-Json
         if ($native.contentSha256 -cne $receipts[0].contentSha256 -or
