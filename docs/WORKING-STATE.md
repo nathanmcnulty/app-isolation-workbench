@@ -9,6 +9,8 @@ records merged revisions, checks and issue dispositions.
 
 ## Measured scope
 
+- [Portable MSIX candidate assembly](PORTABLE-MSIX-CANDIDATE.md) takes a verified portable replay package to a reviewed pre-sign output. Full-trust delivery only: no app launch, signing, installation or isolation verdict.
+
 - A verified desktop ZIP ran the generic Windows Sort workflow through the GUI
   on VM107. The operator reviewed the plan, approved it, started the Sandbox,
   and exported the verified JSON. The exact output hash and cleanup passed.

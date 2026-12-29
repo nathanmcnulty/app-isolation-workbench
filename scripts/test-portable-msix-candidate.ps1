@@ -1,0 +1,71 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
+$null = Assert-AiwPowerShellRuntime
+$root=Join-Path ([IO.Path]::GetTempPath()) ('aiw-portable-msix-test-'+[guid]::NewGuid().ToString('N'))
+$src=Join-Path $root 'source'
+$null=[IO.Directory]::CreateDirectory($src)
+function Expect-Refusal([scriptblock]$Action,[string]$Reason) {
+    try { & $Action | Out-Null } catch { if ($_.Exception.Message -notmatch $Reason) { throw }; return }
+    throw "Expected refusal: $Reason"
+}
+try {
+    $null=Copy-Item -LiteralPath $ControlExe -Destination (Join-Path $src 'control.exe')
+    [IO.File]::WriteAllText((Join-Path $src 'data.txt'),'project-owned control')
+    $ms=[IO.MemoryStream]::new()
+    $bw=[IO.BinaryWriter]::new($ms)
+    foreach ($n in 'control.exe','data.txt') {
+        $p=Join-Path $src $n
+        $bw.Write([uint64]$n.Length); $bw.Write([Text.Encoding]::UTF8.GetBytes($n)); $bw.Write([byte]1)
+        $bw.Write([uint64](Get-Item -LiteralPath $p).Length); $bw.Write([Convert]::FromHexString((Get-FileHash -LiteralPath $p).Hash))
+    }
+    $identity=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($ms.ToArray())).ToLowerInvariant()
+    $bw.Dispose(); $ms.Dispose()
+    $project=@{schemaVersion='aiw.dev/v0alpha2'; kind='AppIsolationProject'; metadata=@{name='portable-control';displayName='Portable control';owner='administrator'};
+        application=@{type='portableDirectory';path='source';contentManifestSha256=$identity;architecture='x64';entryPoints=@(@{id='main';path='control.exe'})};
+        isolationIntent=@{runtimeBoundary='windowsSandbox';network='blocked';allowClipboard=$false;allowHostFileAccess=$false;allowHostRegistryAccess=$false;requireDescendantCoverage=$false};
+        candidates=@(@{id='ordinary';type='unpackagedBaseline';config=@{type='baseline'}});
+        scenarios=@(@{id='workflow';description='Assembly control';steps=@(@{type='install'},@{type='launch';entrypoint='main'},@{type='expectExitCode';value=0})});
+        assertions=@{requireEffectiveBackendMatch=$true;requireTargetTokenEvidence=$true;requireExpectedChildCoverage=$false;requireOfflineCanaryDenied=$false;failOnEvidenceTruncation=$true}}
+    $settings=@{schemaVersion='aiw.dev/assessment-settings/v0alpha1';scenarioId='workflow';candidateId='ordinary';workingDirectory='.';
+        inputs=@();assertions=@(@{id='stdout';target=@{type='stdout';launchStep=1};expectedSizeBytes=0}); totalTimeoutSeconds=60;processTimeoutSeconds=20;stdoutMaxBytes=4096;stderrMaxBytes=4096;fileMaxBytes=8192}
+    $project | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $root 'project.json')
+    $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'settings.json')
+    '{}' | Set-Content -LiteralPath (Join-Path $root 'inputs.json')
+    $export=& $Aiw application export-assessment-package --project "$root/project.json" --settings "$root/settings.json" --inputs "$root/inputs.json" --source $src --output-parent $root --package-id control
+    if ($LASTEXITCODE) { throw 'Control replay export failed.' }
+    $package=($export -join "`n" | ConvertFrom-Json).package
+    $pin=(Get-FileHash -LiteralPath (Join-Path $package 'package.json')).Hash.ToLowerInvariant()
+    $argsForCandidate=@{Aiw=$Aiw;Package=$package;PackageSha256=$pin; Executable='control.exe';Name='AIW.PortableControl';Publisher='CN=AIW Control';Version='1.0.0.0'}
+    $entry=Join-Path $PSScriptRoot 'New-AiwPortableMsix.ps1'
+    $receipts=foreach ($n in 1,2) {
+        $argsForCandidate.Output=Join-Path $root "candidate$n.msix"
+        $review=& $entry @argsForCandidate
+        if (Test-Path -LiteralPath $argsForCandidate.Output) { throw 'Review wrote a candidate.' }
+        Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 ('0'*64) } 'approval'
+        $result=& $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256
+        if ((Get-FileHash -LiteralPath $result.path).Hash -ine $result.sha256 -or $result.payloadFiles -ne 2) { throw 'Bad output receipt.' }
+        $result
+    }
+    if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
+    . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
+    $opcPin=Test-AiwPortableMsixOpc $root $receipts[1].path $review.plan
+    $argsForCandidate.Output=Join-Path $root 'refused.msix'
+    $argsForCandidate.Executable='missing.exe'
+    Expect-Refusal { & $entry @argsForCandidate } 'exact executable'
+    $argsForCandidate.Executable='control.exe'
+    $review=& $entry @argsForCandidate
+    [IO.File]::AppendAllText((Join-Path $package 'payload/data.txt'),'drift')
+    Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256 } 'verification failed'
+    if (Test-Path -LiteralPath $argsForCandidate.Output) { throw 'Refusal published an output.' }
+    [pscustomobject]@{archiveHashes=@($receipts.sha256); contentSha256=$receipts[0].contentSha256; opcControlContentSha256=$opcPin; assemblyCount=2; installed=$false}
+} finally {
+    if ([IO.Path]::GetDirectoryName($root).TrimEnd('\') -ceq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        [IO.Path]::GetFileName($root) -cmatch '^aiw-portable-msix-test-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $root -Force -Recurse
+    }
+}

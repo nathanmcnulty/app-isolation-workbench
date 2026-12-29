@@ -1,0 +1,129 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
+# Candidate assembly only; an MSIX archive is not an isolation or installation result.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Aiw,
+    [Parameter(Mandatory)][string]$Package,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$PackageSha256,
+    [Parameter(Mandatory)][string]$Executable,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]{2,49}$')][string]$Name,
+    [Parameter(Mandatory)][ValidatePattern('^CN=[A-Za-z0-9][A-Za-z0-9 .-]{0,62}(, ?(?:O|OU|L|S|ST|C)=[A-Za-z0-9][A-Za-z0-9 .-]{0,62})*$')][string]$Publisher,
+    [Parameter(Mandatory)][version]$Version,
+    [Parameter(Mandatory)][string]$Output,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovePlanSha256
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
+$null = Assert-AiwPowerShellRuntime
+. (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+if (-not $IsWindows -or $Version.Revision -lt 0 -or $Version.Major -lt 1 -or
+    @($Version.Major,$Version.Minor,$Version.Build,$Version.Revision | Where-Object { $_ -gt 65535 }).Count) {
+    throw 'Requires Windows and a four-part MSIX version (major >= 1, each component <= 65535).'
+}
+$root = (Resolve-Path -LiteralPath $Package).ProviderPath
+$cli = (Resolve-Path -LiteralPath $Aiw).ProviderPath
+if ([IO.Path]::GetFileName($cli) -ine 'aiw.exe' -or $cli.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Use your trusted AIW CLI from outside the package, never an executable supplied by the application.'
+}
+$out = [IO.Path]::GetFullPath($Output)
+$parent = [IO.Path]::GetDirectoryName($out)
+Assert-AiwPortableMsixPath ([IO.Path]::GetFileName($out))
+if ([IO.Path]::GetExtension($out) -ine '.msix' -or -not [IO.Directory]::Exists($parent) -or
+    (Test-Path -LiteralPath $out) -or $out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Choose a new .msix file outside the replay package in an existing local directory.'
+}
+. (Join-Path $PSScriptRoot 'build-storage.ps1')
+Assert-AiwBuildLocalDirectory $parent
+$kit = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
+$kitPin = '00fff202b71c1266b8c3899701e42b5468ea153b2b33a0a47215fe27695f16d0'
+if (-not [IO.File]::Exists($kit)) {
+    throw "Pinned MakeAppx is missing. Install the x64 Windows SDK 10.0.26100 tools matching MakeAppx 10.0.26100.7705 at '$kit'; do not substitute a tool from the package."
+}
+$kitProbe = [IO.File]::OpenRead($kit)
+try {
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($kitProbe)) -ine $kitPin) {
+        throw "MakeAppx at '$kit' is not the reviewed x64 10.0.26100.7705 binary; no plan issued."
+    }
+} finally { $kitProbe.Dispose() }
+Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($cli))
+if ([IO.File]::GetAttributes($cli) -band [IO.FileAttributes]::ReparsePoint) { throw 'AIW CLI cannot be a redirect.' }
+$cliHandle = [IO.File]::OpenRead($cli)
+try {
+    $cliPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cliHandle)).ToLowerInvariant()
+    $verified = & $cli application verify-assessment-package --package $root --expected-manifest-sha256 $PackageSha256
+    if ($LASTEXITCODE -ne 0) { throw 'Protected replay package verification failed; no assembly.' }
+} finally { $cliHandle.Dispose() }
+$source = ($verified -join [Environment]::NewLine) | ConvertFrom-Json
+if ($source.project.application.architecture -cne 'x64') { throw 'Only reviewed x64 portable sources are supported.' }
+$files = @($source.compiled.portableEntries | Where-Object kind -ceq file | ForEach-Object {
+    $rel = [string]$_.relativePath
+    Assert-AiwPortableMsixPath $rel
+    [ordered]@{ source=$rel; destination="App/$rel"; size=[long]$_.sizeBytes; sha256=[string]$_.sha256 }
+})
+$launches = @($source.compiled.steps | Where-Object { $_.type -ceq 'launch' -and $_.path -ceq $Executable })
+if (@($launches | Where-Object { $_.arguments.Count -eq 0 }).Count -eq 0 -or @($files | Where-Object source -ceq $Executable).Count -ne 1 -or
+    -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose an exact executable launched without arguments by the reviewed replay project.' }
+$manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable
+$utf8 = [Text.UTF8Encoding]::new($false)
+$manifestBytes = $utf8.GetBytes($manifest)
+$logoBytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../gui/icons/icon.png'))
+$plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackageSha256=$PackageSha256; name=$Name;
+    publisher=$Publisher; version=$Version.ToString(); architecture='x64'; fullTrust=$true; executable=$Executable;
+    payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
+    aiwCliSha256=$cliPin; makeAppxSha256=$kitPin; output=$out}
+$pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
+if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; plan=$plan} }
+if ($pin -cne $ApprovePlanSha256) { throw 'Review changed; the supplied approval does not match this plan.' }
+$kitHandle = [IO.File]::OpenRead($kit)
+$owned = $null
+try {
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($kitHandle)).ToLowerInvariant() -cne $kitPin) { throw 'MakeAppx differs from reviewed SDK.' }
+    # Scratch and final file share a volume for no-overwrite atomic publication.
+    $owned = Join-Path $parent ('.aiw-msix-'+[guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $owned) { throw 'Scratch name already exists.' }
+    $stage = Join-Path $owned 'stage'
+    $null = [IO.Directory]::CreateDirectory($stage)
+    foreach ($file in $files) {
+        $src = Join-Path (Join-Path $root 'payload') $file.source
+        $dst = Join-Path $stage $file.destination
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
+        Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($src))
+        if ([IO.File]::GetAttributes($src) -band [IO.FileAttributes]::ReparsePoint) { throw 'Source file is a redirect.' }
+        $inputStream=[IO.File]::OpenRead($src)
+        try {
+            if ($inputStream.Length -ne $file.size -or
+                [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputStream)) -ine $file.sha256) { throw 'Source changed after review.' }
+            $inputStream.Position=0
+            $outputStream=[IO.File]::Open($dst,'CreateNew','Write','None')
+            try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+        } finally { $inputStream.Dispose() }
+        if ((Get-FileHash -LiteralPath $dst).Hash -ine $file.sha256 -or (Get-Item -LiteralPath $dst).Length -ne $file.size) { throw 'Source changed after review.' }
+    }
+    Assert-AiwMsixX64 (Join-Path $stage ('App/'+$Executable))
+    [IO.File]::WriteAllBytes((Join-Path $stage 'AppxManifest.xml'),$manifestBytes)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'Logo.png'),$logoBytes)
+    $scratch = Join-Path $owned 'candidate.msix'
+    $log = & $kit pack /d $stage /p $scratch /h SHA256 /nc /v 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ('MakeAppx refused the candidate: '+($log | Select-Object -Last 5 | Out-String)) }
+    $held = [IO.File]::Open($scratch,'Open','Read',([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+    try {
+        $inventoryPin = Test-AiwPortableMsixArchive $held $plan
+        $held.Position = 0
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)).ToLowerInvariant()
+        [IO.File]::Move($scratch,$out,$false)
+    } finally { $held.Dispose() }
+    # Move uses delete sharing on the original handle. Reopen the final name denying replacement
+    # before claiming that its bytes match the verified archive. Never delete an unknown output.
+    Assert-AiwPublishedMsixDigest $out $digest
+    [pscustomobject]@{status='pre-sign candidate'; path=$out; sha256=$digest; planSha256=$pin;
+        contentSha256=$inventoryPin; payloadFiles=$files.Count; signed=$false; installationTested=$false; isolationTested=$false}
+} finally {
+    $kitHandle.Dispose()
+    if ($owned -and [IO.Directory]::Exists($owned) -and
+        [IO.Path]::GetDirectoryName($owned) -ceq $parent -and [IO.Path]::GetFileName($owned) -cmatch '^\.aiw-msix-[0-9a-f]{32}$') {
+        Assert-AiwBuildLocalDirectory $owned
+        Remove-Item -LiteralPath $owned -Force -Recurse
+    }
+}
