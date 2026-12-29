@@ -35,8 +35,23 @@ if ([IO.Path]::GetExtension($out) -ine '.msix' -or -not [IO.Directory]::Exists($
 Assert-AiwBuildLocalDirectory $parent
 $kit = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
 $kitPin = '00fff202b71c1266b8c3899701e42b5468ea153b2b33a0a47215fe27695f16d0'
-$verified = & $cli application verify-assessment-package --package $root --expected-manifest-sha256 $PackageSha256
-if ($LASTEXITCODE -ne 0) { throw 'Protected replay package verification failed; no assembly.' }
+if (-not [IO.File]::Exists($kit)) {
+    throw "Pinned MakeAppx is missing. Install the x64 Windows SDK 10.0.26100 tools matching MakeAppx 10.0.26100.7705 at '$kit'; do not substitute a tool from the package."
+}
+$kitProbe = [IO.File]::OpenRead($kit)
+try {
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($kitProbe)) -ine $kitPin) {
+        throw "MakeAppx at '$kit' is not the reviewed x64 10.0.26100.7705 binary; no plan issued."
+    }
+} finally { $kitProbe.Dispose() }
+Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($cli))
+if ([IO.File]::GetAttributes($cli) -band [IO.FileAttributes]::ReparsePoint) { throw 'AIW CLI cannot be a redirect.' }
+$cliHandle = [IO.File]::OpenRead($cli)
+try {
+    $cliPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cliHandle)).ToLowerInvariant()
+    $verified = & $cli application verify-assessment-package --package $root --expected-manifest-sha256 $PackageSha256
+    if ($LASTEXITCODE -ne 0) { throw 'Protected replay package verification failed; no assembly.' }
+} finally { $cliHandle.Dispose() }
 $source = ($verified -join [Environment]::NewLine) | ConvertFrom-Json
 if ($source.project.application.architecture -cne 'x64') { throw 'Only reviewed x64 portable sources are supported.' }
 $files = @($source.compiled.portableEntries | Where-Object kind -ceq file | ForEach-Object {
@@ -54,13 +69,10 @@ $logoBytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../gui/icons/icon
 $plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackageSha256=$PackageSha256; name=$Name;
     publisher=$Publisher; version=$Version.ToString(); architecture='x64'; fullTrust=$true; executable=$Executable;
     payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
-    aiwCliSha256=(Get-FileHash -LiteralPath $cli).Hash.ToLowerInvariant(); makeAppxSha256=$kitPin; output=$out}
+    aiwCliSha256=$cliPin; makeAppxSha256=$kitPin; output=$out}
 $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
 if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; plan=$plan} }
 if ($pin -cne $ApprovePlanSha256) { throw 'Review changed; the supplied approval does not match this plan.' }
-if (-not [IO.File]::Exists($kit)) {
-    throw "Pinned MakeAppx is missing. Install the x64 Windows SDK 10.0.26100 tools matching MakeAppx 10.0.26100.7705 at '$kit'; do not substitute a tool from the package."
-}
 $kitHandle = [IO.File]::OpenRead($kit)
 $owned = $null
 try {
@@ -101,11 +113,7 @@ try {
     } finally { $held.Dispose() }
     # Move uses delete sharing on the original handle. Reopen the final name denying replacement
     # before claiming that its bytes match the verified archive. Never delete an unknown output.
-    $published=[IO.File]::OpenRead($out)
-    try {
-        $publishedDigest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($published)).ToLowerInvariant()
-        if ($publishedDigest -cne $digest) { throw 'Published file differs from the verified archive; no receipt issued. Inspect the destination before retrying.' }
-    } finally { $published.Dispose() }
+    Assert-AiwPublishedMsixDigest $out $digest
     [pscustomobject]@{status='pre-sign candidate'; path=$out; sha256=$digest; planSha256=$pin;
         contentSha256=$inventoryPin; payloadFiles=$files.Count; signed=$false; installationTested=$false; isolationTested=$false}
 } finally {

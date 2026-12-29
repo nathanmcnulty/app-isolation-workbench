@@ -1,6 +1,9 @@
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+    $before=(Get-FileHash -LiteralPath $ControlArchive).Hash
+    Expect-Refusal { Assert-AiwPublishedMsixDigest $ControlArchive ('0'*64) } 'Published file differs'
+    if ((Get-FileHash -LiteralPath $ControlArchive).Hash -cne $before) { throw 'Publication refusal modified an unknown file.' }
     $testPlan=($ReviewedPlan | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable)
     $stage=Join-Path $Root 'opc-control'
     [IO.Compression.ZipFile]::ExtractToDirectory($ControlArchive,$stage)

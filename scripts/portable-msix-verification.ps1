@@ -77,3 +77,11 @@ function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
         Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))
     } finally { $archive.Dispose() }
 }
+
+function Assert-AiwPublishedMsixDigest([string]$Path,[string]$Expected) {
+    $published=[IO.File]::OpenRead($Path)
+    try {
+        $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($published)).ToLowerInvariant()
+        if ($actual -cne $Expected) { throw 'Published file differs from the verified archive; no receipt issued. Inspect the destination before retrying.' }
+    } finally { $published.Dispose() }
+}
