@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe,[switch]$WorkbenchHandoff)
+param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe,[switch]$WorkbenchHandoff,[string]$WorkbenchNativeControl)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
@@ -52,6 +52,17 @@ try {
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
+    if ($WorkbenchNativeControl) {
+        $nativeTarget=Join-Path $root 'native-workbench.msix'
+        $observed=& $WorkbenchNativeControl $package $pin $nativeTarget
+        if ($LASTEXITCODE) { throw 'Native Workbench control failed.' }
+        $native=$observed | ConvertFrom-Json
+        if ($native.contentSha256 -cne $receipts[0].contentSha256 -or
+            (Get-FileHash -LiteralPath $nativeTarget).Hash -ine $native.sha256) {
+            throw 'Native Workbench assembly differs from the independent CLI controls.'
+        }
+        Write-Host "Native Workbench assembly: $($native.sha256), content $($native.contentSha256)"
+    }
     if ($WorkbenchHandoff) {
         $target=Join-Path $root 'desktop-handoff.msix'
         $request=@{

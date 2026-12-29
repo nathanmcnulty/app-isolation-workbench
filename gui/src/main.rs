@@ -637,6 +637,31 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn review_portable_msix(
+        request: service::portable_msix::CandidateRequest,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || service::portable_msix::review(request))
+            .await
+            .map_err(|_| "The package review did not finish.".to_owned())?
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tauri::command]
+    async fn build_portable_msix(
+        request: service::portable_msix::CandidateRequest,
+        approval: String,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            service::portable_msix::build(request, approval)
+        })
+        .await
+        .map_err(|_| {
+            "Package assembly did not finish. Inspect the chosen output before retrying.".to_owned()
+        })?
+        .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tauri::command]
     async fn review_msi_replay_package(
         candidate: PathBuf,
         expected_manifest_sha256: String,
@@ -1494,6 +1519,8 @@ mod desktop {
                 prepare_msi_replay,
                 prepare_new_msi,
                 review_replay_packages,
+                review_portable_msix,
+                build_portable_msix,
                 review_msi_replay_package,
                 analyze_package,
                 create_package,

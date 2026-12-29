@@ -175,6 +175,9 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       if (["prepare_portable_replay", "prepare_msi_replay"].includes(name)) {
         return new Promise((resolve) => { finishPreparation = resolve; });
       }
+      if (name === "review_portable_msix") return {status:"review",planSha256:"c".repeat(64),
+        plan:{...args.request,payload:[{}],fullTrust:true}};
+      if (name === "build_portable_msix") return {status:"pre-sign candidate",planSha256:args.approval,signed:false,sha256:"d".repeat(64)};
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
       return pending;
     } } } },
@@ -208,6 +211,8 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   }
   element("msixPublisher").value = "CN=AIW Test";
   element("msixName").value = "Example.Tool";
+  element("msixPublisher").handlers.input();
+  element("msixName").handlers.input();
   const beforeMsix = calls.length;
   await click("generateMsixHandoff");
   const request = requestData(element("msixCommand").value);
@@ -216,6 +221,32 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(request.parameters.Executable, "bin/tool.exe");
   assert.equal(request.parameters.Output, "C:\\out\\test.msix");
   assert.equal(calls.length, beforeMsix, "generating the handoff cannot run code");
+  await click("reviewMsix");
+  assert.equal(calls.at(-1).name, "review_portable_msix");
+  const nativeRequest = JSON.parse(JSON.stringify(calls.at(-1).args.request));
+  assert.equal(nativeRequest.manifestSha256, review.packageManifestSha256);
+  assert.equal(nativeRequest.executable, "bin/tool.exe");
+  assert.equal(nativeRequest.checkout, undefined);
+  assert.equal(nativeRequest.cli, undefined);
+  assert.equal(element("msixPlanField").hidden, false);
+  assert.equal(element("buildMsix").disabled, false);
+  await click("cancelMsix");
+  assert.equal(element("msixPlanField").hidden, true);
+  await click("buildMsix");
+  assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 0);
+  await click("reviewMsix");
+  element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();
+  await click("buildMsix");
+  assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 0);
+  await click("reviewMsix");
+  await click("buildMsix");
+  assert.equal(calls.at(-1).name, "build_portable_msix");
+  assert.equal(calls.at(-1).args.approval, "c".repeat(64));
+  assert.equal(calls.at(-1).args.request.version, "2.0.0.0");
+  assert.equal(element("msixReceipt").hidden, false);
+  assert.match(element("msixStatus").textContent, /unsigned full-trust candidate created/i);
+  await click("buildMsix");
+  assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 1);
   element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();
   assert.equal(element("msixCommand").value, "");
   assert.equal(element("generateReplayCommand").hidden, true);
@@ -293,7 +324,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   await click("clearReplayBaseline");
   assert.equal(element("replayBaseline").value, "");
   assert.equal(element("clearReplayBaseline").disabled, true);
-  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages", "prepare_portable_replay"].includes(name)), true);
+  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages", "prepare_portable_replay", "review_portable_msix", "build_portable_msix"].includes(name)), true);
 
   const type = element("replayType");
   const hash = element("replayExpectedHash");
@@ -382,4 +413,9 @@ test("the desktop registers pinned replay preparation for the administrator wind
   assert.deepEqual(capability.windows, ["main"]);
   assert.ok(capability.permissions.includes("allow-prepare-portable-replay"));
   assert.ok(capability.permissions.includes("allow-prepare-msi-replay"));
+  for (const action of ["review_portable_msix", "build_portable_msix"]) {
+    assert.ok(build.includes(action));
+    assert.ok(command.includes(action));
+    assert.ok(capability.permissions.includes("allow-" + action.replaceAll("_", "-")));
+  }
 });

@@ -46,6 +46,7 @@
   let busy = false;
   let reviewedCandidate = null;
   let msixReview = null;
+  let msixPlan = null;
   const msixInputs = { executable: $("msixExecutable"), name: $("msixName"), publisher: $("msixPublisher"),
     version: $("msixVersion"), checkout: $("msixCheckout"), cli: $("msixCli"), output: $("msixOutput") };
   function clearMsixCommand() {
@@ -53,9 +54,23 @@
     $("msixCommandField").classList.toggle("hidden", true);
     $("msixStatus").textContent = "";
   }
+  function clearMsixPlan() {
+    msixPlan = null;
+    $("msixPlanField").classList.toggle("hidden", true);
+    $("msixPlan").textContent = "";
+    $("msixPlanSummary").textContent = "";
+    $("msixReceipt").textContent = "";
+    $("msixReceipt").classList.toggle("hidden", true);
+    updateControls();
+  }
+  function updateMsixFields() {
+    clearMsixCommand();
+    clearMsixPlan();
+  }
   function setMsixReview(review) {
     clearMsixCommand();
     msixReview = null;
+    clearMsixPlan();
     $("msixBridge").open = false;
     $("msixBridge").classList.toggle("hidden", true);
     for (const field of ["name", "publisher", "output"]) msixInputs[field].value = "";
@@ -98,6 +113,9 @@
   function updateControls() {
     const msi = isMsi();
     for (const el of [...Object.values(msixInputs), $("generateMsixHandoff"), $("chooseMsixCheckout"), $("chooseMsixCli"), $("chooseMsixOutput")]) el.disabled = !msixReview || busy || !invoke;
+    $("reviewMsix").disabled = !msixReview || busy || !invoke ||
+      ["executable", "name", "publisher", "version", "output"].some(key => !msixInputs[key].value.trim());
+    $("buildMsix").disabled = $("cancelMsix").disabled = !msixPlan || busy || !invoke;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
@@ -177,12 +195,52 @@
 
   chooseCandidate.addEventListener("click", () => choose(candidate));
   for (const field of Object.values(msixInputs)) {
-    field.addEventListener("input", clearMsixCommand);
-    field.addEventListener("change", clearMsixCommand);
+    field.addEventListener("input", updateMsixFields);
+    field.addEventListener("change", updateMsixFields);
   }
   for (const [id, field, kind] of [["chooseMsixCheckout","checkout","workspace"],["chooseMsixCli","cli","msix-cli"],["chooseMsixOutput","output","msix-output"]]) {
-    $(id).addEventListener("click", () => { if (msixReview) return choose(msixInputs[field], kind, clearMsixCommand); });
+    $(id).addEventListener("click", () => { if (msixReview) return choose(msixInputs[field], kind, updateMsixFields); });
   }
+  $("reviewMsix").addEventListener("click", () => {
+    if ($("reviewMsix").disabled || !msixReview || busy || !invoke) return;
+    const request = {package: msixReview.path, manifestSha256: msixReview.manifestSha256};
+    for (const field of ["executable", "name", "publisher", "version", "output"]) request[field] = msixInputs[field].value;
+    return withBusy(async () => {
+      updateMsixFields();
+      try {
+        $("msixStatus").textContent = "Verifying the replay and package tools…";
+        const review = await invoke("review_portable_msix", {request});
+        if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
+        msixPlan = {request, approval: review.planSha256};
+        const p = review.plan;
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · Full trust; unsigned");
+        $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
+        $("msixPlanField").classList.toggle("hidden", false);
+        $("msixStatus").textContent = "Review ready. No package written.";
+      } catch (error) {
+        clearMsixPlan();
+        $("msixStatus").textContent = clean(error?.message || error);
+      }
+    });
+  });
+  $("cancelMsix").addEventListener("click", () => {
+    if (!busy) { clearMsixPlan(); $("msixStatus").textContent = "Review cancelled. No package written."; }
+  });
+  $("buildMsix").addEventListener("click", () => {
+    if (!msixPlan || busy || !invoke) return;
+    const approved = msixPlan;
+    return withBusy(async () => {
+      clearMsixPlan();
+      try {
+        $("msixStatus").textContent = "Building and verifying unsigned candidate…";
+        const receipt = await invoke("build_portable_msix", approved);
+        if (receipt.status !== "pre-sign candidate" || receipt.planSha256 !== approved.approval || receipt.signed !== false) throw new Error("No matching unsigned package receipt was returned. Inspect the output.");
+        $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
+        $("msixReceipt").classList.toggle("hidden", false);
+        $("msixStatus").textContent = "Unsigned full-trust candidate created. Installation and isolation are not tested.";
+      } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
+    });
+  });
   $("generateMsixHandoff").addEventListener("click", () => {
     clearMsixCommand();
     if (!msixReview || busy) return;

@@ -199,21 +199,33 @@
         <label class="field"><span>Verified candidate manifest SHA-256</span><input id="replayReviewPin" class="mono" type="text" readonly></label>
         <details class="advanced"><summary>Declared workflow details</summary><pre id="replayReviewDetails"></pre></details>
         <details id="msixBridge" class="advanced hidden">
-          <summary>Build an unsigned MSIX (development handoff)</summary>
-          <p>Use this only with a trusted AIW source checkout, matching CLI, and the reviewed Windows SDK. This is a full-trust desktop package, not proof of isolation. Nothing runs from Workbench.</p>
+          <summary>Build an unsigned MSIX</summary>
+          <p>Builds a full-trust desktop package, not proof of isolation. The app is not run, installed or signed. Workbench uses its verified replay and the reviewed Windows SDK.</p>
           <p>Compare the verified manifest SHA-256 above with your export or trusted record. Select a reviewed executable and enter the identity you intend to sign later.</p>
           <div class="field-grid">
             <label class="field">Reviewed executable (no arguments)<select id="msixExecutable"></select></label>
             <label class="field">Package name<input id="msixName" placeholder="Example.Editor"></label>
             <label class="field">Intended publisher<input id="msixPublisher" placeholder="CN=Example Organization"></label>
             <label class="field">Version<input id="msixVersion" value="1.0.0.0"></label>
-            <div class="field"><label for="msixCheckout">Trusted AIW source checkout</label><div class="input-action"><input id="msixCheckout" readonly><button id="chooseMsixCheckout" class="secondary" type="button">Choose folder</button></div></div>
-            <div class="field"><label for="msixCli">Trusted AIW CLI</label><div class="input-action"><input id="msixCli" readonly><button id="chooseMsixCli" class="secondary" type="button">Choose aiw.exe</button></div></div>
             <div class="field"><label for="msixOutput">New output file</label><div class="input-action"><input id="msixOutput" readonly><button id="chooseMsixOutput" class="secondary" type="button">Choose .msix path</button></div></div>
           </div>
-          <button id="generateMsixHandoff" class="secondary" type="button">Generate review command</button>
+          <button id="reviewMsix" class="primary" type="button">Review package plan</button>
           <p id="msixStatus" role="status"></p>
-          <label id="msixCommandField" class="field hidden">Run in trusted x64 PowerShell 7.6+. Read the plan before typing BUILD. Enter cancels.<textarea id="msixCommand" class="mono" rows="8" readonly spellcheck="false"></textarea></label>
+          <div id="msixPlanField" class="notice hidden">
+            <strong>Review before building</strong>
+            <p id="msixPlanSummary"></p>
+            <details><summary>Exact package plan and file hashes</summary><pre id="msixPlan"></pre></details>
+            <button id="buildMsix" class="primary" type="button">Approve and build unsigned package</button>
+            <button id="cancelMsix" class="secondary" type="button">Cancel review</button>
+          </div>
+          <pre id="msixReceipt" class="hidden"></pre>
+          <details class="advanced">
+            <summary>Use the development PowerShell command instead</summary>
+            <div class="field"><label for="msixCheckout">Trusted AIW source checkout</label><div class="input-action"><input id="msixCheckout" readonly><button id="chooseMsixCheckout" class="secondary" type="button">Choose folder</button></div></div>
+            <div class="field"><label for="msixCli">Trusted AIW CLI</label><div class="input-action"><input id="msixCli" readonly><button id="chooseMsixCli" class="secondary" type="button">Choose aiw.exe</button></div></div>
+            <button id="generateMsixHandoff" class="secondary" type="button">Generate review command</button>
+            <label id="msixCommandField" class="field hidden">Run in trusted x64 PowerShell 7.6+. Read the plan before typing BUILD. Enter cancels.<textarea id="msixCommand" class="mono" rows="8" readonly spellcheck="false"></textarea></label>
+          </details>
         </details>
         <details class="advanced">
           <summary>Prepare the verified replay</summary>

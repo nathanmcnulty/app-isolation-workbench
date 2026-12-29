@@ -1,0 +1,199 @@
+//! Fixed Workbench package operations. The shared compiler and replay verifier have
+//! already authenticated the manifest before any data is passed to PowerShell.
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+use aiw_probe::powershell::POWERSHELL_EXECUTABLE;
+const FRAGMENTS: [&str; 4] = [
+    include_str!("../../../scripts/powershell-runtime.ps1"),
+    include_str!("../../../scripts/local-directory.ps1"),
+    include_str!("../../../scripts/portable-msix-verification.ps1"),
+    include_str!("../../../scripts/portable-msix-candidate.ps1"),
+];
+const LOGO: &[u8] = include_bytes!("../../../gui/icons/icon.png");
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CandidateRequest {
+    pub package: PathBuf,
+    pub manifest_sha256: String,
+    pub executable: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub output: PathBuf,
+}
+
+fn fixed_program() -> String {
+    // Only compile-time repository code becomes PowerShell source. No operator
+    // path, package metadata or UI string is interpolated into this program.
+    let mut program =
+        String::from("$ErrorActionPreference='Stop'; Set-StrictMode -Version Latest\n");
+    for fragment in FRAGMENTS {
+        for line in fragment.lines() {
+            if !line
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("#requires ")
+            {
+                program.push_str(line);
+                program.push('\n');
+            }
+        }
+    }
+    program.push_str(
+        r#"
+$null = Assert-AiwPowerShellRuntime
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 100
+$params = @{
+    Package = $request.package; PackageSha256 = $request.manifestSha256
+    Executable = $request.executable; Name = $request.name
+    Publisher = $request.publisher; Version = $request.version; Output = $request.output
+    Source = $request.verifiedSource; LogoBytes = [byte[]]$request.logo
+    VerificationEngine = 'workbench'; VerificationEngineSha256 = $request.verifierSha256
+}
+if ($null -ne $request.approval) { $params.ApprovePlanSha256 = $request.approval }
+Invoke-AiwPortableMsixCandidate @params | ConvertTo-Json -Depth 12 -Compress
+"#,
+    );
+    program
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replay_identity_and_operator_parameters_are_data_only() {
+        let request = json!({
+            "package": r"C:\Replay\O'Neil & $(literal)", "manifestSha256": "a".repeat(64),
+            "executable": "bin/tool.exe", "name": "AIW.Test", "publisher": "CN=Test",
+            "version": "1.0.0.0", "output": r"C:\Output\example.msix",
+        });
+        let typed: CandidateRequest = serde_json::from_value(request.clone()).unwrap();
+        assert!(typed.package.to_string_lossy().contains("$(literal)"));
+        assert!(!fixed_program().contains("$(literal)"));
+        assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
+        assert!(fixed_program().encode_utf16().count() < 24_000);
+        let mut hostile = request;
+        hostile["script"] = json!("arbitrary program");
+        assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());
+    }
+}
+
+pub fn review(request: CandidateRequest) -> Result<Value> {
+    execute(request, None)
+}
+
+pub fn build(request: CandidateRequest, approval: String) -> Result<Value> {
+    if approval.len() != 64
+        || !approval
+            .bytes()
+            .all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+    {
+        bail!("Enter the exact reviewed plan SHA-256 before creating a candidate.");
+    }
+    execute(request, Some(approval))
+}
+
+fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value> {
+    if !request.package.is_absolute() || !request.output.is_absolute() {
+        bail!("Choose a local replay folder and new output file.");
+    }
+    let source = crate::application_package::verify_package_with_manifest_sha256(
+        &request.package,
+        Some(&request.manifest_sha256),
+    )
+    .context("The reviewed portable replay no longer verifies")?;
+    let package_root = source
+        .source
+        .parent()
+        .context("Verified replay root unavailable")?
+        .canonicalize()?;
+    let output_parent = request
+        .output
+        .parent()
+        .context("Output parent required")?
+        .canonicalize()
+        .context("Choose an existing output folder")?;
+    let output_parent = output_parent
+        .to_str()
+        .context("Output parent must be valid Unicode")?
+        .trim_end_matches('\\')
+        .to_lowercase();
+    let package_root = package_root
+        .to_str()
+        .context("Replay root must be valid Unicode")?
+        .trim_end_matches('\\')
+        .to_lowercase();
+    // Compare canonical parents as well as the shared assembler's ordinary DOS path test.
+    if output_parent == package_root || output_parent.starts_with(&(package_root + "\\")) {
+        bail!("Choose a new output file outside the replay package.");
+    }
+    // This native executable already contains the same replay verifier used by
+    // the CLI, the assembler and artwork. Do not execute a sibling aiw.exe.
+    let verifier = aiw_windows_platform::HeldApplicationFile::open(&std::env::current_exe()?)?;
+    let runtime = aiw_windows_platform::observe_machine_powershell()
+        .map_err(|error| anyhow::anyhow!("Stable machine PowerShell 7.6+ is required: {error}"))?;
+    let input = serde_json::to_vec(&json!({
+        "package": request.package, "manifestSha256": request.manifest_sha256,
+        "executable": request.executable, "name": request.name, "publisher": request.publisher,
+        "version": request.version, "output": request.output, "approval": approval,
+        "verifiedSource": source.package, "logo": LOGO,
+        "verifierSha256": verifier.observation().sha256,
+    }))?;
+    let program = fixed_program();
+    // The fragments are small, fixed code. Reject changes that outgrow the
+    // Windows command-line bound rather than falling back to an external file.
+    if program.encode_utf16().count() + program.matches('"').count() + 256 > 32_000 {
+        bail!("The embedded package assembler exceeds the Windows command-line limit.");
+    }
+    source.revalidate()?;
+    verifier.revalidate()?;
+    runtime
+        .revalidate()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut child = Command::new(POWERSHELL_EXECUTABLE)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &program,
+        ])
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("The fixed Workbench package assembler could not start")?;
+    let mut stdin = child.stdin.take().context("Assembler input unavailable")?;
+    // Concurrently drain stdout and stderr; the full reviewed manifest can
+    // exceed the pipe capacity. There is no UI-authored script or environment.
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let outcome = child.wait_with_output()?;
+    let written = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("Assembler input failed"))?;
+    if !outcome.status.success() {
+        bail!(
+            "Package assembly refused: {}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+    }
+    written?;
+    source.revalidate()?;
+    verifier.revalidate()?;
+    runtime
+        .revalidate()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    serde_json::from_slice(&outcome.stdout).context("Package assembler returned no valid receipt")
+}

@@ -18,6 +18,8 @@ fn main() {
             "load_msi_install_discovery",
             "export_reviewed_msi_package",
             "review_replay_packages",
+            "review_portable_msix",
+            "build_portable_msix",
             "review_msi_replay_package",
             "analyze_package",
             "create_package",
