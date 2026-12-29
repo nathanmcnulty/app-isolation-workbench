@@ -58,6 +58,9 @@ $plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackageSha
 $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
 if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; plan=$plan} }
 if ($pin -cne $ApprovePlanSha256) { throw 'Review changed; the supplied approval does not match this plan.' }
+if (-not [IO.File]::Exists($kit)) {
+    throw "Pinned MakeAppx is missing. Install the x64 Windows SDK 10.0.26100 tools matching MakeAppx 10.0.26100.7705 at '$kit'; do not substitute a tool from the package."
+}
 $kitHandle = [IO.File]::OpenRead($kit)
 $owned = $null
 try {
@@ -96,6 +99,13 @@ try {
         $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)).ToLowerInvariant()
         [IO.File]::Move($scratch,$out,$false)
     } finally { $held.Dispose() }
+    # Move uses delete sharing on the original handle. Reopen the final name denying replacement
+    # before claiming that its bytes match the verified archive. Never delete an unknown output.
+    $published=[IO.File]::OpenRead($out)
+    try {
+        $publishedDigest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($published)).ToLowerInvariant()
+        if ($publishedDigest -cne $digest) { throw 'Published file differs from the verified archive; no receipt issued. Inspect the destination before retrying.' }
+    } finally { $published.Dispose() }
     [pscustomobject]@{status='pre-sign candidate'; path=$out; sha256=$digest; planSha256=$pin;
         contentSha256=$inventoryPin; payloadFiles=$files.Count; signed=$false; installationTested=$false; isolationTested=$false}
 } finally {
