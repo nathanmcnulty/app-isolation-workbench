@@ -1790,8 +1790,8 @@ fn prepare_bundle(
                 aiw_provider_wsb::compile_notepad_plus_plus_msi_scenario_with_document(
                     project,
                     input.scenario_id,
-                    &document.0.observation().sha256,
-                    document.0.observation().size_bytes,
+                    &document.observation().sha256,
+                    document.observation().size_bytes,
                 )
             } else {
                 aiw_provider_wsb::compile_imported_msi_scenario(project, input.scenario_id)
@@ -1803,8 +1803,8 @@ fn prepare_bundle(
             ) {
                 (None, None) => (),
                 (Some(contract), Some(held))
-                    if held.0.observation().sha256 == contract.sha256
-                        && held.0.observation().size_bytes == contract.size_bytes =>
+                    if held.observation().sha256 == contract.sha256
+                        && held.observation().size_bytes == contract.size_bytes =>
                 {
                     ()
                 }
@@ -1893,7 +1893,7 @@ fn prepare_bundle(
         let staged_document =
             if let (Some(document), Some(leaf)) = (&held_document_input, auxiliary_leaf) {
                 Some(stage_msi_auxiliary_input(
-                    &document.0,
+                    document,
                     &workspace,
                     leaf,
                     operator_input,
@@ -2055,15 +2055,10 @@ fn prepare_bundle(
             held.revalidate()
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         }
-        if let Some((document, ancestry)) = &held_document_input {
+        if let Some(document) = &held_document_input {
             document
                 .revalidate()
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
-            if let Some(ancestry) = ancestry {
-                ancestry
-                    .revalidate()
-                    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
-            }
         }
         if let Some((file, observed)) = &held_staged_application {
             file.revalidate()
@@ -2932,13 +2927,7 @@ fn open_guest_agent_source(
 fn open_msi_auxiliary_input(
     source_path: &Path,
     operator: bool,
-) -> Result<
-    (
-        aiw_windows_platform::HeldApplicationFile,
-        Option<aiw_windows_platform::HeldExistingFixedFile>,
-    ),
-    WsbPreparationError,
-> {
+) -> Result<aiw_windows_platform::HeldApplicationFile, WsbPreparationError> {
     if operator {
         let held_path = aiw_windows_platform::hold_existing_fixed_file(source_path)
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
@@ -2950,7 +2939,12 @@ fn open_msi_auxiliary_input(
         held_path
             .revalidate()
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
-        return Ok((held, Some(held_path)));
+        // The read-only ancestry guard makes the initial open local and
+        // non-reparse. Release directory leases before creating the protected
+        // workspace, which may share this parent. HeldApplicationFile copies
+        // and revalidates the same open file handle, never reopening by path.
+        drop(held_path);
+        return Ok(held);
     }
     if !source_path.is_absolute() {
         return Err(WsbPreparationError::Contract(
@@ -2993,7 +2987,7 @@ fn open_msi_auxiliary_input(
             "interactive document input hash changed while it was read".to_owned(),
         ));
     }
-    Ok((held, None))
+    Ok(held)
 }
 
 #[cfg(windows)]
@@ -4310,6 +4304,37 @@ pub(crate) mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn bounded_operator_input_can_share_evidence_parent() {
+        let temp = TempDir::new("operator-input-same-parent");
+        let root = std::fs::canonicalize(&temp.0).unwrap();
+        let text = root.to_str().unwrap();
+        let root = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+        let input = root.join("input.bin");
+        std::fs::write(&input, b"input\0bytes").unwrap();
+        let held = open_msi_auxiliary_input(&input, true).unwrap();
+        let workspace = aiw_windows_platform::HeldRunWorkspace::create(&root, "workspace").unwrap();
+        let staged = stage_msi_auxiliary_input(
+            &held,
+            &workspace,
+            aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE,
+            true,
+        )
+        .unwrap();
+        assert_eq!(staged.staged_payload.sha256, held.observation().sha256);
+        assert_eq!(
+            std::fs::read(
+                workspace
+                    .tools_path()
+                    .join(aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE)
+            )
+            .unwrap(),
+            b"input\0bytes"
+        );
+        assert_eq!(std::fs::read(&input).unwrap(), b"input\0bytes");
+        held.revalidate().unwrap();
+    }
+
     #[test]
     fn receipt_is_absent_until_exact_bundle_completion() {
         let artifacts = build_wsb_preparation(
