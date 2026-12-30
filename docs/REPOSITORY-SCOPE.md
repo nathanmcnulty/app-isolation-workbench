@@ -19,8 +19,10 @@ and keep those inputs and generated packages outside the repository.
 - The reviewed application-neutral desktop package may now be built as an
   **unsigned development qualification** in the existing desktop-candidate workflow,
   only from an owner/main manual dispatch with `publish=false`. It contains only
-  project-owned tools and documentation. The one-day GitHub Actions artifact is
-  visible under the repository's normal CI access rules (not a private transfer).
+  project-owned tools and documentation. The ZIP and executable/script payloads
+  remain on the disposable runner. The one-day GitHub Actions artifact retains
+  only the non-executable receipt, distribution hash record and qualification
+  JSON under the repository's normal CI access rules, not binaries or private transfer.
   Signing, signed assembly, and release jobs remain hard-disabled; dependency
   license/notice completeness and public-release acceptance remain unqualified.
   No old release, remote artifact, or Git history is deleted or relabeled.

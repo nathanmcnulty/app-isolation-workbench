@@ -3,7 +3,7 @@
 Updated 2026-11-08. These are the gates for the application-neutral recovery in
 [the roadmap](ROADMAP.md). Existing signed alphas and exact fixed-profile trials
 remain [historical evidence](RELEASE-GATES-HISTORY-2026-11-08.md), not proof these
-gates are complete. The reviewed application-neutral desktop layout permits a short-lived unsigned development build in existing CI. Signing, signed assembly and publication stay paused until the public distribution checks are reviewed.
+gates are complete. The reviewed application-neutral desktop layout permits a short-lived unsigned development build in existing CI, retaining only non-executable qualification records until dependency notice review is complete. Signing, signed assembly and publication stay paused until the public distribution checks are reviewed.
 
 ## Documentation and source integration
 

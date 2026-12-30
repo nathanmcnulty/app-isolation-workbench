@@ -129,19 +129,29 @@ jobs:
           foreach ($name in $expected + 'receipt.json') {
             if ((Get-FileHash -LiteralPath (Join-Path $root $name)).Hash -ine (Get-FileHash -LiteralPath (Join-Path $expanded $name)).Hash) { throw "Extracted bytes differ: $name" }
           }
-          Copy-Item -LiteralPath $receiptPath -Destination (Join-Path $handoff 'receipt.json')
+          # The public repository does not yet have reviewed complete dependency notices.
+          # Keep the actual ZIP and executables on the disposable runner; upload only proof.
+          $evidence = Join-Path $env:RUNNER_TEMP 'aiw-unsigned-development-proof'
+          if (Test-Path -LiteralPath $evidence) { throw 'Evidence directory must be fresh' }
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          Copy-Item -LiteralPath $receiptPath -Destination (Join-Path $evidence 'receipt.json')
+          Copy-Item -LiteralPath (Join-Path $handoff 'distribution.json') -Destination $evidence
           [ordered]@{
             sourceRevision=$env:SOURCE_REVISION;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT
             packageSchemaVersion=$receipt.schemaVersion;receiptSha256=$package.receiptSha256
             archiveSha256=$archive.archiveSha256;files=$receipt.files;exactInventory=$true
             unsigned=$true;publisherSignaturesVerified=$false;installationTested=$false;isolationTested=$false
-          } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $handoff 'development-qualification.json')
+          } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $evidence 'development-qualification.json')
+          $proofNames = @('receipt.json','distribution.json','development-qualification.json')
+          $proofFiles = @(Get-ChildItem -LiteralPath $evidence -Force)
+          if ($proofFiles.Count -ne $proofNames.Count -or @($proofFiles | Where-Object { $_.PSIsContainer -or $_.Attributes -band [IO.FileAttributes]::ReparsePoint -or $_.Length -gt 1MB -or $_.Name -cnotin $proofNames }).Count) { throw 'Unexpected non-executable evidence inventory' }
+          foreach ($name in $proofNames) { if (@($proofFiles | Where-Object Name -CEQ $name).Count -ne 1) { throw 'Missing exact proof file' } }
           "receipt=$($package.receiptSha256)" >> $env:GITHUB_OUTPUT
-      - name: Retain only the verified unsigned development handoff
+      - name: Retain only unsigned development qualification JSON
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiw-desktop-unsigned-development-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
-          path: ${{ runner.temp }}\aiw-unsigned-development-handoff/
+          path: ${{ runner.temp }}\aiw-unsigned-development-proof/
           if-no-files-found: error
           retention-days: 1
 
