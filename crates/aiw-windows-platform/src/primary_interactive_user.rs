@@ -137,7 +137,7 @@ impl AdmittedInstallerPrimary {
         }
         let mut duplicate = HANDLE::default();
         // SAFETY: duplicate only the admitted primary with the three rights
-        // CreateProcessAsUserW needs; default attributes are non-inheritable.
+        // the fixed primary launch needs; default attributes are non-inheritable.
         unsafe {
             DuplicateTokenEx(
                 raw,

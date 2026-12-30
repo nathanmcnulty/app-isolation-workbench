@@ -1437,6 +1437,30 @@ struct PrimaryLaunchContext {
     token: HANDLE,
     environment: *mut c_void,
     session: u32,
+    mode: PrimaryLaunchMode,
+}
+
+/// The already-signed-in WTS worker and an admitted ordinary installer logon
+/// have different existing process-creation authorities. This is a fixed
+/// caller choice, never a retry/fallback or caller-selected launch flag.
+#[derive(Clone, Copy)]
+enum PrimaryLaunchMode {
+    WtsAsUser,
+    SameInstallerToken,
+}
+impl PrimaryLaunchMode {
+    fn privileges(self) -> &'static [&'static str] {
+        match self {
+            Self::WtsAsUser => &["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege"],
+            Self::SameInstallerToken => &["SeImpersonatePrivilege"],
+        }
+    }
+    fn operation(self) -> &'static str {
+        match self {
+            Self::WtsAsUser => "CreateProcessAsUserW",
+            Self::SameInstallerToken => "CreateProcessWithTokenW",
+        }
+    }
 }
 
 const PRIMARY_CONTROL_IMAGE: &str = r"C:\Windows\System32\cmd.exe";
@@ -1533,15 +1557,18 @@ impl GuestProcess {
         arguments: &[&str],
         directory: &str,
     ) -> Result<Self, GuestMsiExecutionError> {
+        let mut child_unsettled = false;
         Self::start_primary_bound_checked(
             PrimaryLaunchContext {
                 token: user.token(),
                 environment: user.environment(),
                 session: user.session,
+                mode: PrimaryLaunchMode::WtsAsUser,
             },
             path,
             arguments,
             directory,
+            &mut child_unsettled,
             |process| user.validate_child(process),
         )
     }
@@ -1554,6 +1581,7 @@ impl GuestProcess {
         standard_user: &StandardUserSession,
         path: &str,
         arguments: &[String],
+        child_unsettled: &mut bool,
         check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
     ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
         primary.validate_context(standard_user.context())?;
@@ -1565,8 +1593,8 @@ impl GuestProcess {
                     "fixed installed executable has no ordinary parent".into(),
                 )
             })?;
-        // Keep the previously reviewed standard-user argv bound even though
-        // CreateProcessAsUserW itself supports a larger native buffer.
+        // Keep the previously reviewed standard-user argv bound for the exact
+        // installed command, independent of the native creation API.
         let command = wide(&aiw_windows_command_line::join_arguments(
             std::iter::once(path).chain(arguments.iter().map(String::as_str)),
         ))?;
@@ -1578,10 +1606,12 @@ impl GuestProcess {
                 token: primary.token(),
                 environment: standard_user.environment(),
                 session: primary.session(),
+                mode: PrimaryLaunchMode::SameInstallerToken,
             },
             path,
             &arguments,
             directory,
+            child_unsettled,
             |process| {
                 standard_user.validate_suspended_child(process.as_handle())?;
                 primary.child_authentication_id(process)?;
@@ -1595,6 +1625,7 @@ impl GuestProcess {
         // Checked before resume; never infer it from an earlier setup token.
         let Some(held_token) = held_token else {
             let cleanup = child.cleanup();
+            *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "missing installed primary token observation; cleanup={cleanup:?}"
             )));
@@ -1607,9 +1638,17 @@ impl GuestProcess {
         path: &str,
         arguments: &[&str],
         directory: &str,
+        child_unsettled: &mut bool,
         check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
     ) -> Result<Self, GuestMsiExecutionError> {
-        use windows::Win32::System::Threading::CreateProcessAsUserW;
+        use windows::Win32::System::Threading::{
+            CREATE_PROCESS_LOGON_FLAGS, CreateProcessAsUserW, CreateProcessWithTokenW,
+        };
+        if *child_unsettled {
+            return Err(GuestMsiExecutionError::Process(
+                "prior primary child ownership unsettled".into(),
+            ));
+        }
         let application = wide(path)?;
         let directory = wide(directory)?;
         let mut command = wide(&aiw_windows_command_line::join_arguments(
@@ -1623,29 +1662,55 @@ impl GuestProcess {
         };
         let mut information = PROCESS_INFORMATION::default();
         let job = ScenarioJob::create()?;
-        let privilege = crate::guest_standard_user::ScopedPrivileges::enable(&[
-            "SeIncreaseQuotaPrivilege",
-            "SeAssignPrimaryTokenPrivilege",
-        ])?;
-        // SAFETY: held admitted primary token/environment, fixed writable command and
-        // default interactive desktop. No handles inherited across sessions.
+        // Scope only an existing privilege; AdjustTokenPrivileges refuses a
+        // missing privilege instead of granting it. No child exists yet.
+        let privilege =
+            crate::guest_standard_user::ScopedPrivileges::enable(user.mode.privileges())?;
+        // SAFETY: held admitted primary token/environment, fixed writable
+        // command, default interactive desktop, and safe suspended flags.
+        // The same-installer token already belongs to our physical session,
+        // so CreateProcessWithTokenW's caller-session behavior is intended.
+        // Zero logon flags: no profile reload or alternate/network credentials.
         let created = unsafe {
-            CreateProcessAsUserW(
-                Some(user.token),
-                PCWSTR(application.as_ptr()),
-                Some(PWSTR(command.as_mut_ptr())),
-                None,
-                None,
-                false,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                Some(user.environment.cast_const()),
-                PCWSTR(directory.as_ptr()),
-                &startup,
-                &mut information,
-            )
+            match user.mode {
+                PrimaryLaunchMode::WtsAsUser => CreateProcessAsUserW(
+                    Some(user.token),
+                    PCWSTR(application.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                    Some(user.environment.cast_const()),
+                    PCWSTR(directory.as_ptr()),
+                    &startup,
+                    &mut information,
+                ),
+                PrimaryLaunchMode::SameInstallerToken => CreateProcessWithTokenW(
+                    user.token,
+                    CREATE_PROCESS_LOGON_FLAGS(0),
+                    PCWSTR(application.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                    Some(user.environment.cast_const()),
+                    PCWSTR(directory.as_ptr()),
+                    &startup,
+                    &mut information,
+                ),
+            }
         };
-        created
-            .map_err(|e| GuestMsiExecutionError::Process(format!("CreateProcessAsUserW: {e}")))?;
+        if let Err(error) = created {
+            // Refusal before successfully creating the new root is not an
+            // unresolved owned job. Output structures start zeroed; if an
+            // unexpected partial handle appears on failure, defer teardown.
+            *child_unsettled =
+                !information.hProcess.is_invalid() || !information.hThread.is_invalid();
+            return Err(GuestMsiExecutionError::Process(format!(
+                "{}: {error}",
+                user.mode.operation()
+            )));
+        }
+        *child_unsettled = true;
         // SAFETY: successful creation transferred these two real handles.
         let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess.0) };
         let thread = unsafe { OwnedHandle::from_raw_handle(information.hThread.0) };
@@ -1695,6 +1760,7 @@ impl GuestProcess {
         })();
         if let Err(error) = checked {
             let cleanup = terminate_unassigned_process(&process);
+            *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "{error}; suspendedCleanup={cleanup:?}"
             )));
@@ -1706,6 +1772,7 @@ impl GuestProcess {
         let previous = unsafe { ResumeThread(raw_handle(&thread)) };
         if previous != 1 {
             let cleanup = job.terminate_and_verify_empty();
+            *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "Primary resume count {previous}; cleanup={cleanup:?}"
             )));
@@ -2622,6 +2689,53 @@ fn wide_os(value: &OsStr) -> Result<Vec<u16>, GuestMsiExecutionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_primary_launch_uses_only_existing_impersonation_and_refusal_has_no_child() {
+        assert_eq!(
+            PrimaryLaunchMode::SameInstallerToken.privileges(),
+            &["SeImpersonatePrivilege"]
+        );
+        assert_eq!(
+            PrimaryLaunchMode::WtsAsUser.privileges(),
+            &["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege"]
+        );
+        // Null token is deliberately inadmissible. Either privilege admission
+        // or the documented native API rejects before creation. No target
+        // can be resumed, and an actual no-child failure must not manufacture
+        // an unresolved job/account-cleanup obligation.
+        let context = || PrimaryLaunchContext {
+            token: HANDLE::default(),
+            environment: std::ptr::null_mut(),
+            session: 0,
+            mode: PrimaryLaunchMode::SameInstallerToken,
+        };
+        let mut unsettled = false;
+        let result = GuestProcess::start_primary_bound_checked(
+            context(),
+            PRIMARY_CONTROL_IMAGE,
+            &PRIMARY_CONTROL_ARGUMENTS,
+            r"C:\Windows\System32",
+            &mut unsettled,
+            |_| panic!("invalid token cannot admit a suspended process"),
+        );
+        assert!(result.is_err());
+        assert!(
+            !unsettled,
+            "creation refusal without a child permits account cleanup"
+        );
+        // Never overwrite an already unresolved ownership state or make a retry.
+        unsettled = true;
+        let result = GuestProcess::start_primary_bound_checked(
+            context(),
+            PRIMARY_CONTROL_IMAGE,
+            &PRIMARY_CONTROL_ARGUMENTS,
+            r"C:\Windows\System32",
+            &mut unsettled,
+            |_| panic!("unsettled prior child must prevent another creation"),
+        );
+        assert!(result.is_err());
+        assert!(unsettled);
+    }
 
     #[test]
     fn failed_process_operation_preserves_unconfirmed_containment_cleanup() {

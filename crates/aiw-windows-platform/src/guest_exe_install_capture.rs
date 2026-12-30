@@ -117,7 +117,7 @@ fn execute_installed_operator(
         }
     };
     observation.standard_context = Some(user.context().clone());
-    let mut started = false;
+    let mut child_unsettled = false;
     let operation = execute_installed_operator_in_session(
         contract,
         observation,
@@ -129,9 +129,9 @@ fn execute_installed_operator(
             agent_session_id,
             agent_user_sid,
         },
-        &mut started,
+        &mut child_unsettled,
     );
-    observation.account_cleanup = if !started || observation.job_empty == Some(true) {
+    observation.account_cleanup = if !child_unsettled || observation.job_empty == Some(true) {
         user.cleanup_assessment()
     } else {
         user.defer_assessment_cleanup()
@@ -164,7 +164,7 @@ fn execute_installed_operator_in_session(
     parent: &Directories,
     image: &HeldApplicationFile,
     context: InstalledOperatorContext<'_>,
-    started: &mut bool,
+    child_unsettled: &mut bool,
 ) -> Result<(), String> {
     let InstalledOperatorContext {
         user,
@@ -223,16 +223,20 @@ fn execute_installed_operator_in_session(
             initial = Some(observed);
             Ok(())
         };
-        *started = true;
         let (application, token) = match primary {
             Some(primary) => GuestProcess::start_installed_user_checked(
                 primary,
                 user,
                 path,
                 &contract.arguments,
+                child_unsettled,
                 check,
             ),
             None => {
+                // Keep the historical separate-account machine route's
+                // conservative behavior; the V4 primary helper tracks when
+                // child creation actually succeeded or cleanup was settled.
+                *child_unsettled = true;
                 GuestProcess::start_standard_user_checked(path, &contract.arguments, user, check)
             }
         }
@@ -572,7 +576,7 @@ pub fn execute_exe_install_capture(
                     let primary = installed_primary
                         .as_ref()
                         .ok_or("missing admitted installer primary logon")?;
-                    let mut started = false;
+                    let mut child_unsettled = false;
                     let used = execute_installed_operator_in_session(
                         contract,
                         observation,
@@ -584,9 +588,9 @@ pub fn execute_exe_install_capture(
                             agent_session_id,
                             agent_user_sid: &agent.user_sid,
                         },
-                        &mut started,
+                        &mut child_unsettled,
                     );
-                    launch_unsettled = started && observation.job_empty != Some(true);
+                    launch_unsettled = child_unsettled && observation.job_empty != Some(true);
                     used?;
                 } else {
                     execute_installed_operator(
