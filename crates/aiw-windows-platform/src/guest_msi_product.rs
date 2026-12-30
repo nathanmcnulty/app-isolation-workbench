@@ -2215,7 +2215,23 @@ mod tests {
 
 #[cfg(test)]
 mod template_tests {
-    use super::decode_msi_template;
+    use super::{decode_msi_template, read_msi_template};
+
+    #[test]
+    #[ignore = "requires exact reviewed local harmless MSI test fixture"]
+    fn held_msi_summary_template_from_reviewed_fixture() {
+        let path = std::env::var_os("AIW_MSI_TEMPLATE_FIXTURE").expect("fixture path");
+        let expected_sha =
+            std::env::var("AIW_MSI_TEMPLATE_FIXTURE_SHA256").expect("fixture SHA-256");
+        let expected_template =
+            std::env::var("AIW_MSI_TEMPLATE_FIXTURE_VALUE").expect("fixture template");
+        let held =
+            crate::HeldApplicationFile::open_bounded(std::path::Path::new(&path), 16 * 1024 * 1024)
+                .unwrap();
+        assert_eq!(held.observation().sha256, expected_sha);
+        assert_eq!(read_msi_template(&held).unwrap(), expected_template);
+        held.revalidate().unwrap();
+    }
 
     #[test]
     fn msi_summary_template_requires_exact_bounded_string() {
