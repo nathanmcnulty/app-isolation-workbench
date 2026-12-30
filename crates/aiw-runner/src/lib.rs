@@ -3527,7 +3527,9 @@ fn ensure_approval(
             || plan
                 .trust_deltas
                 .iter()
-                .filter(|v| v.as_str() == aiw_orchestrator::exe_install_capture_trust_delta(*current_user))
+                .filter(|v| {
+                    v.as_str() == aiw_orchestrator::exe_install_capture_trust_delta(*current_user)
+                })
                 .count()
                 != 1
             || request.wsb_plan

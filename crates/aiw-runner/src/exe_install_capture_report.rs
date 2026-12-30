@@ -11,7 +11,9 @@ use aiw_provider_wsb::{
     },
 };
 
-fn machine_scope(scope: &ExeInstallCaptureScope) -> bool { !scope.is_current_user() }
+fn machine_scope(scope: &ExeInstallCaptureScope) -> bool {
+    !scope.is_current_user()
+}
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

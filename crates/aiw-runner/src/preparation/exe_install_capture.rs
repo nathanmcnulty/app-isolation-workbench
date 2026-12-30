@@ -10,7 +10,8 @@ use aiw_provider_wsb::exe_install_capture::{
 
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
-pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str = "aiw.dev/wsb-preparation/exe-install-capture/v2";
+pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,13 +25,25 @@ pub struct WsbExeInstallCapture {
 
 impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() { CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA } else { EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA }
+        if self.compiled.scope.is_current_user() {
+            CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        } else {
+            EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        }
     }
     pub(crate) fn start_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() { "aiw.dev/wsb-exe-install-capture-start/v2" } else { "aiw.dev/wsb-exe-install-capture-start/v1" }
+        if self.compiled.scope.is_current_user() {
+            "aiw.dev/wsb-exe-install-capture-start/v2"
+        } else {
+            "aiw.dev/wsb-exe-install-capture-start/v1"
+        }
     }
     pub(crate) fn import_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() { aiw_orchestrator::WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA } else { aiw_orchestrator::WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA }
+        if self.compiled.scope.is_current_user() {
+            aiw_orchestrator::WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        } else {
+            aiw_orchestrator::WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        }
     }
     pub(crate) fn validate(
         &self,
@@ -275,7 +288,10 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::CollectEvidence,
         ],
         vec![
-            aiw_orchestrator::exe_install_capture_trust_delta(capture.compiled.scope.is_current_user()).into(),
+            aiw_orchestrator::exe_install_capture_trust_delta(
+                capture.compiled.scope.is_current_user(),
+            )
+            .into(),
             TRUST_DELTA_MAPPINGS.into(),
         ],
     )
