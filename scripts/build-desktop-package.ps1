@@ -121,7 +121,18 @@ foreach ($binary in @(
 }
 Copy-Item -LiteralPath $verifier -Destination (Join-Path $output 'verify-desktop-package.ps1')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $output
-Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\desktop\THIRD-PARTY-NOTICES.txt') -Destination $output
+$noticePath = Join-Path $output 'THIRD-PARTY-NOTICES.txt'
+try {
+    $notice = & (Join-Path $PSScriptRoot 'build-third-party-notices.ps1') -RepositoryRoot $repoRoot -SourceRevision $SourceRevision
+    if (-not $notice -or [string]::IsNullOrWhiteSpace($notice.text)) { throw 'Dependency notice inventory produced no text' }
+    Write-Utf8NoBom $noticePath $notice.text
+    Write-Warning "Candidate dependency notices: $($notice.runtimePackages) runtime-graph packages, $($notice.buildOnlyPackages) additional build/proc-macro packages. Publication review remains outstanding."
+} catch {
+    # An unsigned development assembly need not download more license data or
+    # stop, but the fallback must remain explicitly incomplete.
+    Write-Utf8NoBom $noticePath ((Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\desktop\THIRD-PARTY-NOTICES.txt') -Raw).TrimEnd() + [char]10 + 'Automatic notice inventory did not complete during this build. See the build log.')
+    Write-Warning "Dependency notice inventory incomplete: $($_.Exception.Message)"
+}
 $readme = @"
 Runtime prerequisite: stable x64 PowerShell Core >=7.6 (recommended CI pin 7.6.11).
 Open the verified machine runtime explicitly for PowerShell command handoffs:
