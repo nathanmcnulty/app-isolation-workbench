@@ -3,8 +3,7 @@
 Updated 2026-11-08. These are the gates for the application-neutral recovery in
 [the roadmap](ROADMAP.md). Existing signed alphas and exact fixed-profile trials
 remain [historical evidence](RELEASE-GATES-HISTORY-2026-11-08.md), not proof these
-gates are complete. The desktop candidate workflow stays paused until its
-application-neutral distribution layout and publication checks are reviewed.
+gates are complete. The reviewed application-neutral desktop layout permits a short-lived unsigned development build in existing CI, retaining only non-executable qualification records until dependency notice review is complete. Signing, signed assembly and publication stay paused until the public distribution checks are reviewed.
 
 ## Documentation and source integration
 
@@ -98,7 +97,7 @@ stable x64 PowerShell Core 7.6 or later.
 Success returns JSON with `exactInventory: true` and the verified identities.
 It establishes agreement with the reviewed inventory. Release acceptance still
 requires build provenance, dependency notice review, signature and archive
-verification, and clean-environment operation. The candidate workflow stays paused.
+verification, and clean-environment operation. Only the owner/main unsigned development qualification is enabled; this is not public-release approval.
 
 ### Verify a flat AIW-only ZIP
 

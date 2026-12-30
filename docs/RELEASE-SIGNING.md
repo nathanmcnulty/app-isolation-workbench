@@ -1,6 +1,6 @@
 # Personal Artifact Signing
 
-Current release status (2026-11-08): desktop candidate jobs are paused. The
+Current release status: only the owner/main unsigned development build is enabled. Signing, signed assembly and publication remain paused. The
 [AIW-only distribution gate](RELEASE-GATES.md#aiw-only-distribution-gate) and
 [repository scope](REPOSITORY-SCOPE.md) supersede product-specific publication
 instructions below. Preserve the account/signing separation and historical proof;
@@ -106,12 +106,9 @@ not signed desktop assembly, runtime acceptance, or public distribution.
 
 ## Moving from control to release
 
-The manual `desktop-candidate.yml` workflow extends the proven control to the
-four unique executables (including the root MSIX worker) and the two distribution scripts. By default it retains
-an Actions candidate without publishing a GitHub release. Compilation creates
-an unsigned closed package and a fixed signing-input record. The signer consumes
-only six named files, checks their source/receipt/hash inventory before login,
-and has no checkout or build step. A third job verifies the publisher signatures,
+The existing manual `desktop-candidate.yml` workflow can qualify an unsigned, same-revision AIW-only alpha4 development build. The owner dispatches from main with `publish=false`. It compiles the four executable tools, independently verifies their exact closed receipt, and exports/expands the archive. The verified ZIP and executable/script payloads stay on the disposable runner. Only `receipt.json`, `distribution.json` and `development-qualification.json` are retained for one day under the public repository's normal GitHub Actions access rules; these records contain the source, inventory and hashes, not the payload. This is not a private delivery, signed candidate, license-compliance claim or public release. The builder has contents-read only and no OIDC authority; it neither stages nor uploads signing inputs.
+
+The dormant signed path describes a future separately reviewed action. Its signer would consume only six named files, check their source/receipt/hash inventory before login, and have no checkout or build step. This would require a reviewed restoration of the signing-input handoff first. The third job would verify the publisher signatures,
 assembles the neutral desktop, CLI, guest agent and MSIX worker into a fresh directory, binds the final signed guest hash, writes a new receipt last, and exports/expands the signed ZIP.
 The original unsigned package remains intact; neither assembly nor verification
 runs an application or starts Sandbox. The current assembly does not re-sign or relabel historical product packages.
@@ -127,7 +124,7 @@ build-record-drift refusal controls alongside the existing receipt/archive tests
 Full signed candidate execution remains unproven until this workflow is merged,
 run, downloaded, and tested on the supported disposable VM.
 
-The optional `publish` input is false by default. Publication requires the public
+The optional `publish` input must remain false for the development build; the publication job is disabled. A future separately reviewed publication requires the public
 canonical repository, owner actor, exact `main` dispatch, successful assembly,
 and the main-only `public-release` environment. Its separate runner has no
 checkout, build, application execution, or Azure login. It checks the five

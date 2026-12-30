@@ -16,10 +16,16 @@ and keep those inputs and generated packages outside the repository.
 - The hosted workflow that downloaded, assembled, signed, and uploaded a
   third-party application MSIX is removed, along with its assembly builder/test.
 - The desktop builder that embedded a third-party installer is removed.
-- The existing desktop candidate workflow is paused at every job. Its release
-  layout still contains fixed application assets and must be replaced and
-  reviewed before publication resumes. No old release, remote artifact, or Git
-  history is deleted or relabeled by this change.
+- The reviewed application-neutral desktop package may now be built as an
+  **unsigned development qualification** in the existing desktop-candidate workflow,
+  only from an owner/main manual dispatch with `publish=false`. It contains only
+  project-owned tools and documentation. The ZIP and executable/script payloads
+  remain on the disposable runner. The one-day GitHub Actions artifact retains
+  only the non-executable receipt, distribution hash record and qualification
+  JSON under the repository's normal CI access rules, not binaries or private transfer.
+  Signing, signed assembly, and release jobs remain hard-disabled; dependency
+  license/notice completeness and public-release acceptance remain unqualified.
+  No old release, remote artifact, or Git history is deleted or relabeled.
 - `scripts/verify-repository-content.ps1` rejects installers and opaque archives
   in tracked/non-ignored source, including common payload signatures hidden by a
   renamed extension. Ignore rules are an aid, not the enforcement mechanism.
