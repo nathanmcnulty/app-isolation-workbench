@@ -33,70 +33,103 @@ pub struct MsiLaunchInputs {
     artifact: Option<OperatorArtifactSelection>,
 }
 
-fn hold(label: &str, path: &Path, kind: LocalLocationKind) -> Result<LocalChain> {
+pub(crate) fn hold(label: &str, path: &Path, kind: LocalLocationKind) -> Result<LocalChain> {
     hold_existing_location(path, kind).map_err(|error| anyhow!("Could not hold {label}: {error}"))
 }
 
-pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, ResultView)> {
+/// Hold and reverify the original discovery, staged installer, agent and evidence
+/// parent together before deriving a reviewed fresh MSI operation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn with_reviewed_install<T>(
+    workspace_path: &Path,
+    project_path: &Path,
+    run_id: &str,
+    pin: &str,
+    entry_point: &str,
+    receipt_sha256: &str,
+    evidence_root_hash: &str,
+    use_inputs: impl FnOnce(
+        &Path,
+        &aiw_admin_workflow::msi_replay_package::MsiProject,
+        &aiw_runner::VerifiedWsbMsiEntryPoint,
+        &Path,
+        &Path,
+    ) -> Result<T>,
+) -> Result<T> {
     use LocalLocationKind::{Directory, File};
+    let workspace = hold("the retained install workspace", workspace_path, Directory)?;
+    let project = hold("the retained install project", project_path, File)?;
+    let install = application_assessment::read_assessment_project(project.resolved_path())?;
+    let selected = aiw_runner::verify_windows_sandbox_msi_entry_point(
+        workspace.resolved_path(),
+        run_id,
+        &install,
+        pin,
+        entry_point,
+    )?;
+    let selection = selected.selection();
+    if selection.source_receipt_sha256 != receipt_sha256
+        || selection.source_evidence_root_hash != evidence_root_hash
+    {
+        bail!(
+            "The install result changed. Reopen install discovery and select the measured executable again."
+        );
+    }
+    // The original approved install staged these exact fixed files. Do not
+    // trust paths supplied in a result document or guess at the original MSI.
+    // Preparation independently rechecks the MSI digest and enrolled agent pin.
+    let installer = hold("the original run's staged MSI (tools/application.msi)",
+            &workspace.resolved_path().join(r"tools\application.msi"), File)
+            .map_err(|error| anyhow!("{error}. If retained inputs were removed, prepare a new install assessment from the original MSI."))?;
+    let agent = hold("the original run's staged guest agent (tools/aiw-guest-agent.exe)",
+            &workspace.resolved_path().join(r"tools\aiw-guest-agent.exe"), File)
+            .map_err(|error| anyhow!("{error}. If retained inputs were removed, prepare a new install assessment with the enrolled agent."))?;
+    let parent_path = workspace
+        .resolved_path()
+        .parent()
+        .ok_or_else(|| anyhow!("Retained workspace has no evidence parent."))?;
+    let parent = hold(
+        "the evidence parent for a fresh test",
+        parent_path,
+        Directory,
+    )?;
+    use_inputs(
+        installer.resolved_path(),
+        &install,
+        &selected,
+        agent.resolved_path(),
+        parent.resolved_path(),
+    )
+}
+pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::File;
     if inputs.operator.trim().is_empty() {
         bail!("Enter the operator identity.");
     }
     gate.progress("Rechecking the selected MSI install result and exact executable.");
     let pin = inputs.guest_agent_sha256.to_ascii_lowercase();
-    let (prepared, launch_path) = {
-        let workspace = hold(
-            "the retained install workspace",
-            &inputs.workspace,
-            Directory,
-        )?;
-        let project = hold("the retained install project", &inputs.project, File)?;
-        let install = application_assessment::read_assessment_project(project.resolved_path())?;
-        let selected = aiw_runner::verify_windows_sandbox_msi_entry_point(
-            workspace.resolved_path(),
-            &inputs.run_id,
-            &install,
-            &pin,
-            &inputs.entry_point,
-        )?;
-        let selection = selected.selection();
-        if selection.source_receipt_sha256 != inputs.receipt_sha256
-            || selection.source_evidence_root_hash != inputs.evidence_root_hash
-        {
-            bail!(
-                "The install result changed. Reopen install discovery and select the measured executable again."
-            );
-        }
-        // The original approved install staged these exact fixed files. Do not
-        // trust paths supplied in a result document or guess at the original MSI.
-        // Preparation independently rechecks the MSI digest and enrolled agent pin.
-        let installer = hold("the original run's staged MSI (tools/application.msi)",
-            &workspace.resolved_path().join(r"tools\application.msi"), File)
-            .map_err(|error| anyhow!("{error}. If retained inputs were removed, prepare a new install assessment from the original MSI."))?;
-        let agent = hold("the original run's staged guest agent (tools/aiw-guest-agent.exe)",
-            &workspace.resolved_path().join(r"tools\aiw-guest-agent.exe"), File)
-            .map_err(|error| anyhow!("{error}. If retained inputs were removed, prepare a new install assessment with the enrolled agent."))?;
-        let parent_path = workspace
-            .resolved_path()
-            .parent()
-            .ok_or_else(|| anyhow!("Retained workspace has no evidence parent."))?;
-        let parent = hold(
-            "the evidence parent for a fresh test",
-            parent_path,
-            Directory,
-        )?;
-        gate.progress("Preparing a fresh Sandbox install-and-launch test. No app has started.");
-        prepare_reviewed_launch(
-            installer.resolved_path(),
-            &install,
-            &selected,
-            &inputs.check,
-            agent.resolved_path(),
-            &pin,
-            parent.resolved_path(),
-            inputs.artifact.as_ref(),
-        )?
-    };
+    let (prepared, launch_path) = with_reviewed_install(
+        &inputs.workspace,
+        &inputs.project,
+        &inputs.run_id,
+        &pin,
+        &inputs.entry_point,
+        &inputs.receipt_sha256,
+        &inputs.evidence_root_hash,
+        |installer, install, selected, agent, parent| {
+            gate.progress("Preparing a fresh Sandbox install-and-launch test. No app has started.");
+            prepare_reviewed_launch(
+                installer,
+                install,
+                selected,
+                &inputs.check,
+                agent,
+                &pin,
+                parent,
+                inputs.artifact.as_ref(),
+            )
+        },
+    )?;
     let project = hold("the generated launch project", &launch_path, File)?;
     let launch = application_assessment::read_assessment_project(project.resolved_path())?;
     if aiw_orchestrator::project_revision_hash(&launch)? != prepared.receipt.project_revision_sha256
@@ -269,6 +302,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
             outcome,
             live_generic_assessment: false,
             msi_discovery: None,
+            msi_capture: None,
             assessment_report_run: None,
             run_id: review.run_id,
             workspace: review.workspace.display().to_string(),

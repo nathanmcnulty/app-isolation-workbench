@@ -257,6 +257,41 @@ impl Directories {
         }
         Ok(Self(held))
     }
+    /// Verify an intentionally absent descendant using relative opens from
+    /// held ordinary ancestor directories. A present final leaf, non-directory,
+    /// reparse object or inaccessible parent is not an absent application root.
+    pub(crate) fn require_absent_descendant(root: &Path, relative_path: &str) -> Result<()> {
+        let mut held = Self::hold(root)?;
+        let mut parts = relative_path.split('\\').peekable();
+        while let Some(leaf) = parts.next() {
+            let Some(next) = relative::open_relative_directory(
+                held.last()?,
+                leaf,
+                0,
+                FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0,
+            )?
+            else {
+                held.revalidate()?;
+                return Ok(());
+            };
+            let info = relative::file_information(&next)?;
+            if !relative::ordinary_directory(&info)
+                || info.dwVolumeSerialNumber == 0
+                || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
+            {
+                return Err("capture root ancestry is not ordinary".into());
+            }
+            held.0.push(next);
+            if parts.peek().is_none() {
+                return Err("reviewed capture root already exists before installation".into());
+            }
+        }
+        Err("reviewed capture root is empty".into())
+    }
+
+    pub(crate) fn create_new_file(&self, leaf: &str) -> Result<File> {
+        crate::create_new_file_relative(self.last()?, leaf).map_err(|error| error.to_string())
+    }
     fn last(&self) -> Result<&File> {
         self.0.last().ok_or("directory chain empty".into())
     }

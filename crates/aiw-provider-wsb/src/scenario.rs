@@ -89,6 +89,8 @@ pub struct CompiledMsiScenario {
     pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_entry_point: Option<crate::MsiReviewedEntryPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_root_relative_path: Option<String>,
 }
 
 /// The only caller supplied value admitted by the interactive transfer
@@ -160,6 +162,9 @@ const REVIEWED_MSI_OPERATOR_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha14";
 const REVIEWED_MSI_DOCUMENT_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha15";
+const REVIEWED_MSI_CAPTURE_PROFILE: &str = "aiw.dev/windows-sandbox/msi-reviewed-capture/v0alpha1";
+const REVIEWED_MSI_CAPTURE_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha19";
 const REVIEWED_MSI_ARTIFACT_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha18";
 pub const OPERATOR_ARTIFACT_GUEST_ROOT: &str =
@@ -365,6 +370,51 @@ pub fn compile_reviewed_msi_launch(
     Ok(operation)
 }
 
+/// A capture root is a strict Program Files-relative directory and an exact
+/// ancestor of the reviewed executable. Native custody still checks every
+/// actual component, stream, file identity and reparse state.
+pub fn capture_entry_relative(root: &str, candidate: &str) -> Option<String> {
+    if root.contains('/')
+        || candidate.contains('/')
+        || !crate::assessment::safe_assessment_relative_path(&root.replace('\\', "/"))
+        || !crate::assessment::safe_assessment_relative_path(&candidate.replace('\\', "/"))
+    {
+        return None;
+    }
+    let suffix = candidate.strip_prefix(root)?.strip_prefix('\\')?;
+    Some(suffix.replace('\\', "/"))
+}
+
+pub fn compile_reviewed_msi_capture(
+    project: &Project,
+    scenario_id: &str,
+    run_id: &str,
+    reviewed: &crate::MsiReviewedEntryPoint,
+    root_relative_path: &str,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    let mut operation = generic_msi_operation(project, scenario_id, 300, true)?;
+    let scenario = project
+        .scenarios
+        .iter()
+        .find(|s| s.id == scenario_id)
+        .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    if !matches!(scenario.steps.as_slice(), [ScenarioStep::Install]) {
+        return Err(ScenarioCompileError::UnsupportedScenario);
+    }
+    reviewed
+        .validate_for_fresh_run(run_id, &operation.application_sha256)
+        .map_err(|_| ScenarioCompileError::InvalidCompiledProfile)?;
+    if capture_entry_relative(root_relative_path, &reviewed.candidate.relative_path).is_none() {
+        return Err(ScenarioCompileError::InvalidCompiledProfile);
+    }
+    operation.profile = REVIEWED_MSI_CAPTURE_PROFILE.into();
+    operation.schema_version = REVIEWED_MSI_CAPTURE_VERSION.into();
+    operation.reviewed_entry_point = Some(reviewed.clone());
+    operation.capture_root_relative_path = Some(root_relative_path.into());
+    operation.validate()?;
+    Ok(operation)
+}
+
 fn generic_msi_operation(
     project: &Project,
     scenario_id: &str,
@@ -414,6 +464,7 @@ fn generic_msi_operation(
         interactive_document: None,
         operator_artifact: None,
         reviewed_entry_point: None,
+        capture_root_relative_path: None,
     })
 }
 
@@ -450,7 +501,7 @@ impl CompiledMsiScenario {
     }
 
     pub fn uses_generic_installer(&self) -> bool {
-        self.is_generic_install_only() || self.is_reviewed_launch()
+        self.is_generic_install_only() || self.is_reviewed_launch() || self.is_reviewed_capture()
     }
 
     /// Installer extent limit for this compiled operation.
@@ -460,6 +511,10 @@ impl CompiledMsiScenario {
         } else {
             MAX_LEGACY_MSI_BYTES
         }
+    }
+
+    pub fn is_reviewed_capture(&self) -> bool {
+        self.profile == REVIEWED_MSI_CAPTURE_PROFILE
     }
 
     pub fn is_reviewed_launch(&self) -> bool {
@@ -603,6 +658,37 @@ impl CompiledMsiScenario {
     /// Validates the fixed profile constants and the copied source binding.
     pub fn validate(&self) -> Result<(), ScenarioCompileError> {
         if self.operator_artifact.is_some() && !self.is_reviewed_operator_artifact() {
+            return Err(ScenarioCompileError::InvalidCompiledProfile);
+        }
+        if self.is_reviewed_capture() {
+            let root = self
+                .capture_root_relative_path
+                .as_deref()
+                .ok_or(ScenarioCompileError::InvalidCompiledProfile)?;
+            let reviewed = self
+                .reviewed_entry_point
+                .as_ref()
+                .ok_or(ScenarioCompileError::InvalidCompiledProfile)?;
+            reviewed
+                .validate_for_installer(&self.application_sha256)
+                .map_err(|_| ScenarioCompileError::InvalidCompiledProfile)?;
+            if self.schema_version != REVIEWED_MSI_CAPTURE_VERSION
+                || capture_entry_relative(root, &reviewed.candidate.relative_path).is_none()
+                || self.install_timeout_seconds != 300
+                || self.install_arguments != generic_install_arguments(true)
+            {
+                return Err(ScenarioCompileError::InvalidCompiledProfile);
+            }
+            // All fields other than the reviewed source and capture binding
+            // must satisfy precisely the existing install-only shape.
+            let mut install = self.clone();
+            install.schema_version = GENERIC_MSI_SCENARIO_VERSION.into();
+            install.profile = GENERIC_MSI_INSTALL_PROFILE.into();
+            install.reviewed_entry_point = None;
+            install.capture_root_relative_path = None;
+            return install.validate_generic_install();
+        }
+        if self.capture_root_relative_path.is_some() {
             return Err(ScenarioCompileError::InvalidCompiledProfile);
         }
         if self.is_generic_install_only() {
@@ -971,6 +1057,7 @@ pub fn compile_notepad_plus_plus_msi_scenario(
         interactive_document: None,
         operator_artifact: None,
         reviewed_entry_point: None,
+        capture_root_relative_path: None,
     };
     if interactive_seconds.is_some() {
         compiled.schema_version = "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha7".into();
@@ -1098,6 +1185,178 @@ mod tests {
             },
         };
         (project, reviewed)
+    }
+
+    #[test]
+    fn reviewed_capture_commits_root_and_entry_without_launch_authority() {
+        let (mut project, reviewed) = reviewed_test_project();
+        project.scenarios[0].steps = vec![ScenarioStep::Install];
+        let capture =
+            compile_reviewed_msi_capture(&project, "first-run", "fresh", &reviewed, "Vendor")
+                .unwrap();
+        assert!(capture.is_reviewed_capture());
+        assert!(capture.uses_generic_installer());
+        assert!(!capture.is_reviewed_launch());
+        assert!(!capture.is_generic_install_only());
+        assert!(capture.launch_path.is_empty());
+        assert_eq!(capture.install_timeout_seconds, 300);
+        capture.validate().unwrap();
+        let wire = serde_json::to_value(&capture).unwrap();
+        assert_eq!(wire["captureRootRelativePath"], "Vendor");
+        let reread: CompiledMsiScenario = serde_json::from_value(wire).unwrap();
+        assert_eq!(reread, capture);
+        for wrong in [
+            "",
+            "vendor",
+            "Other",
+            "Vendor\\",
+            "Vendor\\..",
+            "Vendor\\Tool.exe",
+            "Vendor:stream",
+            "VENDOR~1",
+            "Vendor/Other",
+            "CON",
+        ] {
+            assert!(
+                compile_reviewed_msi_capture(&project, "first-run", "fresh", &reviewed, wrong)
+                    .is_err(),
+                "{wrong}"
+            );
+        }
+        let mut tampered = capture.clone();
+        tampered.launch_path = "unexpected.exe".into();
+        assert!(tampered.validate().is_err());
+        let generic = compile_generic_msi_install(&project, "first-run", None, true).unwrap();
+        assert!(
+            serde_json::to_value(&generic)
+                .unwrap()
+                .get("captureRootRelativePath")
+                .is_none()
+        );
+        let mut tampered = generic;
+        tampered.capture_root_relative_path = Some("Vendor".into());
+        assert!(tampered.validate().is_err());
+        assert!(
+            compile_reviewed_msi_capture(
+                &project,
+                "first-run",
+                &reviewed.source_run_id,
+                &reviewed,
+                "Vendor"
+            )
+            .is_err()
+        );
+        project.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        assert!(
+            compile_reviewed_msi_capture(&project, "first-run", "fresh", &reviewed, "Vendor")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn reviewed_capture_matches_fresh_discovery_and_exact_archive_manifest() {
+        use aiw_probe::{
+            PORTABLE_MANIFEST_SCHEMA, PortableContentEntry, PortableContentEntryKind,
+            PortableContentManifest,
+        };
+        let (mut project, reviewed) = reviewed_test_project();
+        project.scenarios[0].steps = vec![ScenarioStep::Install];
+        let capture =
+            compile_reviewed_msi_capture(&project, "first-run", "fresh", &reviewed, "Vendor")
+                .unwrap();
+        let request = crate::ImportedMsiGuestRequest::new(
+            "fresh",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            "b".repeat(64),
+            "c".repeat(64),
+            capture,
+            reviewed.installer_sha256.clone(),
+            1024,
+            "d".repeat(64),
+        )
+        .unwrap();
+        assert_eq!(
+            request.schema_version,
+            crate::REVIEWED_MSI_CAPTURE_REQUEST_VERSION
+        );
+        let fresh = crate::MsiInstallDiscovery {
+            product_code: reviewed.product_code.clone(),
+            before_install: crate::MsiMachineProductState::NotRegistered,
+            after_install: crate::MsiMachineProductState::Installed,
+            candidates: vec![reviewed.candidate.clone()],
+            candidate_scan_complete: true,
+            reported_executable_outside_launch_root: false,
+            current_user: None,
+        };
+        let entries = vec![PortableContentEntry {
+            relative_path: "Tool.exe".into(),
+            kind: PortableContentEntryKind::File,
+            size_bytes: reviewed.candidate.size_bytes,
+            sha256: Some(reviewed.candidate.sha256.clone()),
+        }];
+        let payload = crate::MsiCapturedPayload {
+            root_relative_path: "Vendor".into(),
+            manifest: PortableContentManifest {
+                schema_version: PORTABLE_MANIFEST_SCHEMA.into(),
+                root_path: String::new(),
+                manifest_sha256: crate::assessment::assessment_manifest_sha256(&entries),
+                total_size_bytes: reviewed.candidate.size_bytes,
+                entries,
+            },
+            archive_sha256: "f".repeat(64),
+            archive_size_bytes: 1024,
+        };
+        let result =
+            crate::ImportedMsiScenarioResult::captured(&request, fresh.clone(), payload.clone())
+                .unwrap();
+        result.validate_for_request(&request).unwrap();
+        assert!(crate::ImportedMsiScenarioResult::discovered(&request, fresh.clone()).is_err());
+        let mut changed = fresh;
+        changed.candidates[0].sha256 = "0".repeat(64);
+        assert!(
+            crate::ImportedMsiScenarioResult::captured(&request, changed, payload.clone()).is_err()
+        );
+        for bad in [
+            crate::MsiCapturedPayload {
+                root_relative_path: "Other".into(),
+                ..payload.clone()
+            },
+            crate::MsiCapturedPayload {
+                archive_size_bytes: 0,
+                ..payload.clone()
+            },
+            crate::MsiCapturedPayload {
+                archive_size_bytes: crate::MAX_MSI_CAPTURE_ARCHIVE_BYTES + 1,
+                ..payload.clone()
+            },
+            crate::MsiCapturedPayload {
+                manifest: PortableContentManifest {
+                    root_path: "C:\\unexpected".into(),
+                    ..payload.manifest.clone()
+                },
+                ..payload.clone()
+            },
+            crate::MsiCapturedPayload {
+                manifest: PortableContentManifest {
+                    manifest_sha256: "0".repeat(64),
+                    ..payload.manifest.clone()
+                },
+                ..payload.clone()
+            },
+        ] {
+            let tampered = crate::ImportedMsiScenarioResult {
+                captured_payload: Some(bad),
+                ..result.clone()
+            };
+            assert!(tampered.validate_for_request(&request).is_err());
+        }
+        let tampered = crate::ImportedMsiScenarioResult {
+            captured_payload: None,
+            ..result
+        };
+        assert!(tampered.validate_for_request(&request).is_err());
     }
 
     #[test]

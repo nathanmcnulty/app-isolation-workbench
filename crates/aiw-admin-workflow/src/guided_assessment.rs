@@ -2,10 +2,10 @@
 //! does not prepare, approve, execute, or introduce another assessment format.
 use super::*;
 use aiw_probe::{PortableContentEntry, PortableContentEntryKind, PortableContentManifest};
-pub use aiw_provider_wsb::assessment::AssessmentMode;
 use aiw_provider_wsb::assessment::{
     self, AssessmentAssertion, AssessmentAssertionTarget, AssessmentSettings,
 };
+pub use aiw_provider_wsb::assessment::{AssessmentMode, safe_assessment_relative_path};
 use aiw_schema::{
     ApplicationArchitecture, Assertions, Candidate, CandidateConfiguration, CandidateType,
     EntryPoint, FileApplicationSource, IsolationIntent, NetworkIntent,

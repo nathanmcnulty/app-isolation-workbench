@@ -240,29 +240,15 @@ pub fn build_assessment_bundle(
 ) -> Result<AssessmentBundleManifest, AssessmentBundleError> {
     validate_spec(spec)?;
     let root = root.as_ref();
-    let root_metadata =
-        fs::symlink_metadata(root).map_err(|source| AssessmentBundleError::RootMetadata {
-            path: root.to_path_buf(),
-            source,
-        })?;
-    if !root_metadata.is_dir()
-        || root_metadata.file_type().is_symlink()
-        || has_reparse_point(&root_metadata)
-    {
-        return Err(AssessmentBundleError::InvalidRoot(root.to_path_buf()));
-    }
-    let canonical_root =
-        fs::canonicalize(root).map_err(|source| AssessmentBundleError::RootCanonicalization {
-            path: root.to_path_buf(),
-            source,
-        })?;
+    let canonical_root = ordinary_canonical_root(root)?;
 
     let mut specs: Vec<_> = spec.artifacts.iter().collect();
     specs.sort_by_key(|artifact| artifact.path.to_ascii_lowercase());
     let mut artifacts = Vec::with_capacity(specs.len());
     let mut total_bytes = 0_u64;
     for artifact in specs {
-        let (size_bytes, sha256) = hash_artifact(root, &canonical_root, &artifact.path)?;
+        let (size_bytes, sha256) =
+            hash_artifact(root, &canonical_root, &artifact.path, MAX_ARTIFACT_BYTES)?;
         total_bytes =
             total_bytes
                 .checked_add(size_bytes)
@@ -301,6 +287,44 @@ pub fn build_assessment_bundle(
     };
     manifest.bundle_root_hash = calculate_bundle_root_hash(&manifest)?;
     Ok(manifest)
+}
+
+/// Measure one bounded ordinary file under an ordinary root. This provides
+/// only byte extent and digest, not bundle eligibility, evidence classification,
+/// an assessment manifest, or permission to export the bytes. In particular,
+/// assessment bundles still reject their existing forbidden extensions.
+pub fn measure_ordinary_file(
+    root: impl AsRef<Path>,
+    relative_path: &str,
+    maximum_bytes: u64,
+) -> Result<(u64, String), AssessmentBundleError> {
+    validate_artifact_path(relative_path)?;
+    let root = root.as_ref();
+    let canonical_root = ordinary_canonical_root(root)?;
+    hash_artifact(
+        root,
+        &canonical_root,
+        relative_path,
+        maximum_bytes.min(MAX_ARTIFACT_BYTES),
+    )
+}
+
+fn ordinary_canonical_root(root: &Path) -> Result<PathBuf, AssessmentBundleError> {
+    let root_metadata =
+        fs::symlink_metadata(root).map_err(|source| AssessmentBundleError::RootMetadata {
+            path: root.to_path_buf(),
+            source,
+        })?;
+    if !root_metadata.is_dir()
+        || root_metadata.file_type().is_symlink()
+        || has_reparse_point(&root_metadata)
+    {
+        return Err(AssessmentBundleError::InvalidRoot(root.to_path_buf()));
+    }
+    fs::canonicalize(root).map_err(|source| AssessmentBundleError::RootCanonicalization {
+        path: root.to_path_buf(),
+        source,
+    })
 }
 
 pub fn verify_assessment_bundle(
@@ -417,6 +441,7 @@ fn hash_artifact(
     root: &Path,
     canonical_root: &Path,
     relative_path: &str,
+    maximum_bytes: u64,
 ) -> Result<(u64, String), AssessmentBundleError> {
     let segments: Vec<_> = relative_path.split('/').collect();
     let mut path = root.to_path_buf();
@@ -468,11 +493,11 @@ fn hash_artifact(
             relative_path.to_owned(),
         ));
     }
-    if metadata.len() > MAX_ARTIFACT_BYTES {
+    if metadata.len() > maximum_bytes {
         return Err(AssessmentBundleError::ArtifactTooLarge {
             path: relative_path.to_owned(),
             actual: metadata.len(),
-            maximum: MAX_ARTIFACT_BYTES,
+            maximum: maximum_bytes,
         });
     }
 
@@ -490,11 +515,11 @@ fn hash_artifact(
             break;
         }
         size_bytes += count as u64;
-        if size_bytes > MAX_ARTIFACT_BYTES {
+        if size_bytes > maximum_bytes {
             return Err(AssessmentBundleError::ArtifactTooLarge {
                 path: relative_path.to_owned(),
                 actual: size_bytes,
-                maximum: MAX_ARTIFACT_BYTES,
+                maximum: maximum_bytes,
             });
         }
         hasher.update(&buffer[..count]);
@@ -732,6 +757,34 @@ mod tests {
             let input = spec(vec![artifact(path, ArtifactRole::DiagnosticLog)]);
             assert!(build_assessment_bundle(&root.0, &input).is_err());
         }
+    }
+
+    #[test]
+    fn ordinary_measurement_does_not_make_private_archive_bundle_eligible() {
+        let root = TestRoot::new();
+        root.write("capture.zip", b"opaque private bytes");
+        assert_eq!(
+            measure_ordinary_file(&root.0, "capture.zip", 1024).unwrap(),
+            (
+                b"opaque private bytes".len() as u64,
+                hex::encode(Sha256::digest(b"opaque private bytes"))
+            )
+        );
+        assert!(matches!(
+            measure_ordinary_file(&root.0, "capture.zip", 2),
+            Err(AssessmentBundleError::ArtifactTooLarge { .. })
+        ));
+        assert!(matches!(
+            measure_ordinary_file(&root.0, "../capture.zip", 1024),
+            Err(AssessmentBundleError::UnsafeArtifactPath(_))
+        ));
+        assert!(matches!(
+            build_assessment_bundle(
+                &root.0,
+                &spec(vec![artifact("capture.zip", ArtifactRole::ScenarioResults)])
+            ),
+            Err(AssessmentBundleError::ForbiddenArtifactType(_))
+        ));
     }
 
     #[test]

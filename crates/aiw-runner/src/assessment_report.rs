@@ -9,7 +9,11 @@ fn verify_historical_scenario(
     recorded
         .validate()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let generic = if recorded.is_current_user_msi() {
+    let generic = if recorded.is_reviewed_capture() {
+        Some(preparation::recompile_msi_capture(
+            recorded, project, run_id,
+        ))
+    } else if recorded.is_current_user_msi() {
         Some(aiw_provider_wsb::compile_current_user_msi_install(
             project,
             &recorded.scenario_id,
@@ -101,6 +105,8 @@ pub struct WsbMsiAssessmentReport {
     pub receipt_sha256: String,
     pub evidence_root_hash: String,
     pub scenario: aiw_provider_wsb::ImportedMsiScenarioResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_reviewed_entry_point: Option<aiw_provider_wsb::MsiReviewedEntryPoint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub application_token: Option<aiw_provider_wsb::ImportedMsiApplicationToken>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,6 +206,7 @@ impl WsbMsiAssessmentReport {
             .as_ref()
             .filter(|_| {
                 self.recorded_cleanup_verified
+                    && self.scenario.captured_payload.is_none()
                     && self.scenario.launch_process_id == 0
                     && self.scenario.status
                         == aiw_provider_wsb::ImportedMsiScenarioStatus::Succeeded
@@ -874,6 +881,7 @@ pub(crate) enum MsiRunReportScope<'a> {
     Any,
     ReviewedOperatorSession,
     ReviewedLaunch,
+    ReviewedCapture,
     Bundle(
         &'a aiw_probe::ApplicationFileImportReceipt,
         &'a aiw_provider_wsb::CompiledMsiScenario,
@@ -978,6 +986,11 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         {
             return Err(RunnerError::Receipt(
                 "run does not use a reviewed MSI operator session".into(),
+            ));
+        }
+        MsiRunReportScope::ReviewedCapture if !msi.scenario.is_reviewed_capture() => {
+            return Err(RunnerError::Receipt(
+                "run does not use reviewed MSI captured payload".into(),
             ));
         }
         MsiRunReportScope::ReviewedLaunch if !msi.scenario.is_reviewed_launch() => {
@@ -1138,6 +1151,11 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         )));
     }
     add_msi_output_artifact_expectation(&mut expectation, &msi.scenario);
+    let capture_custody = if msi.scenario.is_reviewed_capture() {
+        Some(msi_capture::hold_capture_output(&held.output_path())?)
+    } else {
+        None
+    };
     use std::os::windows::fs::OpenOptionsExt;
     let mut _output_files = ["completion.json", "scenario-result.json", "evidence.jsonl"]
         .into_iter()
@@ -1162,7 +1180,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
                 .map_err(|_| RunnerError::Drift)?,
         );
     }
-    let verified = verify_completion_receipt(held.output_path(), &expectation)
+    let verified = verify_msi_completion(&held.output_path(), &expectation, &msi.scenario)
         .map_err(|e| RunnerError::Receipt(e.to_string()))?;
     if !verified.successful
         || before.result.evidence_root.as_deref() != Some(&verified.evidence_root_hash)
@@ -1171,12 +1189,14 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
             "completion differs from committed result".to_owned(),
         ));
     }
-    let scenario: aiw_provider_wsb::ImportedMsiScenarioResult =
-        read_bounded_json(&held.output_path().join("scenario-result.json"), 64 * 1024)?;
+    let scenario: aiw_provider_wsb::ImportedMsiScenarioResult = read_bounded_json(
+        &held.output_path().join("scenario-result.json"),
+        msi_result_limit(&msi.scenario),
+    )?;
     let document_transfer = msi_document::verify_output(&held.output_path(), &request, &scenario)?;
     let evidence_bytes = read_bounded_bytes(
         &held.output_path().join("evidence.jsonl"),
-        aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64,
+        msi_evidence_limit(&msi.scenario),
     )?;
     aiw_provider_wsb::verify_msi_install_discovery(
         &evidence_bytes,
@@ -1297,9 +1317,24 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
             },
         )));
     }
+    if let Some(files) = capture_custody {
+        for file in files {
+            file.revalidate().map_err(|_| RunnerError::Drift)?;
+        }
+    }
     Ok(WsbMsiRunReport::CompletedAssessment(Box::new(
         WsbMsiAssessmentReport {
-            schema_version: "aiw.dev/wsb-msi-assessment-report/v0alpha11".into(),
+            schema_version: if msi.scenario.is_reviewed_capture() {
+                "aiw.dev/wsb-msi-assessment-report/v0alpha12"
+            } else {
+                "aiw.dev/wsb-msi-assessment-report/v0alpha11"
+            }
+            .into(),
+            capture_reviewed_entry_point: if msi.scenario.is_reviewed_capture() {
+                msi.scenario.reviewed_entry_point.clone()
+            } else {
+                None
+            },
             launch_profile_sha256: msi
                 .launch_profile
                 .as_ref()

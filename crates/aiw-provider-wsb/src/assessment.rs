@@ -243,7 +243,7 @@ pub fn assessment_manifest_sha256(entries: &[PortableContentEntry]) -> String {
     hex::encode(digest.finalize())
 }
 
-fn validate_manifest(manifest: &PortableContentManifest) -> CompileResult<()> {
+pub(crate) fn validate_manifest(manifest: &PortableContentManifest) -> CompileResult<()> {
     if manifest.schema_version != aiw_probe::PORTABLE_MANIFEST_SCHEMA
         || manifest.entries.is_empty()
         || manifest.entries.len() > MAX_ENTRIES
