@@ -37,3 +37,17 @@ On December 30, 2026, [run 52656827354](https://github.com/nathanmcnulty/app-iso
 Source: `dbdde3df4bf799c91be8f0eae7625d733cccd9d3`. This was a signing verification, not an installation, isolation assessment or release. The one-time workflow was retired; normal verification needs no access to this signing identity.
 
 For a verified full-trust or restricted candidate's next standalone development test (root-token observation, not an isolation claim), see [Test a signed MSIX in the disposable worker](SIGNED-MSIX-LIFECYCLE.md).
+
+### Restricted AppContainer control
+
+[Run 52668794683](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/52668794683) at `ca291d06e244284573b3520c48397468c0157e43` built the fixed first-party `AIW.RestrictedLifecycleControl` and signed a copy. Its V1 plan has `fullTrust=false`; the signed manifest declares `windows.partialTrustApplication` and no capabilities. Both the credential-free hosted verifier and a second Windows machine verified the same full publisher above, valid signature, trusted RFC 3161 timestamp and unchanged payload.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Original unsigned MSIX | `67a6d0855c8e0ca0d2a2f91d28d4728f3fee587c346a5f7b43e57b4f2d1f2fc7` |
+| Signed copy | `55d89902215de764caa08980865d6e93de2006e3aaa747af57ca74a47eeac18c` |
+| Unchanged logical content | `61028bee2575c6e55445c15327e76396ee1c791535c35b013c8de3d0dbd9f7fb` |
+| Approved plan | `3a9fe56efb27190e6c8b04ee4bb693abfd33cb0ea388fdc2bb9e758fc636563c` |
+| Manifest | `b4f4aeff0029d3d5cecb34b337c7df7ffc9af8a8d6e9d18cb796de9f14658dec` |
+
+The one-time signing workflow was removed. This receipt covers the candidate and its declared mode only: no installation, activation, process-token observation or release occurred in the signing run.

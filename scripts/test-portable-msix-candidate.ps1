@@ -16,6 +16,7 @@ function Expect-Refusal([scriptblock]$Action,[string]$Reason) {
 try {
     . (Join-Path $PSScriptRoot 'local-directory.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
+    . (Join-Path $PSScriptRoot 'machine-sdk.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     $wrongSdk=Join-Path $root 'sdk-fixture'
     Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'Pinned MakeAppx is missing'

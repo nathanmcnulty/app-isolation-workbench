@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 pub const RECEIPT_SCHEMA: &str = "aiw.dev/portable-msix-receipts/v1";
 const RECEIPT_LIMIT: u64 = 4 * 1024 * 1024;
-const FRAGMENTS: [&str; 5] = [
+const FRAGMENTS: [&str; 6] = [
     include_str!("../../../scripts/powershell-runtime.ps1"),
     include_str!("../../../scripts/local-directory.ps1"),
     include_str!("../../../scripts/portable-msix-manifest.ps1"),
+    include_str!("../../../scripts/machine-sdk.ps1"),
     include_str!("../../../scripts/portable-msix-verification.ps1"),
     include_str!("../../../scripts/signed-portable-msix-verification.ps1"),
 ];

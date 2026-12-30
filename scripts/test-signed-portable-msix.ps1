@@ -2,6 +2,8 @@
 #Requires -PSEdition Core
 # Test fixtures only: ephemeral signing key, never enrolled or trusted.
 function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$AlternateUnsigned) {
+    . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
+    . (Join-Path $PSScriptRoot 'signed-portable-msix-verification.ps1')
     $entry=Join-Path $PSScriptRoot 'Test-AiwSignedPortableMsix.ps1'
     $signed=Join-Path $Root 'signed-copy.msix'
     Copy-Item -LiteralPath $Receipt.path -Destination $signed
@@ -18,11 +20,10 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
             $pfx=Join-Path $Root 'temporary-test-signer.pfx'
             $secret=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
             [IO.File]::WriteAllBytes($pfx,$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$secret))
-            $kits=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10).KitsRoot10
-            $make=Get-ChildItem -Path (Join-Path $kits 'bin\10.*\x64\makeappx.exe') -File |
-                Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -ieq $Review.plan.makeAppxSha256 } | Select-Object -First 1
-            if (-not $make) { throw 'Native control requires the reviewed installed x64 Windows SDK.' }
-            $tool=Join-Path $make.DirectoryName 'signtool.exe'
+            # Both fixture tools use the same installed SDK lookup as their product entry points.
+            $make=Get-AiwPortableMsixTool
+            if ($make.sha256 -cne $Review.plan.makeAppxSha256) { throw 'Native control requires the just-reviewed x64 Windows SDK.' }
+            $tool=Get-AiwSignedCopySignTool
             $heldTool=[IO.File]::OpenRead($tool)
             try {
                 $toolTrust=Get-AuthenticodeSignature -LiteralPath $tool
@@ -37,7 +38,7 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
                 foreach ($foot in '[Content_Types].xml','AppxBlockMap.xml') { [IO.File]::Delete((Join-Path $stage $foot)) }
                 [IO.File]::WriteAllText((Join-Path $stage 'App/data.txt'),'different data')
                 $different=Join-Path $Root 'different-signed.msix'
-                $log=& $make.FullName pack /d $stage /p $different /h SHA256 /nc 2>&1
+                $log=& $make.path pack /d $stage /p $different /h SHA256 /nc 2>&1
                 if ($LASTEXITCODE) { throw 'Building the independent different-content control failed.' }
                 $log=& $tool sign /fd SHA256 /f $pfx /p $secret $different 2>&1
                 if ($LASTEXITCODE) { throw 'Signing the different-content control failed.' }
@@ -45,8 +46,6 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
             } finally { $heldTool.Dispose(); [IO.File]::Delete($pfx) }
         } finally { $cert.Dispose() }
     } finally { $key.Dispose() }
-    . (Join-Path $PSScriptRoot 'signed-portable-msix-verification.ps1')
-    . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     # Exercise the documented CLI JSON receipt roundtrip AND reordered native JSON,
     # including payload records. Keys are unordered, but array order still matters.
