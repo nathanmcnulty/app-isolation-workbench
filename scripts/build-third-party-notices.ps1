@@ -64,6 +64,7 @@ function Read-OrdinaryText([string]$Root, [string]$Relative, [long]$MaximumBytes
     [pscustomobject]@{ sha256=(Hash-Bytes $bytes); text=$utf8.GetString($bytes) }
 }
 function Find-LicenseFiles([string]$Root, [string]$Declared) {
+    if ([IO.File]::GetAttributes($Root) -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected source package refused' }
     $options = [IO.EnumerationOptions]::new()
     $options.RecurseSubdirectories = $true
     $options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
@@ -96,10 +97,13 @@ if ($SelfTest) {
 }
 
 $root = [IO.Path]::GetFullPath($RepositoryRoot)
-$head = (& git --no-optional-locks -C $root rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $head -cne $SourceRevision) { throw 'Notice source revision does not match checkout' }
-$changes = & git --no-optional-locks -C $root status --porcelain=v1 --untracked-files=no
-if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Notice source checkout has tracked changes' }
+function Assert-NoticeSource {
+    $head = (& git --no-optional-locks -C $root rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $head -cne $SourceRevision) { throw 'Notice source revision does not match checkout' }
+    $changes = & git --no-optional-locks -C $root status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Notice source checkout has tracked changes' }
+}
+Assert-NoticeSource
 $overrides = Get-Content -LiteralPath (Join-Path $root 'packaging\desktop\dependency-notice-overrides.json') -Raw | ConvertFrom-Json -Depth 20
 $unresolved = [Collections.Generic.List[string]]::new()
 $release = @(
@@ -242,6 +246,7 @@ try {
         }
     }
 } finally { Pop-Location }
+Assert-NoticeSource
 
 # A Cargo graph cannot identify actual selected SDK/MSVC libraries or
 # establish redistribution rights. Candidate generation is not a legal conclusion.
