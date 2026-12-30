@@ -1467,6 +1467,55 @@ impl NestedOperatorChild {
     }
 }
 
+/// Exact held process population observed while the reviewed installer is
+/// still suspended. Includes the trusted broker and any already-present
+/// outer-job infrastructure; no image-name exemptions or PID-only authority.
+pub(crate) struct HeldBrokerMembers {
+    installer: (u32, u64),
+    members: Vec<HeldBrokerMember>,
+}
+
+struct HeldBrokerMember {
+    identity: (u32, u64),
+    process: OwnedHandle,
+}
+
+fn held_process_identity(process: &OwnedHandle) -> Result<(u32, u64), GuestMsiExecutionError> {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetProcessId, GetProcessTimes},
+    };
+    let handle = raw_handle(process);
+    let pid = unsafe { GetProcessId(handle) };
+    let (mut birth, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    unsafe { GetProcessTimes(handle, &mut birth, &mut exit, &mut kernel, &mut user) }.map_err(
+        |e| GuestMsiExecutionError::Process(format!("held broker member lifetime: {e}")),
+    )?;
+    let creation = (u64::from(birth.dwHighDateTime) << 32) | u64::from(birth.dwLowDateTime);
+    if pid == 0 || creation == 0 {
+        return Err(GuestMsiExecutionError::Process(
+            "held broker member identity absent".into(),
+        ));
+    }
+    Ok((pid, creation))
+}
+
+fn held_root_exit_code(process: &OwnedHandle) -> Result<u32, GuestMsiExecutionError> {
+    if unsafe { WaitForSingleObject(raw_handle(process), 0) } != WAIT_OBJECT_0 {
+        return Err(GuestMsiExecutionError::Process(
+            "held root has not signaled".into(),
+        ));
+    }
+    let mut code = 1;
+    unsafe { GetExitCodeProcess(raw_handle(process), &mut code) }
+        .map_err(|e| GuestMsiExecutionError::Process(format!("held root exit code: {e}")))?;
+    Ok(code)
+}
 pub(crate) struct GuestProcess {
     job: ScenarioJob,
     process: OwnedHandle,
@@ -1944,6 +1993,181 @@ impl GuestProcess {
         Ok(assigned.as_bool())
     }
 
+    pub(crate) fn verify_held_root_live(&self) -> Result<(), GuestMsiExecutionError> {
+        if unsafe { WaitForSingleObject(raw_handle(&self.process), 0) } != WAIT_TIMEOUT {
+            return Err(GuestMsiExecutionError::Process(format!(
+                "held installed broker root is not live; exit={:?}",
+                held_root_exit_code(&self.process)
+            )));
+        }
+        if !self.is_in_owned_job()? {
+            return Err(GuestMsiExecutionError::Process(
+                "held broker root lost its owned job".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn complete_owned_member_ids(&self) -> Result<Vec<u32>, GuestMsiExecutionError> {
+        let list = self.job.member_pid_list().map_err(|e| {
+            GuestMsiExecutionError::Process(format!("bounded outer broker job members: {e}"))
+        })?;
+        if list.assigned != list.returned || list.returned as usize > MAX_DIAGNOSTIC_JOB_PIDS {
+            return Err(GuestMsiExecutionError::Process(format!(
+                "incomplete outer broker job roster: assigned={}, returned={}",
+                list.assigned, list.returned
+            )));
+        }
+        let mut ids = Vec::with_capacity(list.returned as usize);
+        for &pid in &list.pids[..list.returned as usize] {
+            let pid = u32::try_from(pid).ok().filter(|&p| p != 0).ok_or_else(|| {
+                GuestMsiExecutionError::Process("invalid outer job member PID".into())
+            })?;
+            if ids.contains(&pid) {
+                return Err(GuestMsiExecutionError::Process(
+                    "duplicate outer job member PID".into(),
+                ));
+            }
+            ids.push(pid);
+        }
+        Ok(ids)
+    }
+
+    /// Record outer-job members before allowing any installer code to run.
+    /// Other than the exact suspended installer, any already present member
+    /// must have a held measured lifetime and actual outer membership.
+    pub(crate) fn capture_broker_members(
+        &self,
+        installer: &OwnedHandle,
+    ) -> Result<HeldBrokerMembers, GuestMsiExecutionError> {
+        use windows::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+        self.verify_held_root_live()?;
+        let installer_id = held_process_identity(installer)?;
+        let broker_id = held_process_identity(&self.process)?;
+        if installer_id == broker_id
+            || !self.owns_process(installer)?
+            || unsafe { WaitForSingleObject(raw_handle(installer), 0) } != WAIT_TIMEOUT
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "initial installer identity or outer membership differs".into(),
+            ));
+        }
+        let mut members = Vec::new();
+        for pid in self.complete_owned_member_ids()? {
+            if pid == installer_id.0 {
+                continue;
+            }
+            let process = if pid == broker_id.0 {
+                self.process
+                    .try_clone()
+                    .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?
+            } else {
+                let handle = unsafe {
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        false,
+                        pid,
+                    )
+                }
+                .map_err(|e| {
+                    GuestMsiExecutionError::Process(format!(
+                        "pre-resume outer member {pid} unavailable: {e}"
+                    ))
+                })?;
+                unsafe { OwnedHandle::from_raw_handle(handle.0) }
+            };
+            let identity = held_process_identity(&process)?;
+            if identity.0 != pid
+                || !self.owns_process(&process)?
+                || unsafe { WaitForSingleObject(raw_handle(&process), 0) } != WAIT_TIMEOUT
+            {
+                return Err(GuestMsiExecutionError::Process(format!(
+                    "pre-resume outer member {pid} changed or unavailable"
+                )));
+            }
+            members.push(HeldBrokerMember { identity, process });
+        }
+        if !members.iter().any(|m| m.identity == broker_id) {
+            return Err(GuestMsiExecutionError::Process(
+                "held broker missing from pre-resume outer roster".into(),
+            ));
+        }
+        Ok(HeldBrokerMembers {
+            installer: installer_id,
+            members,
+        })
+    }
+
+    /// Gate second-stage authorization on independently settled inner custody,
+    /// not a scalar outer-job accounting count. Outer members must reconcile
+    /// to exact held pre-resume lifetimes or the same now-ended installer.
+    pub(crate) fn verify_settled_installer(
+        &self,
+        installer: &GuestProcess,
+        retained_root: &OwnedHandle,
+        baseline: &HeldBrokerMembers,
+    ) -> Result<(), GuestMsiExecutionError> {
+        self.verify_held_root_live()?;
+        if held_process_identity(installer.held_process())? != baseline.installer
+            || held_process_identity(retained_root)? != baseline.installer
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "same held installer lifetime required for application authorization".into(),
+            ));
+        }
+        if held_root_exit_code(installer.held_process())? != 0
+            || held_root_exit_code(retained_root)? != 0
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "held installer did not exit successfully".into(),
+            ));
+        }
+        let inner = installer.active_processes()?;
+        if inner != 0 {
+            return Err(GuestMsiExecutionError::Process(format!(
+                "installer inner job still active: {inner}"
+            )));
+        }
+        let broker_id = held_process_identity(&self.process)?;
+        let ids = self.complete_owned_member_ids()?;
+        if !ids.contains(&broker_id.0) {
+            return Err(GuestMsiExecutionError::Process(
+                "live held broker missing from application-stage outer roster".into(),
+            ));
+        }
+        for pid in ids {
+            // Retained signaled roots cannot be replaced by a new same-PID
+            // lifetime while these exact handles remain held.
+            if pid == baseline.installer.0 {
+                continue;
+            }
+            let member = baseline
+                .members
+                .iter()
+                .find(|m| m.identity.0 == pid)
+                .ok_or_else(|| {
+                    GuestMsiExecutionError::Process(format!(
+                        "unexpected outer broker job member {pid}; {:?}",
+                        self.diagnostic_processes()
+                    ))
+                })?;
+            if held_process_identity(&member.process)? != member.identity {
+                return Err(GuestMsiExecutionError::Process(format!(
+                    "held outer member {pid} lifetime changed"
+                )));
+            }
+            match unsafe { WaitForSingleObject(raw_handle(&member.process), 0) } {
+                WAIT_TIMEOUT if self.owns_process(&member.process)? => {}
+                WAIT_OBJECT_0 if pid != broker_id.0 => {}
+                _ => {
+                    return Err(GuestMsiExecutionError::Process(format!(
+                        "held outer member {pid} unresolved"
+                    )));
+                }
+            }
+        }
+        self.verify_held_root_live()
+    }
     /// The ordinary installed-workflow broker remains in the outer owned
     /// kill-on-close job through the installer. Each exact duplicated child
     /// enters a separate nested job before it can run; no breakaway flags.
@@ -2680,12 +2904,12 @@ mod tests {
 
     #[test]
     fn installed_broker_nested_child_requires_outer_membership_and_settles_exact_root() {
-        // Only the fixed inert native exit-42 control is used here. Hold both
+        // Only the fixed inert native exit-0 control is used here. Hold both
         // roots suspended so job membership is tested independently of timing.
         fn suspended_control() -> OperatorSuspendedChild {
             let application = wide(PRIMARY_CONTROL_IMAGE).unwrap();
             let mut command = wide(&aiw_windows_command_line::join_arguments(
-                std::iter::once(PRIMARY_CONTROL_IMAGE).chain(PRIMARY_CONTROL_ARGUMENTS),
+                std::iter::once(PRIMARY_CONTROL_IMAGE).chain(["/d", "/c", "exit 0"]),
             ))
             .unwrap();
             let startup = STARTUPINFOW {
@@ -2735,27 +2959,70 @@ mod tests {
         let refusal = broker.nest_operator_child(outsider);
         terminate_unassigned_process(&outsider_root).unwrap();
         assert!(refusal.is_err());
+        let assign_outer = |process: &OperatorSuspendedChild| {
+            if let Err(error) =
+                unsafe { AssignProcessToJobObject(broker.job.raw(), raw_handle(&process.process)) }
+            {
+                terminate_unassigned_process(&process.process).unwrap();
+                panic!("assign inert outer member: {error}");
+            }
+        };
+        // One exact pre-resume infrastructure process makes the actual outer
+        // active count non-unit after installer settlement.
+        let infrastructure = suspended_control();
+        assign_outer(&infrastructure);
         let child = suspended_control();
-        if let Err(error) =
-            unsafe { AssignProcessToJobObject(broker.job.raw(), raw_handle(&child.process)) }
-        {
-            terminate_unassigned_process(&child.process).unwrap();
-            panic!("assign inert nested root: {error}");
-        }
+        assign_outer(&child);
         let nested = broker.nest_operator_child(child).unwrap();
         assert!(broker.owns_process(nested.held_process()).unwrap());
         assert_eq!(
             unsafe { WaitForSingleObject(raw_handle(nested.held_process()), 0) },
             WAIT_TIMEOUT
         );
+        let retained = nested.held_process().try_clone().unwrap();
+        let baseline = broker
+            .capture_broker_members(nested.held_process())
+            .unwrap();
+        assert!(
+            broker
+                .verify_settled_installer(&nested.0, &retained, &baseline)
+                .is_err()
+        );
         let child = nested.resume(&broker).unwrap();
-        assert_eq!(child.wait_for_exit(Duration::from_secs(10)).unwrap(), 42);
+        assert_eq!(child.wait_for_exit(Duration::from_secs(10)).unwrap(), 0);
         child.verify_empty_after_success().unwrap();
         child.verify_held_root_signaled().unwrap();
-        assert_eq!(broker.active_processes().unwrap(), 1);
+        assert_eq!(broker.active_processes().unwrap(), 2);
+        broker
+            .verify_settled_installer(&child, &retained, &baseline)
+            .unwrap();
+        assert!(
+            broker
+                .verify_settled_installer(&child, &infrastructure.process, &baseline)
+                .is_err()
+        );
+        // An unexpected live member after the baseline must refuse even
+        // though the exact installer inner job/root already settled.
+        let unexpected = suspended_control();
+        assign_outer(&unexpected);
+        let failure = broker
+            .verify_settled_installer(&child, &retained, &baseline)
+            .unwrap_err();
+        assert!(
+            failure
+                .to_string()
+                .contains("unexpected outer broker job member")
+        );
         broker.cleanup().unwrap();
         broker.verify_held_root_signaled().unwrap();
+        verify_suspended_process_exit(&infrastructure.process).unwrap();
+        verify_suspended_process_exit(&unexpected.process).unwrap();
         assert_eq!(broker.active_processes().unwrap(), 0);
+        assert!(
+            broker
+                .verify_settled_installer(&child, &retained, &baseline)
+                .is_err()
+        );
     }
 
     #[test]

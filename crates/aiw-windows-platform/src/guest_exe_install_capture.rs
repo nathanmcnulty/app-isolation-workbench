@@ -151,7 +151,7 @@ fn execute_installed_operator(
 
 struct InstalledOperatorContext<'a> {
     user: &'a StandardUserSession,
-    broker: Option<&'a mut InstalledBroker>,
+    broker: Option<(&'a mut InstalledBroker, &'a GuestProcess)>,
     installer_authentication_id: Option<&'a str>,
     agent_session_id: u32,
     agent_user_sid: &'a str,
@@ -237,9 +237,9 @@ fn execute_installed_operator_in_session(
         };
         *child_unsettled = true;
         let (application, token) = match broker {
-            Some(broker) => {
+            Some((broker, installer)) => {
                 let (application, token, _) =
-                    broker.app(deadline, |handle, id| check(handle, Some(id)))?;
+                    broker.app(installer, deadline, |handle, id| check(handle, Some(id)))?;
                 (application, token)
             }
             None => GuestProcess::start_standard_user_checked(
@@ -637,7 +637,7 @@ pub fn execute_exe_install_capture(
                         &selected,
                         InstalledOperatorContext {
                             user,
-                            broker: Some(broker),
+                            broker: Some((broker, &child)),
                             installer_authentication_id: Some(installer_authentication_id),
                             agent_session_id,
                             agent_user_sid: &agent.user_sid,
