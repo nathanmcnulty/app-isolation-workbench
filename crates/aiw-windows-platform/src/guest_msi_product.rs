@@ -1080,7 +1080,9 @@ pub fn execute_machine_x86_msi_capture(
                 IntegrityLevel::High | IntegrityLevel::System
             )
     };
-    operation.validate().map_err(native)?;
+    operation
+        .validate()
+        .map_err(|error| native(error.to_string()))?;
     if !operation.is_machine_x86_capture() {
         return Err(failure("machine x86 capture contract", ERROR_INVALID_DATA));
     }
