@@ -89,7 +89,7 @@ impl HeldPowerShell {
 #[derive(Clone, Copy)]
 enum CaptureProfile {
     RuntimeObservation,
-    LifecycleWorker,
+    LifecycleWorker { operator_seconds: Option<u32> },
     ControllerPackage,
 }
 
@@ -112,8 +112,14 @@ impl CaptureProfile {
                 pipe_grace: Duration::from_secs(1),
                 timeout_message: "PowerShell runtime proof exceeded 45 seconds",
             },
-            Self::LifecycleWorker => CapturePolicy {
-                deadline: Some(Duration::from_secs(300)),
+            Self::LifecycleWorker { operator_seconds } => CapturePolicy {
+                // Preserve the basic deadline. Only an explicit validated
+                // operator task adds the window wait and reviewed use time.
+                deadline: Some(Duration::from_secs(
+                    300 + operator_seconds.map_or(0, |seconds| {
+                        u64::from(seconds) + u64::from(aiw_probe::SIGNED_MSIX_WINDOW_WAIT_SECONDS)
+                    }),
+                )),
                 stream_limit: Some(256 * 1024),
                 poll: Duration::from_millis(50),
                 pipe_grace: Duration::from_secs(2),
@@ -304,7 +310,11 @@ fn capture_fixed_observation(command: &str) -> Result<Vec<u8>, Box<dyn std::erro
 pub(crate) fn capture_lifecycle_worker(
     script: &crate::signed_msix_lifecycle::VerifiedLifecycleScript,
     input: Vec<u8>,
+    operator_use: Option<&aiw_probe::SignedMsixOperatorUse>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if let Some(operator) = operator_use {
+        operator.validate()?;
+    }
     let runtime = HeldPowerShell::observe()?;
     script.revalidate()?;
     runtime.revalidate()?;
@@ -322,7 +332,10 @@ pub(crate) fn capture_lifecycle_worker(
     let outcome = capture_process(
         &mut command,
         Some(input),
-        CaptureProfile::LifecycleWorker.policy(),
+        CaptureProfile::LifecycleWorker {
+            operator_seconds: operator_use.map(|operator| operator.timeout_seconds),
+        }
+        .policy(),
     )?;
     if !outcome.status.success() {
         return Err(format!(
@@ -463,9 +476,18 @@ mod tests {
         let observation = CaptureProfile::RuntimeObservation.policy();
         assert_eq!(observation.deadline, Some(Duration::from_secs(45)));
         assert_eq!(observation.stream_limit, Some(64 * 1024));
-        let worker = CaptureProfile::LifecycleWorker.policy();
+        let worker = CaptureProfile::LifecycleWorker {
+            operator_seconds: None,
+        }
+        .policy();
         assert_eq!(worker.deadline, Some(Duration::from_secs(300)));
         assert_eq!(worker.stream_limit, Some(256 * 1024));
+        let operator = CaptureProfile::LifecycleWorker {
+            operator_seconds: Some(600),
+        }
+        .policy();
+        assert_eq!(operator.deadline, Some(Duration::from_secs(930)));
+        assert_eq!(operator.stream_limit, worker.stream_limit);
         let controller = CaptureProfile::ControllerPackage.policy();
         assert_eq!(controller.deadline, None);
         assert_eq!(controller.stream_limit, None);
@@ -560,7 +582,10 @@ $body = ($in | ConvertFrom-Json).body
         command
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AIW_CAPTURE_PID", &fixture);
-        let mut policy = CaptureProfile::LifecycleWorker.policy();
+        let mut policy = CaptureProfile::LifecycleWorker {
+            operator_seconds: None,
+        }
+        .policy();
         policy.deadline = Some(Duration::from_secs(7));
         let result = capture_process(&mut command, None, policy);
         let pid_text = std::fs::read_to_string(&fixture);

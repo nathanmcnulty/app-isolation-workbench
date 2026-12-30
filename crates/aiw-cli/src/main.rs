@@ -237,6 +237,12 @@ enum PackageCommand {
         /// ID printed by aiw-msix-worker worker-id on the chosen test PC.
         #[arg(long)]
         worker_id: Option<String>,
+        /// Optional manual operator use after observing a visible package-owned window.
+        #[arg(long, requires_all = ["operator_task", "worker_id"])]
+        operator_seconds: Option<u32>,
+        /// Intended manual task (descriptive only), used with --operator-seconds.
+        #[arg(long, requires_all = ["operator_seconds", "worker_id"])]
+        operator_task: Option<String>,
     },
 
     /// Create a replay profile from three reverified local-settings trials.
@@ -1942,6 +1948,8 @@ fn run_general(command: Command) -> Result<()> {
                 unsigned,
                 signed_copy,
                 worker_id,
+                operator_seconds,
+                operator_task,
             } => {
                 #[cfg(windows)]
                 {
@@ -1956,11 +1964,28 @@ fn run_general(command: Command) -> Result<()> {
                         },
                         worker_id.as_deref().unwrap_or(aiw_probe::MSIX_WORKER_UUID),
                     )?;
+                    let prepared = match (operator_seconds, operator_task) {
+                        (Some(timeout_seconds), Some(task)) => prepared
+                            .with_operator_use(aiw_probe::SignedMsixOperatorUse {
+                                timeout_seconds,
+                                task: task.trim().to_owned(),
+                            })
+                            .map_err(anyhow::Error::msg)?,
+                        (None, None) => prepared,
+                        _ => bail!("Specify both --operator-seconds and --operator-task."),
+                    };
                     write_json(&prepared)
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = (receipts, unsigned, signed_copy, worker_id);
+                    let _ = (
+                        receipts,
+                        unsigned,
+                        signed_copy,
+                        worker_id,
+                        operator_seconds,
+                        operator_task,
+                    );
                     bail!("Signed MSIX lifecycle preparation requires Windows")
                 }
             }

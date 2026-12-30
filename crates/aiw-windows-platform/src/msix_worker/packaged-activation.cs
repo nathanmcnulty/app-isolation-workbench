@@ -57,12 +57,24 @@ public sealed class AiwPackagedActivation : IDisposable {
   if(!Wait(0) || !GetExitCodeProcess(handle,out code))throw new InvalidOperationException("No observed process exit");
   return code;
  }
- public bool CloseOwnedWindow() {
-  if(Wait(0))return false;
-  using(var process=System.Diagnostics.Process.GetProcessById((int)Pid)) {
-   IntPtr window=process.MainWindowHandle;
-   return AiwMsixNative.VisibleOwnedWindow(window,Pid) && PostMessageW(window,0x0010,IntPtr.Zero,IntPtr.Zero);
+ IntPtr VisibleOwnedWindow() {
+  if(Wait(0))return IntPtr.Zero;
+  try {
+   using(var process=System.Diagnostics.Process.GetProcessById((int)Pid)) {
+    IntPtr window=process.MainWindowHandle;
+    // The original activated process remains held; do not admit a recycled PID.
+    return AiwMsixNative.VisibleOwnedWindow(window,Pid) && !Wait(0)?window:IntPtr.Zero;
+   }
+  } catch(ArgumentException) {
+   if(Wait(0))return IntPtr.Zero;
+   throw;
   }
+ }
+ public bool HasVisibleOwnedWindow() {return VisibleOwnedWindow()!=IntPtr.Zero;}
+ public bool CloseOwnedWindow() {
+  IntPtr window=VisibleOwnedWindow();
+  return window!=IntPtr.Zero && !Wait(0) && AiwMsixNative.VisibleOwnedWindow(window,Pid)
+         && PostMessageW(window,0x0010,IntPtr.Zero,IntPtr.Zero);
  }
  public string TerminateOwned() {
   if(Wait(0))return "alreadyExited";

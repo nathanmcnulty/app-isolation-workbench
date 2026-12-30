@@ -6,6 +6,67 @@ function Test-AiwBasicActivationPassed($Result,[bool]$RuntimeMatched){
  !$Result.activation.deadlineExceeded -and $Result.activation.ownedProcessStopped -eq $true -and
  $Result.activation.exitCode -eq 0 -and !$Result.activation.forcedTermination
 }
+# The operator's task is a statement, not an independently measured assertion.
+function Test-AiwOperatorActivationPassed($Result,[bool]$RuntimeMatched) {
+ (Test-AiwBasicActivationPassed $Result $RuntimeMatched) -and
+ $Result.activation.operatorWindowObserved -eq $true -and
+ $Result.activation.windowOwnerProcessId -eq $Result.activation.processId -and
+ $null -ne $Result.activation.windowWaitElapsedMilliseconds -and
+ $Result.activation.windowWaitElapsedMilliseconds -ge 0 -and
+ $Result.activation.windowWaitElapsedMilliseconds -le 30000 -and
+ $null -ne $Result.activation.operatorSessionElapsedMilliseconds -and
+ $Result.activation.operatorSessionElapsedMilliseconds -ge 0 -and
+ $Result.activation.operatorSessionElapsedMilliseconds -le ([long]$Result.operatorUse.timeoutSeconds * 1000) -and
+ $Result.activation.processExitObserved -eq $true -and
+ $Result.activation.closeRequested -eq $false
+}
+
+# The held, already runtime-verified activation owns the only eligible window.
+# Use monotonic time: operator time begins strictly when a visible owned
+# window has been observed, never at install or activation request.
+function Wait-AiwOperatorActivation($Activation,$Result) {
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ while($clock.ElapsedMilliseconds -le 30000 -and !$Activation.Wait(0)){
+  if($Activation.HasVisibleOwnedWindow()){
+   $elapsed=$clock.ElapsedMilliseconds
+   if($elapsed -le 30000){
+    $Result.activation.operatorWindowObserved=$true
+    $Result.activation.windowOwnerProcessId=$Activation.Pid
+    $Result.activation.windowWaitElapsedMilliseconds=$elapsed
+   }
+   break
+  }
+  $remaining=[Math]::Max(0,30000-$clock.ElapsedMilliseconds)
+  if($remaining -eq 0){break}
+  $null=$Activation.Wait([uint32][Math]::Min(100,$remaining))
+ }
+ if($null -eq $Result.activation.windowWaitElapsedMilliseconds){
+  $Result.activation.windowWaitElapsedMilliseconds=$clock.ElapsedMilliseconds
+ }
+ if($Result.activation.operatorWindowObserved){
+  $limit=[uint32]($Result.operatorUse.timeoutSeconds * 1000)
+  $clock.Restart()
+  $exited=$Activation.Wait($limit)
+  $Result.activation.operatorSessionElapsedMilliseconds=$clock.ElapsedMilliseconds
+  if(!$exited -or $Result.activation.operatorSessionElapsedMilliseconds -gt $limit){
+   $Result.activation.deadlineExceeded=$true
+   $Result.activation.status='operatorTimedOut'
+   $Result.activation.error='The reviewed operator time limit elapsed before a qualifying natural exit.'
+   if(!$Activation.Wait(0)){Stop-AiwBoundActivation $Activation $Result}
+  }
+ }else{
+  $Result.activation.status='operatorWindowUnobserved'
+  $Result.activation.deadlineExceeded=$clock.ElapsedMilliseconds -ge 30000
+  $Result.activation.error='No visible window belonging to the measured packaged process was observed before exit or the window-readiness limit.'
+  if(!$Activation.Wait(0)){Stop-AiwBoundActivation $Activation $Result}
+ }
+ $Result.activation.ownedProcessStopped=$Activation.Wait(0)
+ if($Result.activation.ownedProcessStopped){
+  $Result.activation.exitCode=$Activation.ExitCode()
+  $Result.activation.processExitObserved=$true
+ }
+}
+
 function Stop-AiwBoundActivation($Activation,$Result) {
  $Result.activation.terminationOutcome=$Activation.TerminateOwned()
  $Result.activation.forcedTermination=$Result.activation.terminationOutcome -ceq 'terminationRequestedAndStopped'

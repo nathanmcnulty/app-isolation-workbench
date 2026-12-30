@@ -8,8 +8,9 @@ Set-StrictMode -Version Latest
 $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 32
 $request=$inputData.request
 $package=$inputData.package
+$operatorUse=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v2'){$request.operatorUse}else{$null}
 $result=[ordered]@{
- schema='aiw.dev/signed-msix-lifecycle-result/v1'
+ schema=if($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
  requestSha256=$inputData.requestSha256
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
@@ -19,6 +20,13 @@ $result=[ordered]@{
  activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;expectedAppContainerSid=$null;restrictedCapabilityEvidence=$null;observedRootTokenMode=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
  cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
  isolationTested=$false; expectedRuntime=if($request.fullTrust){'mediumIntegrityFullTrust'}else{'lowIntegrityAppContainer'}; installationTested=$false
+}
+if($null -ne $operatorUse){
+ $result.operatorUse=$operatorUse
+ $result.activation.operatorWindowObserved=$false
+ $result.activation.windowOwnerProcessId=$null
+ $result.activation.windowWaitElapsedMilliseconds=$null
+ $result.activation.operatorSessionElapsedMilliseconds=$null
 }
 function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function CertHash($Certificate){[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Certificate.RawData)).ToLowerInvariant()}
@@ -111,7 +119,9 @@ try {
    $result.activation.error=$_.Exception.Message
    if($result.activation.status -ne 'runtimeMismatch'){$result.activation.status='runtimeUnobserved'}
   }
-  if($activation.Wait(0)){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true;if($runtimeMatched){$result.activation.ownedProcessStopped=$true}}
+  if($runtimeMatched -and $null -ne $operatorUse){
+   Wait-AiwOperatorActivation $activation $result
+  }elseif($activation.Wait(0)){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true;if($runtimeMatched){$result.activation.ownedProcessStopped=$true}}
   elseif($runtimeMatched){
    if(!$activation.Wait(10000)){
     $result.activation.closeRequested=$activation.CloseOwnedWindow()
@@ -125,7 +135,8 @@ try {
    if($result.activation.ownedProcessStopped){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true}
   }
  }else{$result.activation.status='runtimeUnobserved'}
- if(Test-AiwBasicActivationPassed $result $runtimeMatched){
+ $passed=if($null -ne $operatorUse){Test-AiwOperatorActivationPassed $result $runtimeMatched}else{Test-AiwBasicActivationPassed $result $runtimeMatched}
+ if($passed){
   $result.status='passed'
  }elseif($result.activation.status -eq 'runtimeUnobserved'){$result.status='inconclusive'}
  else{$result.status='failed'}
