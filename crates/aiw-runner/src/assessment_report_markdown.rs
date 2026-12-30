@@ -23,6 +23,30 @@ impl WsbMsiAssessmentReport {
     /// Human-readable rendering of an already reverified report. This does not
     /// independently verify a constructed report or promote guest observations.
     pub fn to_markdown(&self) -> String {
+        if let Some((contract, observed)) = self
+            .current_user_installed_operator_contract
+            .as_ref()
+            .zip(self.scenario.current_user_installed_operator.as_ref())
+        {
+            let mut out = format!(
+                "# Current-user MSI installed-context test\n\nRun: {}. Recorded exact-session cleanup verified: **{}**.\n\nThe receipt-bound guest result records the reviewed current-user MSI client and same-user unmanaged ProductCode `{}`, the selected x64 installed executable `{}` (SHA-256 `{}`), actual shared ordinary logon, visible application window, natural exits and owned-job and account/profile cleanup.\n\nRequested operator task: {}. Task completion, installer service/custom-action behavior outside the owned client job, dependencies, compatibility and isolation remain unmeasured. No captured ZIP or export is produced by this fresh test.\n\nReceipt SHA-256: {}\n\nEvidence root: {}\n",
+                cell(&self.run_id),
+                self.recorded_cleanup_verified,
+                cell(&contract.source_product_code),
+                cell(&contract.operator.selected.relative_path),
+                cell(&contract.operator.selected.sha256),
+                cell(&contract.operator.task),
+                cell(&self.receipt_sha256),
+                cell(&self.evidence_root_hash)
+            );
+            if let Some(discovery) = &self.scenario.install_discovery {
+                out.push_str(&format!(
+                    "\nSame ordinary logon verified: **{}**.\n",
+                    observed.same_logon_verified(discovery)
+                ));
+            }
+            return out;
+        }
         if let Some(capture) = self.scenario.current_user_capture.as_ref() {
             let root = self
                 .scenario
@@ -186,6 +210,33 @@ impl WsbMsiAssessmentReport {
     /// Fixed-workflow observations from an already reverified completed report.
     /// None means the function was not measured, never that it passed.
     pub fn administrator_function_results(&self) -> [(&'static str, Option<bool>); 5] {
+        if let Some(observed) = self.scenario.current_user_installed_operator.as_ref() {
+            return [
+                (
+                    "Current-user MSI natural exit",
+                    Some(self.scenario.install_exit_code == 0),
+                ),
+                (
+                    "Same ordinary logon",
+                    self.scenario
+                        .install_discovery
+                        .as_ref()
+                        .map(|discovery| observed.same_logon_verified(discovery)),
+                ),
+                (
+                    "Visible installed application window",
+                    Some(observed.operator.window_observed),
+                ),
+                (
+                    "Application natural exit and owned-job cleanup",
+                    Some(
+                        observed.operator.exit_code == Some(0)
+                            && observed.operator.job_empty == Some(true),
+                    ),
+                ),
+                ("Requested operator task", None),
+            ];
+        }
         [
             (
                 "Silent installation",
@@ -239,7 +290,17 @@ impl WsbMsiRunReport {
 
 impl WsbMsiUnsuccessfulReport {
     pub fn to_markdown(&self) -> String {
-        let (title, workflow) = if let Some(root) = &self.current_user_capture_root_relative_path {
+        let (title, workflow) = if let Some(contract) =
+            &self.current_user_installed_operator_contract
+        {
+            (
+                "Current-user MSI installed-context unsuccessful attempt",
+                format!(
+                    "fresh ordinary MSI installation and reviewed use of the exact selected x64 executable `{}` under the same logon. No completed installed-context evidence or export was accepted.",
+                    cell(&contract.operator.selected.relative_path)
+                ),
+            )
+        } else if let Some(root) = &self.current_user_capture_root_relative_path {
             (
                 "Current-user MSI installed-file capture unsuccessful attempt",
                 format!(

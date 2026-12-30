@@ -600,12 +600,14 @@ mod tests {
             install_discovery: None,
             captured_payload: None,
             current_user_capture: None,
+            current_user_installed_operator: None,
         };
         VerifiedTrial {
             id: id.into(),
             project,
             compiled,
             report: crate::WsbMsiAssessmentReport {
+                current_user_installed_operator_contract: None,
                 capture_reviewed_entry_point: None,
                 launch_profile_sha256: None,
                 schema_version: "test".into(),
