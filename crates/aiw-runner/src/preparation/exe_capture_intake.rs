@@ -436,6 +436,11 @@ mod tests {
         assert!(HeldExeCaptureIntake::open(&workspace, &receipt, &staged).is_err());
         assert_eq!(fs::read(&installer).unwrap(), binary);
         assert_eq!(fs::read(&stream).unwrap(), zone);
+        // Two separately prepared runs share the test fixture's parent.
+        // Release the first run's retained directory-add lease before opening
+        // the second source's strict root-to-leaf read custody.
+        drop(workspace);
+        drop(held);
         // The ordinary capture follows exactly the same separate staging path;
         // do not introduce a separate mapping/profile variant.
         let ordinary = root.join("ordinary.exe");
