@@ -15,6 +15,17 @@ pub fn save(receipts: &ReceiptPair, destination: &Path) -> Result<(), String> {
     let bytes = receipts
         .export_bytes()
         .map_err(|error| format!("{error:#}"))?;
+    let source = receipts.review["plan"]["sourcePackage"]
+        .as_str()
+        .map(Path::new)
+        .ok_or("Receipt replay location unavailable")?;
+    let parent = destination.parent().ok_or("Export parent unavailable")?;
+    // The actual Workbench review records a canonical local DOS path.
+    // Also reject the same lexical source spelling (e.g. a retained CLI
+    // receipt or a temp-directory short alias), before opening anything.
+    if crate::results::contains_path(source, parent) {
+        return Err("Export must be outside the retained replay package.".into());
+    }
     let excluded = receipts.review["plan"]["sourcePackage"]
         .as_str()
         // The real review records the canonical local replay path. Do not
@@ -50,6 +61,14 @@ mod tests {
         assert!(save(&pair, &existing).is_err());
         assert_eq!(std::fs::read(&existing).unwrap(), b"preserve");
         assert!(save(&pair, &replay.join("receipts.json")).is_err());
+        // The real native review records the canonical DOS spelling rather
+        // than the environment's potentially short temp-directory spelling.
+        let canonical = replay.canonicalize().unwrap();
+        let mut canonical_pair = pair.clone();
+        let spelling = canonical.to_str().unwrap();
+        canonical_pair.review["plan"]["sourcePackage"] =
+            json!(spelling.strip_prefix(r"\\?\").unwrap_or(spelling));
+        assert!(save(&canonical_pair, &replay.join("receipts.json")).is_err());
         assert!(!output.exists());
         save(&pair, &output).unwrap();
         assert_eq!(
