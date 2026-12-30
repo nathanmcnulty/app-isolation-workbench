@@ -25,39 +25,6 @@ function Assert-AiwPortableMsixPath([string]$Path) {
             $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)') { throw 'Unsupported or ambiguous payload path.' }
     }
 }
-function Assert-AiwMsixArchitecture([string]$Path,[string]$Architecture) {
-    if ($Architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed executable architecture.' }
-    $machine = if ($Architecture -ceq 'x64') { 0x8664 } else { 0x014c }
-    $magic = if ($Architecture -ceq 'x64') { 0x20b } else { 0x10b }
-    $minimumOptional = if ($Architecture -ceq 'x64') { 112 } else { 96 }
-    $r = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
-    try {
-        if ($r.BaseStream.Length -lt 64 -or $r.ReadUInt16() -ne 0x5a4d) { throw 'Missing PE DOS header.' }
-        $r.BaseStream.Position=60; $offset=$r.ReadUInt32()
-        if ($offset -lt 64 -or $offset -gt $r.BaseStream.Length-26) { throw 'Invalid PE offset.' }
-        $r.BaseStream.Position=$offset
-        if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne $machine) { throw "Selected executable is not the reviewed $Architecture PE." }
-        $r.BaseStream.Position=[long]$offset+20
-        $optionalSize=$r.ReadUInt16(); $flags=$r.ReadUInt16()
-        if ($optionalSize -lt $minimumOptional -or ([long]$offset+24+$optionalSize) -gt $r.BaseStream.Length -or
-            -not ($flags -band 2) -or ($flags -band 0x2000) -or $r.ReadUInt16() -ne $magic) { throw "Selected file is not a bounded $Architecture executable PE image." }
-    } finally { $r.Dispose() }
-}
-function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true,[string]$Architecture='x64') {
-    if ($Architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed package architecture.' }
-    # Caller validates names before interpolation. No signing OID, extensions, services or implicit network grants.
-    $target=[Security.SecurityElement]::Escape('App\'+$Executable.Replace('/','\'))
-    $entry=if ($FullTrust) { 'Windows.FullTrustApplication' } else { 'windows.partialTrustApplication' }
-    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } else { '' }
-    $pub=[Security.SecurityElement]::Escape($Publisher)
-    "<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:uap='http://schemas.microsoft.com/appx/manifest/uap/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' IgnorableNamespaces='uap rescap'>
-<Identity Name='$Name' Publisher='$pub' Version='$Version' ProcessorArchitecture='$Architecture'/>
-<Properties><DisplayName>$Name</DisplayName><PublisherDisplayName>$pub</PublisherDisplayName><Logo>Logo.png</Logo></Properties>
-<Dependencies><TargetDeviceFamily Name='Windows.Desktop' MinVersion='10.0.19041.0' MaxVersionTested='10.0.26100.0'/></Dependencies>
-<Resources><Resource Language='en-us'/></Resources>
-<Applications><Application Id='App' Executable='$target' EntryPoint='$entry'><uap:VisualElements DisplayName='$Name' Description='$Name' Square150x150Logo='Logo.png' Square44x44Logo='Logo.png' BackgroundColor='transparent'/></Application></Applications>
-<Capabilities>$cap</Capabilities></Package>"
-}
 function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
     Test-AiwPortableMsixLogicalArchive $Stream $Plan
 }
