@@ -298,9 +298,6 @@ impl Directories {
         Err("reviewed capture root is empty".into())
     }
 
-    pub(crate) fn create_new_file(&self, leaf: &str) -> Result<File> {
-        crate::create_new_file_relative(self.last()?, leaf).map_err(|error| error.to_string())
-    }
     pub(crate) fn create_measured_file(&self, leaf: &str) -> Result<File> {
         crate::workspace::create_measured_file_relative(self.last()?, leaf)
             .map_err(|error| error.to_string())

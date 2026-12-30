@@ -2026,7 +2026,11 @@ impl GuestProcess {
             )));
         }
         if let Err(error) = check_suspended(&process) {
-            let cleanup = job.terminate_and_verify_empty();
+            // Job accounting can reach zero before the terminated root's
+            // process object is signaled. Verify both before reporting cleanup.
+            let cleanup = job
+                .terminate_and_verify_empty()
+                .and_then(|()| verify_suspended_process_exit(&process));
             return Err(GuestMsiExecutionError::Process(format!(
                 "suspended installer identity refused: {error}; cleanup={cleanup:?}"
             )));
@@ -2241,13 +2245,17 @@ fn terminate_unassigned_process(process: &OwnedHandle) -> Result<(), GuestMsiExe
     unsafe { TerminateProcess(raw_handle(process), 1) }.map_err(|error| {
         GuestMsiExecutionError::Process(format!("TerminateProcess failed: {error}"))
     })?;
+    verify_suspended_process_exit(process)
+}
+
+fn verify_suspended_process_exit(process: &OwnedHandle) -> Result<(), GuestMsiExecutionError> {
     match unsafe { WaitForSingleObject(raw_handle(process), CLEANUP_TIMEOUT.as_millis() as u32) } {
         WAIT_OBJECT_0 => Ok(()),
         WAIT_TIMEOUT => Err(GuestMsiExecutionError::Process(
-            "unassigned suspended process did not exit during cleanup".to_owned(),
+            "suspended process did not exit during cleanup".to_owned(),
         )),
         _ => Err(GuestMsiExecutionError::Process(
-            "could not verify unassigned suspended process cleanup".to_owned(),
+            "could not verify suspended process cleanup".to_owned(),
         )),
     }
 }
