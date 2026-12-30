@@ -13,7 +13,11 @@ function WritePart($Archive,[string]$Name,[byte[]]$Bytes){
  try{$stream.Write($Bytes,0,$Bytes.Length)}finally{$stream.Dispose()}
 }
 $manifest=[Text.Encoding]::UTF8.GetBytes("<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'><Identity Name='AIW.Test' Publisher='CN=Test' Version='1.0.0.0' ProcessorArchitecture='x64'/><Applications><Application Id='App' Executable='App\bin\tool.exe' EntryPoint='Windows.FullTrustApplication'/></Applications><Capabilities><rescap:Capability Name='runFullTrust'/></Capabilities></Package>")
-$image=[byte[]](1,2,3);$logo=[byte[]](4,5)
+# Bounded inert PE32+ metadata only; never executed by this archive test.
+$image=[byte[]]::new(200)
+$image[0]=0x4d;$image[1]=0x5a;$image[60]=64;$image[64]=0x50;$image[65]=0x45
+$image[68]=0x64;$image[69]=0x86;$image[84]=112;$image[86]=2;$image[88]=0x0b;$image[89]=2
+$logo=[byte[]](4,5)
 $request=[ordered]@{packageName='AIW.Test';publisher='CN=Test';version='1.0.0.0';architecture='x64';fullTrust=$true;executable='bin/tool.exe';manifestSha256=(HashBytes $manifest);logoSha256=(HashBytes $logo);payload=@(@{destination='App/bin/tool.exe';size=$image.Length;sha256=(HashBytes $image)});contentSha256=$null}
 $entries=[ordered]@{'App/bin/tool.exe'=(HashBytes $image);'AppxManifest.xml'=$request.manifestSha256;'Logo.png'=$request.logoSha256}
 $names=[string[]]$entries.Keys;[Array]::Sort($names,[StringComparer]::Ordinal)
@@ -34,6 +38,23 @@ try {
  Assert-Fails {Assert-AiwReviewedSignedArchive $archivePath $request}
  $request.executable='bin/tool.exe';$request.contentSha256='0'*64
  Assert-Fails {Assert-AiwReviewedSignedArchive $archivePath $request}
+ # Recompute all matching payload/logical hashes; only actual PE architecture
+ # contradicts the exact x64 manifest and reviewed archive policy.
+ $wrong=[byte[]]$image.Clone()
+ $wrong[68]=0x4c;$wrong[69]=1;$wrong[84]=96;$wrong[89]=1
+ $stream=[IO.File]::Open($archivePath,'Open','ReadWrite','None')
+ try{$zip=[IO.Compression.ZipArchive]::new($stream,'Update',$true)
+  try{$zip.GetEntry('App/bin/tool.exe').Delete();WritePart $zip 'App/bin/tool.exe' $wrong}
+  finally{$zip.Dispose()}
+ }finally{$stream.Dispose()}
+ $request.payload[0].sha256=HashBytes $wrong
+ $entries['App/bin/tool.exe']=$request.payload[0].sha256
+ $records=foreach($name in $names){$name+':'+$entries[$name]}
+ $request.contentSha256=HashBytes ([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))
+ $refused=$false
+ try{Assert-AiwReviewedSignedArchive $archivePath $request}catch{if($_.Exception.Message -notmatch 'reviewed x64 PE'){throw};$refused=$true}
+ if(!$refused){throw 'x86 payload with matching x64 manifest/request metadata passed'}
+
 }finally{if([IO.File]::Exists($archivePath)){[IO.File]::Delete($archivePath)}}
 $result=[ordered]@{status='passed';activation=[ordered]@{status='runtimeObserved';deadlineExceeded=$false;ownedProcessStopped=$true;exitCode=0;forcedTermination=$false;terminationOutcome=$null;error=$null}}
 if(!(Test-AiwBasicActivationPassed $result $true)){throw 'Valid natural exit should pass'}
