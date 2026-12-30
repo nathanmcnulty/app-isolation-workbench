@@ -389,7 +389,8 @@
     const fields = [["pickNewMsi","newMsiFile","installer","source"],
       ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
       ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
-    const extra = ["exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout"];
+    const extra = ["exeInstallerScope","exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout"];
+    const scope = () => value("exeInstallerScope") || "machineProgramFiles";
     function args() {
       try { const parsed=JSON.parse($("exeInstallerArguments").value); return Array.isArray(parsed) && parsed.every(a=>typeof a==="string" && !/[\x00-\x1f\x7f-\x9f]/u.test(a)) ? parsed : null; }
       catch (_) { return null; }
@@ -401,7 +402,10 @@
       const exe=exeMode();
       show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);
       text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
-      text("newMsiDescription",exe?"Choose a known x64 EXE installer and a new directory it creates under Program Files. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      const currentUser=scope()==="currentUserLocalAppDataPrograms";
+      text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":"New directory relative to C:\\Program Files");
+      text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
+      text("newMsiDescription",exe?"Choose a known x64 EXE installer and a new directory it creates under the selected scope. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
       text("prepareNewMsi",exe?"Prepare installer capture for review":"Prepare install assessment for review");
       const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
@@ -410,7 +414,7 @@
       const seconds=Number(value("exeInstallerTimeout"));
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
-        (exe && (!value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
+        (exe && (!["machineProgramFiles","currentUserLocalAppDataPrograms"].includes(scope()) || !value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
     }
     for (const [button, field, kind, key] of fields) {
       $(button).addEventListener("click", async () => {
@@ -425,12 +429,13 @@
       });
     }
     for (const id of ["newMsiPin","newMsiOperator",...extra]) $(id).addEventListener("input", controls);
+    $("exeInstallerScope").addEventListener("change", controls);
     $("prepareNewMsi").addEventListener("click", async () => {
       if ($("prepareNewMsi").disabled) return;
       text("newMsiStatus", "Preparing protected installer inputs for review.");
       const common={...paths,guestAgentSha256:value("newMsiPin").toLowerCase(),operator:value("newMsiOperator")};
       if(exeMode()){
-        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout"))}},"newMsiStatus");
+        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope()}},"newMsiStatus");
       }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope") }, "newMsiStatus");
     });
     controls();
@@ -945,14 +950,26 @@
     });
     const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE install capture.",result=>{
       const observed=result.observation,payload=observed?.capturedPayload;
-      const verified=result.recordedCleanupVerified===true && result.recordedOutcome==="insufficientEvidence" && result.evidenceStatus==="receiptBound" && observed?.error==null &&
+      const requestedScope=result.requestedScope??"machineProgramFiles";
+      const capturedScope=observed?.scope??"machineProgramFiles";
+      const currentUser=requestedScope==="currentUserLocalAppDataPrograms";
+      const knownScope=["machineProgramFiles","currentUserLocalAppDataPrograms"].includes(requestedScope);
+      const context=observed?.standardContext,account=observed?.accountCleanup,token=observed?.process?.token;
+      const fact=value=>value===true?"verified":value===false?"not verified":"not recorded";
+      const tokenText=token?.integrity?.level!=null?" Observed installer root: "+token.integrity.level+" integrity; elevated: "+(token.isElevated===true?"yes":token.isElevated===false?"no":"not recorded")+".": " Installer root token not recorded.";
+      const userText=currentUser? (context?.localAppData?" Fresh user LocalAppData: "+context.localAppData+"; administrators enabled: "+(context.administratorsEnabled===true?"yes":context.administratorsEnabled===false?"no":"not recorded")+".":" Fresh ordinary-user context not recorded.")+
+        (account?" Temporary user cleanup: environment destroyed "+fact(account.environmentDestroyed)+", profile unloaded "+fact(account.profileUnloaded)+", account deleted "+fact(account.accountDeleted)+".":" Temporary user cleanup not recorded."):"";
+      const scopeText="Requested scope: "+(currentUser?"for this user":knownScope?"for everyone":"unrecognized") +"."+tokenText+userText;
+      const userComplete=!currentUser || (context?.administratorsEnabled===false && token?.isElevated===false && token?.isAppContainer===false && token?.integrity?.rid===8192 &&
+        context?.userSid && context.userSid===token.userSid && account?.environmentDestroyed===true && account?.profileUnloaded===true && account?.accountDeleted===true && Array.isArray(account.errors) && account.errors.length===0);
+      const verified=knownScope && requestedScope===capturedScope && userComplete && result.recordedCleanupVerified===true && result.recordedOutcome==="insufficientEvidence" && result.evidenceStatus==="receiptBound" && observed?.error==null &&
         observed?.sourceStaged===true && observed?.rootAbsentBefore===true && observed?.process && observed?.exitCode===0 &&
         observed?.jobEmpty===true && observed?.candidateScanComplete===true && Array.isArray(observed?.candidates) && observed.candidates.length>0 &&
         payload && Array.isArray(payload.manifest?.entries) &&
         [result.receiptSha256,result.evidenceRootHash,payload.archiveSha256].every(v=>/^[a-f0-9]{64}$/.test(v));
       if(!verified){
         text("msiCaptureSummary","No exportable EXE capture accepted. Recorded outcome: "+(result.recordedOutcome??"not recorded")+
-          ". Cleanup: "+(result.recordedCleanupVerified===true?"verified":"unverified")+". "+(observed?.error??"No accepted installer observation."));
+          ". Cleanup: "+(result.recordedCleanupVerified===true?"verified":"unverified")+". "+(observed?.error??"No accepted installer observation.")+" "+scopeText);
         show("msiCaptureResult",true);text(status,"Retained EXE installer attempt read.");return;
       }
       captureKind="exe";
@@ -964,8 +981,8 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
-      text("msiCaptureSummary","Program Files\\"+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
-        observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app.");
+      text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
+        observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
     },"exeInstallCapture");
     $("viewExeCaptureResults").addEventListener("click",()=>{
@@ -1261,9 +1278,13 @@
       if(!approval.trustDeltas.length || !capture || !Array.isArray(capture.arguments) || !capture.arguments.every(a=>typeof a==="string") ||
         !capture.rootRelativePath || !/^[a-f0-9]{64}$/.test(capture.installerSha256) || !Number.isSafeInteger(capture.timeoutSeconds) ||
         !Number.isSafeInteger(capture.installerSizeBytes)||!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxEntries))return null;
-      return {execution:["Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
+      const scope=capture.scope??"machineProgramFiles";
+      if(!["machineProgramFiles","currentUserLocalAppDataPrograms"].includes(scope))return null;
+      const currentUser=scope==="currentUserLocalAppDataPrograms";
+      return {execution:[currentUser?"Run the exact measured EXE installer as a fresh ordinary user (no elevation) in an offline disposable Sandbox. Use its installer UI if needed.":"Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
         "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
-        "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new Program Files\\"+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
+        "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new "+(currentUser?"LocalAppData\\Programs\\":"Program Files\\")+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
+        ...(currentUser?["The selected root must be below the measured fresh user’s LocalAppData; no elevation fallback. Temporary user environment destruction, profile unload and account deletion must be verified."]:[]),
         "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible x64 executable candidates. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion is unmeasured.",
         recipe.downloadMetadataArchived===true?"Allowlisted original download metadata is archived on this computer, not mapped into the guest.":"Only a separately staged ordinary EXE file is mapped into the guest."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};

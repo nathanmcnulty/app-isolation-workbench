@@ -6,7 +6,8 @@ use crate::{
     results::LocalLocationKind,
 };
 use aiw_admin_workflow::{
-    ApprovalGate, application_assessment, exe_install_capture::prepare_new_exe_install_capture,
+    ApprovalGate, application_assessment,
+    exe_install_capture::{ExeInstallCaptureScope, prepare_new_exe_install_capture},
 };
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -20,6 +21,8 @@ pub struct ExeInstallCaptureInputs {
     arguments: Vec<String>,
     root_relative_path: String,
     timeout_seconds: u32,
+    #[serde(default)]
+    scope: ExeInstallCaptureScope,
     guest_agent: PathBuf,
     guest_agent_sha256: String,
     evidence_parent: PathBuf,
@@ -57,6 +60,7 @@ pub fn run(
             &inputs.arguments,
             &inputs.root_relative_path,
             inputs.timeout_seconds,
+            inputs.scope,
             agent.resolved_path(),
             &pin,
             evidence.resolved_path(),
@@ -67,7 +71,11 @@ pub fn run(
     let project = application_assessment::read_assessment_project(held.resolved_path())?;
     let review = prepared.review;
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress("Install the reviewed EXE in the disposable Sandbox; use the installer if interactive, and close it normally before the deadline. Do not open the installed app.");
+        gate.progress(if inputs.scope.is_current_user() {
+            "Install the reviewed EXE as the fresh ordinary user in the disposable Sandbox. Use its UI if needed; do not elevate or open the installed app. Close normally before the deadline."
+        } else {
+            "Install the reviewed EXE in the disposable Sandbox; use the installer if interactive, and close it normally before the deadline. Do not open the installed app."
+        });
         let result = aiw_runner::start_approved_windows_sandbox(
             &review.workspace,
             held.resolved_path(),
@@ -138,9 +146,14 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
     } else {
         "Not verified"
     };
+    let requested_scope = if report.requested_scope.is_current_user() {
+        "Requested: for this user, below the fresh ordinary user’s LocalAppData\\Programs."
+    } else {
+        "Requested: for everyone, below Program Files."
+    };
     let observation = match &report.observation {
         Some(o) => {
-            let result = format!(
+            let mut result = format!(
                 "Installer root exit: {}. Owned job empty: {}. Historical cleanup: {cleanup}.",
                 o.exit_code
                     .map(|v| v.to_string())
@@ -149,6 +162,32 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "unmeasured".into())
             );
+            if let Some(process) = &o.process {
+                result.push_str(&format!("\n\nObserved installer root: {:?} integrity; elevated: {}. Process session: {}.", process.token.integrity.level, process.token.is_elevated, process.process_session_id));
+            }
+            if report.requested_scope.is_current_user() {
+                if let Some(context) = &o.standard_context {
+                    result.push_str(&format!("\n\nObserved fresh user profile: {}; local app data: {}; administrators enabled: {}.", context.profile_path, context.local_app_data, context.administrators_enabled));
+                } else {
+                    result.push_str("\n\nFresh ordinary-user context not recorded.");
+                }
+                if let Some(account) = &o.account_cleanup {
+                    let fact = |value: Option<bool>| match value {
+                        Some(true) => "verified",
+                        Some(false) => "not verified",
+                        None => "not recorded",
+                    };
+                    result.push_str(&format!("\n\nTemporary user cleanup: environment destroyed {}; profile unloaded {}; account deleted {}.", fact(account.environment_destroyed), fact(account.profile_unloaded), fact(account.account_deleted)));
+                    if !account.errors.is_empty() {
+                        result.push_str(&format!(
+                            " Cleanup diagnostics: {}",
+                            account.errors.join("; ")
+                        ));
+                    }
+                } else {
+                    result.push_str("\n\nTemporary user cleanup not recorded.");
+                }
+            }
             if let Some(payload) = &o.captured_payload {
                 format!(
                     "{result}\n\nCaptured {} entries ({} bytes). Archive: {} bytes, SHA-256 {}. {} measured executable candidates.",
@@ -172,7 +211,10 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
             report.evidence_status
         ),
     };
-    format!("{observation}\n\n{}", report.limitations.join("\n"))
+    format!(
+        "{requested_scope}\n\n{observation}\n\n{}",
+        report.limitations.join("\n")
+    )
 }
 pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result<Value> {
     let workspace = hold(

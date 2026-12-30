@@ -249,8 +249,10 @@
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
         <label class="field" id="newMsiScopeField">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation; registration only)</option></select></label>
         <div class="field"><label for="newMsiAgent">Enrolled guest agent</label><div class="input-action"><input id="newMsiAgent" readonly><button type="button" id="pickNewMsiAgent">Choose EXE</button></div></div>
-                <div id="exeInstallerCaptureFields" class="hidden">
-          <label class="field">New directory relative to C:\Program Files<input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+        <div id="exeInstallerCaptureFields" class="hidden">
+          <label class="field">Install scope<select id="exeInstallerScope"><option value="machineProgramFiles">For everyone (Program Files)</option><option value="currentUserLocalAppDataPrograms">For this user (LocalAppData\Programs)</option></select></label>
+          <label class="field"><span id="exeInstallerRootLabel">New directory relative to C:\Program Files</span><input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+          <p class="helper" id="exeInstallerRootHint">Enter only the new relative folder, such as Vendor\Application, not an absolute path.</p>
           <label class="field">Installer arguments (JSON list)<textarea id="exeInstallerArguments" rows="2" spellcheck="false">[]</textarea></label>
           <p class="helper">Enter exact arguments only if you know the installer requires them. [] runs with no arguments; AIW does not guess silent switches.</p>
           <label class="field">Installer timeout (seconds)<input id="exeInstallerTimeout" type="number" min="30" max="600" value="300"></label>
