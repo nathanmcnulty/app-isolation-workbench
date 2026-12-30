@@ -176,6 +176,10 @@ const CURRENT_USER_MSI_INSTALL_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-install/v0alpha1";
 const CURRENT_USER_MSI_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha17";
+const CURRENT_USER_MSI_CAPTURE_PROFILE: &str =
+    "aiw.dev/windows-sandbox/msi-current-user-capture/v0alpha1";
+const CURRENT_USER_MSI_CAPTURE_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha20";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
 const MAX_LEGACY_MSI_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_GENERIC_MSI_BYTES: u64 = 512 * 1024 * 1024;
@@ -268,6 +272,21 @@ pub fn compile_current_user_msi_install(
     Ok(operation)
 }
 
+/// Compile a single ordinary-user install and capture of one known new
+/// directory under the measured user's LocalAppData\Programs. No registered
+/// component key path or prior installation grants capture authority.
+pub fn compile_current_user_msi_capture(
+    project: &Project,
+    scenario_id: &str,
+    root_relative_path: &str,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    let mut operation = compile_current_user_msi_install(project, scenario_id)?;
+    operation.profile = CURRENT_USER_MSI_CAPTURE_PROFILE.into();
+    operation.schema_version = CURRENT_USER_MSI_CAPTURE_VERSION.into();
+    operation.capture_root_relative_path = Some(root_relative_path.into());
+    operation.validate()?;
+    Ok(operation)
+}
 /// Compile the explicit app-neutral sequence. No arbitrary executable path
 /// or command line is carried into the plan. The runner must reverify the
 /// source run before supplying this selection; compilation itself has no
@@ -501,7 +520,7 @@ impl CompiledMsiScenario {
     }
 
     pub fn uses_generic_installer(&self) -> bool {
-        self.is_generic_install_only() || self.is_reviewed_launch() || self.is_reviewed_capture()
+        self.is_generic_install_only() || self.is_reviewed_launch() || self.is_capture()
     }
 
     /// Installer extent limit for this compiled operation.
@@ -517,6 +536,17 @@ impl CompiledMsiScenario {
         self.profile == REVIEWED_MSI_CAPTURE_PROFILE
     }
 
+    pub fn is_current_user_capture(&self) -> bool {
+        self.profile == CURRENT_USER_MSI_CAPTURE_PROFILE
+    }
+
+    pub fn is_capture(&self) -> bool {
+        self.is_reviewed_capture() || self.is_current_user_capture()
+    }
+
+    pub fn uses_current_user_install(&self) -> bool {
+        self.is_current_user_msi() || self.is_current_user_capture()
+    }
     pub fn is_reviewed_launch(&self) -> bool {
         self.profile == REVIEWED_MSI_LAUNCH_PROFILE
     }
@@ -659,6 +689,26 @@ impl CompiledMsiScenario {
     pub fn validate(&self) -> Result<(), ScenarioCompileError> {
         if self.operator_artifact.is_some() && !self.is_reviewed_operator_artifact() {
             return Err(ScenarioCompileError::InvalidCompiledProfile);
+        }
+        if self.is_current_user_capture() {
+            let root = self
+                .capture_root_relative_path
+                .as_deref()
+                .ok_or(ScenarioCompileError::InvalidCompiledProfile)?;
+            if self.schema_version != CURRENT_USER_MSI_CAPTURE_VERSION
+                || self.reviewed_entry_point.is_some()
+                || root.contains('/')
+                || !crate::assessment::safe_assessment_relative_path(&root.replace('\\', "/"))
+            {
+                return Err(ScenarioCompileError::InvalidCompiledProfile);
+            }
+            // Reuse the original ordinary-user install shape, not machine
+            // capture/launch or any new installer properties.
+            let mut install = self.clone();
+            install.schema_version = CURRENT_USER_MSI_SCENARIO_VERSION.into();
+            install.profile = CURRENT_USER_MSI_INSTALL_PROFILE.into();
+            install.capture_root_relative_path = None;
+            return install.validate_generic_install();
         }
         if self.is_reviewed_capture() {
             let root = self
@@ -1396,31 +1446,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn current_user_msi_evidence_rejects_scope_sid_and_candidate_drift() {
+    fn current_user_discovery_fixture() -> crate::MsiInstallDiscovery {
         use crate::MsiMachineProductState::{Installed, NotRegistered};
-        let mut input = project();
-        input.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
-            timeout_seconds: 300,
-        }];
-        let bind = |operation| {
-            crate::ImportedMsiGuestRequest::new(
-                "fresh",
-                "00112233-4455-6677-8899-aabbccddeeff",
-                "b".repeat(64),
-                "c".repeat(64),
-                operation,
-                "a".repeat(64),
-                4096,
-                "d".repeat(64),
-            )
-            .unwrap()
-        };
-        let request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
-        input.scenarios[0].steps = vec![ScenarioStep::Install];
-        let machine_request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
         let sid = "S-1-5-21-110-220-330-1001";
-        let discovery = crate::MsiInstallDiscovery {
+        crate::MsiInstallDiscovery {
             product_code: "{A1234567-89AB-CDEF-0123-456789ABCDEF}".into(),
             before_install: NotRegistered,
             after_install: NotRegistered,
@@ -1456,7 +1485,276 @@ mod tests {
                 before: NotRegistered,
                 after: Installed,
             }),
+        }
+    }
+
+    #[test]
+    fn current_user_msi_capture_binds_new_root_without_prior_discovery() {
+        let (mut project, reviewed) = reviewed_test_project();
+        project.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let old = compile_current_user_msi_install(&project, "first-run").unwrap();
+        let old_wire = serde_json::to_value(&old).unwrap();
+        assert!(old_wire.get("captureRootRelativePath").is_none());
+        assert!(old_wire.get("reviewedEntryPoint").is_none());
+        let capture =
+            compile_current_user_msi_capture(&project, "first-run", r"Vendor\Product").unwrap();
+        assert_eq!(capture.schema_version, CURRENT_USER_MSI_CAPTURE_VERSION);
+        assert_eq!(capture.profile, CURRENT_USER_MSI_CAPTURE_PROFILE);
+        assert!(
+            capture.is_capture()
+                && capture.is_current_user_capture()
+                && capture.uses_current_user_install()
+        );
+        assert!(
+            !capture.is_reviewed_capture()
+                && !capture.is_generic_install_only()
+                && !capture.is_current_user_msi()
+        );
+        assert_eq!(capture.install_arguments, old.install_arguments);
+        assert!(capture.reviewed_entry_point.is_none() && capture.launch_path.is_empty());
+        assert_ne!(
+            capture.canonical_sha256().unwrap(),
+            old.canonical_sha256().unwrap()
+        );
+        assert_eq!(
+            serde_json::from_value::<CompiledMsiScenario>(serde_json::to_value(&capture).unwrap())
+                .unwrap(),
+            capture
+        );
+        for root in [
+            "",
+            r"C:\Users\AiwStandardUser\AppData\Local\Programs",
+            r"Vendor\..",
+            r"Vendor:stream",
+            "Vendor/Other",
+            "PROGRA~1",
+            "CON",
+        ] {
+            assert!(
+                compile_current_user_msi_capture(&project, "first-run", root).is_err(),
+                "{root}"
+            );
+        }
+        let mut wrong = capture.clone();
+        wrong.install_arguments = generic_install_arguments(true);
+        assert!(wrong.validate().is_err());
+        let mut wrong = capture.clone();
+        wrong.reviewed_entry_point = Some(reviewed);
+        assert!(wrong.validate().is_err());
+        let mut wrong = capture.clone();
+        wrong.capture_root_relative_path = None;
+        assert!(wrong.validate().is_err());
+        let mut wrong = capture.clone();
+        wrong.schema_version = CURRENT_USER_MSI_SCENARIO_VERSION.into();
+        assert!(wrong.validate().is_err());
+        project.scenarios[0].steps = vec![ScenarioStep::Install];
+        assert!(compile_current_user_msi_capture(&project, "first-run", "Vendor").is_err());
+    }
+
+    #[test]
+    fn current_user_msi_capture_requires_fresh_registration_exact_roster_cleanup_and_evidence() {
+        use crate::MsiMachineProductState::Installed;
+        let mut project = project();
+        project.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let bind = |operation| {
+            crate::ImportedMsiGuestRequest::new(
+                "fresh",
+                "00112233-4455-6677-8899-aabbccddeeff",
+                "b".repeat(64),
+                "c".repeat(64),
+                operation,
+                "a".repeat(64),
+                4096,
+                "d".repeat(64),
+            )
+            .unwrap()
         };
+        let old = bind(compile_current_user_msi_install(&project, "first-run").unwrap());
+        let request =
+            bind(compile_current_user_msi_capture(&project, "first-run", "Vendor").unwrap());
+        assert_eq!(
+            request.schema_version,
+            crate::CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+        );
+        assert_ne!(old.request_sha256, request.request_sha256);
+        let discovery = current_user_discovery_fixture();
+        let old_result =
+            crate::ImportedMsiScenarioResult::discovered(&old, discovery.clone()).unwrap();
+        assert!(
+            serde_json::to_value(&old_result)
+                .unwrap()
+                .get("currentUserCapture")
+                .is_none()
+        );
+        assert!(crate::ImportedMsiScenarioResult::discovered(&request, discovery.clone()).is_err());
+        let payload = crate::MsiCapturedPayload {
+            root_relative_path: "Vendor".into(),
+            manifest: crate::assessment::assessment_exe_manifest(&"e".repeat(64), 123),
+            archive_sha256: "f".repeat(64),
+            archive_size_bytes: 512,
+        };
+        let observed = crate::CurrentUserMsiCaptureObservation {
+            job_empty: true,
+            process_session_id: 1,
+            token_session_id: 1,
+            agent_session_id: 1,
+            installer_image_path: crate::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.into(),
+            root_absent_before: true,
+            candidate_scan_complete: true,
+            candidates: vec![crate::InstalledExeCandidate {
+                relative_path: "payload.exe".into(),
+                sha256: "e".repeat(64),
+                size_bytes: 123,
+                architecture: aiw_schema::ApplicationArchitecture::X64,
+            }],
+            account_cleanup: crate::assessment_observation::AssessmentAccountCleanup {
+                environment_destroyed: Some(true),
+                profile_unloaded: Some(true),
+                account_deleted: Some(true),
+                errors: vec![],
+            },
+        };
+        let result = crate::ImportedMsiScenarioResult::current_user_captured(
+            &request,
+            discovery.clone(),
+            payload,
+            observed,
+        )
+        .unwrap();
+        assert_eq!(
+            result.schema_version,
+            crate::CURRENT_USER_MSI_CAPTURE_RESULT_VERSION
+        );
+        assert!(result.validate_for_request(&request).is_ok());
+        assert!(result.validate_for_request(&old).is_err());
+        assert!(
+            !result.successful(),
+            "install capture is not a launched application assessment"
+        );
+        for change in 0..5 {
+            let mut wrong = result.clone();
+            let observed = wrong.current_user_capture.as_mut().unwrap();
+            match change {
+                0 => observed.job_empty = false,
+                1 => observed.process_session_id = 2,
+                2 => observed.token_session_id = 2,
+                3 => observed.agent_session_id = 0,
+                _ => observed.installer_image_path = r"C:\Windows\Temp\msiexec.exe".into(),
+            }
+            assert!(wrong.validate_for_request(&request).is_err());
+        }
+        let mut wrong = result.clone();
+        {
+            let observed = wrong.current_user_capture.as_mut().unwrap();
+            observed.process_session_id = 0;
+            observed.token_session_id = 0;
+            observed.agent_session_id = 0;
+        }
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.current_user_capture = None;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong
+            .current_user_capture
+            .as_mut()
+            .unwrap()
+            .root_absent_before = false;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong
+            .current_user_capture
+            .as_mut()
+            .unwrap()
+            .candidate_scan_complete = false;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong
+            .current_user_capture
+            .as_mut()
+            .unwrap()
+            .candidates
+            .clear();
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.current_user_capture.as_mut().unwrap().candidates[0].sha256 = "9".repeat(64);
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong
+            .current_user_capture
+            .as_mut()
+            .unwrap()
+            .account_cleanup
+            .account_deleted = Some(false);
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.captured_payload.as_mut().unwrap().root_relative_path = "Other".into();
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.install_discovery.as_mut().unwrap().after_install = Installed;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong
+            .install_discovery
+            .as_mut()
+            .unwrap()
+            .current_user
+            .as_mut()
+            .unwrap()
+            .installer_token
+            .is_elevated = true;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = old_result.clone();
+        wrong.current_user_capture = result.current_user_capture.clone();
+        assert!(wrong.validate_for_request(&old).is_err());
+        let mut log = aiw_evidence::EvidenceLog::new();
+        log.append(aiw_evidence::EvidenceEvent {
+            observed_utc: "2026-12-31T00:00:00Z".into(),
+            kind: "importedMsiScenario".into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result).unwrap(),
+        })
+        .unwrap();
+        let mut bytes = Vec::new();
+        for record in log.records() {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        let root = log.manifest().unwrap().root_hash;
+        crate::verify_msi_install_discovery(&bytes, &root, &request, &result).unwrap();
+        assert!(
+            crate::verify_msi_install_discovery(&bytes, &"0".repeat(64), &request, &result)
+                .is_err()
+        );
+    }
+    #[test]
+    fn current_user_msi_evidence_rejects_scope_sid_and_candidate_drift() {
+        use crate::MsiMachineProductState::Installed;
+        let mut input = project();
+        input.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let bind = |operation| {
+            crate::ImportedMsiGuestRequest::new(
+                "fresh",
+                "00112233-4455-6677-8899-aabbccddeeff",
+                "b".repeat(64),
+                "c".repeat(64),
+                operation,
+                "a".repeat(64),
+                4096,
+                "d".repeat(64),
+            )
+            .unwrap()
+        };
+        let request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
+        input.scenarios[0].steps = vec![ScenarioStep::Install];
+        let machine_request = bind(compile_imported_msi_scenario(&input, "first-run").unwrap());
+        let discovery = current_user_discovery_fixture();
         let publish =
             crate::ImportedMsiScenarioResult::discovered(&request, discovery.clone()).unwrap();
         assert!(publish.validate_for_request(&request).is_ok());

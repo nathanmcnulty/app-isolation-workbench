@@ -1,36 +1,29 @@
 //! Explicit machine or current-user EXE capture in the disposable interactive guest.
 //! A reviewed argv is passed directly to the held image, not a shell. Captured
 //! files are a bounded portable assessment input, not a product or isolation
-//! verdict; no captured executable is automatically launched.
+//! verdict; only an explicit fresh installed-context operator contract launches
+//! the exact selected machine-installed executable as a fresh ordinary user.
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile, HeldPortableDirectory,
-    guest_assessment::{self, Directories},
+    guest_assessment::{self, CaptureInstallerStage, Directories},
     guest_msi::GuestProcess,
     guest_msi_capture::{
         InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
+        measured_candidates,
     },
     guest_standard_user::StandardUserSession,
 };
-use aiw_probe::{PortableContentEntryKind, PortableContentManifest};
 use aiw_provider_wsb::exe_install_capture::{
     ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallerProcessObservation,
-    InstalledExeCandidate,
+    InstalledExeCandidate, InstalledExeOperatorContract, InstalledExeOperatorObservation,
 };
-use aiw_schema::ApplicationArchitecture;
 use aiw_token::{IntegrityLevel, TokenEvidence, TokenType};
 use std::{
-    fs::{self, File, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    },
-    System::Threading::{GetCurrentProcess, GetCurrentProcessId},
-};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 
 pub(crate) const STAGING: &str = r"C:\AIW\ExeInstallCapture";
 pub(crate) const INSTALLER: &str = aiw_provider_wsb::EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH;
@@ -58,88 +51,184 @@ fn observed_job_empty(
     }
 }
 
-/// Read and identify the same staged image and verify the measured fresh user
-/// cannot create sibling files/directories. No write or create is attempted.
-fn verify_standard_user_stage(
-    user: &StandardUserSession,
-    installer: &HeldApplicationFile,
-) -> Result<(), String> {
-    user.impersonate(|| {
-        let image = File::open(INSTALLER).map_err(process_error)?;
-        if crate::workspace::file_identity(&image).map_err(process_error)?
-            != installer.observation().identity
-        {
-            return Err(process_error("ordinary installer image identity differs"));
-        }
-        for access in [FILE_ADD_FILE.0, FILE_ADD_SUBDIRECTORY.0] {
-            match OpenOptions::new()
-                .access_mode(access)
-                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-                .open(STAGING)
-            {
-                Err(error) if error.raw_os_error() == Some(5) => (),
-                Err(error) => {
-                    return Err(process_error(format!(
-                        "ordinary stage access denial unmeasured: {error}"
-                    )));
-                }
-                Ok(_) => {
-                    return Err(process_error(
-                        "ordinary installer has unexpected staging-directory create access",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    })
-    .map_err(|error| error.to_string())?;
-    guest_assessment::guard_no_impersonation()
+/// Transfer only the selected fresh candidate into a new image/ancestry
+/// lease while the complete measured installed roster is still held. This
+/// allows ordinary installed-app behavior without retaining an artificial
+/// read-only lock across every companion/configuration file.
+fn hold_reviewed_installed_entry(
+    held: &HeldPortableDirectory,
+    candidates: &[InstalledExeCandidate],
+    root: &Path,
+    selected: &InstalledExeCandidate,
+) -> Result<(Directories, HeldApplicationFile), String> {
+    if !candidates.contains(selected) {
+        return Err(
+            "selected retained x64 candidate is absent or has changed after fresh install".into(),
+        );
+    }
+    held.revalidate().map_err(|error| error.to_string())?;
+    let path = root.join(selected.relative_path.replace('/', "\\"));
+    let parent = Directories::hold(
+        path.parent()
+            .ok_or("selected installed image has no parent")?,
+    )?;
+    let image = HeldApplicationFile::open_bounded(&path, selected.size_bytes)
+        .map_err(|error| error.to_string())?;
+    let fact = image.observation();
+    let normal = fact
+        .canonical_path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&fact.canonical_path);
+    if !path
+        .to_str()
+        .is_some_and(|expected| expected.eq_ignore_ascii_case(normal))
+        || fact.sha256 != selected.sha256
+        || fact.size_bytes != selected.size_bytes
+    {
+        return Err("fresh selected installed image identity or bytes differ".into());
+    }
+    let header = image
+        .read_execution_header()
+        .map_err(|error| error.to_string())?;
+    guest_assessment::pe_machine(&header, fact.size_bytes)?;
+    parent.revalidate()?;
+    held.revalidate().map_err(|error| error.to_string())?;
+    image.revalidate().map_err(|error| error.to_string())?;
+    Ok((parent, image))
 }
 
-/// Classify every captured .exe using the same bounded AMD64 PE parser used by
-/// the existing portable executor. File suffix alone never admits a candidate.
-fn measured_candidates(
-    held: &HeldPortableDirectory,
-    manifest: &PortableContentManifest,
-) -> Result<Vec<InstalledExeCandidate>, String> {
-    held.revalidate().map_err(|e| e.to_string())?;
-    let mut candidates = Vec::new();
-    for object in held.copy_plan() {
-        if object.kind() != PortableContentEntryKind::File
-            || !Path::new(object.relative_path())
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            continue;
+/// The application runs only as a separate fresh ordinary account with the
+/// existing installation ACLs. No machine-file permission grants,
+/// elevated retry, copy to portable staging or extra execution path.
+fn execute_installed_operator(
+    contract: &InstalledExeOperatorContract,
+    observation: &mut InstalledExeOperatorObservation,
+    parent: &Directories,
+    image: &HeldApplicationFile,
+    agent_session_id: u32,
+    agent_user_sid: &str,
+) -> Result<(), String> {
+    let user = match StandardUserSession::establish_assessment() {
+        Ok(user) => user,
+        Err((error, cleanup)) => {
+            observation.account_cleanup = cleanup;
+            return Err(error.to_string());
         }
-        let header = object.read_execution_header().map_err(|e| e.to_string())?;
-        if guest_assessment::pe_machine(&header, object.size_bytes()).is_err() {
-            continue;
+    };
+    observation.standard_context = Some(user.context().clone());
+    let mut started = false;
+    let operation = (|| -> Result<(), String> {
+        guest_assessment::guard_no_impersonation()?;
+        user.context().validate()?;
+        if user.context().user_sid == agent_user_sid {
+            return Err("fresh ordinary application account matches the installer agent".into());
         }
-        let entry = manifest
-            .entries
-            .iter()
-            .find(|e| {
-                e.relative_path == object.relative_path()
-                    && e.kind == PortableContentEntryKind::File
-                    && e.size_bytes == object.size_bytes()
-            })
-            .ok_or("measured executable absent from captured manifest")?;
-        candidates.push(InstalledExeCandidate {
-            relative_path: entry.relative_path.clone(),
-            sha256: entry
-                .sha256
-                .clone()
-                .ok_or("measured executable hash absent")?,
-            size_bytes: entry.size_bytes,
-            architecture: ApplicationArchitecture::X64,
-        });
+        parent.revalidate()?;
+        image.revalidate().map_err(|error| error.to_string())?;
+        // Native launch uses the same canonical ordinary DOS path used for the
+        // reviewed quoted command-line bound; the actual held image is checked
+        // again before its suspended thread can resume and at its own window.
+        let fact = image.observation();
+        let path = fact
+            .canonical_path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&fact.canonical_path);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(contract.window_wait_seconds.into()))
+            .ok_or("installed application window deadline overflow")?;
+        let mut initial = None;
+        let check = |handle: &std::os::windows::io::OwnedHandle| {
+            if Instant::now() >= deadline {
+                return Err(process_error(
+                    "installed application window deadline expired before dispatch",
+                ));
+            }
+            guest_assessment::guard_no_impersonation().map_err(process_error)?;
+            parent.revalidate().map_err(process_error)?;
+            let observed =
+                guest_assessment::observe_held_process(handle, image, agent_session_id, false)
+                    .map_err(process_error)?;
+            user.context()
+                .validate_token(&observed.token)
+                .map_err(process_error)?;
+            if observed.token.process_id != observed.process_id {
+                return Err(process_error(
+                    "installed application token PID differs from held root",
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(process_error(
+                    "installed application window deadline expired before resume",
+                ));
+            }
+            initial = Some(observed);
+            Ok(())
+        };
+        started = true;
+        let (application, token) =
+            GuestProcess::start_standard_user_checked(path, &contract.arguments, &user, check)
+                .map_err(|error| error.to_string())?;
+        let measured = guest_assessment::observe_visible_operator(
+            &application,
+            initial,
+            &token,
+            guest_assessment::VisibleOperatorPlan {
+                window_deadline: deadline,
+                session_seconds: contract.operator_session_seconds,
+                expected_exit_code: 0,
+                sample_budget_seconds: None,
+                window_description: "reviewed installed application window",
+            },
+            |application, initial| {
+                parent.revalidate()?;
+                let at_window = guest_assessment::observe_held_process(
+                    application.held_process(),
+                    image,
+                    agent_session_id,
+                    false,
+                )?;
+                user.context().validate_token(&at_window.token)?;
+                if at_window != *initial {
+                    return Err("installed root process identity or ordinary token changed at its visible window".into());
+                }
+                Ok(())
+            },
+        );
+        observation.process = measured.process;
+        observation.window_observed = measured.window_observed;
+        observation.exit_code = measured.exit_code;
+        observation.job_empty = measured.job_empty;
+        if let Some(error) = measured.cleanup_error {
+            return Err(match measured.outcome {
+                Ok(()) => format!("installed application owned job cleanup: {error}"),
+                Err(outcome) => {
+                    format!("{outcome}; installed application owned job cleanup: {error}")
+                }
+            });
+        }
+        measured.outcome?;
+        if observation.job_empty != Some(true) {
+            return Err("installed application owned job cleanup is unresolved".into());
+        }
+        parent.revalidate()?;
+        image.revalidate().map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    observation.account_cleanup = if !started || observation.job_empty == Some(true) {
+        user.cleanup_assessment()
+    } else {
+        user.defer_assessment_cleanup()
+    };
+    let cleanup = &observation.account_cleanup;
+    if operation.is_ok()
+        && (cleanup.environment_destroyed != Some(true)
+            || cleanup.profile_unloaded != Some(true)
+            || cleanup.account_deleted != Some(true)
+            || !cleanup.errors.is_empty())
+    {
+        return Err("installed application ordinary user/profile/environment cleanup was not fully verified".into());
     }
-    held.revalidate().map_err(|e| e.to_string())?;
-    candidates.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    Ok(candidates)
+    operation
 }
 
 /// Return an exact measured prefix even when installation/capture fails. A
@@ -225,8 +314,11 @@ pub fn execute_exe_install_capture(
                         "fresh ordinary account SID matches the elevated guest agent".into(),
                     );
                 }
-                guest_assessment::grant_exe_capture_installer_resources(user.context())?;
-                verify_standard_user_stage(user, &installer)?;
+                guest_assessment::protect_current_user_installer_stage(
+                    CaptureInstallerStage::Exe,
+                    user,
+                    &installer,
+                )?;
                 staging.revalidate()?;
                 installer.revalidate().map_err(|e| e.to_string())?;
                 // Retain the measured existing profile ancestry with no delete
@@ -371,6 +463,39 @@ pub fn execute_exe_install_capture(
             if candidates.is_empty() {
                 return Err("captured subtree has no measured x64 executable candidates".into());
             }
+            if let Some(contract) = capture.operator.as_ref() {
+                // Current-user installers keep their original capture-only path.
+                if capture.scope.is_current_user() {
+                    return Err("installed-context operator is machine-installer only".into());
+                }
+                let root = Path::new(r"C:\Program Files").join(&capture.root_relative_path);
+                let (entry_parent, selected) =
+                    hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?;
+                let observation = report
+                    .operator
+                    .as_mut()
+                    .ok_or("missing installed operator result")?;
+                observation.selected = Some(contract.selected.clone());
+                // The full roster was for fresh scan, not an artificially
+                // read-only application runtime. Only selected image+ancestry
+                // stays held during ordinary installed-context use.
+                drop(held);
+                execute_installed_operator(
+                    contract,
+                    observation,
+                    &entry_parent,
+                    &selected,
+                    agent_session_id,
+                    &agent.user_sid,
+                )?;
+                selected.revalidate().map_err(|error| error.to_string())?;
+                entry_parent.revalidate()?;
+                installer.revalidate().map_err(|error| error.to_string())?;
+                source.verify()?;
+                agent_hold.revalidate()?;
+                staging.revalidate()?;
+                return Ok(());
+            }
             let (payload, held_archive) = finish_installed_capture(
                 &held,
                 manifest,
@@ -448,6 +573,8 @@ pub fn execute_exe_install_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aiw_schema::ApplicationArchitecture;
+    use std::fs::OpenOptions;
     #[test]
     fn only_measured_x64_executable_headers_are_candidates() {
         let root = std::env::temp_dir().join(format!(
@@ -491,7 +618,35 @@ mod tests {
                 .as_deref()
                 .unwrap()
         );
+        // A selected path is accepted only as an exact measured x64 candidate.
+        let mut changed = candidates[0].clone();
+        changed.sha256 = "a".repeat(64);
+        assert!(hold_reviewed_installed_entry(&held, &candidates, &root, &changed).is_err());
+        let mut changed = candidates[0].clone();
+        changed.relative_path = "name-only.exe".into();
+        assert!(hold_reviewed_installed_entry(&held, &candidates, &root, &changed).is_err());
+        let (entry_parent, image) =
+            hold_reviewed_installed_entry(&held, &candidates, &root, &candidates[0]).unwrap();
+        // Release every other installed file immediately; only the reviewed
+        // executable plus its ordinary ancestor directory handles stay held.
         drop(held);
+        assert_eq!(image.observation().sha256, candidates[0].sha256);
+        entry_parent.revalidate().unwrap();
+        image.revalidate().unwrap();
+        assert!(
+            OpenOptions::new()
+                .write(true)
+                .open(root.join("eligible.EXE"))
+                .is_err()
+        );
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .open(root.join("not-exe.bin"))
+                .unwrap(),
+        );
+        drop(image);
+        drop(entry_parent);
         fs::remove_dir_all(root).unwrap();
     }
 }

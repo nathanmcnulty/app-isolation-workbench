@@ -599,6 +599,7 @@ mod tests {
             operator_artifact: None,
             install_discovery: None,
             captured_payload: None,
+            current_user_capture: None,
         };
         VerifiedTrial {
             id: id.into(),

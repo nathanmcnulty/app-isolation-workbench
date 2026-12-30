@@ -89,7 +89,7 @@ pub use completion::{
     WindowsSandboxCompletionExpectation, WindowsSandboxCompletionReceipt,
     WindowsSandboxCompletionVerification, verify_assessment_channel_completion,
     verify_completion_receipt, verify_exe_install_capture_completion,
-    verify_reviewed_msi_capture_completion,
+    verify_msi_capture_completion, verify_reviewed_msi_capture_completion,
 };
 pub use failure_snapshots::{
     FailedSnapshotPhase, IMPORTED_MSI_FAILED_SNAPSHOTS_EVENT,
@@ -97,6 +97,8 @@ pub use failure_snapshots::{
     verify_msi_failed_snapshots,
 };
 pub use imported_msi::{
+    CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION, CURRENT_USER_MSI_CAPTURE_RESULT_VERSION,
+    CURRENT_USER_MSI_CLIENT_IMAGE_PATH, CurrentUserMsiCaptureObservation,
     GENERIC_INSTALL_REQUEST_VERSION, IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION,
     IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION, IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION,
     IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, INSTALLED_CAPTURE_ARCHIVE_LEAF,
@@ -144,7 +146,8 @@ pub use scenario::{
     NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE, NOTEPAD_PLUS_PLUS_MSI_PROFILE,
     OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE, OPERATOR_ARTIFACT_INPUT_PATH,
     OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, capture_entry_relative,
-    compile_current_user_msi_install, compile_generic_msi_install, compile_imported_msi_scenario,
+    compile_current_user_msi_capture, compile_current_user_msi_install,
+    compile_generic_msi_install, compile_imported_msi_scenario,
     compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
     compile_reviewed_msi_capture, compile_reviewed_msi_launch,
 };

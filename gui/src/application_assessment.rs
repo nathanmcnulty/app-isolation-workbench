@@ -335,6 +335,7 @@ fn operator_result_view(
         msi_discovery: None,
         msi_capture: None,
         exe_install_capture: None,
+        exe_installed_operator: None,
         assessment_report_run: None,
         outcome,
         run_id: run_id.into(),
@@ -911,6 +912,7 @@ fn run_prepared_msi(
                 live_generic_assessment: false,
                 msi_capture: None,
                 exe_install_capture: None,
+                exe_installed_operator: None,
                 msi_discovery: discovery.map(|verified| crate::MsiDiscoveryLocator {
                     project: project_path.to_owned(),
                     guest_agent_sha256: guest_agent_sha256.to_owned(),
@@ -1110,6 +1112,7 @@ fn assessment_result(
             msi_discovery: None,
             msi_capture: None,
             exe_install_capture: None,
+            exe_installed_operator: None,
             assessment_report_run,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),
@@ -1943,8 +1946,12 @@ mod tests {
         installer: PathBuf,
         installer_sha256: String,
         entry_point: String,
+        #[serde(default)]
+        entry_point_sha256: Option<String>,
         capture_root_relative_path: String,
         expected_companions: Vec<String>,
+        #[serde(default)]
+        expected_companion_sha256: BTreeMap<String, String>,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
@@ -2093,6 +2100,86 @@ mod tests {
         );
     }
 
+    /// Direct first-party ordinary-user MSI installed-file capture, with no
+    /// prior machine discovery. Reopen/export via the same public Results path.
+    #[test]
+    #[ignore = "requires a separately approved disposable Sandbox run and enrolled static guest agent; optional SDK for unsigned build"]
+    fn native_current_user_msi_capture_to_portable_candidate() {
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_CURRENT_USER_MSI_CAPTURE_FIXTURE")
+                .expect("set fixture JSON path"),
+        );
+        let fixture: NativeMsiCaptureFixture =
+            serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
+        assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
+        assert!(fixture.retained_discovery.is_none());
+        assert!(
+            fixture.entry_point_sha256.is_some(),
+            "supply independently measured control executable hash"
+        );
+        assert!(
+            !fixture.expected_companions.is_empty()
+                && fixture
+                    .expected_companions
+                    .iter()
+                    .all(|name| fixture.expected_companion_sha256.contains_key(name)),
+            "supply the independently measured companion hashes"
+        );
+        // Read-only retained reruns deliberately do not start the provider.
+        if let Some(retained) = &fixture.retained_capture {
+            native_capture_to_portable_candidate(
+                &fixture,
+                &retained.workspace,
+                &retained.run_id,
+                &retained.project,
+                None,
+            );
+            return;
+        }
+        let installer =
+            aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
+                &fixture.installer,
+                aiw_admin_workflow::msi_replay_package::MAX_GENERIC_MSI_BYTES,
+            )
+            .unwrap();
+        assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        drop(installer);
+        let gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        let (phase, captured) = crate::msi_capture::run_new_current_user(
+            &fixture.installer,
+            &fixture.capture_root_relative_path,
+            &fixture.guest_agent,
+            &fixture.guest_agent_sha256,
+            &fixture.evidence_parent,
+            &fixture.operator,
+            &gate,
+        )
+        .unwrap();
+        assert!(gate.offered_start.get());
+        assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
+        assert_eq!(
+            captured.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            captured.report_markdown
+        );
+        let locator = captured
+            .msi_capture
+            .as_ref()
+            .expect("verified direct current-user capture locator");
+        native_capture_to_portable_candidate(
+            &fixture,
+            Path::new(&captured.workspace),
+            &captured.run_id,
+            &locator.project,
+            Some(locator),
+        );
+    }
+
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct NativeExeInstallCaptureFixture {
@@ -2112,6 +2199,31 @@ mod tests {
         operator: String,
         #[serde(default)]
         build_msix: bool,
+        #[serde(default)]
+        retained_capture: Option<NativeRetainedExeCapture>,
+        #[serde(default)]
+        installed_operator: Option<NativeInstalledExeOperator>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeRetainedExeCapture {
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        #[serde(default)]
+        guest_agent_sha256: Option<String>,
+        receipt_sha256: String,
+        evidence_root_hash: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeInstalledExeOperator {
+        task: String,
+        arguments: Vec<String>,
+        window_wait_seconds: u32,
+        operator_session_seconds: u32,
     }
 
     /// Real disposable worker control: one explicit installer capture, then
@@ -2131,32 +2243,50 @@ mod tests {
         let installer = aiw_runner::hold_exe_install_capture_source(&fixture.installer).unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
         drop(installer);
-        let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
+        let (capture_workspace, capture_run, locator) = if let Some(retained) =
+            &fixture.retained_capture
+        {
+            (
+                retained.workspace.clone(),
+                retained.run_id.clone(),
+                crate::RetainedInstallerLocator {
+                    project: retained.project.clone(),
+                    guest_agent_sha256: retained
+                        .guest_agent_sha256
+                        .clone()
+                        .unwrap_or_else(|| fixture.guest_agent_sha256.clone()),
+                    receipt_sha256: retained.receipt_sha256.clone(),
+                    evidence_root_hash: retained.evidence_root_hash.clone(),
+                },
+            )
+        } else {
+            let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
             "source":fixture.installer,"arguments":fixture.arguments,"rootRelativePath":fixture.root_relative_path,
             "timeoutSeconds":fixture.timeout_seconds,"scope":fixture.scope,"guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,
             "evidenceParent":fixture.evidence_parent,"operator":fixture.operator
         })).unwrap();
-        let gate = TestGate {
-            approve: true,
-            start: true,
-            offered_start: Cell::new(false),
+            let gate = TestGate {
+                approve: true,
+                start: true,
+                offered_start: Cell::new(false),
+            };
+            let (phase, captured) = crate::exe_install_capture::run(inputs, &gate).unwrap();
+            assert!(gate.offered_start.get());
+            assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
+            assert_eq!(
+                captured.outcome,
+                ResultOutcome::Verified,
+                "{}",
+                captured.report_markdown
+            );
+            let locator = captured
+                .exe_install_capture
+                .expect("verified EXE capture locator");
+            (PathBuf::from(captured.workspace), captured.run_id, locator)
         };
-        let (phase, captured) = crate::exe_install_capture::run(inputs, &gate).unwrap();
-        assert!(gate.offered_start.get());
-        assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
-        assert_eq!(
-            captured.outcome,
-            ResultOutcome::Verified,
-            "{}",
-            captured.report_markdown
-        );
-        let locator = captured
-            .exe_install_capture
-            .as_ref()
-            .expect("verified EXE capture locator");
         let report = crate::exe_install_capture::load(
-            Path::new(&captured.workspace),
-            &captured.run_id,
+            &capture_workspace,
+            &capture_run,
             &locator.project,
             &locator.guest_agent_sha256,
         )
@@ -2222,8 +2352,137 @@ mod tests {
                         && item["sha256"] == *sha256)
             );
         }
+        if let Some(check) = &fixture.installed_operator {
+            assert!(
+                !fixture.scope.is_current_user(),
+                "installed test requires a verified machine capture"
+            );
+            let mut raw = json!({
+                "workspace":capture_workspace,"runId":capture_run,"project":locator.project,
+                "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,"evidenceRootHash":locator.evidence_root_hash,
+                "entryPoint":fixture.entry_point,"task":check.task,"arguments":check.arguments,
+                "windowWaitSeconds":check.window_wait_seconds,"operatorSessionSeconds":check.operator_session_seconds,"operator":fixture.operator
+            });
+            if locator.guest_agent_sha256 != fixture.guest_agent_sha256 {
+                raw["currentGuestAgent"] = json!(fixture.guest_agent);
+                raw["currentGuestAgentSha256"] = json!(fixture.guest_agent_sha256);
+            }
+            let inputs = serde_json::from_value::<
+                crate::exe_install_capture::InstalledExeOperatorInputs,
+            >(raw)
+            .unwrap();
+            let gate = TestGate {
+                approve: true,
+                start: true,
+                offered_start: Cell::new(false),
+            };
+            println!(
+                "Preparing installed-context test. Complete the reviewed task when the verified application window opens: {}",
+                check.task
+            );
+            let (phase, tested) =
+                crate::exe_install_capture::run_installed_operator(inputs, &gate).unwrap();
+            assert!(gate.offered_start.get());
+            assert_eq!(phase, Phase::Completed, "{}", tested.report_markdown);
+            assert_eq!(
+                tested.outcome,
+                ResultOutcome::Verified,
+                "{}",
+                tested.report_markdown
+            );
+            assert_ne!(tested.run_id, capture_run);
+            assert!(tested.exe_install_capture.is_none());
+            let test_locator = tested
+                .exe_installed_operator
+                .expect("verified installed application test locator");
+            let reopened = crate::exe_install_capture::load(
+                Path::new(&tested.workspace),
+                &tested.run_id,
+                &test_locator.project,
+                &test_locator.guest_agent_sha256,
+            )
+            .unwrap();
+            assert_eq!(reopened["receiptSha256"], test_locator.receipt_sha256);
+            assert_eq!(
+                reopened["evidenceRootHash"],
+                test_locator.evidence_root_hash
+            );
+            assert_eq!(reopened["installerSha256"], fixture.installer_sha256);
+            assert_eq!(test_locator.guest_agent_sha256, fixture.guest_agent_sha256);
+            assert_eq!(
+                reopened["requestedOperator"]["sourceGuestAgentSha256"],
+                locator.guest_agent_sha256
+            );
+            assert_eq!(reopened["requestedOperator"]["sourceRunId"], capture_run);
+            assert_eq!(
+                reopened["requestedOperator"]["sourceReceiptSha256"],
+                locator.receipt_sha256
+            );
+            assert_eq!(
+                reopened["requestedOperator"]["sourceEvidenceRootHash"],
+                locator.evidence_root_hash
+            );
+            assert_eq!(reopened["requestedOperator"]["selected"], *candidate);
+            assert_eq!(
+                reopened["requestedOperator"]["arguments"],
+                json!(check.arguments)
+            );
+            let result = &reopened["observation"];
+            assert_eq!(result["process"]["token"]["isElevated"], true);
+            assert_eq!(result["exitCode"], 0);
+            assert_eq!(result["jobEmpty"], true);
+            assert!(result["capturedPayload"].is_null());
+            assert_eq!(result["candidates"], json!([]));
+            let app = &result["operator"];
+            assert_eq!(app["selected"], *candidate);
+            assert_eq!(app["process"]["imageSha256"], fixture.entry_point_sha256);
+            assert_eq!(app["process"]["imageSizeBytes"], candidate["sizeBytes"]);
+            assert_eq!(app["process"]["token"]["integrity"]["rid"], 8192);
+            assert_eq!(app["process"]["token"]["isElevated"], false);
+            assert_eq!(app["process"]["token"]["isAppContainer"], false);
+            assert_eq!(app["standardContext"]["administratorsEnabled"], false);
+            assert_eq!(
+                app["process"]["token"]["userSid"],
+                app["standardContext"]["userSid"]
+            );
+            assert_ne!(
+                app["process"]["token"]["userSid"],
+                result["process"]["token"]["userSid"]
+            );
+            assert_eq!(
+                app["process"]["processSessionId"],
+                app["process"]["tokenSessionId"]
+            );
+            assert_eq!(
+                app["process"]["processSessionId"],
+                result["process"]["processSessionId"]
+            );
+            assert_eq!(app["windowObserved"], true);
+            assert_eq!(app["exitCode"], 0);
+            assert_eq!(app["jobEmpty"], true);
+            for key in ["environmentDestroyed", "profileUnloaded", "accountDeleted"] {
+                assert_eq!(app["accountCleanup"][key], true);
+            }
+            assert_eq!(app["accountCleanup"]["errors"], json!([]));
+            assert_eq!(reopened["recordedCleanupVerified"], true);
+            let prior = crate::exe_install_capture::load(
+                &capture_workspace,
+                &capture_run,
+                &locator.project,
+                &locator.guest_agent_sha256,
+            )
+            .unwrap();
+            assert_eq!(
+                prior, report,
+                "previous capture report must remain unchanged and exportable"
+            );
+            println!(
+                "EXE installed application test result: {}",
+                serde_json::to_string_pretty(&reopened).unwrap()
+            );
+        }
         let export_inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureExportInputs>(json!({
-            "workspace":captured.workspace,"runId":captured.run_id,"project":locator.project,
+            "workspace":capture_workspace,"runId":capture_run,"project":locator.project,
             "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,
             "evidenceRootHash":locator.evidence_root_hash,"entryPoint":fixture.entry_point,"destinationParent":fixture.evidence_parent,
             "destinationLeaf":"captured-exe-application"
@@ -2308,7 +2567,61 @@ mod tests {
         let report =
             crate::msi_capture::load(workspace, run_id, project, &fixture.guest_agent_sha256)
                 .unwrap();
-        assert_eq!(report["reportKind"], "completedCapture");
+        let current_user = report["reportKind"] == "completedCurrentUserCapture";
+        if current_user {
+            assert_eq!(
+                report["discovery"]["currentUser"]["before"]["status"],
+                "notRegistered"
+            );
+            assert_eq!(
+                report["discovery"]["currentUser"]["after"]["status"],
+                "installed"
+            );
+            assert_eq!(
+                report["discovery"]["beforeInstall"]["status"],
+                "notRegistered"
+            );
+            assert_eq!(
+                report["discovery"]["afterInstall"]["status"],
+                "notRegistered"
+            );
+            let user = &report["discovery"]["currentUser"];
+            assert_eq!(
+                user["context"]["userSid"],
+                user["installerToken"]["userSid"]
+            );
+            assert_eq!(user["context"]["administratorsEnabled"], false);
+            assert_eq!(user["installerToken"]["integrity"]["rid"], 8192);
+            assert_eq!(user["installerToken"]["isElevated"], false);
+            let capture = &report["currentUserCapture"];
+            assert_eq!(capture["rootAbsentBefore"], true);
+            assert_eq!(capture["jobEmpty"], true);
+            assert!(capture["processSessionId"].as_u64().unwrap() > 0);
+            assert_eq!(capture["processSessionId"], capture["tokenSessionId"]);
+            assert_eq!(capture["processSessionId"], capture["agentSessionId"]);
+            assert_eq!(capture["candidateScanComplete"], true);
+            for key in ["environmentDestroyed", "profileUnloaded", "accountDeleted"] {
+                assert_eq!(capture["accountCleanup"][key], true);
+            }
+            assert_eq!(capture["accountCleanup"]["errors"], json!([]));
+            let candidate = capture["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["relativePath"] == fixture.entry_point)
+                .expect("measured x64 candidate");
+            assert_eq!(
+                candidate["sha256"],
+                fixture.entry_point_sha256.as_deref().unwrap()
+            );
+            assert_eq!(candidate["architecture"], "x64");
+        } else {
+            assert_eq!(report["reportKind"], "completedCapture");
+            assert!(
+                fixture.entry_point_sha256.is_none(),
+                "a direct current-user receipt is required"
+            );
+        }
         assert_eq!(report["installerSha256"], fixture.installer_sha256);
         if let Some(locator) = expected {
             assert_eq!(locator.guest_agent_sha256, fixture.guest_agent_sha256);
@@ -2320,7 +2633,11 @@ mod tests {
             report["capturedPayload"]["rootRelativePath"],
             fixture.capture_root_relative_path
         );
-        let entry = report["entrypointRelativePath"].as_str().unwrap();
+        let entry = if current_user {
+            fixture.entry_point.as_str()
+        } else {
+            report["entrypointRelativePath"].as_str().unwrap()
+        };
         let archive_manifest = &report["capturedPayload"]["manifest"];
         let pin = archive_manifest["manifestSha256"].as_str().unwrap();
         let entries = archive_manifest["entries"].as_array().unwrap();
@@ -2341,7 +2658,7 @@ mod tests {
             "workspace":workspace,"runId":run_id,"project":project,
             "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":report["receiptSha256"],
             "evidenceRootHash":report["evidenceRootHash"],"destinationParent":fixture.evidence_parent,
-            "destinationLeaf":"captured-application"
+            "destinationLeaf":"captured-application","entryPoint":if current_user { Some(entry) } else { None }
         })).unwrap();
         let exported = crate::msi_capture::export(export_inputs).unwrap();
         let source_path = PathBuf::from(exported["sourcePath"].as_str().unwrap());
@@ -2355,6 +2672,9 @@ mod tests {
                 .iter()
                 .find(|item| item["relativePath"] == *companion)
                 .unwrap();
+            if let Some(hash) = fixture.expected_companion_sha256.get(companion) {
+                assert_eq!(expected["sha256"], hash.as_str());
+            }
             let size = expected["sizeBytes"].as_u64().unwrap();
             let file = aiw_windows_platform::HeldApplicationFile::open_bounded(
                 &companion

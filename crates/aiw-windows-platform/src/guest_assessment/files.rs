@@ -89,21 +89,87 @@ fn apply_acl(path: &Path, sddl: &str, label: bool) -> Result<()> {
     result.map_err(|e| e.to_string())
 }
 
-/// The current-user EXE installer is one separately staged guest-local image.
+/// The current-user capture installer is one separately staged guest-local file.
 /// Give only the measured fresh ordinary user read/execute on the exact
-/// directory and executable. Archive children inherit only the agent/admin
+/// directory and installer. Archive children inherit only the agent/admin
 /// authority; never make the image directory or the broader AIW root writable
 /// by the installer account.
-pub(crate) fn grant_exe_capture_installer_resources(
-    context: &aiw_provider_wsb::StandardUserRuntimeContext,
+#[derive(Clone, Copy)]
+pub(crate) enum CaptureInstallerStage {
+    Exe,
+    Msi,
+}
+impl CaptureInstallerStage {
+    fn locations(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Exe => (
+                crate::guest_exe_install_capture::STAGING,
+                crate::guest_exe_install_capture::INSTALLER,
+            ),
+            Self::Msi => (
+                aiw_provider_wsb::GENERIC_MSI_LOCAL_ROOT,
+                aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE,
+            ),
+        }
+    }
+}
+
+pub(crate) fn protect_current_user_installer_stage(
+    scope: CaptureInstallerStage,
+    user: &crate::guest_standard_user::StandardUserSession,
+    installer: &HeldApplicationFile,
 ) -> Result<()> {
+    use crate::guest_msi::GuestMsiExecutionError;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let context = user.context();
     context.validate()?;
-    use crate::guest_exe_install_capture::{INSTALLER, STAGING};
+    let (stage, image) = scope.locations();
     let sid = &context.user_sid;
     let read = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GRGX;;;{sid})");
-    apply_acl(Path::new(STAGING), &read, false)?;
+    apply_acl(Path::new(stage), &read, false)?;
     let read_file = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{sid})");
-    apply_acl(Path::new(INSTALLER), &read_file, false)
+    apply_acl(Path::new(image), &read_file, false)?;
+    // Independently preflight actual ordinary read identity and refusal of
+    // create access on the exact directory without writing or creating files.
+    user.impersonate(|| {
+        let file = File::open(image)
+            .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
+        if crate::workspace::file_identity(&file)
+            .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?
+            != installer.observation().identity
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "ordinary installer image identity differs".into(),
+            ));
+        }
+        for access in [FILE_ADD_FILE.0, FILE_ADD_SUBDIRECTORY.0] {
+            match OpenOptions::new()
+                .access_mode(access)
+                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(stage)
+            {
+                Err(error) if error.raw_os_error() == Some(5) => (),
+                Err(error) => {
+                    return Err(GuestMsiExecutionError::Process(format!(
+                        "ordinary stage access denial unmeasured: {error}"
+                    )));
+                }
+                Ok(_) => {
+                    return Err(GuestMsiExecutionError::Process(
+                        "ordinary installer has unexpected staging-directory create access".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    super::guard_no_impersonation()
 }
 /// SetFileSecurityW does NOT propagate to preexisting children. Apply only the
 /// finite already-staged plan roster, not a recursive walk of mutable state.

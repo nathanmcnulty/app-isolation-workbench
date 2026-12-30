@@ -908,7 +908,9 @@ fn generic_request_cannot_expand_legacy_names_or_pending_file_limits() {
 fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     use super::exe_install_capture::*;
     use aiw_provider_wsb::exe_install_capture::{
-        ExeInstallCaptureScope, compile_exe_install_capture, compile_exe_install_capture_with_scope,
+        ExeInstallCaptureScope, InstalledExeCandidate, InstalledExeOperatorContract,
+        compile_exe_install_capture, compile_exe_install_capture_operation,
+        compile_exe_install_capture_with_scope,
     };
     let mut artifacts = exe_artifacts();
     let intake = artifacts.receipt.application_assessment.take().unwrap();
@@ -962,6 +964,61 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     );
     let machine_capture_hash = capture.capture_sha256().unwrap();
     let machine_plan_hash = artifacts.run_plan.hash().unwrap();
+    let task = "Open and close installed executable";
+    let operator_project =
+        crate::exe_install_capture_report::installed_exe_operator_project(&project, task).unwrap();
+    let operator_contract = InstalledExeOperatorContract {
+        source_run_id: "previous-capture".into(),
+        source_receipt_sha256: "a".repeat(64),
+        source_evidence_root_hash: "b".repeat(64),
+        source_guest_agent_sha256: "d".repeat(64),
+        selected: InstalledExeCandidate {
+            relative_path: "bin/tool.exe".into(),
+            sha256: "c".repeat(64),
+            size_bytes: 1024,
+            architecture: aiw_schema::ApplicationArchitecture::X64,
+        },
+        task: task.into(),
+        arguments: vec!["--literal".into()],
+        window_wait_seconds: 30,
+        operator_session_seconds: 120,
+    };
+    let mut installed = artifacts.clone();
+    let operation = installed.receipt.exe_install_capture.as_mut().unwrap();
+    operation.compiled = compile_exe_install_capture_operation(
+        &operator_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::MachineProgramFiles,
+        Some(operator_contract),
+    )
+    .unwrap();
+    assert_ne!(operation.capture_sha256().unwrap(), machine_capture_hash);
+    assert!(
+        installed.validate().is_err(),
+        "new operator authority cannot reuse prior install-only approval"
+    );
+    let operation = installed.receipt.exe_install_capture.as_ref().unwrap();
+    installed.receipt.schema_version = operation.preparation_schema().into();
+    installed.receipt.project_revision_sha256 = project_revision_hash(&operator_project).unwrap();
+    installed.run_plan = expected_exe_install_capture_run_plan(&installed.receipt).unwrap();
+    installed.receipt.run_plan_sha256 = installed.run_plan.hash().unwrap();
+    installed.validate().unwrap();
+    installed
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .validate_project(&operator_project)
+        .unwrap();
+    assert_eq!(installed.wsb_plan, artifacts.wsb_plan);
+    assert_ne!(installed.run_plan.hash().unwrap(), machine_plan_hash);
+    assert_eq!(
+        installed.run_plan.schema,
+        aiw_orchestrator::INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+    );
     let mut user = artifacts.clone();
     let current = user.receipt.exe_install_capture.as_mut().unwrap();
     current.compiled = compile_exe_install_capture_with_scope(

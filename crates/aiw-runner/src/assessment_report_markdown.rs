@@ -23,6 +23,23 @@ impl WsbMsiAssessmentReport {
     /// Human-readable rendering of an already reverified report. This does not
     /// independently verify a constructed report or promote guest observations.
     pub fn to_markdown(&self) -> String {
+        if let Some(capture) = self.scenario.current_user_capture.as_ref() {
+            let root = self
+                .scenario
+                .captured_payload
+                .as_ref()
+                .map(|payload| payload.root_relative_path.as_str())
+                .unwrap_or("unobserved");
+            return format!(
+                "# Current-user MSI installed-file capture\n\nRun: {}. Recorded exact-session cleanup verified: **{}**.\n\nThe verified guest result records a fresh ordinary-user installation and selected LocalAppData Programs subtree `{}`, {} measured x64 executable candidates, and account/profile cleanup. The captured application was not separately launched by AIW. Choose a measured executable through the capture export workflow; no application compatibility, effective isolation or outside-root dependency claim.\n\nReceipt SHA-256: {}\n\nEvidence root: {}\n",
+                cell(&self.run_id),
+                self.recorded_cleanup_verified,
+                cell(root),
+                capture.candidates.len(),
+                cell(&self.receipt_sha256),
+                cell(&self.evidence_root_hash)
+            );
+        }
         let mut out = format!(
             "# Notepad++ Windows Sandbox assessment\n\nRun: {}\n",
             cell(&self.run_id)
@@ -222,8 +239,22 @@ impl WsbMsiRunReport {
 
 impl WsbMsiUnsuccessfulReport {
     pub fn to_markdown(&self) -> String {
+        let (title, workflow) = if let Some(root) = &self.current_user_capture_root_relative_path {
+            (
+                "Current-user MSI installed-file capture unsuccessful attempt",
+                format!(
+                    "ordinary guest installation and capture of one new LocalAppData Programs subtree `{}`. No exportable installed payload was accepted.",
+                    cell(root)
+                ),
+            )
+        } else {
+            (
+                "Notepad++ Windows Sandbox unsuccessful attempt",
+                "privileged guest installation followed by the fixed application scenario.".into(),
+            )
+        };
         let mut out = format!(
-            "# Notepad++ Windows Sandbox unsuccessful attempt\n\nRun: {}\n\n## Administrator overview\n\nInstaller SHA-256: `{}`. Recorded outcome: **{:?}**. Approved workflow: privileged guest installation followed by the fixed application scenario. No completed application assessment is available; application functions are **not verified**. The failure may be in setup, the worker, the installer, the application, or the test driver, and does not establish application incompatibility.\n\nRecorded exact-session cleanup verified: **{}**. This historical record is not a current-session query.\n\nSafe next action: {}\n\n## Recorded provider lifecycle\n\n| Sequence | State | Reason code |\n|---|---|---|\n",
+            "# {title}\n\nRun: {}\n\n## Administrator overview\n\nInstaller SHA-256: `{}`. Recorded outcome: **{:?}**. Approved workflow: {workflow} No completed application assessment is available; application functions are **not verified**. The failure may be in setup, the worker, the installer, the application, or the test driver, and does not establish application incompatibility.\n\nRecorded exact-session cleanup verified: **{}**. This historical record is not a current-session query.\n\nSafe next action: {}\n\n## Recorded provider lifecycle\n\n| Sequence | State | Reason code |\n|---|---|---|\n",
             cell(&self.run_id),
             cell(&self.installer_sha256),
             self.outcome,

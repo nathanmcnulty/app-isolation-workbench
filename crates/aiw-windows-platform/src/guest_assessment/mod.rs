@@ -6,10 +6,13 @@ mod files;
 mod operator;
 mod operator_broker;
 pub(crate) use files::{
-    Directories, grant_exe_capture_installer_resources, hold_agent, hold_exe_installer,
+    CaptureInstallerStage, Directories, hold_agent, hold_exe_installer,
+    protect_current_user_installer_stage,
 };
 pub use operator::execute_portable_operator_session;
-pub(crate) use operator::{observe_held_process, session_ids};
+pub(crate) use operator::{
+    VisibleOperatorPlan, observe_held_process, observe_visible_operator, session_ids,
+};
 pub use operator_broker::execute_fixed_restricted_operator_launcher;
 pub(crate) use process::{execution_architecture, pe_machine};
 mod launch_context;

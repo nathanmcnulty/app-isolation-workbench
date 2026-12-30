@@ -305,6 +305,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
             msi_discovery: None,
             msi_capture: None,
             exe_install_capture: None,
+            exe_installed_operator: None,
             assessment_report_run: None,
             run_id: review.run_id,
             workspace: review.workspace.display().to_string(),
