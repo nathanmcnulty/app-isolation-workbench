@@ -126,6 +126,10 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V1: &str =
 pub const WSB_APPLICATION_ASSESSMENT_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import-receipt/application-assessment/v1";
 pub const RUN_PLAN_SCHEMA_VERSION: &str = "aiw.dev/run-plan/v0alpha3";
+pub const MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA: &str =
+    "aiw.dev/run-plan/msi-machine-x86-capture/v1";
+pub const WSB_MACHINE_X86_MSI_CAPTURE_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import/msi-machine-x86-capture/v1";
 pub const IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION: &str = "aiw.dev/run-plan/v0alpha4";
 pub const IMPORTED_BAMBU_RUN_PLAN_SCHEMA_VERSION: &str = "aiw.dev/run-plan/v0alpha5";
 pub const LEGACY_RUN_PLAN_SCHEMA_VERSION: &str = "aiw.dev/run-plan/v0alpha1";
@@ -263,6 +267,8 @@ pub enum PlannedAction {
         workspace_identity_sha256: String,
     },
     ExecuteWindowsSandboxImportedMsiScenario {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        machine_x86_capture: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_protocol: Option<aiw_probe::WindowsSandboxCliProtocol>,
         sandbox_plan_sha256: String,
@@ -565,6 +571,16 @@ impl RunPlan {
             } else if actions.iter().any(|action| {
                 matches!(
                     action,
+                    PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                        machine_x86_capture: true,
+                        ..
+                    }
+                )
+            }) {
+                MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
                     PlannedAction::ExecuteWindowsSandboxImportedMsiScenario { .. }
                 )
             }) {
@@ -686,6 +702,7 @@ impl RunPlan {
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
                 | Some(IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION)
+                | Some(MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(IMPORTED_BAMBU_RUN_PLAN_SCHEMA_VERSION)
                 | Some(VM_MSIX_RUN_PLAN_SCHEMA)
         ) {
@@ -4379,6 +4396,15 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
+    let has_machine_x86_msi = plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                machine_x86_capture: true,
+                ..
+            }
+        )
+    });
     let expected_schema = if has_machine_x86_exe_capture {
         MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
     } else if has_installed_exe_operator && has_current_user_exe_capture {
@@ -4411,6 +4437,8 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
         VM_MSIX_RUN_PLAN_SCHEMA
     } else if has_bambu_action {
         IMPORTED_BAMBU_RUN_PLAN_SCHEMA_VERSION
+    } else if has_machine_x86_msi {
+        MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA
     } else if has_msi_action {
         IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION
     } else {
@@ -4779,6 +4807,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 }
             }
             PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                machine_x86_capture,
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -4789,9 +4818,12 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 scenario_sha256,
                 provider_protocol,
             } => {
-                if provider_protocol
-                    .as_ref()
-                    .is_some_and(|protocol| protocol.adapter().is_err())
+                if (*machine_x86_capture
+                    && (provider_protocol.is_none()
+                        || plan.lifecycle != RunLifecycleKind::Assessment))
+                    || provider_protocol
+                        .as_ref()
+                        .is_some_and(|protocol| protocol.adapter().is_err())
                 {
                     return Err(run_error(
                         "AIW_PLAN_BINDING_INVALID",
@@ -5037,6 +5069,7 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
         ),
         PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+            machine_x86_capture,
             sandbox_plan_sha256,
             provider_sha256,
             guest_agent_sha256,
@@ -5044,7 +5077,11 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
             ..
         } => (
-            WSB_MSI_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION,
+            if *machine_x86_capture {
+                WSB_MACHINE_X86_MSI_CAPTURE_IMPORT_SCHEMA
+            } else {
+                WSB_MSI_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION
+            },
             sandbox_plan_sha256,
             provider_sha256,
             guest_agent_sha256,
@@ -7517,6 +7554,7 @@ mod tests {
             RunLifecycleKind::Assessment,
             "2026-08-29T00:00:00Z",
             vec![PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                machine_x86_capture: false,
                 provider_protocol: None,
                 sandbox_plan_sha256: "a".repeat(64),
                 provider_sha256: "b".repeat(64),
@@ -7620,6 +7658,7 @@ mod tests {
                 workspace_identity_sha256,
             ),
             PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                machine_x86_capture,
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -7627,7 +7666,11 @@ mod tests {
                 workspace_identity_sha256,
                 ..
             } => (
-                WSB_MSI_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION,
+                if *machine_x86_capture {
+                    WSB_MACHINE_X86_MSI_CAPTURE_IMPORT_SCHEMA
+                } else {
+                    WSB_MSI_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION
+                },
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -8527,6 +8570,65 @@ mod tests {
         );
         assert!(RunPlan::from_value(serde_json::to_value(&plan).unwrap()).is_ok());
 
+        let mut x86_action = plan.actions[0].clone();
+        let PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+            machine_x86_capture,
+            provider_protocol,
+            ..
+        } = &mut x86_action
+        else {
+            unreachable!()
+        };
+        *machine_x86_capture = true;
+        *provider_protocol = Some(aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol());
+        let x86_plan = RunPlan::new(
+            "run-one",
+            "project.one",
+            &plan.project_revision_hash,
+            RunLifecycleKind::Assessment,
+            &plan.created_at,
+            vec![x86_action.clone()],
+            plan.trust_deltas.clone(),
+        )
+        .unwrap();
+        assert_eq!(x86_plan.schema, MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA);
+        assert_eq!(
+            serde_json::to_value(&x86_plan).unwrap()["actions"][0]["machineX86Capture"],
+            true
+        );
+        assert!(
+            serde_json::to_value(&plan).unwrap()["actions"][0]
+                .get("machineX86Capture")
+                .is_none()
+        );
+        assert_ne!(x86_plan.hash().unwrap(), plan.hash().unwrap());
+        let x86_import = wsb_import(&x86_plan);
+        assert_eq!(
+            x86_import.schema_version,
+            WSB_MACHINE_X86_MSI_CAPTURE_IMPORT_SCHEMA
+        );
+        validate_wsb_import(&x86_import, &x86_plan).unwrap();
+        assert!(validate_wsb_import(&x86_import, &plan).is_err());
+        assert!(validate_wsb_import(&wsb_import(&plan), &x86_plan).is_err());
+        let PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+            provider_protocol, ..
+        } = &mut x86_action
+        else {
+            unreachable!()
+        };
+        *provider_protocol = None;
+        assert!(
+            RunPlan::new(
+                "run-one",
+                "project.one",
+                &plan.project_revision_hash,
+                RunLifecycleKind::Assessment,
+                &plan.created_at,
+                vec![x86_action],
+                plan.trust_deltas.clone()
+            )
+            .is_err()
+        );
         let golden = wsb_plan("run-two");
         assert_eq!(golden.schema, RUN_PLAN_SCHEMA_VERSION);
         assert_eq!(

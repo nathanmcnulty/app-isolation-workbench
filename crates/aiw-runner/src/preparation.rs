@@ -81,6 +81,8 @@ pub const WSB_PLANNING_IMPORT_RESULT_SCHEMA_VERSION: &str =
     "aiw.dev/wsb-planning-import-result/v0alpha1";
 
 const READINESS_SCHEMA: &str = "aiw.dev/windows-sandbox-readiness/v0alpha2";
+pub const MACHINE_X86_MSI_CAPTURE_PREPARATION: &str =
+    "aiw.dev/wsb-preparation-receipt/msi-machine-x86-capture/v1";
 const INSTALL_DISCOVERY_PREPARATION: &str = "aiw.dev/wsb-preparation-receipt/v0alpha7";
 const HISTORICAL_CLI_VERSION: &str = "0.8.107.0";
 const GUEST_AGENT_FILE: &str = "aiw-guest-agent.exe";
@@ -102,6 +104,12 @@ pub(crate) fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     }
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
+    if let Some(contract) = &msi.scenario.machine_x86_capture {
+        return format!(
+            "installs the exact approved MSI declared Intel by held package Template Summary {} elevated in one fresh offline disposable Windows Sandbox; measures the actual native x64 System32 MSI client, exact machine registration, natural root exit and empty owned client job; captures only the reviewed initially absent Program Files (x86) subtree {} into a bounded ZIP, independently measures x86/x64 executable candidates for explicit portable reassessment; no separate application launch, host install, automatic export, reboot, or compatibility/isolation claim; service/custom-action behavior outside the owned client job and outside-root dependencies are unmeasured",
+            contract.package_template, contract.root_relative_path
+        );
+    }
     if let Some(contract) = &msi.scenario.current_user_installed_operator {
         return format!(
             "repeats the exact approved current-user MSI in one fresh ordinary logon inside an offline disposable Windows Sandbox for up to {} seconds; verifies ProductCode {} same-user unmanaged registration (no managed or machine registration), fresh LocalAppData Programs subtree {}, and selected x64 executable {} (SHA-256 {}) from settled capture {}; uses the exact selected installed application in the same ordinary logon for up to {} seconds after an owned visible window, requires natural installer/application exits, empty owned jobs and one verified account/profile cleanup; no elevation, fallback, host install, capture ZIP or automatic export; installer service/custom-action behavior outside the owned client job, task success, dependencies, compatibility and isolation are unmeasured",
@@ -561,7 +569,13 @@ impl WsbPreparationReceipt {
             .msi
             .as_ref()
             .is_some_and(|msi| msi.scenario.uses_generic_installer());
-        let expected_schema = if install_discovery {
+        let expected_schema = if self
+            .msi
+            .as_ref()
+            .is_some_and(|msi| msi.scenario.is_machine_x86_capture())
+        {
+            MACHINE_X86_MSI_CAPTURE_PREPARATION
+        } else if install_discovery {
             INSTALL_DISCOVERY_PREPARATION
         } else if let Some(capture) = &self.exe_install_capture {
             capture.preparation_schema()
@@ -896,6 +910,7 @@ impl PreparedWsbArtifacts {
                 PlannedAction::AssessHost,
                 PlannedAction::PrepareWorkspace,
                 PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                    machine_x86_capture,
                     sandbox_plan_sha256,
                     provider_sha256,
                     guest_agent_sha256,
@@ -921,6 +936,7 @@ impl PreparedWsbArtifacts {
                     && application_sha256 == &msi.staged_payload.sha256
                     && scenario_sha256 == &msi.scenario_sha256
                     && provider_protocol.as_ref() == expected_protocol
+                    && *machine_x86_capture == msi.scenario.is_machine_x86_capture()
             }),
             [
                 PlannedAction::AssessHost,
@@ -1267,6 +1283,7 @@ pub fn build_wsb_msi_preparation(
             PlannedAction::AssessHost,
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+                machine_x86_capture: msi.scenario.is_machine_x86_capture(),
                 sandbox_plan_sha256: artifacts.receipt.wsb_plan_sha256.clone(),
                 provider_sha256: artifacts.receipt.provider.sha256.clone(),
                 guest_agent_sha256: guest_agent.sha256.clone(),
@@ -1295,7 +1312,9 @@ pub fn build_wsb_msi_preparation(
         .run_plan
         .hash()
         .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
-    artifacts.receipt.schema_version = if msi.scenario.uses_generic_installer() {
+    artifacts.receipt.schema_version = if msi.scenario.is_machine_x86_capture() {
+        MACHINE_X86_MSI_CAPTURE_PREPARATION.to_owned()
+    } else if msi.scenario.uses_generic_installer() {
         INSTALL_DISCOVERY_PREPARATION.to_owned()
     } else if msi.launch_profile.is_some() {
         WSB_MSI_PROFILE_PREPARATION_RECEIPT_SCHEMA_VERSION.to_owned()
@@ -1774,6 +1793,13 @@ pub(crate) fn recompile_msi_subtree_operation(
     project: &Project,
     run_id: &str,
 ) -> Result<aiw_provider_wsb::CompiledMsiScenario, aiw_provider_wsb::ScenarioCompileError> {
+    if let Some(contract) = &scenario.machine_x86_capture {
+        return aiw_provider_wsb::compile_machine_x86_msi_capture(
+            project,
+            &scenario.scenario_id,
+            contract,
+        );
+    }
     if scenario.is_current_user_installed_operator() {
         let contract = scenario
             .current_user_installed_operator
@@ -1819,8 +1845,16 @@ pub struct WsbCurrentUserMsiCapturePreparationInput<'a> {
 }
 
 #[cfg(windows)]
+pub struct WsbMachineX86MsiCapturePreparationInput<'a> {
+    pub import_receipt: &'a aiw_probe::ApplicationFileImportReceipt,
+    pub scenario_id: &'a str,
+    pub capture_root_relative_path: &'a str,
+}
+
+#[cfg(windows)]
 enum MsiCaptureProfile<'a> {
     ReviewedMachine(&'a str),
+    MachineX86(&'a str),
     CurrentUser(&'a str),
     CurrentUserInstalledOperator(&'a aiw_provider_wsb::CurrentUserMsiInstalledOperatorContract),
 }
@@ -1944,6 +1978,104 @@ pub fn prepare_windows_sandbox_current_user_msi_capture(
     )
 }
 
+#[cfg(windows)]
+pub fn prepare_windows_sandbox_machine_x86_msi_capture(
+    run_id: &str,
+    project: &Project,
+    guest_agent_source: &Path,
+    expected_guest_agent_sha256: &str,
+    workspace_parent: &Path,
+    created_at: &str,
+    input: WsbMachineX86MsiCapturePreparationInput<'_>,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_bundle(
+        run_id,
+        project,
+        guest_agent_source,
+        expected_guest_agent_sha256,
+        workspace_parent,
+        run_id,
+        created_at,
+        Some(WsbPreparationApplicationInput::Msi(
+            WsbMsiPreparationInput {
+                import_receipt: input.import_receipt,
+                scenario_id: input.scenario_id,
+                reviewed_entry_point: None,
+                document_input: None,
+                launch_profile: None,
+            },
+            Some(MsiCaptureProfile::MachineX86(
+                input.capture_root_relative_path,
+            )),
+        )),
+    )
+}
+
+/// Exact protected import authority plus held local bytes, measured read-only.
+/// The MSI API reads the pathname under the retained immutable file/parent
+/// handle checks; nothing is installed or executed during inspection.
+#[cfg(windows)]
+pub(crate) fn read_bound_msi_template(
+    receipt: &aiw_probe::ApplicationFileImportReceipt,
+    intake: &aiw_windows_platform::HeldVerifiedApplicationFileImport,
+) -> Result<String, WsbPreparationError> {
+    intake
+        .revalidate()
+        .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    let held =
+        aiw_windows_platform::HeldApplicationFile::open(Path::new(&receipt.payload.final_path))
+            .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    if receipt.source_kind != aiw_probe::ApplicationInspectionKind::Msi
+        || held.observation().identity != receipt.payload
+        || held.observation().sha256 != receipt.sha256
+        || held.observation().size_bytes != receipt.size_bytes
+    {
+        return Err(WsbPreparationError::Contract(
+            "imported MSI template source differs".into(),
+        ));
+    }
+    let value =
+        aiw_windows_platform::read_msi_template(&held).map_err(WsbPreparationError::Contract)?;
+    held.revalidate()
+        .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    intake
+        .revalidate()
+        .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    Ok(value)
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_machine_x86_msi_template(
+    msi: &WsbMsiApplication,
+    staged: &aiw_windows_platform::HeldApplicationFile,
+) -> Result<(), WsbPreparationError> {
+    if let Some(contract) = &msi.scenario.machine_x86_capture {
+        let intake =
+            aiw_windows_platform::open_verified_application_file_import(&msi.import_receipt)
+                .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        let original = read_bound_msi_template(&msi.import_receipt, &intake)?;
+        let actual = aiw_windows_platform::read_msi_template(staged)
+            .map_err(WsbPreparationError::Contract)?;
+        if original != contract.package_template
+            || actual != contract.package_template
+            || staged.observation().identity != msi.staged_identity
+            || staged.observation().sha256 != msi.staged_payload.sha256
+            || staged.observation().size_bytes != msi.staged_payload.size_bytes
+        {
+            return Err(WsbPreparationError::Contract(
+                "MSI Intel package template or held staged bytes differ from reviewed capture"
+                    .into(),
+            ));
+        }
+        staged
+            .revalidate()
+            .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        intake
+            .revalidate()
+            .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    }
+    Ok(())
+}
 /// Only the retained-capture verifier may call this fresh installed-use profile.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -2036,7 +2168,20 @@ fn prepare_bundle(
     };
     let mut held_application = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input, capture_root)) => {
-            let scenario = if let Some(MsiCaptureProfile::CurrentUserInstalledOperator(contract)) = capture_root {
+            let intake =
+                aiw_windows_platform::open_verified_application_file_import(input.import_receipt)
+                    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+            let scenario = if let Some(MsiCaptureProfile::MachineX86(root)) = capture_root {
+                if input.reviewed_entry_point.is_some() || input.launch_profile.is_some() || input.document_input.is_some() {
+                    return Err(WsbPreparationError::Contract("Direct machine x86 MSI capture accepts no prior selection, launch or auxiliary options.".into()));
+                }
+                let contract = aiw_provider_wsb::MachineX86MsiCaptureContract {
+                    root_relative_path: (*root).into(),
+                    installer_architecture: aiw_schema::ApplicationArchitecture::X86,
+                    package_template: read_bound_msi_template(input.import_receipt, &intake)?,
+                };
+                aiw_provider_wsb::compile_machine_x86_msi_capture(project, input.scenario_id, &contract)
+            } else if let Some(MsiCaptureProfile::CurrentUserInstalledOperator(contract)) = capture_root {
                 if input.reviewed_entry_point.is_some() || input.launch_profile.is_some() || input.document_input.is_some() {
                     return Err(WsbPreparationError::Contract("Current-user installed use accepts no legacy selection, profile or auxiliary options.".into()));
                 }
@@ -2111,11 +2256,7 @@ fn prepare_bundle(
                 ));
             }
             validate_msi_installer_extent(&scenario, input.import_receipt.size_bytes)?;
-            Some((
-                aiw_windows_platform::open_verified_application_file_import(input.import_receipt)
-                    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?,
-                PreparedApplicationScenario::Msi(Box::new(scenario)),
-            ))
+            Some((intake, PreparedApplicationScenario::Msi(Box::new(scenario))))
         }
         Some(WsbPreparationApplicationInput::Bambu(input)) => {
             let scenario =
@@ -2267,6 +2408,7 @@ fn prepare_bundle(
                         staged_identity: staged.identity().clone(),
                         staged_document: staged_document.clone(),
                     };
+                    verify_machine_x86_msi_template(&binding, &observed)?;
                     artifacts = build_wsb_msi_preparation(
                         run_id,
                         project,
@@ -2724,6 +2866,9 @@ fn open_verified_preparation_with_inspector(
                 "staged application identity or content drifted".to_owned(),
             ));
         }
+        if let Some(msi) = &receipt.msi {
+            verify_machine_x86_msi_template(msi, &observed)?;
+        }
         Some((file, observed, intake))
     } else {
         None
@@ -2987,6 +3132,14 @@ fn import_preparation_with_inspector(
             aiw_orchestrator::WSB_PAIRED_CONTROL_IMPORT_SCHEMA
         } else if held.artifacts.receipt.bambu.is_some() {
             aiw_orchestrator::WSB_BAMBU_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION
+        } else if held
+            .artifacts
+            .receipt
+            .msi
+            .as_ref()
+            .is_some_and(|msi| msi.scenario.is_machine_x86_capture())
+        {
+            aiw_orchestrator::WSB_MACHINE_X86_MSI_CAPTURE_IMPORT_SCHEMA
         } else if held.artifacts.receipt.msi.is_some() {
             aiw_orchestrator::WSB_MSI_PLANNING_IMPORT_RECEIPT_SCHEMA_VERSION
         } else {
@@ -5264,6 +5417,84 @@ pub(crate) mod tests {
         let mut forged = next;
         forged.run_plan.trust_deltas = old.run_plan.trust_deltas;
         forged.receipt.run_plan_sha256 = forged.run_plan.hash().unwrap();
+        assert!(forged.validate().is_err());
+    }
+
+    #[test]
+    fn machine_x86_msi_capture_preparation_binds_distinct_action_and_template() {
+        let mut project = msi_project();
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::Install];
+        let id = project.scenarios[0].id.clone();
+        let mut binding = fake_msi_application();
+        binding.scenario =
+            aiw_provider_wsb::compile_generic_msi_install(&project, &id, None, true).unwrap();
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let old = build_wsb_msi_preparation(
+            "run-one",
+            &project,
+            &readiness(),
+            &workspace(),
+            &guest(),
+            "now",
+            binding.clone(),
+        )
+        .unwrap();
+        let aiw_schema::ApplicationSource::Msi(source) = &mut project.application else {
+            unreachable!()
+        };
+        source.architecture = aiw_schema::ApplicationArchitecture::X86;
+        let contract = aiw_provider_wsb::MachineX86MsiCaptureContract {
+            root_relative_path: r"Vendor\Product".into(),
+            installer_architecture: aiw_schema::ApplicationArchitecture::X86,
+            package_template: "Intel;1033".into(),
+        };
+        let compile = |value| {
+            aiw_provider_wsb::compile_machine_x86_msi_capture(&project, &id, value).unwrap()
+        };
+        binding.scenario = compile(&contract);
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let next = build_wsb_msi_preparation(
+            "run-one",
+            &project,
+            &readiness(),
+            &workspace(),
+            &guest(),
+            "now",
+            binding,
+        )
+        .unwrap();
+        next.validate().unwrap();
+        assert_eq!(
+            next.receipt.schema_version,
+            MACHINE_X86_MSI_CAPTURE_PREPARATION
+        );
+        assert_eq!(
+            next.run_plan.schema,
+            aiw_orchestrator::MACHINE_X86_MSI_CAPTURE_RUN_PLAN_SCHEMA
+        );
+        assert_ne!(next.run_plan.hash().unwrap(), old.run_plan.hash().unwrap());
+        let wire = serde_json::to_value(&next.run_plan).unwrap();
+        assert_eq!(wire["actions"][2]["machineX86Capture"], true);
+        assert!(
+            serde_json::to_value(&old.run_plan).unwrap()["actions"][2]
+                .get("machineX86Capture")
+                .is_none()
+        );
+        assert!(
+            next.run_plan
+                .trust_deltas
+                .iter()
+                .any(|delta| delta.contains("Intel;1033") && delta.contains("Program Files (x86)"))
+        );
+        let mut forged = next.clone();
+        let mut changed = contract.clone();
+        changed.package_template = ";1033".into();
+        let msi = forged.receipt.msi.as_mut().unwrap();
+        msi.scenario = compile(&changed);
+        msi.scenario_sha256 = canonical_hash(&msi.scenario).unwrap();
+        assert!(forged.validate().is_err());
+        let mut forged = next;
+        forged.receipt.schema_version = INSTALL_DISCOVERY_PREPARATION.into();
         assert!(forged.validate().is_err());
     }
 

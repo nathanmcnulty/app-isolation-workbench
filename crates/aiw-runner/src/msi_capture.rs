@@ -14,6 +14,7 @@ use aiw_provider_wsb::MsiCapturedPayload;
 pub enum WsbMsiCaptureRunReport {
     CompletedCapture(Box<WsbMsiCapturedPayloadReport>),
     CompletedCurrentUserCapture(Box<WsbCurrentUserMsiCapturedPayloadReport>),
+    CompletedMachineX86Capture(Box<WsbMachineX86MsiCapturedPayloadReport>),
     UnsuccessfulAttempt(Box<WsbMsiUnsuccessfulReport>),
 }
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -47,6 +48,20 @@ pub struct WsbCurrentUserMsiCapturedPayloadReport {
     pub current_user_capture: aiw_provider_wsb::CurrentUserMsiCaptureObservation,
     pub limitations: Vec<String>,
 }
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbMachineX86MsiCapturedPayloadReport {
+    pub run_id: String,
+    pub installer_sha256: String,
+    pub project_revision_sha256: String,
+    pub receipt_sha256: String,
+    pub evidence_root_hash: String,
+    pub recorded_cleanup_verified: bool,
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    pub captured_payload: MsiCapturedPayload,
+    pub machine_x86_capture: aiw_provider_wsb::MachineX86MsiCaptureObservation,
+    pub limitations: Vec<String>,
+}
 pub type WsbMsiCapturedSource = crate::installed_payload::WsbInstalledPayloadSource;
 
 #[cfg(windows)]
@@ -76,6 +91,29 @@ pub fn report_windows_sandbox_msi_capture(
         .captured_payload
         .clone()
         .ok_or_else(|| rejected("capture absent"))?;
+    if let Some(machine_x86_capture) = report.scenario.machine_x86_capture.clone() {
+        let discovery = report
+            .scenario
+            .install_discovery
+            .clone()
+            .filter(|discovery| discovery.current_user.is_none())
+            .ok_or_else(|| rejected("fresh machine registration absent"))?;
+        if !report.recorded_cleanup_verified || report.capture_reviewed_entry_point.is_some() {
+            return Err(RunnerError::ApprovalBinding);
+        }
+        return Ok(WsbMsiCaptureRunReport::CompletedMachineX86Capture(Box::new(
+            WsbMachineX86MsiCapturedPayloadReport {
+                run_id: report.run_id, installer_sha256: report.scenario.installer_sha256,
+                project_revision_sha256: report.project_revision_sha256, receipt_sha256: report.receipt_sha256,
+                evidence_root_hash: report.evidence_root_hash, recorded_cleanup_verified: report.recorded_cleanup_verified,
+                discovery, captured_payload, machine_x86_capture,
+                limitations: vec![
+                    "The MSI package declares or defaults to Intel; the measured native MSI client is x64. Only the reviewed fresh Program Files (x86) subtree and measured x86/x64 executable candidates were captured.".into(),
+                    "No captured executable was separately launched. Outside-root dependencies and MSI service or custom-action behavior outside the owned client job are unmeasured; no conversion or compatibility/isolation verdict.".into(),
+                ],
+            }
+        )));
+    }
     if let Some(current_user_capture) = report.scenario.current_user_capture.clone() {
         let discovery = report
             .scenario
@@ -146,6 +184,7 @@ pub fn export_verified_msi_captured_payload(
         expected_receipt_sha256,
         expected_evidence_root_hash,
         None,
+        false,
         destination_parent,
         destination_leaf,
     )
@@ -172,6 +211,34 @@ pub fn export_verified_current_user_msi_captured_payload(
         expected_receipt_sha256,
         expected_evidence_root_hash,
         Some(selected_entrypoint),
+        false,
+        destination_parent,
+        destination_leaf,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn export_verified_machine_x86_msi_captured_payload(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    expected_receipt_sha256: &str,
+    expected_evidence_root_hash: &str,
+    selected_entrypoint: &str,
+    destination_parent: &Path,
+    destination_leaf: &str,
+) -> Result<WsbMsiCapturedSource, RunnerError> {
+    export_verified_msi_capture(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        expected_receipt_sha256,
+        expected_evidence_root_hash,
+        Some(selected_entrypoint),
+        true,
         destination_parent,
         destination_leaf,
     )
@@ -187,6 +254,7 @@ fn export_verified_msi_capture(
     expected_receipt_sha256: &str,
     expected_evidence_root_hash: &str,
     selected_entrypoint: Option<&str>,
+    machine_x86: bool,
     destination_parent: &Path,
     destination_leaf: &str,
 ) -> Result<WsbMsiCapturedSource, RunnerError> {
@@ -215,16 +283,18 @@ fn export_verified_msi_capture(
         evidence_root_hash,
         captured_payload,
         entrypoint_relative_path,
-    ) = match (report, selected_entrypoint) {
-        (WsbMsiCaptureRunReport::CompletedCapture(report), None) => (
+        entrypoint_architecture,
+    ) = match (report, selected_entrypoint, machine_x86) {
+        (WsbMsiCaptureRunReport::CompletedCapture(report), None, false) => (
             report.recorded_cleanup_verified,
             report.run_id,
             report.receipt_sha256,
             report.evidence_root_hash,
             report.captured_payload,
             report.entrypoint_relative_path,
+            None,
         ),
-        (WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report), Some(selected)) => {
+        (WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report), Some(selected), false) => {
             let candidate = report
                 .current_user_capture
                 .candidates
@@ -241,6 +311,26 @@ fn export_verified_msi_capture(
                 report.evidence_root_hash,
                 report.captured_payload,
                 path,
+                None,
+            )
+        }
+        (WsbMsiCaptureRunReport::CompletedMachineX86Capture(report), Some(selected), true) => {
+            let candidate = report
+                .machine_x86_capture
+                .candidates
+                .iter()
+                .find(|candidate| candidate.relative_path == selected)
+                .ok_or_else(|| {
+                    rejected("selected executable is not a measured machine x86 capture candidate")
+                })?;
+            (
+                report.recorded_cleanup_verified,
+                report.run_id,
+                report.receipt_sha256,
+                report.evidence_root_hash,
+                report.captured_payload,
+                candidate.relative_path.clone(),
+                Some(candidate.architecture),
             )
         }
         _ => {
@@ -277,6 +367,17 @@ fn export_verified_msi_capture(
         destination_parent,
         destination_leaf,
     )?;
+    if let Some(expected) = entrypoint_architecture {
+        if source
+            .execution_architecture(&entrypoint_relative_path)
+            .map_err(rejected)?
+            != expected
+        {
+            return Err(rejected(
+                "exported selected executable architecture differs",
+            ));
+        }
+    }
     let manifest = source.manifest();
     source.revalidate().map_err(rejected)?;
     held.revalidate()
@@ -290,7 +391,7 @@ fn export_verified_msi_capture(
         source_path: source.authority().root_identity.final_path.clone(),
         manifest_sha256: manifest.manifest_sha256.clone(),
         entrypoint_relative_path,
-        entrypoint_architecture: None,
+        entrypoint_architecture,
         source_run_id: report_run_id,
         source_receipt_sha256: receipt_sha256,
         source_evidence_root_hash: evidence_root_hash,

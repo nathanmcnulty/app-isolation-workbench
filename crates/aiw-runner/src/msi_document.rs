@@ -15,7 +15,23 @@ pub(crate) fn verify_output(
         .validate_for_request(request)
         .map_err(|error| RunnerError::Receipt(error.to_string()))?;
     if let Some(payload) = &result.captured_payload {
-        crate::msi_capture::verify_output(output, payload)?;
+        if let Some(observed) = &result.machine_x86_capture {
+            #[cfg(windows)]
+            crate::installed_payload::verify_output_with_candidates(
+                output,
+                payload,
+                &observed.candidates,
+            )?;
+            #[cfg(not(windows))]
+            {
+                let _ = observed;
+                return Err(RunnerError::Receipt(
+                    "Machine x86 MSI capture requires native PE roster verification.".into(),
+                ));
+            }
+        } else {
+            crate::msi_capture::verify_output(output, payload)?;
+        }
     }
     if let Some(artifact) = &result.operator_artifact {
         let bytes = read_bounded_bytes(
