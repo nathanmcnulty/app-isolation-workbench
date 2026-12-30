@@ -20,7 +20,12 @@ test("every desktop UI command is declared and allowed for the main window", () 
 
 test("generic retained results use only the read-only load action", async () => {
   const html = fs.readFileSync(require.resolve("../ui/index.html"), "utf8");
-  assert.match(html, /<option value="genericAssessment">Generic application assessment<\/option>/);
+  assert.match(html, /<select id="retainedKind"><option value="genericAssessment">Generic application assessment<\/option><optgroup label="Historical report readers">/);
+  const results = html.slice(html.indexOf('id="resultsPanel"'),html.indexOf('id="workflowPanel"'));
+  assert.match(results, /id="loadRetained"/);
+  assert.match(results, /id="resultCard"/);
+  assert.match(results, /<details class="advanced"><summary>Historical fixed-workflow selections<\/summary>/);
+  assert.equal(html.match(/id="loadRetained"/g).length,1);
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -89,7 +94,7 @@ async function retainedResultsFixture(invoke, includeReplayReview = false) {
         replaceChildren(...children) { this.children = children; }, set innerHTML(_) { throw new Error("HTML injection"); } }),
       querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [],
     },
-    window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
+    window: { AiwDisplay: display, AiwPortableMsix: require("../ui/portable-msix-handoff.js"), __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
       return invoke(name, args);
     } } } },
@@ -187,7 +192,7 @@ test("portable package export reuses selected inputs and cannot approve or start
   const hash = "42".repeat(32);
   let destination = null;
   let choosingSource = true;
-  let refuse = true;
+  let refuse = true, changed = false;
   const { element, calls } = await retainedResultsFixture((name, args) => {
     if (name === "get_state") return { phase: "idle" };
     if (name === "choose_input") return {
@@ -196,12 +201,16 @@ test("portable package export reuses selected inputs and cannot approve or start
     }[args.kind];
     if (name === "preview_application_assessment") return { blockers: [],
       compiled: { semanticSha256: "57".repeat(32), steps: [{ type: "stagePortable" }], inputs: [{ id: "notes", guestPath: "notes.txt" }] } };
+    if (name === "review_replay_packages") {
+      assert.deepEqual({...args}, {candidate:"D:\\packages\\trial",baseline:null});
+      return {packageManifestSha256:changed?"1".repeat(64):hash,scenarioId:"basic",mode:"ordinary",steps:[]};
+    }
     assert.equal(name, "export_portable_replay");
     assert.deepEqual(JSON.parse(JSON.stringify(args)),
       { project, settings, source, outputParent, packageId, expectedSemanticSha256: "57".repeat(32), inputs: { notes: input } });
     if (refuse) throw new Error("package input content differs");
     return { package: "D:\\packages\\trial", packageManifestSha256: hash };
-  });
+  }, true);
   const click = id => element(id).handlers.click();
   for (const id of ["chooseAssessmentProject", "chooseAssessmentSettings", "chooseAssessmentFolder", "previewAssessment"]) await click(id);
   choosingSource = false;
@@ -219,7 +228,24 @@ test("portable package export reuses selected inputs and cannot approve or start
   refuse = false;
   await click("exportAssessmentPackage");
   assert.ok(element("assessmentPackageStatus").textContent.includes(hash));
-  assert.equal(calls.some(x => ["submit_approval", "start_approved_workflow"].includes(x.name)), false);
+  assert.equal(element("assessmentPackageReview").hidden,false);
+  const picks = calls.filter(x => x.name === "choose_input").length;
+  await click("assessmentPackageReview"); await new Promise(setImmediate);
+  assert.equal(calls.filter(x => x.name === "choose_input").length,picks);
+  assert.equal(element("replayExpectedHash").value,hash);
+  assert.equal(element("replayReviewPin").value,hash);
+  assert.equal(element("replayReviewResult").hidden,false);
+  changed = true;
+  await click("assessmentPackageReview"); await new Promise(setImmediate);
+  assert.equal(element("replayReviewResult").hidden,true);
+  assert.equal(element("replayReviewPin").value,"");
+  assert.equal(element("preparePortableReplay").disabled,true);
+  assert.match(element("replayReviewStatus").textContent,/does not match/);
+  element("assessmentPackageId").value = "other";
+  element("assessmentPackageId").handlers.input();
+  assert.equal(element("assessmentPackageReview").hidden,true);
+  assert.equal(calls.filter(x=>x.name==="review_replay_packages").length,2);
+  assert.equal(calls.some(x => ["submit_approval", "start_approved_workflow", "prepare_portable_replay", "build_portable_msix"].includes(x.name)), false);
 });
 
 test("generic assessment prepares selected files, then requires separate approval and Start", async () => {
@@ -1301,8 +1327,8 @@ test("paired workflow drops installer inputs, fences stale polling and serialize
 
 
 test("phase transitions focus their destination without stealing focus on repeated polls", async () => {
-  const elements=new Map(),intervals=[];let focused=null,snapshot={phase:"idle",workflowId:null},fail=false;
-  const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},focus(){focused=id;},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
+  const elements=new Map(),intervals=[];let focused=null,snapshot={phase:"idle",workflowId:null},fail=false,view="workflowView";
+  const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},focus(){focused=id;},click(){if(id==="workflowView"||id==="resultsView")view=id;},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
   const context={document:{getElementById:element,querySelector:()=>({value:"paired"}),querySelectorAll:()=>[]},window:{AiwDisplay:display,__TAURI__:{core:{invoke:async()=>{if(fail)throw new Error("synthetic failure");return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);await new Promise(setImmediate);
   const poll=intervals.find(callback=>callback.name==="poll");
@@ -1310,7 +1336,11 @@ test("phase transitions focus their destination without stealing focus on repeat
   await poll();assert.equal(focused,"reviewCard");focused="confirmation";await poll();assert.equal(focused,"confirmation");
   snapshot={...snapshot,phase:"approved",startChallengeId:"start"};await poll();assert.equal(focused,"startBox");
   snapshot={...snapshot,phase:"running"};await poll();assert.equal(focused,"progressCard");
-  snapshot={phase:"completed",workflowId:"owned",result:{outcome:"incomplete",canExportDocument:false}};await poll();assert.equal(focused,"resultCard");
+  snapshot={phase:"completed",workflowId:"owned",result:{outcome:"incomplete",canExportDocument:false}};await poll();assert.equal(focused,"resultCard");assert.equal(view,"resultsView");
+  view="workflowView";focused="assessmentIntakeMode";await poll();assert.equal(view,"workflowView");assert.equal(focused,"assessmentIntakeMode");
+  snapshot={...snapshot,workflowId:"another-retained-report"};await poll();assert.equal(view,"resultsView");assert.equal(focused,"resultCard");
+  snapshot={phase:"review",workflowId:"new-plan",review:{challengeId:"next",recipeJson:"{}",planJson:"{}",approvalJson:"{}",exactConfirmation:"approve next"}};await poll();
+  assert.equal(view,"workflowView");assert.equal(focused,"reviewCard");
   fail=true;await poll();assert.equal(focused,"errorCard");
 });
 

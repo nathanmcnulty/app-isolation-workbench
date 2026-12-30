@@ -21,6 +21,47 @@
     <nav aria-label="Workbench views" class="view-nav"><button id="workflowView" type="button" aria-pressed="true">Workflow</button><button id="resultsView" type="button" aria-pressed="false">Results</button></nav>
     <section id="resultsPanel" class="card hidden" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
+      <section aria-labelledby="retained-title">
+        <h3 id="retained-title">Open application results</h3>
+        <p>Choose a retained assessment workspace and enter its run ID. Opening evidence is read-only; it never starts a run.</p>
+        <div class="retained-grid">
+          <label class="field"><span>Report kind</span><select id="retainedKind"><option value="genericAssessment">Generic application assessment</option><optgroup label="Historical report readers"><option value="assessment">Legacy MSI assessment</option><option value="interactive">Interactive</option><option value="bambu">Bambu Studio export</option><option value="msix">Signed MSIX VM107</option><option value="paired">Fixed paired controls</option><option value="sevenzip">7-Zip archive assessment</option></optgroup></select></label>
+          <label class="field"><span>Workspace</span><div class="input-action"><input id="retainedWorkspace" type="text" placeholder="Retained workspace path"><button id="chooseWorkspace" class="secondary" type="button">Choose folder</button></div></label>
+          <label class="field"><span>Run ID</span><input id="retainedRunId" type="text" placeholder="Run identifier"></label>
+          <button id="loadRetained" class="primary" type="button">Load report</button>
+        </div>
+        <div id="retainedMsixRecovery" class="hidden">
+          <button id="recoverMsix" class="secondary" type="button">Recover VM107 retained lease</button>
+          <p class="helper">Recovery uses only the original approved VM107 lease to restore and verify the worker; it never repeats application execution.</p>
+        </div>
+      </section>
+      <section id="resultCard" tabindex="-1" class="card hidden" aria-labelledby="result-title">
+        <div class="card-heading"><div><p id="resultEyebrow" class="eyebrow">Retained result</p><h2 id="result-title">Workflow result</h2></div><span id="resultBadge" class="step-mark">Result</span></div>
+        <div class="result-grid"><div class="result-fact"><span>Run</span><strong id="resultRun" class="mono">—</strong></div><div class="result-fact"><span>Workspace</span><strong id="resultWorkspace">—</strong></div><div class="result-fact"><span>Evidence root</span><strong id="resultEvidence">—</strong></div></div>
+        <p id="resultSummary" class="result-summary"></p>
+        <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
+        <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
+        <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
+          <h3 id="retainedAssessmentTitle">Retained assessment evidence</h3>
+          <div class="result-grid">
+            <div class="result-fact"><span>Evidence status</span><strong id="retainedAssessmentEvidence"></strong></div>
+            <div class="result-fact"><span>Recorded Sandbox cleanup</span><strong id="retainedAssessmentCleanup"></strong></div>
+            <div class="result-fact"><span>Cleanup inside the guest</span><strong id="retainedAssessmentGuestCleanup"></strong></div>
+            <div id="retainedAssessmentWorkflow" class="result-fact hidden"><span>Declared workflow</span><strong id="retainedAssessmentWorkflowStatus"></strong></div>
+          </div>
+          <div id="retainedAssessmentSteps" class="hidden"><h4>Recorded assessment steps</h4><ul id="retainedAssessmentStepList"></ul></div>
+          <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
+          <p id="retainedAssessmentNextStep"></p>
+          <button id="useAssessmentAsBaseline" class="secondary" type="button" disabled>Use as baseline</button>
+          <button id="useAssessmentAsCandidate" class="secondary" type="button" disabled>Use as candidate</button>
+        </section>
+        <div id="assessmentReportExport" class="advanced hidden">
+          <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>
+          <p id="assessmentReportExportStatus" role="status"></p>
+        </div>
+        <div class="export-row"><label class="field"><span>Export verified document to a new file</span><div class="input-action"><input id="destination" type="text" readonly placeholder="Choose a new destination"><button id="chooseDestination" class="secondary" type="button">Choose destination</button></div></label><button id="export" class="primary" type="button" disabled>Export document</button></div>
+        <details class="advanced"><summary>Retained report</summary><pre id="reportMarkdown"></pre></details>
+      </section>
       <section aria-labelledby="reviewed-msi-title">
         <h3 id="reviewed-msi-title">Open a retained MSI report</h3>
         <div class="field-grid">
@@ -99,7 +140,7 @@
           <h4>Scope and comparison gaps</h4><ul id="assessmentComparisonGaps"></ul>
         </div>
       </section>
-      <h3>Fixed workflow selections</h3>
+      <details class="advanced"><summary>Historical fixed-workflow selections</summary>
       <p>Open an explicit assessment selection JSON: 1 MiB maximum, 1–32 entries. Uses existing retained verifiers. Viewing never starts or modifies a run.</p>
       <p class="notice">Fixed workflow observations only. General compatibility and isolation are unmeasured. Cleanup is historical. Failed, not reached and unmeasured are distinct; a completed stage alone does not pass a function.</p>
       <button id="openResults" type="button">Open selection…</button>
@@ -118,6 +159,7 @@
       </div>
       <p id="resultsCount"></p>
       <div class="results-scroll" tabindex="0" aria-label="Scrollable comparison"><table id="resultsTable"><caption>Retained workflow comparison — expand selections for stages and evidence references</caption><thead><tr><th scope="col">Selection</th><th scope="col">Application / workflow</th><th scope="col">Outcome</th><th scope="col">Tested functions</th><th scope="col">Evidence gaps</th><th scope="col">Historical cleanup</th></tr></thead><tbody id="resultsRows"></tbody></table></div>
+      </details>
     </section>
     <div id="workflowPanel">
     <section class="notice" aria-label="Workflow boundary">
@@ -191,7 +233,7 @@
           <p class="helper">Copies the selected portable application and scenario inputs. Choose a new folder name and a local destination. No approval or run is included.</p>
           <label class="field"><span>New package folder name</span><input id="assessmentPackageId" type="text" spellcheck="false"></label>
           <button id="exportAssessmentPackage" class="secondary" type="button" disabled>Choose destination and export…</button>
-          <p id="assessmentPackageStatus" role="status"></p>
+          <p id="assessmentPackageStatus" role="status"></p><button id="assessmentPackageReview" type="button" class="secondary hidden">Open in package review</button>
         </details>
         <button id="prepareAssessment" class="primary" type="button" disabled>Prepare for review</button>
         <p id="assessmentPreparationStatus" role="status">Choose the required files and enter the operator identity.</p>
@@ -201,12 +243,12 @@
 
     <section class="card" aria-labelledby="replay-review-title">
       <h2 id="replay-review-title">Review a replay package</h2>
-      <p class="section-intro">Verify the candidate in place. Portable packages support baseline comparison. MSI packages require the manifest SHA-256 supplied separately from the package.</p>
+      <p class="section-intro">Verify the candidate in place. Portable packages support baseline comparison and an optional expected manifest SHA-256. MSI packages require an expected SHA-256. Exports carry their manifest SHA-256 here automatically.</p>
       <div class="field-grid">
         <label class="field"><span>Package type</span><select id="replayType"><option value="portable">Portable assessment</option><option value="msi">MSI replay</option></select></label>
         <label class="field"><span>Candidate package</span><div class="input-action"><input id="replayCandidate" type="text" readonly placeholder="Choose a package folder"><button id="chooseReplayCandidate" class="secondary" type="button">Choose folder</button></div></label>
         <label id="replayBaselineField" class="field"><span>Baseline package (optional)</span><div class="input-action"><input id="replayBaseline" type="text" readonly placeholder="Choose a package folder"><button id="chooseReplayBaseline" class="secondary" type="button">Choose folder</button></div></label>
-        <label id="replayExpectedHashField" class="field hidden"><span>Independently supplied manifest SHA-256</span><input id="replayExpectedHash" class="mono" type="text" spellcheck="false"></label>
+        <label id="replayExpectedHashField" class="field"><span>Expected manifest SHA-256</span><input id="replayExpectedHash" class="mono" type="text" spellcheck="false"></label>
       </div>
       <button id="reviewReplay" class="primary" type="button" disabled>Verify and review</button>
       <button id="clearReplayBaseline" class="secondary" type="button" disabled>Clear baseline</button>
@@ -403,40 +445,8 @@
       <p id="pairedRecoveryHint" class="helper hidden">Cleanup is unresolved. Recovery uses only this backend-bound retained session and never repeats an assessment. Results remains read-only.</p>
     </section>
 
-    <section id="resultCard" tabindex="-1" class="card hidden" aria-labelledby="result-title">
-      <div class="card-heading"><div><p id="resultEyebrow" class="eyebrow">Retained result</p><h2 id="result-title">Workflow result</h2></div><span id="resultBadge" class="step-mark">Result</span></div>
-      <div class="result-grid"><div class="result-fact"><span>Run</span><strong id="resultRun" class="mono">—</strong></div><div class="result-fact"><span>Workspace</span><strong id="resultWorkspace">—</strong></div><div class="result-fact"><span>Evidence root</span><strong id="resultEvidence">—</strong></div></div>
-      <p id="resultSummary" class="result-summary"></p>
-      <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
-      <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
-      <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
-        <h3 id="retainedAssessmentTitle">Retained assessment evidence</h3>
-        <div class="result-grid">
-          <div class="result-fact"><span>Evidence status</span><strong id="retainedAssessmentEvidence"></strong></div>
-          <div class="result-fact"><span>Recorded Sandbox cleanup</span><strong id="retainedAssessmentCleanup"></strong></div>
-          <div class="result-fact"><span>Cleanup inside the guest</span><strong id="retainedAssessmentGuestCleanup"></strong></div>
-          <div id="retainedAssessmentWorkflow" class="result-fact hidden"><span>Declared workflow</span><strong id="retainedAssessmentWorkflowStatus"></strong></div>
-        </div>
-        <div id="retainedAssessmentSteps" class="hidden"><h4>Recorded assessment steps</h4><ul id="retainedAssessmentStepList"></ul></div>
-        <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
-        <p id="retainedAssessmentNextStep"></p>
-        <button id="useAssessmentAsBaseline" class="secondary" type="button" disabled>Use as baseline</button>
-        <button id="useAssessmentAsCandidate" class="secondary" type="button" disabled>Use as candidate</button>
-      </section>
-      <div id="assessmentReportExport" class="advanced hidden">
-        <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>
-        <p id="assessmentReportExportStatus" role="status"></p>
-      </div>
-      <div class="export-row"><label class="field"><span>Export verified document to a new file</span><div class="input-action"><input id="destination" type="text" readonly placeholder="Choose a new destination"><button id="chooseDestination" class="secondary" type="button">Choose destination</button></div></label><button id="export" class="primary" type="button" disabled>Export document</button></div>
-      <details class="advanced"><summary>Retained report</summary><pre id="reportMarkdown"></pre></details>
-    </section>
-
-    <section class="card advanced-card" aria-labelledby="retained-title">
-      <details><summary id="retained-title">Open a retained report (read-only)</summary><div class="retained-grid"><label class="field"><span>Report kind</span><select id="retainedKind"><option value="assessment">Legacy MSI assessment</option><option value="genericAssessment">Generic application assessment</option><option value="interactive">Interactive</option><option value="bambu">Bambu Studio export</option><option value="msix">Signed MSIX VM107</option><option value="paired">Fixed paired controls</option><option value="sevenzip">7-Zip archive assessment</option></select></label><label class="field"><span>Workspace</span><div class="input-action"><input id="retainedWorkspace" type="text" placeholder="Retained workspace path"><button id="chooseWorkspace" class="secondary" type="button">Choose folder</button></div></label><label class="field"><span>Run ID</span><input id="retainedRunId" type="text" placeholder="Run identifier"></label><button id="loadRetained" class="secondary" type="button">Load report</button><button id="recoverMsix" class="secondary" type="button">Recover VM107 retained lease</button></div><p class="helper">Load report is read-only. Recover VM107 retained lease uses only the original approved VM107 lease to restore and verify the worker; it never repeats application execution.</p></details>
-    </section>
-
-    <section id="errorCard" tabindex="-1" class="error-card hidden" aria-live="assertive"><div><p class="eyebrow">Action needed</p><h2 id="errorSummary">The workflow needs attention</h2><p id="errorRemediation"></p></div><details><summary>Technical details</summary><pre id="errorDetail"></pre></details><p id="errorLocation" class="helper"></p></section>
     </div>
+    <section id="errorCard" tabindex="-1" class="error-card hidden" aria-live="assertive"><div><p class="eyebrow">Action needed</p><h2 id="errorSummary">The workflow needs attention</h2><p id="errorRemediation"></p></div><details><summary>Technical details</summary><pre id="errorDetail"></pre></details><p id="errorLocation" class="helper"></p></section>
     <footer>Local administrator surface · Backend-owned evidence and cleanup</footer>
   </main>
   <script src="display.js"></script>
