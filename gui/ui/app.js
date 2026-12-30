@@ -429,10 +429,10 @@
       show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);
       show("msiCurrentUserCaptureFields",!exe && value("newMsiScope")==="currentUser");show("msiCurrentUserRootField",msiUserCapture());
       text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
-      const currentUser=scope()==="currentUserLocalAppDataPrograms", x86Root=scope()==="machineProgramFilesX86";
+      const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()), x86Root=scope()==="machineProgramFilesX86";
       text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":x86Root?"New directory relative to C:\\Program Files (x86)":"New directory relative to C:\\Program Files");
       text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
-      text("newMsiDescription",exe?"Choose an EXE installer and a new directory it creates under the selected scope. The Program Files (x86) capture measures the installer PE architecture automatically; the existing Program Files and current-user paths support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      text("newMsiDescription",exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
       text("prepareNewMsi",exe||msiUserCapture()?"Prepare installer capture for review":"Prepare install assessment for review");
       const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
@@ -442,7 +442,7 @@
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
         (msiUserCapture() && !value("msiCurrentUserRoot")) ||
-        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms"].includes(scope()) || !value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
+        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()) || !value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
     }
     for (const [button, field, kind, key] of fields) {
       $(button).addEventListener("click", async () => {
@@ -1078,9 +1078,9 @@
       }
       const requestedScope=result.requestedScope??"machineProgramFiles";
       const capturedScope=observed?.scope??"machineProgramFiles";
-      const currentUser=requestedScope==="currentUserLocalAppDataPrograms";
-      const x86Root=requestedScope==="machineProgramFilesX86";
-      const knownScope=["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms"].includes(requestedScope);
+      const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(requestedScope);
+      const x86Root=requestedScope==="machineProgramFilesX86", mixedPe=x86Root||requestedScope==="currentUserLocalAppDataProgramsMixedPe";
+      const knownScope=["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(requestedScope);
       const context=observed?.standardContext,account=observed?.accountCleanup,token=observed?.process?.token;
       const fact=value=>value===true?"verified":value===false?"not verified":"not recorded";
       const tokenText=token?.integrity?.level!=null?" Observed installer root: "+token.integrity.level+" integrity; elevated: "+(token.isElevated===true?"yes":token.isElevated===false?"no":"not recorded")+".": " Installer root token not recorded.";
@@ -1089,17 +1089,19 @@
       const installerArch=result.requestedInstallerArchitecture;
       const wow64=observed?.process?.wow64Architecture;
       const actualWow64=wow64?.processMachine===332&&wow64?.nativeMachine===34404;
-      const architectureComplete=!x86Root || (["x86","x64"].includes(installerArch)&&(installerArch==="x86"?actualWow64:wow64==null));
-      const architectureText=x86Root?" Reviewed installer architecture: "+(installerArch??"unrecorded")+". "+
+      const architectureComplete=!mixedPe || (["x86","x64"].includes(installerArch)&&(installerArch==="x86"?actualWow64:wow64==null));
+      const architectureText=mixedPe?" Reviewed installer architecture: "+(installerArch??"unrecorded")+". "+
         (installerArch==="x86"?(actualWow64?"Actual x86-on-AMD64 installer root (WOW64) observed.":"Actual x86 installer WOW64 root unverified or unobserved."):
           "Candidate architecture is measured separately from the installer."):"";
-      const scopeText="Requested scope: "+(currentUser?"for this user":x86Root?"for everyone (Program Files (x86))":knownScope?"for everyone":"unrecognized") +"."+tokenText+architectureText+userText;
+      const scopeText="Requested scope: "+(currentUser?(mixedPe?"for this user (LocalAppData Programs, x86/x64 capture)":"for this user"):x86Root?"for everyone (Program Files (x86))":knownScope?"for everyone":"unrecognized") +"."+tokenText+architectureText+userText;
       const userComplete=!currentUser || (context?.administratorsEnabled===false && token?.isElevated===false && token?.isAppContainer===false && token?.integrity?.rid===8192 &&
         context?.userSid && context.userSid===token.userSid && account?.environmentDestroyed===true && account?.profileUnloaded===true && account?.accountDeleted===true && Array.isArray(account.errors) && account.errors.length===0);
-      const verified=knownScope && requestedScope===capturedScope && userComplete && architectureComplete && result.recordedCleanupVerified===true && result.recordedOutcome==="insufficientEvidence" && result.evidenceStatus==="receiptBound" && observed?.error==null &&
+      const process=observed?.process, session=process?.processSessionId;
+      const measuredMixedUserSession=!mixedPe||!currentUser||(Number.isSafeInteger(session)&&session>0&&process?.tokenSessionId===session&&process?.agentSessionId===session);
+      const verified=knownScope && requestedScope===capturedScope && userComplete && measuredMixedUserSession && architectureComplete && result.recordedCleanupVerified===true && result.recordedOutcome==="insufficientEvidence" && result.evidenceStatus==="receiptBound" && observed?.error==null &&
         observed?.sourceStaged===true && observed?.rootAbsentBefore===true && observed?.process && observed?.exitCode===0 &&
         observed?.jobEmpty===true && observed?.candidateScanComplete===true && Array.isArray(observed?.candidates) && observed.candidates.length>0 &&
-        (!x86Root || observed.candidates.every(candidate=>["x86","x64"].includes(candidate.architecture))) &&
+        (!mixedPe || observed.candidates.every(candidate=>["x86","x64"].includes(candidate.architecture))) &&
         payload && Array.isArray(payload.manifest?.entries) &&
         [result.receiptSha256,result.evidenceRootHash,payload.archiveSha256].every(v=>/^[a-f0-9]{64}$/.test(v));
       if(!verified){
@@ -1108,7 +1110,7 @@
         show("msiCaptureResult",true);text(status,"Retained EXE installer attempt read.");return;
       }
       captureKind="exe";
-      if(x86Root) captureCandidateArchitectures=new Map(observed.candidates.map(candidate=>[candidate.relativePath,candidate.architecture]));
+      if(mixedPe) captureCandidateArchitectures=new Map(observed.candidates.map(candidate=>[candidate.relativePath,candidate.architecture]));
       captureSource={workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,guestAgentSha256:hash.value.trim(),
         receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
       exeCaptureEntry.replaceChildren(...observed.candidates.map(candidate=>{
@@ -1117,9 +1119,9 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
-      installedEligible=!x86Root; text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
+      installedEligible=!mixedPe; text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
       text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
-        (x86Root?observed.candidates.filter(candidate=>candidate.architecture==="x86").length+" measured x86, "+observed.candidates.filter(candidate=>candidate.architecture==="x64").length+" measured x64 executable candidate(s)":observed.candidates.length+" measured x64 executable candidate(s)")+". Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
+        (mixedPe?observed.candidates.filter(candidate=>candidate.architecture==="x86").length+" measured x86, "+observed.candidates.filter(candidate=>candidate.architecture==="x64").length+" measured x64 executable candidate(s)":observed.candidates.length+" measured x64 executable candidate(s)")+". Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
     },"exeInstallCapture");
     $("viewExeCaptureResults").addEventListener("click",()=>{
@@ -1410,7 +1412,7 @@
       if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
       const architecture=session.architecture??"x64";
       if(!["x64","x86"].includes(architecture))return null;
-      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment. Machine EXE capture uses its separate reviewed Program Files (x86) scope. Retained results may prepare an x86 MSIX packaging source, not executable replay. Signature and runtime observations require separate signed-package testing."]:["Reviewed executable architecture: x64."];
+      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment. EXE installer capture has separate reviewed mixed-architecture machine and current-user scopes. Retained results may prepare an x86 MSIX packaging source, not executable replay. Signature and runtime observations require separate signed-package testing."]:["Reviewed executable architecture: x64."];
       const state = session.stateScope;
       const stateInstructions = [];
       if (state != null) {
@@ -1477,15 +1479,15 @@
         !capture.rootRelativePath || !/^[a-f0-9]{64}$/.test(capture.installerSha256) || !Number.isSafeInteger(capture.timeoutSeconds) ||
         !Number.isSafeInteger(capture.installerSizeBytes)||!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxEntries))return null;
       const scope=capture.scope??"machineProgramFiles";
-      if(!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms"].includes(scope))return null;
-      const currentUser=scope==="currentUserLocalAppDataPrograms", x86Root=scope==="machineProgramFilesX86";
-      if(x86Root&&!["x86","x64"].includes(capture.installerArchitecture))return null;
+      if(!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope))return null;
+      const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope), x86Root=scope==="machineProgramFilesX86", mixedPe=x86Root||scope==="currentUserLocalAppDataProgramsMixedPe";
+      if(mixedPe&&!["x86","x64"].includes(capture.installerArchitecture))return null;
       return {execution:[currentUser?"Run the exact measured EXE installer as a fresh ordinary user (no elevation) in an offline disposable Sandbox. Use its installer UI if needed.":"Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
         "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
-        ...(x86Root?["Measured installer architecture: "+capture.installerArchitecture+". "+(capture.installerArchitecture==="x86"?"Require actual I386-on-AMD64 WOW64 from the held installer root.":"Candidates are independently measured; installer architecture does not select their architecture.")]:[]),
+        ...(mixedPe?["Measured installer architecture: "+capture.installerArchitecture+". "+(capture.installerArchitecture==="x86"?"Require actual I386-on-AMD64 WOW64 from the held installer root.":"Candidates are independently measured; installer architecture does not select their architecture.")]:[]),
         "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new "+(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
         ...(currentUser?["The selected root must be below the measured fresh user’s LocalAppData; no elevation fallback. Temporary user environment destruction, profile unload and account deletion must be verified."]:[]),
-        "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible "+(x86Root?"x86 and x64":"x64")+" executable candidates. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion is unmeasured.",
+        "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible "+(mixedPe?"x86 and x64":"x64")+" executable candidates. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion is unmeasured.",
         recipe.downloadMetadataArchived===true?"Allowlisted original download metadata is archived on this computer, not mapped into the guest.":"Only a separately staged ordinary EXE file is mapped into the guest."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};
     }

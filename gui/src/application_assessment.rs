@@ -445,7 +445,7 @@ fn render_operator_result(
             "Actual x86-on-x64 WOW64 root evidence was not verified."
         };
         format!(
-            "{summary} Reviewed architecture: x86. {fact} Retained Results can prepare an unsigned MSIX packaging source. Verify a separately signed copy and use Test Package to measure its packaged runtime; neither is proven by this assessment. x86 unattended/basic assessment remains unsupported; machine EXE capture has its own reviewed Program Files (x86) scope."
+            "{summary} Reviewed architecture: x86. {fact} Retained Results can prepare an unsigned MSIX packaging source. Verify a separately signed copy and use Test Package to measure its packaged runtime; neither is proven by this assessment. x86 unattended/basic assessment remains unsupported; EXE installer capture has separate reviewed mixed-architecture machine and current-user scopes."
         )
     } else {
         summary
@@ -2329,11 +2329,16 @@ mod tests {
         } else if fixture.scope.is_machine_x86() {
             assert_eq!(report["requestedScope"], json!(fixture.scope));
             assert_eq!(observed["scope"], json!(fixture.scope));
+            assert_eq!(observed["process"]["token"]["isElevated"], true);
+        } else {
+            assert!(report["requestedScope"].is_null());
+            assert_eq!(observed["process"]["token"]["isElevated"], true);
+        }
+        if fixture.scope.allows_mixed_pe() {
             assert_eq!(
                 report["requestedInstallerArchitecture"],
                 json!(installer_architecture)
             );
-            assert_eq!(observed["process"]["token"]["isElevated"], true);
             if installer_architecture == ApplicationArchitecture::X86 {
                 assert_eq!(
                     observed["process"]["wow64Architecture"],
@@ -2346,9 +2351,6 @@ mod tests {
                 fixture.installed_operator.is_none(),
                 "new capture-only scope must not test installed context"
             );
-        } else {
-            assert!(report["requestedScope"].is_null());
-            assert_eq!(observed["process"]["token"]["isElevated"], true);
         }
         assert_eq!(observed["rootAbsentBefore"], true);
         assert_eq!(observed["exitCode"], 0);
@@ -2363,7 +2365,7 @@ mod tests {
         assert_eq!(candidate["sha256"], fixture.entry_point_sha256);
         let candidate_architecture: ApplicationArchitecture =
             serde_json::from_value(candidate["architecture"].clone()).unwrap();
-        if !fixture.scope.is_machine_x86() {
+        if !fixture.scope.allows_mixed_pe() {
             assert_eq!(candidate_architecture, ApplicationArchitecture::X64);
         }
         let archive_manifest = &observed["capturedPayload"]["manifest"];
@@ -2554,6 +2556,12 @@ mod tests {
         let source_path = PathBuf::from(exported["sourcePath"].as_str().unwrap());
         assert_eq!(exported["manifestSha256"], pin);
         assert_eq!(exported["entrypointRelativePath"], fixture.entry_point);
+        if fixture.scope.allows_mixed_pe() {
+            assert_eq!(
+                exported["entrypointArchitecture"],
+                json!(candidate_architecture)
+            );
+        }
         let observed = inspect_executables(&source_path, PortableKind::Folder).unwrap();
         assert_eq!(observed.manifest_sha256, pin);
         assert!(observed.executables.contains(&fixture.entry_point));
@@ -2562,7 +2570,7 @@ mod tests {
             Some(&candidate_architecture)
         );
         if candidate_architecture == ApplicationArchitecture::X86 {
-            assert!(fixture.scope.is_machine_x86());
+            assert!(fixture.scope.allows_mixed_pe());
             let project = author_operator_session_for_mode(
                 &source_path,
                 PortableKind::Folder,

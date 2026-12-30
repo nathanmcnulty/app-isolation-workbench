@@ -355,7 +355,11 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
         lines.extend(report.limitations.iter().cloned());
         return lines.join("\n\n");
     }
-    let requested_scope = if report.requested_scope.is_current_user() {
+    let requested_scope = if report.requested_scope.is_current_user()
+        && report.requested_scope.allows_mixed_pe()
+    {
+        "Requested: for this user, below the fresh ordinary user's LocalAppData\\Programs (x86/x64 capture only; no installed-context test)."
+    } else if report.requested_scope.is_current_user() {
         "Requested: for this user, below the fresh ordinary user’s LocalAppData\\Programs."
     } else if report.requested_scope.is_machine_x86() {
         "Requested: for everyone, below Program Files (x86). Capture only; no installed-context test."
@@ -376,7 +380,7 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
             if let Some(process) = &o.process {
                 result.push_str(&format!("\n\nObserved installer root: {:?} integrity; elevated: {}. Process session: {}.", process.token.integrity.level, process.token.is_elevated, process.process_session_id));
             }
-            if report.requested_scope.is_machine_x86() {
+            if report.requested_scope.allows_mixed_pe() {
                 use aiw_admin_workflow::guided_assessment::ApplicationArchitecture;
                 let architecture = match report.requested_installer_architecture {
                     Some(ApplicationArchitecture::X86) => "x86",
@@ -429,7 +433,7 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
             }
             if let Some(payload) = &o.captured_payload {
                 let by_architecture =
-                    if report.requested_scope.is_machine_x86() {
+                    if report.requested_scope.allows_mixed_pe() {
                         use aiw_admin_workflow::guided_assessment::ApplicationArchitecture;
                         format!(
                             " {} measured x86; {} measured x64.",
