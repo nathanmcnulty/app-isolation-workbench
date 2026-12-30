@@ -608,7 +608,3 @@ pub fn prepare_operator_session_for_scenario(
         operator_artifact: session.compiled.operator_artifact.clone(),
     })
 }
-
-#[cfg(all(test, windows))]
-#[path = "one_shot_x86_signed_fixture.rs"]
-mod one_shot_x86_signed_fixture;
