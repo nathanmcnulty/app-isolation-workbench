@@ -176,7 +176,10 @@ pub(crate) fn require_receipt_tools(
     path: &Path,
     receipt: &WsbPreparationReceipt,
 ) -> Result<(), WsbPreparationError> {
-    if receipt.application_assessment.is_some() || receipt.portable_operator_session.is_some() {
+    if let Some(session) = &receipt.portable_operator_session {
+        return super::portable_operator::require_operator_tools(path, session);
+    }
+    if receipt.application_assessment.is_some() {
         return super::application_assessment::require_application_tools(path);
     }
     if receipt.seven_zip.is_some() {

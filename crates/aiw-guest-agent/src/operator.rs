@@ -28,6 +28,25 @@ pub(super) fn read_request(path: &Path) -> Result<OperatorSessionGuestRequest> {
     request.validate().map_err(anyhow::Error::msg)?;
     Ok(request)
 }
+#[cfg(any(windows, test))]
+fn checked_output<'a>(
+    expected: Option<&aiw_provider_wsb::OperatorArtifactContract>,
+    observed: Option<&aiw_provider_wsb::OperatorArtifactContract>,
+    output: Option<&'a [u8]>,
+    passed: bool,
+) -> Result<Option<&'a [u8]>> {
+    match (expected, observed, output, passed) {
+        (Some(expected), Some(observed), Some(output), true)
+            if expected == observed
+                && output.len() as u64 == observed.output.size_bytes
+                && hex::encode(Sha256::digest(output)) == observed.output.sha256 =>
+        {
+            Ok(Some(output))
+        }
+        (None, None, None, _) | (_, None, None, false) => Ok(None),
+        _ => bail!("operator output artifact differs from the reviewed contract"),
+    }
+}
 #[cfg(windows)]
 pub(super) fn execute(request: &OperatorSessionGuestRequest) -> Result<()> {
     let outcome = execute_owned(request);
@@ -60,7 +79,7 @@ fn execute_owned(request: &OperatorSessionGuestRequest) -> Result<()> {
     }
     let root = Path::new(r"C:\AIW\Output");
     ensure_output_root(root)?;
-    let result = aiw_windows_platform::execute_portable_operator_session(request)
+    let (result, artifact_bytes) = aiw_windows_platform::execute_portable_operator_session(request)
         .map_err(anyhow::Error::msg)?;
     result.validate_for(request).map_err(anyhow::Error::msg)?;
     let status = if result.passed() {
@@ -82,9 +101,39 @@ fn execute_owned(request: &OperatorSessionGuestRequest) -> Result<()> {
     let bytes = evidence_bytes(&evidence)?;
     let result_path = root.join("operator-session-result.json");
     let log_path = root.join("evidence.jsonl");
+    // Check the exact reviewed contract independently before writing output
+    // to the mapped receipt directory. Failed or legacy runs have no file.
+    let artifact = checked_output(
+        request.session.operator_artifact.as_ref(),
+        result.operator_artifact.as_ref(),
+        artifact_bytes.as_deref(),
+        result.passed(),
+    )?
+    .map(|output| {
+        let observed = result
+            .operator_artifact
+            .as_ref()
+            .context("missing verified output")?;
+        let leaf = aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE;
+        let path = output_path(root, leaf)?;
+        write_new_raw_bytes(&path, output)?;
+        let artifact = completion_artifact(
+            &path,
+            leaf,
+            ArtifactRole::ScenarioResults,
+            "application/octet-stream",
+        )?;
+        if artifact.size_bytes != observed.output.size_bytes
+            || artifact.sha256 != observed.output.sha256
+        {
+            bail!("published operator output differs from the reviewed file");
+        }
+        Ok(artifact)
+    })
+    .transpose()?;
     write_new_json(&result_path, &result)?;
     write_new_bytes(&log_path, &bytes)?;
-    let receipt = WindowsSandboxCompletionReceipt {
+    let mut receipt = WindowsSandboxCompletionReceipt {
         schema_version: WINDOWS_SANDBOX_COMPLETION_RECEIPT_SCHEMA_VERSION.into(),
         run_id: request.run_id.clone(),
         sandbox_id: request.sandbox_id.clone(),
@@ -109,6 +158,9 @@ fn execute_owned(request: &OperatorSessionGuestRequest) -> Result<()> {
             )?,
         ],
     };
+    if let Some(artifact) = artifact {
+        receipt.artifacts.push(artifact);
+    }
     write_new_json(&root.join("completion.json"), &receipt)?;
     if !result.passed() {
         bail!("operator session not fully observed; see retained result");
@@ -118,4 +170,37 @@ fn execute_owned(request: &OperatorSessionGuestRequest) -> Result<()> {
 #[cfg(not(windows))]
 pub(super) fn execute(_: &OperatorSessionGuestRequest) -> Result<()> {
     bail!("visible operator session requires the disposable Windows Sandbox");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_output_only_publishes_the_exact_successful_contract() {
+        let bytes = b"result\0";
+        let contract = aiw_provider_wsb::OperatorArtifactContract {
+            input: None,
+            output: aiw_provider_wsb::OperatorArtifactFile {
+                leaf: "result.bin".into(),
+                size_bytes: bytes.len() as u64,
+                sha256: hex::encode(Sha256::digest(bytes)),
+            },
+        };
+        let mut wrong = contract.clone();
+        wrong.output.leaf = "other.bin".into();
+        let expected = Some(&contract);
+        let output = Some(bytes.as_slice());
+        assert_eq!(
+            checked_output(expected, expected, output, true).unwrap(),
+            output
+        );
+        assert!(checked_output(expected, Some(&wrong), output, true).is_err());
+        assert!(checked_output(expected, expected, Some(b"wrong!\0"), true).is_err());
+        assert!(checked_output(expected, expected, output, false).is_err());
+        assert!(checked_output(expected, None, None, true).is_err());
+        assert!(checked_output(None, expected, output, true).is_err());
+        assert_eq!(checked_output(expected, None, None, false).unwrap(), None);
+        assert_eq!(checked_output(None, None, None, true).unwrap(), None);
+    }
 }

@@ -436,6 +436,7 @@ mod desktop {
         seconds: u32,
         task: String,
         mode: service::guided_assessment::AssessmentMode,
+        artifact: Option<service::operator_artifact::OperatorArtifactSelection>,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
@@ -461,6 +462,7 @@ mod desktop {
                 &guest_agent_sha256,
                 &evidence_parent,
                 &operator,
+                artifact,
                 &gate,
             )
         });

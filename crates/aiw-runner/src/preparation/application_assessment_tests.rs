@@ -932,6 +932,7 @@ fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
         compiled,
         intake_receipt: assessment.intake_receipt,
         intake_receipt_sha256: assessment.intake_receipt_sha256,
+        staged_artifact_input: None,
     };
     artifacts.receipt.application_assessment = None;
     artifacts.receipt.portable_operator_session = Some(session.clone());
@@ -951,6 +952,18 @@ fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
         serde_json::to_value(&artifacts.run_plan.actions[2])
             .unwrap()
             .get("classicAppContainer")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&artifacts.run_plan.actions[2])
+            .unwrap()
+            .get("measuredFileCheck")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&session)
+            .unwrap()
+            .get("stagedArtifactInput")
             .is_none()
     );
     assert!(
@@ -1113,4 +1126,139 @@ fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
         panic!("operator plan")
     }
     assert!(wrong_mode.validate().is_err());
+
+    // Optional measured artifact is the same typed contract in both modes.
+    // Staged native input identity is bound into the approved session hash;
+    // prior no-artifact plan and receipt retain their exact wire shape.
+    let input = aiw_schema::OperatorArtifactFile {
+        leaf: "input.bin".into(),
+        sha256: "a".repeat(64),
+        size_bytes: 3,
+    };
+    let artifact = aiw_schema::OperatorArtifactContract {
+        input: Some(input.clone()),
+        output: aiw_schema::OperatorArtifactFile {
+            leaf: "output.bin".into(),
+            sha256: hex::encode(Sha256::digest(b"done")),
+            size_bytes: 4,
+        },
+    };
+    let mut file_project = project.clone();
+    let steps = &mut file_project.scenarios[0].steps;
+    steps.insert(
+        steps.len() - 1,
+        aiw_schema::ScenarioStep::VerifyOperatorArtifact {
+            contract: artifact.clone(),
+        },
+    );
+    let mut file_session = session.clone();
+    file_session.compiled = aiw_provider_wsb::operator_session::compile_operator_session(
+        &file_project,
+        &session.scenario_id,
+        &portable.source_manifest,
+    )
+    .unwrap();
+    assert_eq!(
+        file_session.compiled.operator_artifact.as_ref(),
+        Some(&artifact)
+    );
+    assert!(file_session.validate(&artifacts.receipt.workspace).is_err());
+    let path = format!(
+        "{}\\{}",
+        artifacts.receipt.workspace.tools.final_path,
+        aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE
+    );
+    let mut identity = super::tests::identity(&path, '9');
+    identity.volume_serial_number = artifacts
+        .receipt
+        .workspace
+        .tools
+        .volume_serial_number
+        .clone();
+    file_session.staged_artifact_input = Some(WsbStagedAuxiliaryInput {
+        staged_payload: BinaryIdentity {
+            canonical_path: path,
+            sha256: input.sha256.clone(),
+            size_bytes: input.size_bytes,
+            version: None,
+            signature_status: ReadinessState::Unknown,
+        },
+        staged_identity: identity,
+    });
+    file_session.validate(&artifacts.receipt.workspace).unwrap();
+    file_session.validate_project(&file_project).unwrap();
+    let mut rebound = file_session.clone();
+    rebound
+        .staged_artifact_input
+        .as_mut()
+        .unwrap()
+        .staged_identity
+        .file_id = "a".repeat(32);
+    assert_ne!(
+        file_session.session_sha256().unwrap(),
+        rebound.session_sha256().unwrap()
+    );
+    let mut wrong_input = file_session.clone();
+    wrong_input
+        .staged_artifact_input
+        .as_mut()
+        .unwrap()
+        .staged_payload
+        .sha256 = "f".repeat(64);
+    assert!(wrong_input.validate(&artifacts.receipt.workspace).is_err());
+    let mut unexpected = session.clone();
+    unexpected.staged_artifact_input = file_session.staged_artifact_input.clone();
+    assert!(unexpected.validate(&artifacts.receipt.workspace).is_err());
+    let mut file_artifacts = artifacts.clone();
+    file_artifacts.receipt.portable_operator_session = Some(file_session.clone());
+    file_artifacts.receipt.project_revision_sha256 = project_revision_hash(&file_project).unwrap();
+    file_artifacts.run_plan = expected_operator_run_plan(&file_artifacts.receipt).unwrap();
+    file_artifacts.receipt.run_plan_sha256 = file_artifacts.run_plan.hash().unwrap();
+    file_artifacts.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&file_artifacts.run_plan.actions[2]).unwrap()["measuredFileCheck"],
+        true
+    );
+    assert!(
+        file_artifacts
+            .run_plan
+            .trust_deltas
+            .iter()
+            .any(|delta| delta == aiw_orchestrator::PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA)
+    );
+    let mut no_scope = file_artifacts.run_plan.clone();
+    no_scope
+        .trust_deltas
+        .retain(|delta| delta != aiw_orchestrator::PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA);
+    assert!(no_scope.ensure_current().is_err());
+    let alternate = opposite_operator_project(&file_project, AssessmentMode::Ordinary).unwrap();
+    let expected_other = aiw_provider_wsb::operator_session::compile_operator_session(
+        &alternate,
+        &session.scenario_id,
+        &portable.source_manifest,
+    )
+    .unwrap();
+    let mut changed_contract = expected_other.clone();
+    changed_contract
+        .operator_artifact
+        .as_mut()
+        .unwrap()
+        .output
+        .sha256 = "f".repeat(64);
+    assert!(!same_operator_comparison_contract(
+        &expected_other,
+        &changed_contract,
+        "task",
+        "task",
+        "agent",
+        "agent"
+    ));
+    #[cfg(windows)]
+    {
+        let root = super::tests::TempDir::new("portable-operator-artifact-completion");
+        crate::portable_operator_report::comparison_tests::assert_artifact_receipt_controls(
+            &root.0,
+            &file_session.compiled,
+        );
+    }
 }

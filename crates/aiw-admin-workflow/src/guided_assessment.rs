@@ -241,6 +241,7 @@ pub fn author_operator_session(
         seconds,
         task,
         AssessmentMode::Ordinary,
+        None,
     )
 }
 
@@ -253,6 +254,7 @@ pub fn author_operator_session_for_mode(
     seconds: u32,
     task: &str,
     mode: AssessmentMode,
+    artifact: Option<aiw_schema::OperatorArtifactContract>,
 ) -> Result<Project> {
     let manifest = inspect(source, kind)?;
     if manifest.manifest_sha256 != manifest_sha256 {
@@ -266,7 +268,11 @@ pub fn author_operator_session_for_mode(
     let scenario = &mut project.scenarios[0];
     scenario.id = "operator-session".into();
     scenario.description = if task.trim().is_empty() {
-        "Use the application and close it normally.".into()
+        if artifact.is_some() {
+            "Produce the reviewed output file and close the application normally.".into()
+        } else {
+            "Use the application and close it normally.".into()
+        }
     } else {
         task.trim().into()
     };
@@ -280,8 +286,15 @@ pub fn author_operator_session_for_mode(
         ScenarioStep::WaitForUserClose {
             timeout_seconds: seconds,
         },
-        ScenarioStep::ExpectExitCode { value: 0 },
     ]);
+    if let Some(contract) = artifact {
+        scenario
+            .steps
+            .push(ScenarioStep::VerifyOperatorArtifact { contract });
+    }
+    scenario
+        .steps
+        .push(ScenarioStep::ExpectExitCode { value: 0 });
     aiw_provider_wsb::operator_session::compile_operator_session(
         &project,
         "operator-session",
@@ -297,6 +310,7 @@ pub struct PreparedPortableOperatorSession {
     pub project_path: PathBuf,
     pub agent_sha256: String,
     pub seconds: u32,
+    pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,6 +321,7 @@ pub fn prepare_operator_session(
     agent_sha256: &str,
     evidence_parent: &Path,
     operator: &str,
+    artifact_input: Option<&Path>,
 ) -> Result<PreparedPortableOperatorSession> {
     prepare_operator_session_for_scenario(
         project,
@@ -316,6 +331,7 @@ pub fn prepare_operator_session(
         agent_sha256,
         evidence_parent,
         operator,
+        artifact_input,
     )
 }
 
@@ -328,6 +344,7 @@ pub fn prepare_operator_session_for_scenario(
     agent_sha256: &str,
     evidence_parent: &Path,
     operator: &str,
+    artifact_input: Option<&Path>,
 ) -> Result<PreparedPortableOperatorSession> {
     if operator.trim().is_empty() || !valid_sha256(agent_sha256) {
         bail!("Enter the operator identity and independently enrolled guest agent SHA-256.");
@@ -354,6 +371,7 @@ pub fn prepare_operator_session_for_scenario(
         aiw_runner::WsbPortableOperatorPreparationInput {
             source: aiw_runner::ApplicationAssessmentPreparationSource::Path(source),
             scenario_id,
+            artifact_input,
         },
     )?;
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
@@ -384,6 +402,7 @@ pub fn prepare_operator_session_for_scenario(
             "application":project.metadata.display_name,"session":session.compiled,
             "workerMode":if session.compiled.is_restricted() {"visible Classic AppContainer standard-user session"} else {"ordinary visible standard-user session"},"operatorTask":task,
             "scope":session.compiled.scope(),
+            "artifactGuestRoot":session.compiled.operator_artifact.as_ref().map(|_| aiw_provider_wsb::operator_session::PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT),
             "mappings":prepared.wsb_plan.mappings
         }),
         proposed_approval: ApprovalRecord::for_plan(
@@ -399,5 +418,6 @@ pub fn prepare_operator_session_for_scenario(
         project_path,
         agent_sha256: agent_sha256.into(),
         seconds,
+        operator_artifact: session.compiled.operator_artifact.clone(),
     })
 }

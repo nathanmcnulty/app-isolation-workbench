@@ -82,9 +82,16 @@
     const guided = () => value("assessmentIntakeMode") === "portable";
     const operatorMode = () => guided() && value("portableCheckKind") === "operator";
     const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry"));
+    let artifactInput = null, artifactReference = null;
+    const artifactEnabled = $("portableArtifactEnabled"), artifactLeaf = $("portableArtifactLeaf");
+    const artifactReady = () => !artifactEnabled.checked || !!artifactReference && !!artifactLeaf.value.trim();
+    const clearArtifact = () => {
+      artifactEnabled.checked = false; artifactInput = artifactReference = null;
+      artifactLeaf.value = $("portableArtifactInput").value = $("portableArtifactReference").value = "";
+    };
     const operatorReady = () => operatorSelected() &&
       /^\d+$/.test(value("portableOperatorSeconds")) && Number(value("portableOperatorSeconds")) >= 30 &&
-      Number(value("portableOperatorSeconds")) <= 600;
+      Number(value("portableOperatorSeconds")) <= 600 && artifactReady();
     let observed = null;
     let previewReady = false;
     let exported = null;
@@ -137,6 +144,12 @@
       $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || !observed?.executables.includes(value("portableEntry"));
       show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
+      const artifactActive = operatorMode() && artifactEnabled.checked;
+      show("portableArtifactPanel", artifactActive);
+      artifactEnabled.disabled = disabled || !operatorMode();
+      for (const id of ["choosePortableArtifactInput", "choosePortableArtifactReference", "portableArtifactLeaf"])
+        $(id).disabled = disabled || !artifactActive;
+      $("clearPortableArtifactInput").disabled = disabled || !artifactActive || !artifactInput;
       show("savePortableCheck", !operatorMode());
       show("assessmentPreparation", previewReady || operatorSelected());
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
@@ -190,7 +203,7 @@
       show("previewAssessment", !guided());
     };
     $("assessmentIntakeMode").addEventListener("change", () => {
-      forgetDraft(); forgetInspection();
+      forgetDraft(); forgetInspection(); clearArtifact();
       paths.source = ""; $("assessmentSource").value = "";
       visibleIntake(); updateControls();
       text("assessmentPreviewStatus", guided() ? "Choose a portable folder or standalone executable." : "Choose the project, settings, and application source.");
@@ -247,7 +260,7 @@
         paths[key] = selected;
         if (key === "source") {
           portableSource = kind === "workspace";
-          if (guided()) { forgetInspection(); forgetDraft(); }
+          if (guided()) { forgetInspection(); forgetDraft(); clearArtifact(); }
         }
         $(input).value = clean(selected);
         reset();
@@ -264,6 +277,24 @@
       }));
     }
     for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", editPreparation);
+    for (const [button, isInput] of [["choosePortableArtifactInput", true], ["choosePortableArtifactReference", false]]) {
+      $(button).addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
+        const selected = await call("choose_input", { kind: "assessment-input" });
+        if (!selected || !operatorMode() || !artifactEnabled.checked) return;
+        if (isInput) {
+          artifactInput = selected; $("portableArtifactInput").value = clean(selected);
+        } else {
+          artifactReference = selected; $("portableArtifactReference").value = clean(selected);
+          artifactLeaf.value = selected.split(/[\\/]/).pop() || "";
+        }
+        editPreparation();
+      }));
+    }
+    $("clearPortableArtifactInput").addEventListener("click", () => {
+      if ($("clearPortableArtifactInput").disabled) return;
+      artifactInput = null; $("portableArtifactInput").value = ""; editPreparation();
+    });
+    for (const field of [artifactEnabled, artifactLeaf]) field.addEventListener("input", editPreparation);
     const previewCurrent = async () => {
       if (!ready()) return;
       reset();
@@ -310,7 +341,7 @@
     $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
     window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
       $("assessmentIntakeMode").value="portable"; visibleIntake();
-      forgetDraft(); forgetInspection(); paths.source=exported.sourcePath; portableSource=true;
+      forgetDraft(); forgetInspection(); clearArtifact(); paths.source=exported.sourcePath; portableSource=true;
       $("assessmentSource").value=clean(paths.source);
       $("workflowView").click();
       await inspectCurrent(exported);
@@ -360,7 +391,8 @@
       const common = {...preparation, guestAgentSha256:value("assessmentAgentSha256").toLowerCase(),operator:value("assessmentOperator")};
       const accepted = operatorMode() ? await action("prepare_portable_operator_session", {
         ...common, source:paths.source, kind:portableSource?"folder":"exe", manifestSha256:observed.manifestSha256,entry:value("portableEntry"),
-        seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask"),mode:value("portableMode")
+        seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask"),mode:value("portableMode"),
+        ...(artifactEnabled.checked ? {artifact:{input:artifactInput,expectedReference:artifactReference,outputLeaf:artifactLeaf.value.trim()}} : {})
       }, "assessmentPreparationStatus") : await action("prepare_application_assessment", {
         ...paths, ...common, inputs:Object.fromEntries(fixtures.map(({ id,path })=>[id,path]))
       }, "assessmentPreparationStatus");
@@ -527,7 +559,7 @@
       $("assessmentComparisonRuns").replaceChildren(row("Baseline", comparison.baseline), row("Candidate", comparison.candidate));
       $("assessmentComparisonGaps").replaceChildren(...comparison.gaps.map(gap => element("li", gap)));
       show("assessmentComparisonResult", true);
-      text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
+      text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? comparison.measuredFileCheck ? "Comparable for the same reviewed saved-file check. Other task details are not independently measured." : "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
     }));
     if (!invoke) text("assessmentComparisonStatus", "Open the desktop application to compare retained runs.");
     updateControls();
@@ -1121,6 +1153,19 @@
     text("recipeJson", pretty(review.recipeJson)); text("planJson", pretty(review.planJson)); text("approvalJson", pretty(review.approvalJson));
   }
 
+  function reviewedArtifactInstructions(contract, root) {
+    if (contract == null) return [];
+    const validFile = f => f && typeof f.leaf === "string" && Number.isSafeInteger(f.sizeBytes) && f.sizeBytes >= 0 && /^[a-f0-9]{64}$/.test(f.sha256);
+    const file = contract.output, input = contract.input;
+    if (typeof root !== "string" || !root || !validFile(file) || (input != null && !validFile(input))) return null;
+    const guest = root.endsWith("\\") ? root : root + "\\";
+    return [
+      ...(input ? ["Open the selected input in the app from " + guest + input.leaf + " (" + input.sizeBytes + " bytes, SHA-256 " + input.sha256 + ")."] : []),
+      "Save the expected output in the fresh Sandbox folder: " + guest + file.leaf,
+      "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference is measured on the host, not separately transferred; only a matching output is retained in evidence."
+    ];
+  }
+
   function assessmentReviewSummary(review) {
     let recipe, approval;
     try { recipe = JSON.parse(review.recipeJson); approval = JSON.parse(review.approvalJson); } catch (_) { return null; }
@@ -1131,9 +1176,12 @@
         !Number.isSafeInteger(session.windowWaitSeconds) || !Number.isSafeInteger(session.operatorSessionSeconds) ||
         typeof recipe.operatorTask!=="string") return null;
       if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
+      const artifactInstructions = reviewedArtifactInstructions(session.operatorArtifact, recipe.artifactGuestRoot);
+      if (artifactInstructions == null) return null;
       return { execution:[ session.mode === "classicAppContainer" ? "Open the measured application in a fresh offline Windows Sandbox as a standard user in a Classic AppContainer (Low integrity, no capabilities). No ordinary-user fallback." : "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
         `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
-        `Operator task (not independently measured): ${recipe.operatorTask}`].join("\n"),
+        `Operator task (requested): ${recipe.operatorTask}`, ...artifactInstructions,
+        session.operatorArtifact ? "Selected application source files and the optional input remain available in the Sandbox. AIW measures the saved file, not the remaining task details." : "Operator task is not independently measured."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
         lifetime:"The Sandbox is temporary. Source and recorded evidence stay local; no automatic host export or isolation verdict." };
     }
@@ -1179,15 +1227,8 @@
           interactiveSessionSeconds < 30 || interactiveSessionSeconds > 600 ||
           typeof operatorTask !== "string" || !operatorTask.trim()) :
           (interactiveSessionSeconds != null || operatorTask != null || operatorArtifact != null)) return null;
-      const file = operatorArtifact?.output, input = operatorArtifact?.input;
-      const validFile = f => f && typeof f.leaf === "string" && Number.isSafeInteger(f.sizeBytes) && f.sizeBytes >= 0 && /^[a-f0-9]{64}$/.test(f.sha256);
-      if (operatorArtifact != null && (!validFile(file) || (input != null && !validFile(input)))) return null;
-      const guest = "C:\\Users\\AiwStandardUser\\AppData\\Local\\AIW\\Scenario\\";
-      const artifactInstructions = file ? [
-        ...(input ? ["Open the selected input in the app from " + guest + input.leaf + " (" + input.sizeBytes + " bytes, SHA-256 " + input.sha256 + ")."] : []),
-        "Save the expected output in the fresh Sandbox folder: " + guest + file.leaf,
-        "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference stays on the host; only a matching output is retained in evidence."
-      ] : [];
+      const artifactInstructions = reviewedArtifactInstructions(operatorArtifact, "C:\\Users\\AiwStandardUser\\AppData\\Local\\AIW\\Scenario");
+      if (artifactInstructions == null) return null;
       return {
         execution: [
           "Install the same reviewed MSI in a fresh disposable Windows Sandbox with networking blocked. The earlier Sandbox is not reused.",
@@ -1270,7 +1311,7 @@
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
     let operatorReport = false;
-    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
+    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
     text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);

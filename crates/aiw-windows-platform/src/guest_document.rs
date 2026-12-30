@@ -109,6 +109,23 @@ pub(crate) struct OperatorGuestArtifact {
 }
 
 impl OperatorGuestArtifact {
+    /// Portable operator sessions use the ordinary/restricted Work boundary,
+    /// never the mapped Tools directory or the user's host filesystem.
+    pub(crate) fn prepare_portable(
+        contract: &aiw_provider_wsb::OperatorArtifactContract,
+        input_bytes: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        let root =
+            Path::new(aiw_provider_wsb::operator_session::PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT);
+        let work = root
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("portable operator artifact parent absent")?;
+        let ancestors =
+            held_directory_chain_with_sharing(work, FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)?;
+        Self::prepare_with_ancestors(ancestors, contract, input_bytes)
+    }
+
     pub(crate) fn prepare_at(
         root: &Path,
         contract: &aiw_provider_wsb::OperatorArtifactContract,
@@ -943,6 +960,42 @@ mod tests {
         std::fs::write(local.join("result.txt"), b"expected\n").unwrap();
         assert_eq!(artifact.observe_output().unwrap(), b"expected\n");
         drop(artifact);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generic_operator_without_input_accepts_exact_empty_output_and_fresh_root() {
+        let root = fixture_root();
+        std::fs::create_dir(&root).unwrap();
+        let contract = aiw_provider_wsb::OperatorArtifactContract {
+            input: None,
+            output: aiw_provider_wsb::OperatorArtifactFile {
+                leaf: "result.bin".into(),
+                size_bytes: 0,
+                sha256: sha256(b""),
+            },
+        };
+        let artifact = OperatorGuestArtifact::prepare_with_ancestors(
+            vec![open_fixture_root(&root).unwrap()],
+            &contract,
+            None,
+        )
+        .unwrap();
+        let local = root.join("AIW").join(SCENARIO_LEAF);
+        assert_eq!(std::fs::read_dir(&local).unwrap().count(), 0);
+        artifact.verify_initial().unwrap();
+        assert!(std::fs::rename(&local, root.join("replaced")).is_err());
+        std::fs::write(local.join("result.bin"), b"").unwrap();
+        assert!(artifact.observe_output().unwrap().is_empty());
+        drop(artifact);
+        assert!(
+            OperatorGuestArtifact::prepare_with_ancestors(
+                vec![open_fixture_root(&root).unwrap()],
+                &contract,
+                None,
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
