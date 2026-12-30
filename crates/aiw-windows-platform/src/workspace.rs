@@ -1812,7 +1812,9 @@ impl HeldExistingFixedFile {
         )
     }
 
-    pub(crate) fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
+    /// Identity of the exact held ordinary file, for binding an independently
+    /// measured read handle without releasing this retained native path.
+    pub fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
         self.revalidate()?;
         file_identity(
             self.location
