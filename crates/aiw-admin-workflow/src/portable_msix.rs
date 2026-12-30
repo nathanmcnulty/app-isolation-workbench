@@ -148,6 +148,25 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
 
 // Shared private transport: callers supply only statically compiled programs.
 // UI parameters enter the child solely as JSON data on stdin.
+pub(super) fn fixed_program_fits(program: &str) -> bool {
+    // Windows quotes the command argument. Quote characters need an escape,
+    // and preceding (or final) backslashes are doubled. The fixed executable,
+    // switches, enclosing quotes and terminator fit comfortably in 256 units.
+    let mut backslashes = 0;
+    let mut escapes = 0;
+    for character in program.chars() {
+        if character == '\\' {
+            backslashes += 1;
+        } else {
+            if character == '"' {
+                escapes += backslashes + 1;
+            }
+            backslashes = 0;
+        }
+    }
+    program.encode_utf16().count() + escapes + backslashes + 256 <= 32_000
+}
+
 pub(super) fn run_fixed_package_program(
     program: &str,
     input: Vec<u8>,
@@ -158,7 +177,7 @@ pub(super) fn run_fixed_package_program(
         .map_err(|error| anyhow::anyhow!("Stable machine PowerShell 7.6+ is required: {error}"))?;
     // The fragments are small, fixed code. Reject changes that outgrow the
     // Windows command-line bound rather than falling back to an external file.
-    if program.encode_utf16().count() + program.matches('"').count() + 256 > 32_000 {
+    if !fixed_program_fits(program) {
         bail!("The embedded package assembler exceeds the Windows command-line limit.");
     }
     preflight()?;
@@ -215,7 +234,9 @@ mod tests {
         assert!(typed.package.to_string_lossy().contains("$(literal)"));
         assert!(!fixed_program().contains("$(literal)"));
         assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
-        assert!(fixed_program().encode_utf16().count() < 24_000);
+        assert!(fixed_program_fits(&fixed_program()));
+        assert!(!fixed_program_fits(&"x".repeat(32_000)));
+        assert!(!fixed_program_fits(&"\\\"".repeat(16_000)));
         let mut hostile = request;
         hostile["script"] = json!("arbitrary program");
         assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());

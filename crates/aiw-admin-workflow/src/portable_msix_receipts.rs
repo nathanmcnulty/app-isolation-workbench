@@ -202,7 +202,7 @@ mod tests {
         wrong.review["plan"]["output"] = json!(r"C:\Fixture\different.msix");
         assert!(wrong.export_bytes().is_err());
         assert!(fixed_verifier().contains("Test-AiwSignedCopy $request.receipts.review"));
-        assert!(fixed_verifier().encode_utf16().count() < 25_000);
+        assert!(crate::portable_msix::fixed_program_fits(&fixed_verifier()));
         let extra = json!({"receipts":restored,"unsigned":r"C:\Fixture\original.msix",
             "signedCopy":r"C:\Fixture\signed.msix", "script":"untrusted"});
         assert!(serde_json::from_value::<SignedCopyRequest>(extra).is_err());
