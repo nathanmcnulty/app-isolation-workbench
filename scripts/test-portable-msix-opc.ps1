@@ -40,7 +40,7 @@ function Test-AiwPortableMsixArchitectures([string]$Root,[string]$X64Control) {
 # in the test plan to exercise semantic policy separately from byte authentication.
 function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
     $bytes=[IO.File]::ReadAllBytes($Path)
-    foreach ($change in 'none','wrongPlan','extraCapability','fullTrust','missingCapabilities','conflictingTrust','extension') {
+    foreach ($change in 'none','wrongPlan','wrongArchitecture','wrongArchitectureWithPlan','extraCapability','fullTrust','missingCapabilities','conflictingTrust','extension') {
         $plan=@{} + $ReviewedPlan
         $ms=[IO.MemoryStream]::new()
         try {
@@ -55,6 +55,12 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
                     if (!$manifest.Contains("EntryPoint='windows.partialTrustApplication'") -or !$manifest.Contains('<Capabilities></Capabilities>') -or $manifest.Contains('runFullTrust')) { throw 'Native restricted manifest was not as requested.' }
                     switch ($change) {
                         wrongPlan { $plan.fullTrust=$true }
+                        wrongArchitecture { $other=if($ReviewedPlan.architecture -ceq 'x86'){'x64'}else{'x86'}; $manifest=$manifest.Replace("ProcessorArchitecture='$($ReviewedPlan.architecture)'","ProcessorArchitecture='$other'") }
+                        wrongArchitectureWithPlan {
+                            $other=if($ReviewedPlan.architecture -ceq 'x86'){'x64'}else{'x86'}
+                            $manifest=$manifest.Replace("ProcessorArchitecture='$($ReviewedPlan.architecture)'","ProcessorArchitecture='$other'")
+                            $plan.architecture=$other
+                        }
                         extraCapability { $manifest=$manifest.Replace('<Capabilities>',"<Capabilities><Capability Name='internetClient'/>") }
                         fullTrust { $manifest=$manifest.Replace('windows.partialTrustApplication','Windows.FullTrustApplication') }
                         missingCapabilities { $manifest=$manifest.Replace('<Capabilities></Capabilities>','') }
@@ -68,6 +74,7 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
             } finally { $zip.Dispose() }
             $ms.Position=0
             if ($change -ceq 'none') { $null=Test-AiwPortableMsixArchive $ms $plan }
+            elseif ($change -ceq 'wrongArchitectureWithPlan') { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'reviewed (x64|x86) PE|bounded (x64|x86) executable' }
             else { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'Manifest differs' }
         } finally { $ms.Dispose() }
     }

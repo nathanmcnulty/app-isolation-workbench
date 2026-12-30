@@ -34,6 +34,23 @@ function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publish
 }
 
 
+# Exact PE identity from the held selected source, stage, or archive stream.
+function Assert-AiwMsixExecutableArchitecture([IO.Stream]$Stream,[long]$Length,[string]$Architecture) {
+    if ($Architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed executable architecture.' }
+    $machine = if ($Architecture -ceq 'x64') { 0x8664 } else { 0x014c }
+    $magic = if ($Architecture -ceq 'x64') { 0x20b } else { 0x10b }
+    $minimumOptional = if ($Architecture -ceq 'x64') { 112 } else { 96 }
+    $bytes=[byte[]]::new([int][Math]::Min($Length,128KB))
+    $Stream.ReadExactly($bytes,0,$bytes.Length)
+    if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d) { throw 'Missing PE DOS header.' }
+    $offset=[BitConverter]::ToUInt32($bytes,60)
+    if ($offset -lt 64 -or $offset -gt $bytes.Length-26) { throw 'Invalid bounded PE offset.' }
+    if ([BitConverter]::ToUInt32($bytes,$offset) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$offset+4) -ne $machine) { throw "Selected executable is not the reviewed $Architecture PE." }
+    $optionalSize=[BitConverter]::ToUInt16($bytes,$offset+20); $flags=[BitConverter]::ToUInt16($bytes,$offset+22)
+    if ($optionalSize -lt $minimumOptional -or ([long]$offset+24+$optionalSize) -gt $bytes.Length -or
+        -not ($flags -band 2) -or ($flags -band 0x2000) -or [BitConverter]::ToUInt16($bytes,$offset+24) -ne $magic) { throw "Selected file is not a bounded $Architecture executable PE image." }
+}
+
 # Both stages independently read the same closed logical roster. The signed
 # stage admits only the known signature metadata; signature trust and original
 # raw member equivalence remain separate checks in the signed-copy verifier.
@@ -41,6 +58,8 @@ function Test-AiwPortableMsixLogicalArchive([IO.Stream]$Stream,$Plan,[bool]$Sign
  $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
  $sizes=[Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
  foreach($file in $Plan.payload){$expected.Add($file.destination,$file.sha256);$sizes.Add($file.destination,[long]$file.size)}
+ $entrypoint='App/'+$Plan.executable
+ if(!$sizes.ContainsKey($entrypoint)){throw 'Reviewed executable absent from payload.'}
  $expected.Add('AppxManifest.xml',$Plan.manifestSha256);$expected.Add('Logo.png',$Plan.logoSha256)
  $required=@('[Content_Types].xml','AppxBlockMap.xml')
  if($Signed){$required+='AppxSignature.p7x'}
@@ -63,6 +82,10 @@ function Test-AiwPortableMsixLogicalArchive([IO.Stream]$Stream,$Plan,[bool]$Sign
    try {$actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($part)).ToLowerInvariant()}
    finally{$part.Dispose()}
    if($actual -cne $expected[$key]){throw 'Archived payload or manifest differs from review.'}
+   if($key -ceq $entrypoint){
+    $part=$entry.Open()
+    try{Assert-AiwMsixExecutableArchitecture $part $entry.Length $Plan.architecture}finally{$part.Dispose()}
+   }
    if($key -ceq 'AppxManifest.xml'){
     $part=$entry.Open()
     try {$xml=Read-AiwPortableMsixManifest $part}finally{$part.Dispose()}
