@@ -270,6 +270,11 @@ test("portable replay verifies read-only, then submits only a pinned preparation
     receipts:savedPair,unsigned:"C:\\out\\test.msix",signedCopy:"C:\\out\\signed.msix",
   });
   assert.equal(element("signedMsixProof").hidden, false);
+  selected = null; await click("loadMsixReceipts");
+  assert.equal(element("signedMsixProof").hidden, false, "Cancelling the receipt picker keeps the selected proof");
+  element("msixVersion").value = "3.0.0.0"; element("msixVersion").handlers.input();
+  assert.equal(element("originalUnsignedMsix").value, savedPair.buildReceipt.path, "Editing a future build does not discard retained receipts");
+  assert.equal(element("signedMsixPairDetails").textContent.includes("2.0.0.0"), true);
   selected = "D:\\retained\\original.msix"; await click("chooseOriginalUnsignedMsix");
   assert.equal(element("signedMsixProof").hidden, true);
   await click("verifySignedMsix");
