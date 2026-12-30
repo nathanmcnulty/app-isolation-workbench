@@ -1846,7 +1846,7 @@ pub fn hold_existing_fixed_file(path: &Path) -> Result<HeldExistingFixedFile, Wo
         return Err(WorkspaceError::InvalidLeaf);
     }
     Ok(HeldExistingFixedFile {
-        location: HeldLocalLocation::open(parts, LocalLocationPurpose::FixedCustodyFile)?,
+        location: HeldLocalLocation::open(parts, LocalLocationPurpose::CustodyFile)?,
     })
 }
 
@@ -1872,10 +1872,10 @@ impl HeldFixedOutputParent {
     }
 }
 
-pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldFixedOutputParent, WorkspaceError> {
+pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldOutputParent, WorkspaceError> {
     let mut parts = FixedLocalPath::parse(output)?;
     let leaf = parts.components.pop().ok_or(WorkspaceError::InvalidLeaf)?;
-    let location = HeldLocalLocation::open(parts, LocalLocationPurpose::FixedOutputParent)?;
+    let location = HeldLocalLocation::open(parts, LocalLocationPurpose::OutputParent)?;
     let output = location.path.join(leaf);
     Ok(HeldFixedOutputParent { location, output })
 }
@@ -1887,9 +1887,9 @@ pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldFixedOutputParent, 
 // read-only/export deliberately do not inherit fixed-volume restrictions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocalLocationPurpose {
-    FixedCustodyFile,
-    FixedOutputParent,
-    FixedSourceDirectory,
+    CustodyFile,
+    OutputParent,
+    SourceDirectory,
 }
 
 struct FixedLocalPath {
@@ -1998,8 +1998,8 @@ impl HeldLocalLocation {
         let wide = wide_path(&parts.root)?;
         // SAFETY: NUL-terminated ordinary DOS drive root, before any file open.
         parts.require_fixed(|_| unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) })?;
-        let custody = purpose == LocalLocationPurpose::FixedCustodyFile;
-        let source = purpose == LocalLocationPurpose::FixedSourceDirectory;
+        let custody = purpose == LocalLocationPurpose::CustodyFile;
+        let source = purpose == LocalLocationPurpose::SourceDirectory;
         let root_handle = if custody {
             open_held_parent_readonly(&parts.root)?
         } else if source {
@@ -2090,9 +2090,7 @@ impl HeldLocalLocation {
 
     fn revalidate(&self) -> Result<(), WorkspaceError> {
         for (index, file) in self.chain.iter().enumerate() {
-            if self.purpose == LocalLocationPurpose::FixedCustodyFile
-                && index + 1 == self.chain.len()
-            {
+            if self.purpose == LocalLocationPurpose::CustodyFile && index + 1 == self.chain.len() {
                 if basic_attributes(file)?
                     & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
                     != 0
@@ -2123,7 +2121,7 @@ impl HeldFixedSourceDirectory {
     pub(crate) fn open(path: &Path) -> Result<Self, WorkspaceError> {
         HeldLocalLocation::open(
             FixedLocalPath::parse_source(path)?,
-            LocalLocationPurpose::FixedSourceDirectory,
+            LocalLocationPurpose::SourceDirectory,
         )
         .map(Self)
     }
