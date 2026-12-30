@@ -155,6 +155,7 @@ pub fn run_guided_portable_operator(
     entry: &str,
     seconds: u32,
     task: &str,
+    mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
     guest_agent: &Path,
     guest_agent_sha256: &str,
     evidence_parent: &Path,
@@ -172,16 +173,15 @@ pub fn run_guided_portable_operator(
     if contains_path(source.resolved_path(), evidence.resolved_path()) {
         bail!("Choose an evidence folder outside the application source.");
     }
-    gate.progress(
-        "Checking the measured application and preparing a visible ordinary-user session.",
-    );
-    let project = aiw_admin_workflow::guided_assessment::author_operator_session(
+    gate.progress("Checking the measured application and preparing the requested visible session.");
+    let project = aiw_admin_workflow::guided_assessment::author_operator_session_for_mode(
         source.resolved_path(),
         kind,
         pin,
         entry,
         seconds,
         task,
+        mode,
     )?;
     let prepared = aiw_admin_workflow::guided_assessment::prepare_operator_session(
         project,
@@ -191,6 +191,15 @@ pub fn run_guided_portable_operator(
         evidence.resolved_path(),
         operator,
     )?;
+    run_prepared_portable_operator(prepared, gate)
+}
+
+fn run_prepared_portable_operator(
+    prepared: aiw_admin_workflow::guided_assessment::PreparedPortableOperatorSession,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    let seconds = prepared.seconds;
     let review = &prepared.review;
     let root = hold_location("operator session workspace", &review.workspace, Directory)?;
     let project = hold_location("retained operator project", &prepared.project_path, File)?;
@@ -233,7 +242,10 @@ pub fn run_guided_portable_operator(
             );
             match report {
                 Ok(report) => {
-                    render_operator_result(&review.workspace, &review.evidence_root, report)
+                    let (phase, mut result) =
+                        render_operator_result(&review.workspace, &review.evidence_root, report)?;
+                    result.live_generic_assessment = true;
+                    Ok((phase, result))
                 }
                 Err(error) => Ok((
                     Phase::Failed,
@@ -262,6 +274,7 @@ fn operator_result_view(
     report_markdown: String,
 ) -> ResultView {
     ResultView {
+        portable_operator_mode: None,
         live_generic_assessment: false,
         msi_discovery: None,
         msi_capture: None,
@@ -287,6 +300,13 @@ fn render_operator_result(
     } else {
         Phase::Completed
     };
+    let restricted = report.requested_mode
+        == aiw_admin_workflow::guided_assessment::AssessmentMode::ClassicAppContainer;
+    let mode_label = if restricted {
+        "Classic AppContainer"
+    } else {
+        "ordinary user"
+    };
     let (outcome, summary) = if report.evidence_status == "notRun" {
         (
             ResultOutcome::NotRun,
@@ -295,7 +315,11 @@ fn render_operator_result(
     } else if verified {
         (
             ResultOutcome::Verified,
-            "Visible application window, ordinary-user token, natural exit and cleanup observed. Your requested task was not independently measured. This is not an isolation verdict.",
+            if restricted {
+                "Visible application window, Low AppContainer root token, natural exit and profile cleanup observed. Your requested task was not independently measured. This is not a broad isolation verdict."
+            } else {
+                "Visible application window, ordinary-user token, natural exit and cleanup observed. Your requested task was not independently measured. This is not an isolation verdict."
+            },
         )
     } else {
         (
@@ -304,28 +328,40 @@ fn render_operator_result(
         )
     };
     let summary = format!(
-        "{summary} Requested: {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
+        "{summary} Requested: {mode_label}, {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
         report.requested_executable, report.requested_use_seconds, report.requested_task
     );
-    Ok((
-        phase,
-        operator_result_view(
-            &report.run_id,
-            workspace,
-            evidence,
-            outcome,
-            summary,
-            serde_json::to_string_pretty(&report)?,
-        ),
-    ))
+    let reusable = report.recorded_outcome.is_some()
+        && report.recorded_cleanup_verified == Some(true)
+        && report.evidence_status != "notRun";
+    let mut result = operator_result_view(
+        &report.run_id,
+        workspace,
+        evidence,
+        outcome,
+        summary,
+        serde_json::to_string_pretty(&report)?,
+    );
+    result.portable_operator_mode = reusable.then(|| {
+        if restricted {
+            "classicAppContainer".into()
+        } else {
+            "ordinary".into()
+        }
+    });
+    Ok((phase, result))
 }
 
-/// Reopen the same source-neutral Results entry; distinguish by the actual
-/// retained plan action, never by an application name or caller-provided flag.
-pub fn load_portable_operator_result(
-    workspace: &Path,
-    run_id: &str,
-) -> Result<Option<(Phase, ResultView)>> {
+/// Retained operator locator: keep the workspace/project custody leases alive
+/// across read-only report and repeat preparation operations.
+pub(crate) struct OpenOperatorRun {
+    pub root: LocalChain,
+    _project_location: LocalChain,
+    pub project: aiw_admin_workflow::guided_assessment::Project,
+    pub agent: String,
+}
+
+pub(crate) fn open_operator_run(workspace: &Path, run_id: &str) -> Result<Option<OpenOperatorRun>> {
     use LocalLocationKind::{Directory, File};
     let root = hold_location("retained application workspace", workspace, Directory)?;
     let layout = RunLayout::new(root.resolved_path(), run_id)?;
@@ -334,26 +370,87 @@ pub fn load_portable_operator_result(
         Some(aiw_orchestrator::PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
             guest_agent_sha256,
             ..
-        }) => guest_agent_sha256,
+        }) => guest_agent_sha256.clone(),
         _ => return Ok(None),
     };
     let evidence = root
         .resolved_path()
         .parent()
         .ok_or_else(|| anyhow!("Retained operator workspace parent missing"))?;
-    let project = hold_location(
+    let project_location = hold_location(
         "retained operator project",
         &evidence.join("project.json"),
         File,
     )?;
-    let project = application_assessment::read_assessment_project(project.resolved_path())?;
-    let report = aiw_runner::report_windows_sandbox_portable_operator_session(
-        root.resolved_path(),
-        run_id,
-        &project,
+    let project =
+        application_assessment::read_assessment_project(project_location.resolved_path())?;
+    Ok(Some(OpenOperatorRun {
+        root,
+        _project_location: project_location,
+        project,
         agent,
+    }))
+}
+
+pub fn load_portable_operator_result(
+    workspace: &Path,
+    run_id: &str,
+) -> Result<Option<(Phase, ResultView)>> {
+    let Some(run) = open_operator_run(workspace, run_id)? else {
+        return Ok(None);
+    };
+    let root = run.root.resolved_path();
+    let evidence = root
+        .parent()
+        .ok_or_else(|| anyhow!("Retained operator workspace parent missing"))?;
+    let report = aiw_runner::report_windows_sandbox_portable_operator_session(
+        root,
+        run_id,
+        &run.project,
+        &run.agent,
     )?;
-    render_operator_result(root.resolved_path(), evidence, report).map(Some)
+    render_operator_result(root, evidence, report).map(Some)
+}
+
+pub fn run_repeat_portable_operator(
+    workspace: &Path,
+    run_id: &str,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    gate.progress("Rechecking the prior exact source and enrolled guest agent. Preparing a fresh review in the other mode.");
+    let prepared = {
+        let run = open_operator_run(workspace, run_id)?
+            .ok_or_else(|| anyhow!("Choose a retained portable operator session."))?;
+        let root = run.root.resolved_path();
+        let parent = root
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| anyhow!("Retained operator evidence parent missing"))?;
+        let parent = hold_location(
+            "fresh operator evidence parent",
+            parent,
+            LocalLocationKind::Directory,
+        )?;
+        aiw_runner::with_verified_portable_operator_repeat(
+            root,
+            run_id,
+            &run.project,
+            &run.agent,
+            |repeat| {
+                aiw_admin_workflow::guided_assessment::prepare_operator_session_for_scenario(
+                    repeat.project,
+                    &repeat.scenario_id,
+                    &repeat.source,
+                    &repeat.guest_agent,
+                    &repeat.guest_agent_sha256,
+                    parent.resolved_path(),
+                    operator,
+                )
+            },
+        )??
+    };
+    run_prepared_portable_operator(prepared, gate)
 }
 
 /// Export selected portable inputs, not an assessment result or approval.
@@ -652,6 +749,7 @@ fn run_prepared_msi(
         Ok((
             phase,
             ResultView {
+                portable_operator_mode: None,
                 outcome,
                 live_generic_assessment: false,
                 msi_capture: None,
@@ -848,6 +946,7 @@ fn assessment_result(
     Ok((
         phase,
         ResultView {
+            portable_operator_mode: None,
             outcome,
             live_generic_assessment: true,
             msi_discovery: None,
@@ -1229,6 +1328,7 @@ mod tests {
                 requested_task: "Open and save a harmless file".into(),
                 requested_use_seconds: 60,
                 requested_window_wait_seconds: 30,
+                requested_mode: aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
                 evidence_status: status.into(),
                 recorded_cleanup_verified: None,
                 recorded_outcome: None,
@@ -1244,7 +1344,7 @@ mod tests {
             assert!(
                 result
                     .summary
-                    .contains("Requested: tool.exe (up to 60 seconds)")
+                    .contains("Requested: ordinary user, tool.exe (up to 60 seconds)")
             );
             assert!(
                 result
@@ -1291,6 +1391,7 @@ mod tests {
             &fixture.entry,
             60,
             "Observe the harmless control window and its normal exit.",
+            aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
             &fixture.guest_agent,
             &fixture.guest_agent_sha256,
             &fixture.evidence_parent,
@@ -1636,6 +1737,96 @@ mod tests {
             );
         }
     }
+    #[test]
+    #[ignore = "requires an enrolled harmless portable GUI control and an operator to close each reviewed window in separate disposable Windows Sandbox sessions"]
+    fn native_portable_operator_repeat_control() {
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_PORTABLE_OPERATOR_FIXTURE")
+                .expect("set fixture JSON path"),
+        );
+        let fixture: NativeOperatorFixture =
+            serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
+        let choices = inspect_executables(&fixture.source, fixture.kind).unwrap();
+        assert!(choices.executables.contains(&fixture.entry));
+        let ordinary_gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        println!(
+            "Preparing ordinary reviewed session. When its window appears, type AIW portable operator control and close normally."
+        );
+        let (phase, ordinary) = run_guided_portable_operator(
+            &fixture.source,
+            fixture.kind,
+            &choices.manifest_sha256,
+            &fixture.entry,
+            240,
+            "Type AIW portable operator control into the visible field and close normally.",
+            aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
+            &fixture.guest_agent,
+            &fixture.guest_agent_sha256,
+            &fixture.evidence_parent,
+            &fixture.operator,
+            &ordinary_gate,
+        )
+        .unwrap();
+        println!("Ordinary report: {}", ordinary.report_markdown);
+        assert_eq!(phase, Phase::Completed);
+        assert_eq!(
+            ordinary.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            ordinary.summary
+        );
+        assert!(ordinary_gate.offered_start.get());
+
+        let restricted_gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        println!(
+            "Preparing fresh reviewed repeat in Classic AppContainer mode. When its window appears, repeat the same task and close normally."
+        );
+        let (phase, restricted) = run_repeat_portable_operator(
+            Path::new(&ordinary.workspace),
+            &ordinary.run_id,
+            &fixture.operator,
+            &restricted_gate,
+        )
+        .unwrap();
+        println!("Restricted report: {}", restricted.report_markdown);
+        assert_eq!(phase, Phase::Completed);
+        assert_eq!(
+            restricted.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            restricted.summary
+        );
+        assert!(restricted_gate.offered_start.get());
+
+        for result in [&ordinary, &restricted] {
+            let (_, reopened) =
+                load_portable_operator_result(Path::new(&result.workspace), &result.run_id)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(reopened.report_markdown, result.report_markdown);
+        }
+        let comparison = crate::retained_assessments::compare(
+            Path::new(&ordinary.workspace),
+            &ordinary.run_id,
+            Path::new(&restricted.workspace),
+            &restricted.run_id,
+        )
+        .unwrap();
+        println!("Comparison: {comparison}");
+        assert_eq!(comparison["comparisonKind"], "portableOperator");
+        assert_eq!(comparison["comparable"], true);
+        assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
+        assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
+    }
+
     #[test]
     fn dispatch_requires_durable_approval_and_separate_start() {
         for (approve, start) in [(false, false), (true, false), (true, true)] {

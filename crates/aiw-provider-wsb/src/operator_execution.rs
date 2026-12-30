@@ -10,11 +10,83 @@ use sha2::{Digest, Sha256};
 
 pub const OPERATOR_SESSION_REQUEST_SCHEMA: &str =
     "aiw.dev/portable-operator-session-request/v0alpha1";
+pub const RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha2";
+pub const RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha2";
 pub const OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha1";
 pub const OPERATOR_SESSION_REQUEST_PATH: &str = r"C:\AIW\Tools\operator-session-request.json";
 pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-result.json";
 pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
+
+fn request_schema(session: &CompiledOperatorSession) -> &'static str {
+    if session.is_restricted() {
+        RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA
+    } else {
+        OPERATOR_SESSION_REQUEST_SCHEMA
+    }
+}
+fn observation_schema(session: &CompiledOperatorSession) -> &'static str {
+    if session.is_restricted() {
+        RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA
+    } else {
+        OPERATOR_SESSION_OBSERVATION_SCHEMA
+    }
+}
+fn valid_profile_sid(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("S-1-15-2-") else {
+        return false;
+    };
+    rest.split('-').count() == 7
+        && rest
+            .split('-')
+            .all(|part| part.parse::<u32>().is_ok_and(|rid| rid.to_string() == part))
+}
+
+/// Shared worker/receipt verifier for the exact visible operator root token.
+/// Ordinary v1 retains its original checks; Classic requires the actual held
+/// low-integrity AppContainer and fresh derived profile SID, no capabilities
+/// or administrator group. The user account and raw token remain separate.
+pub fn validate_operator_token(
+    session: &CompiledOperatorSession,
+    context: &StandardUserRuntimeContext,
+    token: &aiw_token::TokenEvidence,
+    profile_sid: Option<&str>,
+    administrator_group_present: Option<bool>,
+) -> Result<(), String> {
+    use aiw_token::{ElevationType, IntegrityLevel, TokenType};
+    if !session.is_restricted() {
+        if profile_sid.is_some() || administrator_group_present.is_some() {
+            return Err("ordinary operator has unexpected restricted-profile observations".into());
+        }
+        return context.validate_token(token);
+    }
+    context.validate()?;
+    let expected = profile_sid
+        .filter(|sid| valid_profile_sid(sid))
+        .ok_or("missing valid derived AppContainer profile SID")?;
+    if token.schema_version != aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION
+        || token.user_sid != context.user_sid
+        || token.token_type != TokenType::Primary
+        || token.impersonation_level.is_some()
+        || !token.is_app_container
+        || token.app_container_sid.as_deref() != Some(expected)
+        || !token.capabilities.is_empty()
+        || token.is_elevated
+        || token.elevation_type != ElevationType::Default
+        || token.integrity.level != IntegrityLevel::Low
+        || token.integrity.rid != 4096
+        || token.integrity.sid != "S-1-16-4096"
+        || administrator_group_present != Some(false)
+    {
+        return Err(
+            "token is not the expected ordinary user's zero-capability Low AppContainer root"
+                .into(),
+        );
+    }
+    Ok(())
+}
 
 fn valid_hash(value: &str) -> bool {
     value.len() == 64
@@ -51,7 +123,7 @@ impl OperatorSessionGuestRequest {
         session: CompiledOperatorSession,
     ) -> Result<Self, String> {
         let mut result = Self {
-            schema_version: OPERATOR_SESSION_REQUEST_SCHEMA.into(),
+            schema_version: request_schema(&session).into(),
             run_id: run_id.into(),
             sandbox_id: sandbox_id.into(),
             config_sha256: config_sha256.into(),
@@ -71,7 +143,7 @@ impl OperatorSessionGuestRequest {
         Ok(hex::encode(Sha256::digest(bytes)))
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.schema_version != OPERATOR_SESSION_REQUEST_SCHEMA
+        if self.schema_version != request_schema(&self.session)
             || !valid_id(&self.run_id)
             || !crate::is_canonical_uuid(&self.sandbox_id)
             || ![
@@ -102,6 +174,8 @@ pub struct OperatorProcessObservation {
     pub image_sha256: String,
     pub image_size_bytes: u64,
     pub token: aiw_token::TokenEvidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub administrator_group_present: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -119,12 +193,16 @@ pub struct OperatorSessionObservation {
     pub exit_code: Option<i32>,
     pub job_empty: Option<bool>,
     pub account_cleanup: AssessmentAccountCleanup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_sid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_cleanup: Option<bool>,
     pub error: Option<String>,
 }
 impl OperatorSessionObservation {
     pub fn empty(request: &OperatorSessionGuestRequest) -> Self {
         Self {
-            schema_version: OPERATOR_SESSION_OBSERVATION_SCHEMA.into(),
+            schema_version: observation_schema(&request.session).into(),
             request_sha256: request.request_sha256.clone(),
             source_manifest_sha256: request.session.portable_manifest_sha256.clone(),
             semantic_sha256: request.session.semantic_sha256.clone(),
@@ -136,6 +214,8 @@ impl OperatorSessionObservation {
             exit_code: None,
             job_empty: None,
             account_cleanup: Default::default(),
+            profile_sid: None,
+            profile_cleanup: None,
             error: None,
         }
     }
@@ -152,10 +232,14 @@ impl OperatorSessionObservation {
             && self.account_cleanup.profile_unloaded == Some(true)
             && self.account_cleanup.account_deleted == Some(true)
             && self.account_cleanup.errors.is_empty()
+            && (self.schema_version == OPERATOR_SESSION_OBSERVATION_SCHEMA
+                || (self.schema_version == RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA
+                    && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                    && self.profile_cleanup == Some(true)))
     }
     pub fn validate_for(&self, request: &OperatorSessionGuestRequest) -> Result<(), String> {
         request.validate()?;
-        if self.schema_version != OPERATOR_SESSION_OBSERVATION_SCHEMA
+        if self.schema_version != observation_schema(&request.session)
             || self.request_sha256 != request.request_sha256
             || self.source_manifest_sha256 != request.session.portable_manifest_sha256
             || self.semantic_sha256 != request.session.semantic_sha256
@@ -163,6 +247,14 @@ impl OperatorSessionObservation {
                 .error
                 .as_ref()
                 .is_some_and(|e| e.is_empty() || e.len() > 2048)
+            || (!request.session.is_restricted()
+                && (self.profile_sid.is_some() || self.profile_cleanup.is_some()))
+            || self
+                .profile_sid
+                .as_deref()
+                .is_some_and(|sid| !valid_profile_sid(sid))
+            || (self.profile_sid.is_some() && self.standard_context.is_none())
+            || (self.profile_cleanup.is_some() && self.standard_context.is_none())
             || self.agent_session_id == Some(0)
             || (self.exit_code.is_some() && !self.window_observed)
             || ((self.window_observed || self.job_empty.is_some()) && self.process.is_none())
@@ -177,7 +269,13 @@ impl OperatorSessionObservation {
                 .standard_context
                 .as_ref()
                 .ok_or("missing ordinary user context")?;
-            context.validate_token(&process.token)?;
+            validate_operator_token(
+                &request.session,
+                context,
+                &process.token,
+                self.profile_sid.as_deref(),
+                process.administrator_group_present,
+            )?;
             if !self.source_staged
                 || process.process_id == 0
                 || process.process_id != process.token.process_id

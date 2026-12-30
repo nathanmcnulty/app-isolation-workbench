@@ -113,21 +113,15 @@ fn grant_app_resources(
     }
     Ok(())
 }
-pub(super) fn grant_operator_resources(
+/// Same read-only App and mutable guest-local Work boundaries for both
+/// interactive and noninteractive plans. Only the exact reviewed profile SID
+/// may be added; no broader capability or host mapping is introduced.
+fn grant_app_and_work_resources(
     entries: &[aiw_probe::PortableContentEntry],
     sid: &str,
-) -> Result<()> {
-    grant_app_resources(entries, sid, None)?;
-    let write = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
-    set_acl(Path::new(WORK), &write, false)?;
-    set_acl(Path::new(WORK), "S:(ML;OICI;NW;;;ME)", true)
-}
-pub(super) fn grant_declared_resources(
-    plan: &CompiledAssessment,
-    sid: &str,
     package: Option<&str>,
-) -> Result<()> {
-    grant_app_resources(&plan.portable_entries, sid, package)?;
+) -> Result<(String, &'static str)> {
+    grant_app_resources(entries, sid, package)?;
     let write_package = package
         .map(|p| format!("(A;OICI;FA;;;{p})"))
         .unwrap_or_default();
@@ -135,6 +129,21 @@ pub(super) fn grant_declared_resources(
     let level = if package.is_some() { "LW" } else { "ME" };
     set_acl(Path::new(WORK), &write, false)?;
     set_acl(Path::new(WORK), &format!("S:(ML;OICI;NW;;;{level})"), true)?;
+    Ok((write, level))
+}
+pub(super) fn grant_operator_resources(
+    entries: &[aiw_probe::PortableContentEntry],
+    sid: &str,
+    package: Option<&str>,
+) -> Result<()> {
+    grant_app_and_work_resources(entries, sid, package).map(|_| ())
+}
+pub(super) fn grant_declared_resources(
+    plan: &CompiledAssessment,
+    sid: &str,
+    package: Option<&str>,
+) -> Result<()> {
+    let (write, level) = grant_app_and_work_resources(&plan.portable_entries, sid, package)?;
     for directory in work_directories(plan) {
         let path = at(WORK, &directory)?;
         set_acl(&path, &write, false)?;
@@ -308,6 +317,11 @@ pub(super) struct AgentHold {
     _mapped: MappedFile,
 }
 impl AgentHold {
+    pub(super) fn copy_to(&mut self, output: &mut File) -> Result<()> {
+        self._mapped.copy(output)?;
+        output.sync_all().map_err(|error| error.to_string())?;
+        self.revalidate()
+    }
     pub(super) fn revalidate(&mut self) -> Result<()> {
         self._mapped.verify()
     }

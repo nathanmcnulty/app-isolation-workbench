@@ -340,6 +340,7 @@ pub fn compile_assessment(
 /// Internal source/entry validation only. The returned projection is never a
 /// CLI plan or execution authority: operator sessions have their own contract.
 pub(crate) struct OperatorIntakeFacts {
+    pub mode: AssessmentMode,
     pub entrypoint: String,
     pub path: String,
     pub sha256: String,
@@ -370,13 +371,7 @@ pub(crate) fn compile_operator_intake(
         file_max_bytes: 1,
     };
     let projected = compile(project, &settings, manifest, false)?;
-    if projected.mode != AssessmentMode::Ordinary {
-        return reject(
-            AssessmentBlockerCode::UnsupportedCandidate,
-            "candidates",
-            "operator use requires ordinary standard user",
-        );
-    }
+
     let [
         _,
         CompiledAssessmentStep::Launch {
@@ -396,6 +391,7 @@ pub(crate) fn compile_operator_intake(
         );
     };
     Ok(OperatorIntakeFacts {
+        mode: projected.mode,
         entrypoint: entrypoint.clone(),
         path: path.clone(),
         sha256: sha256.clone(),

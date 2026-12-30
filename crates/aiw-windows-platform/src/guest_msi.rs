@@ -1407,6 +1407,18 @@ pub(crate) fn complete_process_operation<T>(
     }
 }
 
+pub(crate) struct OperatorSuspendedChild {
+    process: OwnedHandle,
+    thread: OwnedHandle,
+    pid: u32,
+    tid: u32,
+}
+impl OperatorSuspendedChild {
+    pub(crate) fn process(&self) -> &OwnedHandle {
+        &self.process
+    }
+}
+
 pub(crate) struct GuestProcess {
     job: ScenarioJob,
     process: OwnedHandle,
@@ -1673,6 +1685,11 @@ impl GuestProcess {
         self.job.diagnostic_processes()
     }
 
+    /// Retained root identity; never reopen a process by a reusable PID.
+    pub(crate) fn held_process(&self) -> &OwnedHandle {
+        &self.process
+    }
+
     pub(crate) fn collect_token(&self) -> Result<TokenEvidence, GuestMsiExecutionError> {
         collect_process_token(self.process.as_handle()).map_err(|error| {
             GuestMsiExecutionError::Process(format!(
@@ -1792,6 +1809,139 @@ impl GuestProcess {
                 "{error}; cleanup={cleanup:?}"
             )));
         }
+        Self::finish_checked_visible_launch(
+            job,
+            process,
+            thread,
+            information,
+            held_token,
+            check_suspended_image,
+        )
+    }
+
+    /// Duplicate only reported suspended child handles from the retained
+    /// measured same-account launcher. A PID alone is never process authority.
+    pub(crate) fn duplicate_operator_child(
+        &self,
+        process_value: u64,
+        thread_value: u64,
+        pid: u32,
+        tid: u32,
+    ) -> Result<OperatorSuspendedChild, GuestMsiExecutionError> {
+        use windows::Win32::{
+            Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle},
+            System::Threading::{
+                GetCurrentProcess, GetProcessId, GetProcessIdOfThread, GetThreadId,
+            },
+        };
+        let duplicate = |value: u64| -> Result<OwnedHandle, GuestMsiExecutionError> {
+            let value = usize::try_from(value)
+                .ok()
+                .filter(|v| *v != 0 && *v <= isize::MAX as usize)
+                .ok_or_else(|| {
+                    GuestMsiExecutionError::Process("invalid suspended child handle value".into())
+                })?;
+            let mut result = HANDLE::default();
+            unsafe {
+                DuplicateHandle(
+                    raw_handle(&self.process),
+                    HANDLE(value as *mut c_void),
+                    GetCurrentProcess(),
+                    &mut result,
+                    0,
+                    false,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            }
+            .map_err(|e| {
+                GuestMsiExecutionError::Process(format!(
+                    "duplicate exact launcher child handle: {e}"
+                ))
+            })?;
+            Ok(unsafe { OwnedHandle::from_raw_handle(result.0) })
+        };
+        let process = duplicate(process_value)?;
+        let thread = duplicate(thread_value)?;
+        let mut assigned = BOOL(0);
+        unsafe { IsProcessInJob(raw_handle(&process), Some(self.job.raw()), &mut assigned) }
+            .map_err(|e| {
+                GuestMsiExecutionError::Process(format!("verify inherited operator job: {e}"))
+            })?;
+        if !assigned.as_bool()
+            || pid == 0
+            || tid == 0
+            || pid == self.process_id
+            || unsafe { GetProcessId(raw_handle(&process)) } != pid
+            || unsafe { GetThreadId(raw_handle(&thread)) } != tid
+            || unsafe { GetProcessIdOfThread(raw_handle(&thread)) } != pid
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "suspended operator child identity/thread/owned job differs".into(),
+            ));
+        }
+        Ok(OperatorSuspendedChild {
+            process,
+            thread,
+            pid,
+            tid,
+        })
+    }
+
+    /// Once the trusted broker has exited naturally, resume exactly once
+    /// through the duplicated initial thread, and transfer the existing owned
+    /// job to the measured app root. Caller must have verified its held token.
+    pub(crate) fn resume_operator_child(
+        &mut self,
+        child: OperatorSuspendedChild,
+    ) -> Result<(), GuestMsiExecutionError> {
+        let mut helper_exit = 1;
+        if unsafe { WaitForSingleObject(raw_handle(&self.process), 0) } != WAIT_OBJECT_0
+            || unsafe { GetExitCodeProcess(raw_handle(&self.process), &mut helper_exit) }.is_err()
+            || helper_exit != 0
+        {
+            return Err(GuestMsiExecutionError::Process(
+                "fixed operator launcher has not exited normally before target resume".into(),
+            ));
+        }
+        let mut assigned = BOOL(0);
+        unsafe {
+            IsProcessInJob(
+                raw_handle(&child.process),
+                Some(self.job.raw()),
+                &mut assigned,
+            )
+        }
+        .map_err(|e| {
+            GuestMsiExecutionError::Process(format!("verify operator job before resume: {e}"))
+        })?;
+        if !assigned.as_bool() {
+            return Err(GuestMsiExecutionError::Process(
+                "suspended app absent from owned job".into(),
+            ));
+        }
+        if unsafe { ResumeThread(raw_handle(&child.thread)) } != 1 {
+            return Err(GuestMsiExecutionError::Process(
+                "restricted operator initial thread was not suspended exactly once".into(),
+            ));
+        }
+        self.process = child.process;
+        self.initial_thread = child.thread;
+        self.process_id = child.pid;
+        self.initial_thread_id = child.tid;
+        Ok(())
+    }
+
+    /// The existing suspended process must enter its exact kill-on-close job
+    /// before the caller's reviewed-image check and single resume. Shared by
+    /// the ordinary and restricted visible paths.
+    fn finish_checked_visible_launch(
+        job: ScenarioJob,
+        process: OwnedHandle,
+        thread: OwnedHandle,
+        information: PROCESS_INFORMATION,
+        held_token: TokenEvidence,
+        check_suspended_image: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
         if let Err(error) = unsafe { AssignProcessToJobObject(job.raw(), raw_handle(&process)) } {
             let cleanup = terminate_unassigned_process(&process);
             return Err(GuestMsiExecutionError::Process(format!(

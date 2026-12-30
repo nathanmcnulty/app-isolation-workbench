@@ -153,6 +153,7 @@ fn demonstrate_paired_workflow() {
         &id,
         Phase::Completed,
         Some(ResultView {
+            portable_operator_mode: None,
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,

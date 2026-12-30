@@ -299,6 +299,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
     Ok((
         phase,
         ResultView {
+            portable_operator_mode: None,
             outcome,
             live_generic_assessment: false,
             msi_discovery: None,

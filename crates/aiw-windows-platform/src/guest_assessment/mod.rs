@@ -4,8 +4,10 @@
 mod authenticated;
 mod files;
 mod operator;
+mod operator_broker;
 pub(crate) use files::Directories;
 pub use operator::execute_portable_operator_session;
+pub use operator_broker::execute_fixed_restricted_operator_launcher;
 mod launch_context;
 mod process;
 mod progress;

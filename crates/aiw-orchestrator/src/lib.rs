@@ -60,6 +60,15 @@ pub const PORTABLE_OPERATOR_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/portable-o
 pub const WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import-receipt/portable-operator-session/v1";
 pub const PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable as an ordinary user in the interactive Sandbox session for a bounded operator task; records measured application launch, window, exit and cleanup facts separately; no host installation, automatic export, AppContainer or general compatibility claim";
+pub const RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable in a Classic AppContainer under a fresh standard user in the interactive Sandbox session for a bounded operator task; grants only owned guest application/work paths, records measured process token, AppContainer profile, window, exit and cleanup separately; no fallback, host installation, automatic export or general compatibility or isolation claim";
+
+pub fn portable_operator_trust_delta(classic_app_container: bool) -> &'static str {
+    if classic_app_container {
+        RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA
+    } else {
+        PORTABLE_OPERATOR_TRUST_DELTA
+    }
+}
 pub const APPLICATION_CHANNEL_START_INTENT_FILE: &str = "assessment-channel-start-intent.json";
 pub const APPLICATION_ASSESSMENT_TRUST_DELTA: &str = "stages reviewed portable application and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
 pub const EXE_ASSESSMENT_TRUST_DELTA: &str = "stages one reviewed standalone EXE and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
@@ -138,6 +147,8 @@ pub enum PlannedAction {
         assessment_sha256: String,
     },
     ExecuteWindowsSandboxPortableOperatorSession {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        classic_app_container: bool,
         provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
         sandbox_plan_sha256: String,
         provider_sha256: String,
@@ -4363,6 +4374,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 }
             }
             PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+                classic_app_container,
                 provider_protocol,
                 sandbox_plan_sha256,
                 provider_sha256,
@@ -4390,9 +4402,15 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                     || plan
                         .trust_deltas
                         .iter()
-                        .filter(|v| v.as_str() == PORTABLE_OPERATOR_TRUST_DELTA)
+                        .filter(|v| {
+                            v.as_str() == portable_operator_trust_delta(*classic_app_container)
+                        })
                         .count()
                         != 1
+                    || plan
+                        .trust_deltas
+                        .iter()
+                        .any(|v| v == portable_operator_trust_delta(!*classic_app_container))
                 {
                     return Err(run_error(
                         "AIW_PORTABLE_OPERATOR_BINDING_INVALID",

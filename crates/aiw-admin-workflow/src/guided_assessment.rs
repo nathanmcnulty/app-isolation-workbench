@@ -6,6 +6,7 @@ use aiw_provider_wsb::assessment::{
     self, AssessmentAssertion, AssessmentAssertionTarget, AssessmentSettings,
 };
 pub use aiw_provider_wsb::assessment::{AssessmentMode, safe_assessment_relative_path};
+pub use aiw_schema::Project;
 use aiw_schema::{
     ApplicationArchitecture, Assertions, Candidate, CandidateConfiguration, CandidateType,
     EntryPoint, FileApplicationSource, IsolationIntent, NetworkIntent,
@@ -232,11 +233,32 @@ pub fn author_operator_session(
     seconds: u32,
     task: &str,
 ) -> Result<Project> {
+    author_operator_session_for_mode(
+        source,
+        kind,
+        manifest_sha256,
+        entry,
+        seconds,
+        task,
+        AssessmentMode::Ordinary,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn author_operator_session_for_mode(
+    source: &Path,
+    kind: PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    seconds: u32,
+    task: &str,
+    mode: AssessmentMode,
+) -> Result<Project> {
     let manifest = inspect(source, kind)?;
     if manifest.manifest_sha256 != manifest_sha256 {
         bail!("The application changed. Inspect it again before selecting an executable.");
     }
-    let mut project = project_for_entry(kind, &manifest, entry, AssessmentMode::Ordinary)?;
+    let mut project = project_for_entry(kind, &manifest, entry, mode)?;
     if task.len() > 1024 || task.chars().any(|c| c.is_control()) {
         bail!("Keep the operator task description to one short line.");
     }
@@ -274,11 +296,33 @@ pub struct PreparedPortableOperatorSession {
     pub project: Project,
     pub project_path: PathBuf,
     pub agent_sha256: String,
+    pub seconds: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_operator_session(
     project: Project,
+    source: &Path,
+    guest_agent: &Path,
+    agent_sha256: &str,
+    evidence_parent: &Path,
+    operator: &str,
+) -> Result<PreparedPortableOperatorSession> {
+    prepare_operator_session_for_scenario(
+        project,
+        "operator-session",
+        source,
+        guest_agent,
+        agent_sha256,
+        evidence_parent,
+        operator,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_operator_session_for_scenario(
+    project: Project,
+    scenario_id: &str,
     source: &Path,
     guest_agent: &Path,
     agent_sha256: &str,
@@ -309,7 +353,7 @@ pub fn prepare_operator_session(
         &now_rfc3339(),
         aiw_runner::WsbPortableOperatorPreparationInput {
             source: aiw_runner::ApplicationAssessmentPreparationSource::Path(source),
-            scenario_id: "operator-session",
+            scenario_id,
         },
     )?;
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
@@ -324,6 +368,13 @@ pub fn prepare_operator_session(
         .portable_operator_session
         .as_ref()
         .ok_or_else(|| anyhow!("Prepared operator session missing"))?;
+    let seconds = session.compiled.operator_session_seconds;
+    let task = &project
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.id == scenario_id)
+        .ok_or_else(|| anyhow!("Prepared scenario missing"))?
+        .description;
     let review = ApprovalReview {
         run_id,
         workspace,
@@ -331,8 +382,8 @@ pub fn prepare_operator_session(
         recipe: serde_json::json!({
             "schemaVersion":"aiw.dev/portable-operator-session-review/v0alpha1",
             "application":project.metadata.display_name,"session":session.compiled,
-            "workerMode":"ordinary visible standard-user session","operatorTask":project.scenarios[0].description,
-            "scope":aiw_provider_wsb::operator_session::OPERATOR_SESSION_SCOPE,
+            "workerMode":if session.compiled.is_restricted() {"visible Classic AppContainer standard-user session"} else {"ordinary visible standard-user session"},"operatorTask":task,
+            "scope":session.compiled.scope(),
             "mappings":prepared.wsb_plan.mappings
         }),
         proposed_approval: ApprovalRecord::for_plan(
@@ -347,5 +398,6 @@ pub fn prepare_operator_session(
         project,
         project_path,
         agent_sha256: agent_sha256.into(),
+        seconds,
     })
 }

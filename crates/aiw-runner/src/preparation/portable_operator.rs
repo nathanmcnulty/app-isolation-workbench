@@ -189,6 +189,7 @@ pub(super) fn expected_operator_run_plan(
             PlannedAction::AssessHost,
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+                classic_app_container: session.compiled.is_restricted(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
                 provider_sha256: receipt.provider.sha256.clone(),
@@ -202,7 +203,8 @@ pub(super) fn expected_operator_run_plan(
             PlannedAction::CollectEvidence,
         ],
         vec![
-            aiw_orchestrator::PORTABLE_OPERATOR_TRUST_DELTA.into(),
+            aiw_orchestrator::portable_operator_trust_delta(session.compiled.is_restricted())
+                .into(),
             TRUST_DELTA_MAPPINGS.into(),
         ],
     )

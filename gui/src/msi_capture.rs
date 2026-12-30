@@ -244,6 +244,7 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
     Ok((
         phase,
         ResultView {
+            portable_operator_mode: None,
             outcome,
             live_generic_assessment: false,
             msi_discovery: None,

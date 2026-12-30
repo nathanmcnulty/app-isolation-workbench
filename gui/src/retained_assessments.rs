@@ -332,6 +332,27 @@ pub fn compare(
     candidate_workspace: &Path,
     candidate_run_id: &str,
 ) -> Result<Value, String> {
+    use crate::application_assessment::open_operator_run;
+    let baseline_operator = open_operator_run(baseline_workspace, baseline_run_id)
+        .map_err(|e| format!("Baseline: {e:#}"))?;
+    let candidate_operator = open_operator_run(candidate_workspace, candidate_run_id)
+        .map_err(|e| format!("Candidate: {e:#}"))?;
+    match (baseline_operator, candidate_operator) {
+        (Some(b), Some(c)) => {
+            let comparison = aiw_runner::compare_windows_sandbox_portable_operator_sessions(
+                aiw_runner::WsbPortableOperatorReportInput { root: b.root.resolved_path(), run_id: baseline_run_id, project: &b.project, expected_agent: &b.agent },
+                aiw_runner::WsbPortableOperatorReportInput { root: c.root.resolved_path(), run_id: candidate_run_id, project: &c.project, expected_agent: &c.agent },
+            ).map_err(|e| format!("{e:#}"))?;
+            let mut gaps = vec![comparison.interpretation, comparison.limitation];
+            gaps.extend(comparison.context_gaps);
+            gaps.extend(comparison.ordinary.gaps.iter().map(|gap| format!("Ordinary: {gap}")));
+            gaps.extend(comparison.restricted.gaps.iter().map(|gap| format!("AppContainer: {gap}")));
+            return Ok(json!({"comparable":comparison.comparable,"comparisonKind":"portableOperator",
+                "gaps":gaps,"baseline":operator_row(&comparison.ordinary),"candidate":operator_row(&comparison.restricted)}));
+        }
+        (None,None) => {}
+        _ => return Err("Compare two portable operator sessions or two noninteractive assessments, not a mixture.".into()),
+    }
     let (baseline, _baseline_locations) =
         open_run("Baseline", baseline_workspace, baseline_run_id)?;
     let (candidate, _candidate_locations) =
@@ -392,6 +413,37 @@ fn open_run(
 fn hold_location(label: &str, path: &Path, kind: LocalLocationKind) -> anyhow::Result<LocalChain> {
     hold_existing_location(path, kind)
         .map_err(|error| anyhow::anyhow!("Could not hold the {label}. {error}"))
+}
+
+fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value {
+    let observation = report.observation.as_ref();
+    let status = observation.map(|o| {
+        if o.passed() && report.recorded_cleanup_verified == Some(true) {
+            "passed"
+        } else {
+            "failed"
+        }
+    });
+    let detail = observation.map(|o| {
+        let token = o.process.as_ref().map(|p| {
+            let kind = if p.token.is_app_container {"AppContainer"} else {"Ordinary"};
+            format!("{kind} root token observed ({:?} integrity, {} capabilities)", p.token.integrity.level, p.token.capabilities.len())
+        }).unwrap_or_else(|| "Root token unobserved".into());
+        let account = o.account_cleanup.environment_destroyed == Some(true)
+            && o.account_cleanup.profile_unloaded == Some(true)
+            && o.account_cleanup.account_deleted == Some(true)
+            && o.account_cleanup.errors.is_empty();
+        let fact = |value: Option<bool>| match value {Some(true) => "verified", Some(false) => "not verified", None => "unobserved"};
+        let mut detail = format!("{token}; visible window: {}; natural exit: {}; guest job: {}; account cleanup: {}; AppContainer profile cleanup: {}. Operator task not independently measured.",
+            if o.window_observed {"observed"} else {"not observed"},
+            o.exit_code.map(|v| v.to_string()).unwrap_or_else(|| "unobserved".into()),
+            fact(o.job_empty),
+            if account {"verified"} else {"not fully verified"},
+            if report.requested_mode == aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary {"not applicable"} else {fact(o.profile_cleanup)});
+        if let Some(error) = &o.error { detail.push_str(&format!(" Recorded diagnostic: {error}")); }
+        detail
+    });
+    json!({"runId":report.run_id,"mode":report.requested_mode,"workflowStatus":status,"cleanupVerified":report.recorded_cleanup_verified,"observedDetail":detail})
 }
 
 fn assessment_row(report: &GenericApplicationRunReport) -> Value {

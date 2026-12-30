@@ -64,6 +64,8 @@ pub struct MsiDiscoveryLocator {
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable_operator_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub msi_discovery: Option<MsiDiscoveryLocator>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msi_capture: Option<MsiDiscoveryLocator>,
@@ -749,6 +751,7 @@ mod tests {
         };
         let stale = c.begin().unwrap();
         let mut result = ResultView {
+            portable_operator_mode: None,
             outcome: ResultOutcome::Incomplete,
             live_generic_assessment: true,
             msi_discovery: None,
@@ -1068,6 +1071,7 @@ mod tests {
         let c = Controller::new("test".into());
         let id = c.begin().unwrap();
         let result = ResultView {
+            portable_operator_mode: None,
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,
