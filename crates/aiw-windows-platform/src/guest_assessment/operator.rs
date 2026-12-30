@@ -1,7 +1,7 @@
 //! Source-neutral visible operator session in the existing disposable Windows
 //! Sandbox. The interactive logon path is deliberate; the SYSTEM0 CLI
 //! collector is not a fallback and is never asked to switch sessions.
-use super::{APP, Result, files, fixed_image, guard_no_impersonation, process};
+use super::{APP, Profile, Result, files, fixed_image, guard_no_impersonation, process};
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile,
     guest_msi::{GuestProcess, require_visible_process_window},
@@ -9,6 +9,7 @@ use crate::{
 };
 use aiw_provider_wsb::operator_execution::{
     OperatorProcessObservation, OperatorSessionGuestRequest, OperatorSessionObservation,
+    validate_operator_token,
 };
 use aiw_token::{IntegrityLevel, TokenType};
 use std::{
@@ -64,6 +65,7 @@ fn observe_suspended(
     handle: &OwnedHandle,
     image: &HeldApplicationFile,
     agent_session: u32,
+    restricted: bool,
 ) -> Result<OperatorProcessObservation> {
     let raw = HANDLE(handle.as_raw_handle());
     let pid = unsafe { GetProcessId(raw) };
@@ -109,6 +111,14 @@ fn observe_suspended(
         image_sha256: observed.sha256.clone(),
         image_size_bytes: observed.size_bytes,
         token,
+        administrator_group_present: if restricted {
+            Some(
+                crate::guest_standard_user::process_administrator_group_present(handle.as_handle())
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        },
     })
 }
 fn note(report: &mut OperatorSessionObservation, error: impl std::fmt::Display) {
@@ -174,11 +184,26 @@ pub fn execute_portable_operator_session(
             }
         };
         report.standard_context = Some(user.context().clone());
+        let mut profile = None;
         let mut started = false;
         let operation = (|| -> Result<()> {
+            if request.session.is_restricted() {
+                let owned = user
+                    .impersonate(|| {
+                        Profile::create().map_err(|(error, cleanup)| {
+                            report.profile_cleanup = cleanup;
+                            GuestMsiExecutionError::Process(error)
+                        })
+                    })
+                    .map_err(|e| e.to_string())?;
+                report.profile_sid = Some(owned.text.clone());
+                profile = Some(owned);
+                guard_no_impersonation()?;
+            }
             files::grant_operator_resources(
                 &request.session.portable_entries,
                 &user.context().user_sid,
+                profile.as_ref().map(|owned| owned.text.as_str()),
             )?;
             staged.revalidate()?;
             image.revalidate().map_err(|e| e.to_string())?;
@@ -189,25 +214,48 @@ pub fn execute_portable_operator_session(
                 .ok_or("operator window deadline overflow")?;
             let mut initial = None;
             started = true; // initiation has occurred; on an unproven outcome defer account teardown.
-            let (application, token) = GuestProcess::start_standard_user_checked(
-                &fact.canonical_path,
-                &request.session.arguments,
-                &user,
-                |handle| {
-                    if Instant::now() >= deadline {
-                        return Err(GuestMsiExecutionError::Process(
-                            "window deadline expired before dispatch".into(),
-                        ));
-                    }
-                    let observed = observe_suspended(handle, &image, agent_session)
-                        .map_err(GuestMsiExecutionError::Process)?;
-                    user.context()
-                        .validate_token(&observed.token)
-                        .map_err(GuestMsiExecutionError::Process)?;
-                    initial = Some(observed);
-                    Ok(())
-                },
-            )
+            let check = |handle: &OwnedHandle| {
+                if Instant::now() >= deadline {
+                    return Err(GuestMsiExecutionError::Process(
+                        "window deadline expired before dispatch".into(),
+                    ));
+                }
+                guard_no_impersonation().map_err(GuestMsiExecutionError::Process)?;
+                let observed = observe_suspended(
+                    handle,
+                    &image,
+                    agent_session,
+                    request.session.is_restricted(),
+                )
+                .map_err(GuestMsiExecutionError::Process)?;
+                validate_operator_token(
+                    &request.session,
+                    user.context(),
+                    &observed.token,
+                    report.profile_sid.as_deref(),
+                    observed.administrator_group_present,
+                )
+                .map_err(GuestMsiExecutionError::Process)?;
+                initial = Some(observed);
+                Ok(())
+            };
+            let (application, token) = if let Some(owned) = profile.as_ref() {
+                GuestProcess::start_restricted_operator_checked(
+                    &fact.canonical_path,
+                    &request.session.arguments,
+                    &user,
+                    owned.sid.0,
+                    deadline,
+                    check,
+                )
+            } else {
+                GuestProcess::start_standard_user_checked(
+                    &fact.canonical_path,
+                    &request.session.arguments,
+                    &user,
+                    check,
+                )
+            }
             .map_err(|e| e.to_string())?;
             let outcome = (|| -> Result<()> {
                 let initial = initial.ok_or("missing measured target before resume")?;
@@ -261,6 +309,22 @@ pub fn execute_portable_operator_session(
             }
             Ok(())
         })();
+        if let Some(mut owned) = profile {
+            if !started || report.job_empty == Some(true) {
+                let cleanup =
+                    user.impersonate(|| owned.cleanup().map_err(GuestMsiExecutionError::Process));
+                report.profile_cleanup = Some(cleanup.is_ok());
+                if let Err(error) = cleanup {
+                    note(&mut report, error);
+                }
+                guard_no_impersonation()?;
+            } else {
+                note(
+                    &mut report,
+                    "AppContainer profile cleanup deferred: owned application job absence unconfirmed",
+                );
+            }
+        }
         report.account_cleanup = if !started || report.job_empty == Some(true) {
             user.cleanup_assessment()
         } else {

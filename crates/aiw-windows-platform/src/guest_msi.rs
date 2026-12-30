@@ -1792,6 +1792,131 @@ impl GuestProcess {
                 "{error}; cleanup={cleanup:?}"
             )));
         }
+        Self::finish_checked_visible_launch(
+            job,
+            process,
+            thread,
+            information,
+            held_token,
+            check_suspended_image,
+        )
+    }
+
+    /// Same visible owned process/job/window runtime, with a distinct explicit
+    /// SECURITY_CAPABILITIES launch for the reviewed Classic AppContainer.
+    /// No session-zero CLI relaxation, no fallback to the ordinary logon path.
+    pub(crate) fn start_restricted_operator_checked(
+        path: &str,
+        arguments: &[String],
+        standard_user: &StandardUserSession,
+        profile_sid: windows::Win32::Security::PSID,
+        deadline: Instant,
+        check_suspended_image: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
+        use windows::Win32::{
+            Security::SECURITY_CAPABILITIES,
+            System::Threading::{
+                CreateProcessAsUserW, EXTENDED_STARTUPINFO_PRESENT, STARTUPINFOEXW,
+            },
+        };
+        let path_parent = Path::new(path).parent().ok_or_else(|| {
+            GuestMsiExecutionError::Process("reviewed executable has no parent".into())
+        })?;
+        let application = wide(path)?;
+        let directory = wide_os(path_parent.as_os_str())?;
+        let mut command = wide(&aiw_windows_command_line::join_arguments(
+            std::iter::once(path).chain(arguments.iter().map(String::as_str)),
+        ))?;
+        validate_standard_user_command_line(&command)?;
+        // No broad desktop ACL changes: reuse the existing validated account
+        // grant. The actual AppContainer must obtain its own visible window.
+        crate::guest_desktop::grant_standard_user_desktop_access(
+            &standard_user.context().user_sid,
+        )?;
+        let mut desktop = wide(r"winsta0\default")?;
+        let mut capabilities = SECURITY_CAPABILITIES {
+            AppContainerSid: profile_sid,
+            ..Default::default()
+        };
+        let mut attributes = crate::control_appcontainer::Attributes::new(1)
+            .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
+        attributes
+            .security_capabilities(&mut capabilities)
+            .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
+        startup.lpAttributeList = attributes.list;
+        let mut information = PROCESS_INFORMATION::default();
+        let job = ScenarioJob::create()?;
+        // Use the same scoped target identity as the existing noninteractive
+        // Classic launch, with the retained fresh user's primary token,
+        // environment and exact interactive desktop, no inherited handles.
+        let created = standard_user.impersonate(|| {
+            if crate::guest_assessment::effective_sid().map_err(GuestMsiExecutionError::Process)?
+                != standard_user.context().user_sid
+                || Instant::now() >= deadline
+            {
+                return Err(GuestMsiExecutionError::Process(
+                    "restricted target creation identity or deadline differs".into(),
+                ));
+            }
+            Ok(unsafe {
+                CreateProcessAsUserW(
+                    Some(standard_user.token()),
+                    PCWSTR(application.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    Some(standard_user.environment().cast_const()),
+                    PCWSTR(directory.as_ptr()),
+                    &startup.StartupInfo,
+                    &mut information,
+                )
+            })
+        })?;
+        created.map_err(|error| {
+            GuestMsiExecutionError::Process(format!(
+                "CreateProcessAsUserW (visible Classic AppContainer): {error}"
+            ))
+        })?;
+        // Own both exact suspended handles immediately, before any fallible
+        // admission check; no user code executes unless the callback verifies
+        // image, Low profile token, same user and nonzero physical/token session.
+        let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess.0) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(information.hThread.0) };
+        let held_token = match collect_process_token(process.as_handle()) {
+            Ok(token) => token,
+            Err(error) => {
+                let cleanup = terminate_unassigned_process(&process);
+                return Err(GuestMsiExecutionError::Process(format!(
+                    "held restricted token failed: {error}; cleanup={cleanup:?}"
+                )));
+            }
+        };
+        Self::finish_checked_visible_launch(
+            job,
+            process,
+            thread,
+            information,
+            held_token,
+            check_suspended_image,
+        )
+    }
+
+    /// The existing suspended process must enter its exact kill-on-close job
+    /// before the caller's reviewed-image check and single resume. Shared by
+    /// the ordinary and restricted visible paths.
+    fn finish_checked_visible_launch(
+        job: ScenarioJob,
+        process: OwnedHandle,
+        thread: OwnedHandle,
+        information: PROCESS_INFORMATION,
+        held_token: TokenEvidence,
+        check_suspended_image: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
         if let Err(error) = unsafe { AssignProcessToJobObject(job.raw(), raw_handle(&process)) } {
             let cleanup = terminate_unassigned_process(&process);
             return Err(GuestMsiExecutionError::Process(format!(

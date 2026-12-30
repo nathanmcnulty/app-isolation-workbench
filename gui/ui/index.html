@@ -53,8 +53,17 @@
           <div id="retainedAssessmentSteps" class="hidden"><h4>Recorded assessment steps</h4><ul id="retainedAssessmentStepList"></ul></div>
           <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
           <p id="retainedAssessmentNextStep"></p>
+        </section>
+        <div id="assessmentCompareHandoff" class="hidden">
           <button id="useAssessmentAsBaseline" class="secondary" type="button" disabled>Use as baseline</button>
           <button id="useAssessmentAsCandidate" class="secondary" type="button" disabled>Use as candidate</button>
+        </div>
+        <section id="portableOperatorRepeat" class="hidden">
+          <h3>Repeat the same task in the other mode</h3>
+          <p>Review a fresh run with the same retained application, task, time and guest agent. No approval or launch is carried over. If an older guest agent cannot run the new mode, start a fresh ordinary session with your current enrolled agent.</p>
+          <label class="field">Operator<input id="repeatPortableOperatorIdentity" type="text" autocomplete="off"></label>
+          <button id="repeatPortableOperator" class="secondary" type="button" disabled>Prepare other mode</button>
+          <p id="repeatPortableOperatorStatus" role="status"></p>
         </section>
         <div id="assessmentReportExport" class="advanced hidden">
           <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>

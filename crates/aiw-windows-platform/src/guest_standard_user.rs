@@ -810,6 +810,25 @@ fn set_environment_path(
     Ok(())
 }
 
+/// Inspect the retained target token, never an unbound PID. A newly created
+/// ordinary user's restricted child must not carry the Administrators group.
+pub(crate) fn process_administrator_group_present(
+    process: std::os::windows::io::BorrowedHandle<'_>,
+) -> Result<bool, GuestMsiExecutionError> {
+    let mut token = HANDLE::default();
+    // SAFETY: exact retained process handle and writable output.
+    unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut token) }
+        .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let groups = query_variable(raw_handle(&token), TokenGroups, "TokenGroups")?;
+    for group in groups_list(&groups)? {
+        if sid_string(group.Sid)? == "S-1-5-32-544" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn validate_standard_token(token: HANDLE) -> Result<String, GuestMsiExecutionError> {
     let token_type: TOKEN_TYPE = query_fixed(token, TokenTypeClass, "TokenType")?;
     if token_type != TokenPrimary {

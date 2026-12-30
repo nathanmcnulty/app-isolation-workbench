@@ -1557,7 +1557,7 @@ test("verified MSI discovery prepares a basic or operator-use test with exact so
   refuse=true; await click("openMsiDiscovery");
   assert.equal(element("prepareMsiTest").disabled,true);
 });
-test("portable Use it myself prepares one ordinary reviewed operator session without CLI JSON or Start", async () => {
+test("portable Use it myself prepares the selected restricted operator session without CLI JSON or Start", async () => {
   const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
   let snapshot={phase:"idle"};
   const {element,calls}=await retainedResultsFixture((name,args)=>{
@@ -1565,7 +1565,7 @@ test("portable Use it myself prepares one ordinary reviewed operator session wit
     if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
     if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
     assert.equal(name,"prepare_portable_operator_session");
-    assert.deepEqual({...args},{source,kind:"folder",manifestSha256:pin,entry:"app.exe",seconds:120,task:"Use the application",guestAgent:agent,guestAgentSha256:pin,evidenceParent:evidence,operator:"Lab Admin"});
+    assert.deepEqual({...args},{source,kind:"folder",manifestSha256:pin,entry:"app.exe",seconds:120,task:"Use the application",mode:"classicAppContainer",guestAgent:agent,guestAgentSha256:pin,evidenceParent:evidence,operator:"Lab Admin"});
     snapshot={phase:"preparing",workflowId:"owned"};
     return null;
   });
@@ -1574,7 +1574,7 @@ test("portable Use it myself prepares one ordinary reviewed operator session wit
   change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
   change("portableEntry","app.exe");change("portableMode","classicAppContainer");change("portableCheckKind","operator");
   change("portableOperatorSeconds","120","input");change("portableOperatorTask","Use the application","input");
-  assert.equal(element("portableRunAs").hidden,true);assert.equal(element("savePortableCheck").hidden,true);
+  assert.equal(element("portableRunAs").hidden,false);assert.equal(element("portableMode").disabled,false);assert.equal(element("savePortableCheck").hidden,true);
   assert.equal(element("assessmentPreparation").hidden,false);
   await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
   change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
@@ -1583,4 +1583,38 @@ test("portable Use it myself prepares one ordinary reviewed operator session wit
   change("portableOperatorSeconds","120","input");await click("prepareAssessment");
   assert.equal(calls.filter(c=>c.name==="prepare_portable_operator_session").length,1);
   assert.ok(!calls.some(c=>["save_basic_portable_check","preview_application_assessment","prepare_application_assessment","submit_approval","start_approved_workflow"].includes(c.name)));
+});
+
+test("portable operator repeat carries only verified locator into fresh preparation and compares opposite actual modes", async () => {
+  const baseline={runId:"ordinary",workspace:"C:\\evidence\\ordinary\\run",mode:"ordinary",workflowStatus:"passed",cleanupVerified:true,observedDetail:"Ordinary root token observed"};
+  const candidate={runId:"restricted",workspace:"C:\\evidence\\restricted\\run",mode:"classicAppContainer",workflowStatus:"passed",cleanupVerified:true,observedDetail:"AppContainer root token observed"};
+  const result=run=>({phase:"completed",workflowId:run.runId,result:{outcome:"verified",runId:run.runId,workspace:run.workspace,liveGenericAssessment:true,portableOperatorMode:run.mode,reportMarkdown:JSON.stringify({schemaVersion:run.mode==="ordinary"?"aiw.dev/wsb-portable-operator-session-report/v1":"aiw.dev/wsb-portable-operator-session-report/v2"})}});
+  let snapshot={phase:"idle"};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="repeat_portable_operator"){
+      assert.deepEqual({...args},{workspace:baseline.workspace,runId:baseline.runId,operator:"Lab Admin"});
+      snapshot={phase:"preparing",workflowId:"fresh"};return null;
+    }
+    assert.equal(name,"compare_retained_assessments");
+    assert.deepEqual({...args},{baselineWorkspace:baseline.workspace,baselineRunId:baseline.runId,candidateWorkspace:candidate.workspace,candidateRunId:candidate.runId});
+    return {comparable:true,comparisonKind:"portableOperator",baseline,candidate,gaps:["Operator task not independently measured."]};
+  });
+  snapshot=result(baseline);await poll();
+  assert.equal(element("portableOperatorRepeat").hidden,false);
+  assert.equal(element("useAssessmentAsBaseline").disabled,false);
+  assert.equal(element("useAssessmentAsCandidate").disabled,true);
+  element("repeatPortableOperatorIdentity").value="Lab Admin";element("repeatPortableOperatorIdentity").handlers.input();
+  assert.equal(element("repeatPortableOperator").disabled,false);
+  await element("repeatPortableOperator").handlers.click();
+  assert.equal(calls.filter(c=>c.name==="repeat_portable_operator").length,1);
+  assert.equal(element("comparisonBaselineRunId").value,baseline.runId);
+  snapshot=result(candidate);await poll();
+  assert.equal(element("useAssessmentAsBaseline").disabled,true);
+  assert.equal(element("useAssessmentAsCandidate").disabled,false);
+  element("useAssessmentAsCandidate").handlers.click();
+  await element("compareAssessments").handlers.click();
+  assert.match(element("assessmentComparisonStatus").textContent,/same reviewed portable task/);
+  assert.match(element("assessmentComparisonRuns").children[1].children[3].textContent,/AppContainer root token/);
+  assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
 });

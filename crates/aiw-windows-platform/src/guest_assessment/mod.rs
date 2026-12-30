@@ -9,6 +9,7 @@ pub use operator::execute_portable_operator_session;
 mod launch_context;
 mod process;
 mod progress;
+pub(crate) use progress::effective_sid;
 mod protection;
 mod suspended_handles;
 mod system_task;

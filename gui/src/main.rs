@@ -435,6 +435,7 @@ mod desktop {
         entry: String,
         seconds: u32,
         task: String,
+        mode: service::guided_assessment::AssessmentMode,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
@@ -455,11 +456,35 @@ mod desktop {
                 &entry,
                 seconds,
                 &task,
+                mode,
                 &guest_agent,
                 &guest_agent_sha256,
                 &evidence_parent,
                 &operator,
                 &gate,
+            )
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
+    fn repeat_portable_operator(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        workspace: PathBuf,
+        run_id: String,
+        operator: String,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Repeat portable application operator session".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::application_assessment::run_repeat_portable_operator(
+                &workspace, &run_id, &operator, &gate,
             )
         });
         Ok(())
@@ -1038,6 +1063,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1083,6 +1109,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1129,6 +1156,7 @@ mod desktop {
                         Phase::Cancelled
                     },
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1211,6 +1239,7 @@ mod desktop {
                 return Ok((
                     phase,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1237,6 +1266,7 @@ mod desktop {
                 return Ok((
                     phase,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1254,6 +1284,7 @@ mod desktop {
             Ok((
                 phase,
                 ResultView {
+                    portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
                     assessment_report_run: None,
@@ -1389,6 +1420,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1416,6 +1448,7 @@ mod desktop {
             Ok((
                 Phase::Completed,
                 ResultView {
+                    portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
                     assessment_report_run: None,
@@ -1504,6 +1537,7 @@ mod desktop {
             Ok((
                 Phase::Completed,
                 ResultView {
+                    portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
                     assessment_report_run: None,
@@ -1573,6 +1607,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: Some(run),
@@ -1601,6 +1636,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1629,6 +1665,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1651,6 +1688,7 @@ mod desktop {
                 return Ok((
                     Phase::Completed,
                     ResultView {
+                        portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
                         assessment_report_run: None,
@@ -1671,6 +1709,7 @@ mod desktop {
             if kind == "bambu" {
                 let report = service::report_bambu(Path::new(&workspace), &run_id)?;
                 return Ok((Phase::Completed, ResultView {
+                    portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
                     assessment_report_run: None,
@@ -1689,7 +1728,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { live_generic_assessment: false, msi_discovery: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
@@ -1718,6 +1757,7 @@ mod desktop {
                 export_portable_replay,
                 prepare_application_assessment,
                 prepare_portable_operator_session,
+                repeat_portable_operator,
                 compare_retained_assessments,
                 load_reviewed_msi_session,
                 load_msi_install_discovery,

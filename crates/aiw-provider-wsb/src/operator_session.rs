@@ -1,21 +1,42 @@
-//! Source-neutral, ordinary-user operator session. This is distinct from the
+//! Source-neutral, visible ordinary or Classic AppContainer operator session. This is distinct from the
 //! authenticated noninteractive CLI assessment: a visible window and normal
 //! exit do not establish independently measured application functionality.
 use aiw_probe::{PortableContentEntry, PortableContentManifest};
-use aiw_schema::{ApplicationSource, CandidateConfiguration, Project, ScenarioStep};
+use aiw_schema::{ApplicationSource, NetworkIntent, Project, ScenarioStep};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::assessment::{AssessmentBlocker, AssessmentBlockerCode as B, compile_operator_intake};
+use crate::assessment::{
+    AssessmentBlocker, AssessmentBlockerCode as B, AssessmentMode, compile_operator_intake,
+};
 
 pub const COMPILED_OPERATOR_SESSION_SCHEMA: &str = "aiw.dev/compiled-operator-session/v0alpha1";
+pub const COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA: &str =
+    "aiw.dev/compiled-operator-session/v0alpha2";
 pub const OPERATOR_SESSION_SCOPE: &str = "Ordinary standard-user visible application operator session; bounded window observation, natural close, and cleanup. Operator tasks, effective isolation and general compatibility are not independently measured.";
+pub const RESTRICTED_OPERATOR_SESSION_SCOPE: &str = "Classic AppContainer visible application operator session; matching Low-integrity root token, bounded window observation, natural close, and cleanup. Operator tasks, descendants, resource denials, effective isolation and general compatibility are not independently measured.";
+
+fn ordinary_mode() -> AssessmentMode {
+    AssessmentMode::Ordinary
+}
+fn is_ordinary(mode: &AssessmentMode) -> bool {
+    *mode == AssessmentMode::Ordinary
+}
+fn schema_for_mode(mode: AssessmentMode) -> &'static str {
+    match mode {
+        AssessmentMode::Ordinary => COMPILED_OPERATOR_SESSION_SCHEMA,
+        AssessmentMode::ClassicAppContainer => COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledOperatorSession {
     pub schema_version: String,
+    // Ordinary v1 serialized bytes and hashes remain unchanged.
+    #[serde(default = "ordinary_mode", skip_serializing_if = "is_ordinary")]
+    pub mode: AssessmentMode,
     pub semantic_sha256: String,
     pub portable_manifest_sha256: String,
     pub portable_entries: Vec<PortableContentEntry>,
@@ -59,12 +80,11 @@ fn compile(
             &format!("project validation failed: {issue:?}"),
         ));
     }
-    if !matches!(project.candidates.as_slice(), [candidate] if matches!(candidate.config, CandidateConfiguration::Baseline))
-    {
+    if project.candidates.len() != 1 {
         return Err(refused(
             B::UnsupportedCandidate,
             "candidates",
-            "Operator use requires one ordinary standard-user candidate.",
+            "Operator use requires one ordinary or zero-capability Classic AppContainer candidate.",
         ));
     }
     let standalone_exe = match project.application {
@@ -148,7 +168,8 @@ fn compile(
         ));
     }
     let mut compiled = CompiledOperatorSession {
-        schema_version: COMPILED_OPERATOR_SESSION_SCHEMA.into(),
+        schema_version: schema_for_mode(intake.mode).into(),
+        mode: intake.mode,
         semantic_sha256: String::new(),
         portable_manifest_sha256: manifest.manifest_sha256.clone(),
         portable_entries: manifest.entries.clone(),
@@ -169,7 +190,7 @@ fn compile(
         "path":compiled.path,"sha256":compiled.sha256,"sizeBytes":compiled.size_bytes,
         "arguments":compiled.arguments,"windowWaitSeconds":compiled.window_wait_seconds,
         "operatorSessionSeconds":compiled.operator_session_seconds,"expectedExitCode":compiled.expected_exit_code,
-        "runtime":"ordinaryVisibleOperator"
+        "runtime":match compiled.mode { AssessmentMode::Ordinary => "ordinaryVisibleOperator", AssessmentMode::ClassicAppContainer => "classicAppContainerVisibleOperator" }
     });
     let bytes = aiw_evidence::canonical_json_bytes(&semantic).map_err(|_| {
         refused(
@@ -183,6 +204,16 @@ fn compile(
 }
 
 impl CompiledOperatorSession {
+    pub fn scope(&self) -> &'static str {
+        match self.mode {
+            AssessmentMode::Ordinary => OPERATOR_SESSION_SCOPE,
+            AssessmentMode::ClassicAppContainer => RESTRICTED_OPERATOR_SESSION_SCOPE,
+        }
+    }
+
+    pub fn is_restricted(&self) -> bool {
+        self.mode == AssessmentMode::ClassicAppContainer
+    }
     pub fn total_timeout_seconds(&self) -> u32 {
         self.window_wait_seconds
             .saturating_add(self.operator_session_seconds)
@@ -191,7 +222,7 @@ impl CompiledOperatorSession {
     /// Worker-side wire validation reuses compiler rules. It does not establish
     /// custody or approval; the host must compare independently protected source.
     pub fn validate(&self) -> Result<(), AssessmentBlocker> {
-        if self.schema_version != COMPILED_OPERATOR_SESSION_SCHEMA || self.expected_exit_code != 0 {
+        if self.schema_version != schema_for_mode(self.mode) || self.expected_exit_code != 0 {
             return Err(refused(
                 B::UnsupportedVersion,
                 "compiled",
@@ -228,12 +259,20 @@ impl CompiledOperatorSession {
                 value: self.expected_exit_code,
             },
         ]);
+        let candidate = match self.mode {
+            AssessmentMode::Ordinary => {
+                serde_json::json!({"id":"ordinary","type":"unpackagedBaseline","config":{"type":"baseline"}})
+            }
+            AssessmentMode::ClassicAppContainer => {
+                serde_json::json!({"id":"restricted","type":"classicAppContainer","config":{"type":"classicAppContainer","network":NetworkIntent::Blocked}})
+            }
+        };
         let project:Project=serde_json::from_value(serde_json::json!({
             "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
             "metadata":{"name":"wire-validation","displayName":"Wire validation only","owner":"local"},
             "application":application,
             "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,"allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
-            "candidates":[{"id":"ordinary","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+            "candidates":[candidate],
             "scenarios":[{"id":"operator","description":"Wire validation only","steps":steps}],
             "assertions":{"requireEffectiveBackendMatch":true,"requireTargetTokenEvidence":true,"requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":true}
         })).map_err(|_| refused(B::InvalidProject,"compiled","Cannot reconstruct reviewed source and scenario."))?;
@@ -324,7 +363,126 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_process_arbitrary_operation_and_appcontainer() {
+    fn restricted_operator_receipt_requires_actual_profile_token_session_and_cleanup() {
+        use crate::operator_execution::{
+            OperatorProcessObservation, OperatorSessionGuestRequest, OperatorSessionObservation,
+            RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA,
+            RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA,
+        };
+        use aiw_token::{
+            ElevationType, IntegrityEvidence, IntegrityLevel, TokenEvidence, TokenType,
+        };
+
+        let (mut project, _, manifest) = fixture();
+        operator(&mut project, "tool.exe");
+        project.candidates = fixture().0.candidates.into_iter().skip(1).collect();
+        let compiled = compile_operator_session(&project, "workflow", &manifest).unwrap();
+        let request = OperatorSessionGuestRequest::new(
+            "fresh-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            compiled.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            request.schema_version,
+            RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA
+        );
+        let context = crate::StandardUserRuntimeContext {
+            user_sid: "S-1-5-21-1-2-3-1001".into(),
+            profile_path: crate::STANDARD_USER_PROFILE_PATH.into(),
+            roaming_app_data: r"C:\Users\AiwStandardUser\AppData\Roaming".into(),
+            local_app_data: r"C:\Users\AiwStandardUser\AppData\Local".into(),
+            administrators_enabled: false,
+        };
+        let profile_sid = "S-1-15-2-1-2-3-4-5-6-7";
+        let token = TokenEvidence {
+            schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
+            process_id: 42,
+            token_type: TokenType::Primary,
+            impersonation_level: None,
+            is_app_container: true,
+            app_container_sid: Some(profile_sid.into()),
+            user_sid: context.user_sid.clone(),
+            integrity: IntegrityEvidence {
+                sid: "S-1-16-4096".into(),
+                rid: 4096,
+                level: IntegrityLevel::Low,
+            },
+            elevation_type: ElevationType::Default,
+            is_elevated: false,
+            capabilities: vec![],
+            restricted_sid_count: 0,
+        };
+        let mut report = OperatorSessionObservation::empty(&request);
+        assert_eq!(
+            report.schema_version,
+            RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA
+        );
+        report.source_staged = true;
+        report.agent_session_id = Some(1);
+        report.standard_context = Some(context);
+        report.profile_sid = Some(profile_sid.into());
+        report.profile_cleanup = Some(true);
+        report.process = Some(OperatorProcessObservation {
+            process_id: 42,
+            creation_time_100ns: "123456".into(),
+            process_session_id: 1,
+            token_session_id: 1,
+            image_sha256: compiled.sha256,
+            image_size_bytes: compiled.size_bytes,
+            token,
+            administrator_group_present: Some(false),
+        });
+        report.window_observed = true;
+        report.exit_code = Some(0);
+        report.job_empty = Some(true);
+        report.account_cleanup.environment_destroyed = Some(true);
+        report.account_cleanup.profile_unloaded = Some(true);
+        report.account_cleanup.account_deleted = Some(true);
+        assert!(report.passed());
+        report.validate_for(&request).unwrap();
+        let mut bad = report.clone();
+        bad.profile_cleanup = None;
+        assert!(!bad.passed());
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.profile_sid = Some("S-1-15-2-7-6-5-4-3-2-1".into());
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.process.as_mut().unwrap().token_session_id = 0;
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.process.as_mut().unwrap().administrator_group_present = Some(true);
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.process.as_mut().unwrap().token.integrity.level = IntegrityLevel::Medium;
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.process.as_mut().unwrap().token.is_app_container = false;
+        assert!(bad.validate_for(&request).is_err());
+        let mut bad = report.clone();
+        bad.process
+            .as_mut()
+            .unwrap()
+            .token
+            .capabilities
+            .push(aiw_token::SidAndAttributes {
+                sid: "S-1-15-3-1".into(),
+                attributes: 4,
+            });
+        assert!(bad.validate_for(&request).is_err());
+        // Honest incomplete prefix remains readable, not a successful runtime.
+        let mut incomplete = OperatorSessionObservation::empty(&request);
+        incomplete.error = Some("AppContainer launch unavailable".into());
+        assert!(!incomplete.passed());
+        incomplete.validate_for(&request).unwrap();
+    }
+
+    #[test]
+    fn rejects_wrong_process_and_arbitrary_operation_but_allows_exact_classic_candidate() {
         let (mut project, _, manifest) = fixture();
         operator(&mut project, "not-reviewed.exe");
         assert!(compile_operator_session(&project, "workflow", &manifest).is_err());
@@ -339,7 +497,27 @@ mod tests {
         assert!(compile_operator_session(&extra, "workflow", &manifest).is_err());
         let mut restricted = project.clone();
         restricted.candidates = fixture().0.candidates.into_iter().skip(1).collect();
-        assert!(compile_operator_session(&restricted, "workflow", &manifest).is_err());
+        let accepted = compile_operator_session(&restricted, "workflow", &manifest).unwrap();
+        assert_eq!(accepted.mode, AssessmentMode::ClassicAppContainer);
+        assert_eq!(
+            accepted.schema_version,
+            COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA
+        );
+        accepted.validate().unwrap();
+        let ordinary = compile_operator_session(&project, "workflow", &manifest).unwrap();
+        assert!(
+            serde_json::to_value(&ordinary)
+                .unwrap()
+                .get("mode")
+                .is_none()
+        );
+        assert_ne!(ordinary.semantic_sha256, accepted.semantic_sha256);
+        let mut mismatch = accepted.clone();
+        mismatch.mode = AssessmentMode::Ordinary;
+        assert!(mismatch.validate().is_err());
+        let mut mismatch = accepted;
+        mismatch.schema_version = COMPILED_OPERATOR_SESSION_SCHEMA.into();
+        assert!(mismatch.validate().is_err());
         let (mut installer, _, actual) = exe_fixture();
         operator(&mut installer, crate::assessment::ASSESSMENT_EXE_LEAF);
         installer.scenarios[0]

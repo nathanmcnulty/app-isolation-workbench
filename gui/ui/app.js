@@ -131,11 +131,11 @@
       $("assessmentIntakeMode").disabled = disabled;
       $("inspectPortable").disabled = disabled || !guided() || !paths.source;
       $("portableEntry").disabled = disabled || !observed;
-      $("portableMode").disabled = disabled || operatorMode();
+      $("portableMode").disabled = disabled;
       $("portableCheckKind").disabled = disabled;
       $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
       $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || !observed?.executables.includes(value("portableEntry"));
-      show("portableRunAs", !operatorMode());
+      show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
       show("savePortableCheck", !operatorMode());
       show("assessmentPreparation", previewReady || operatorSelected());
@@ -349,7 +349,7 @@
       const common = {...preparation, guestAgentSha256:value("assessmentAgentSha256").toLowerCase(),operator:value("assessmentOperator")};
       const accepted = operatorMode() ? await action("prepare_portable_operator_session", {
         ...common, source:paths.source, kind:portableSource?"folder":"exe", manifestSha256:observed.manifestSha256,entry:value("portableEntry"),
-        seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask")
+        seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask"),mode:value("portableMode")
       }, "assessmentPreparationStatus") : await action("prepare_application_assessment", {
         ...paths, ...common, inputs:Object.fromEntries(fixtures.map(({ id,path })=>[id,path]))
       }, "assessmentPreparationStatus");
@@ -407,17 +407,23 @@
     let busy = false;
     const reusableRun = () => {
       const result = state.current?.result;
-      if (busy || !invoke || state.busy || state.stateReadError || !renderedAssessment.visible ||
-          !result?.workspace || result.runId !== renderedAssessment.runId) return null;
+      if (busy || !invoke || state.busy || state.stateReadError || !result?.workspace || !result.runId) return null;
+      if (["ordinary","classicAppContainer"].includes(result.portableOperatorMode) && result.runId === renderedAssessment.runId) return result;
+      if (!renderedAssessment.visible || result.runId !== renderedAssessment.runId) return null;
       return result;
     };
     const ready = () => inputs.every(([role, , , runId]) => workspaces[role] && value(runId));
     const updateControls = () => {
-      const reusable = !!reusableRun();
-      for (const [, button, , runId, useButton] of inputs) {
+      const reusable = reusableRun();
+      const mode = reusable?.portableOperatorMode;
+      show("assessmentCompareHandoff", !!reusable);
+      show("portableOperatorRepeat", !!mode);
+      $("repeatPortableOperator").disabled = !mode || !value("repeatPortableOperatorIdentity");
+      text("repeatPortableOperator", mode === "ordinary" ? "Prepare AppContainer repeat" : "Prepare ordinary-user repeat");
+      for (const [role, button, , runId, useButton] of inputs) {
         $(button).disabled = busy || !invoke;
         $(runId).disabled = busy || !invoke;
-        $(useButton).disabled = !reusable;
+        $(useButton).disabled = !reusable || (!!mode && mode !== (role === "baseline" ? "ordinary" : "classicAppContainer"));
       }
       $("compareAssessments").disabled = busy || !invoke || !ready();
     };
@@ -456,7 +462,7 @@
       title.scope = "row";
       const result = document.createElement("tr");
       const verdict = Object.hasOwn(workflow, run.workflowStatus) ? workflow[run.workflowStatus] : "Unmeasured";
-      const detail = window.AiwDisplay.assessmentComparisonFailure(run);
+      const detail = run.observedDetail || window.AiwDisplay.assessmentComparisonFailure(run);
       result.replaceChildren(title, element("td", run.runId), element("td", mode),
         element("td", detail ? `${verdict} · ${detail}` : verdict), element("td", cleanup));
       return result;
@@ -475,7 +481,7 @@
       $(runId).addEventListener("input", edit);
       $(useButton).addEventListener("click", () => {
         const result = reusableRun();
-        if (!result) return;
+        if (!result || (result.portableOperatorMode && result.portableOperatorMode !== (role === "baseline" ? "ordinary" : "classicAppContainer"))) return;
         setWorkspace(result.workspace);
         $(runId).value = result.runId;
         edit();
@@ -483,6 +489,20 @@
         $("assessment-comparison-title").focus();
       });
     }
+    $("repeatPortableOperatorIdentity").addEventListener("input", updateControls);
+    $("repeatPortableOperator").addEventListener("click", () => withControls($("repeatPortableOperator"), async () => {
+      const result = state.current?.result;
+      const mode = result?.portableOperatorMode;
+      if (!["ordinary","classicAppContainer"].includes(mode) || !result.workspace || !result.runId ||
+          !value("repeatPortableOperatorIdentity") || result.runId !== renderedAssessment.runId || state.busy || state.stateReadError) return;
+      const [role, , workspaceId, runId] = inputs[mode === "ordinary" ? 0 : 1];
+      workspaces[role] = result.workspace;
+      $(workspaceId).value = clean(result.workspace);
+      $(runId).value = result.runId;
+      edit();
+      text("repeatPortableOperatorStatus", "Preparing a fresh review. No session has started.");
+      await action("repeat_portable_operator", { workspace: result.workspace, runId: result.runId, operator: value("repeatPortableOperatorIdentity") }, "repeatPortableOperatorStatus");
+    }));
     $("compareAssessments").addEventListener("click", () => withControls($("compareAssessments"), async () => {
       if (!ready()) return;
       reset();
@@ -496,7 +516,7 @@
       $("assessmentComparisonRuns").replaceChildren(row("Baseline", comparison.baseline), row("Candidate", comparison.candidate));
       $("assessmentComparisonGaps").replaceChildren(...comparison.gaps.map(gap => element("li", gap)));
       show("assessmentComparisonResult", true);
-      text("assessmentComparisonStatus", comparison.comparable === true ? "Comparable for the recorded workflow and root-token observations." : "Inconclusive. Review the comparison gaps below.");
+      text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
     }));
     if (!invoke) text("assessmentComparisonStatus", "Open the desktop application to compare retained runs.");
     updateControls();
@@ -1015,7 +1035,8 @@
       if (!approval.trustDeltas.length || typeof session?.path!=="string" || !session.path ||
         !Number.isSafeInteger(session.windowWaitSeconds) || !Number.isSafeInteger(session.operatorSessionSeconds) ||
         typeof recipe.operatorTask!=="string") return null;
-      return { execution:[ "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
+      if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
+      return { execution:[ session.mode === "classicAppContainer" ? "Open the measured application in a fresh offline Windows Sandbox as a standard user in a Classic AppContainer (Low integrity, no capabilities). No ordinary-user fallback." : "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
         `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
         `Operator task (not independently measured): ${recipe.operatorTask}`].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
@@ -1140,7 +1161,7 @@
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
     let operatorReport = false;
-    try { operatorReport = JSON.parse(result.reportMarkdown)?.schemaVersion === "aiw.dev/wsb-portable-operator-session-report/v1"; } catch (_) {}
+    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
     text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);
