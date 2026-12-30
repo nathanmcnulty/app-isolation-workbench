@@ -119,7 +119,7 @@ pub(crate) fn verify_output(
         ));
     }
     if let Some(payload) = &observed.captured_payload {
-        if request.capture.scope.is_machine_x86() {
+        if request.capture.scope.allows_mixed_pe() {
             #[cfg(windows)]
             installed_payload::verify_output_with_candidates(
                 output,
@@ -128,7 +128,7 @@ pub(crate) fn verify_output(
             )?;
             #[cfg(not(windows))]
             return Err(RunnerError::Receipt(
-                "Machine x86 capture requires native PE roster verification.".into(),
+                "Mixed-PE capture requires native PE roster verification.".into(),
             ));
         } else {
             installed_payload::verify_output(output, payload)?;
@@ -198,7 +198,7 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: if request.capture.scope.is_machine_x86() {
+        schema_version: if request.capture.scope.allows_mixed_pe() {
             "aiw.dev/wsb-exe-install-capture-report/v5"
         } else if request.capture.is_current_user_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-report/v4"
@@ -240,6 +240,8 @@ fn with_bound_report<T>(
                 "Requested fresh ordinary current-user installation and subsequent use of the exact previously measured selected image in the reviewed LocalAppData Programs subtree, under the same actual fresh account and logon. Only accepted observations establish which stages occurred; one final account cleanup follows both phases. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
+            } else if request.capture.scope.is_current_user_mixed_pe() {
+                "Receipt-bound ordinary-user installer observation for one reviewed initially absent subtree under the measured user LocalAppData Programs directory. Installer and captured executable architectures are measured separately; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else if request.capture.scope.is_machine_x86() {
                 "Receipt-bound installer observation for the exact selected fresh Program Files (x86) subtree. Installer and captured executable architectures are measured separately; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else if request.capture.scope.is_current_user() {
@@ -362,7 +364,7 @@ pub fn export_verified_exe_captured_payload(
                 destination_parent,
                 destination_leaf,
             )?;
-            if report.requested_scope.is_machine_x86()
+            if report.requested_scope.allows_mixed_pe()
                 && source
                     .execution_architecture(&selected.relative_path)
                     .map_err(installed_payload::rejected)?
@@ -380,7 +382,7 @@ pub fn export_verified_exe_captured_payload(
                 entrypoint_relative_path: selected.relative_path.clone(),
                 entrypoint_architecture: report
                     .requested_scope
-                    .is_machine_x86()
+                    .allows_mixed_pe()
                     .then_some(selected.architecture),
                 source_run_id: report.run_id,
                 source_receipt_sha256: expected_receipt_sha256.into(),
@@ -410,9 +412,9 @@ pub fn installed_exe_operator_project_with_scope(
     task: &str,
     scope: ExeInstallCaptureScope,
 ) -> Result<Project, RunnerError> {
-    if scope.is_machine_x86() {
+    if scope.allows_mixed_pe() {
         return Err(RunnerError::Preparation(
-            "Program Files (x86) capture currently supports export and portable assessment, not installed-context testing.".into(),
+            "Mixed-PE capture currently supports export and portable assessment, not installed-context testing.".into(),
         ));
     }
     if task.trim().is_empty()
@@ -485,7 +487,7 @@ pub fn prepare_verified_installed_exe_operator(
         input.project,
         input.expected_agent,
         |report, _, _, capture, agent| {
-            if capture.compiled.scope.is_machine_x86()
+            if capture.compiled.scope.allows_mixed_pe()
                 || capture.compiled.is_installed_operator()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
@@ -605,5 +607,13 @@ mod tests {
         let x86 = serde_json::to_value(&report).unwrap();
         assert_eq!(x86["requestedScope"], "machineProgramFilesX86");
         assert_eq!(x86["requestedInstallerArchitecture"], "x86");
+        report.requested_scope = ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe;
+        let user_mixed = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            user_mixed["requestedScope"],
+            "currentUserLocalAppDataProgramsMixedPe"
+        );
+        assert_eq!(user_mixed["requestedInstallerArchitecture"], "x86");
+        assert_eq!(user_mixed["schemaVersion"], x86["schemaVersion"]);
     }
 }

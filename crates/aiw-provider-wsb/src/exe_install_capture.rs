@@ -61,16 +61,26 @@ pub enum ExeInstallCaptureScope {
     MachineProgramFiles,
     CurrentUserLocalAppDataPrograms,
     MachineProgramFilesX86,
+    CurrentUserLocalAppDataProgramsMixedPe,
 }
 impl ExeInstallCaptureScope {
     fn is_machine(&self) -> bool {
         *self == Self::MachineProgramFiles
     }
     pub fn is_current_user(self) -> bool {
-        self == Self::CurrentUserLocalAppDataPrograms
+        matches!(
+            self,
+            Self::CurrentUserLocalAppDataPrograms | Self::CurrentUserLocalAppDataProgramsMixedPe
+        )
     }
     pub fn is_machine_x86(self) -> bool {
         self == Self::MachineProgramFilesX86
+    }
+    pub fn is_current_user_mixed_pe(self) -> bool {
+        self == Self::CurrentUserLocalAppDataProgramsMixedPe
+    }
+    pub fn allows_mixed_pe(self) -> bool {
+        self.is_machine_x86() || self.is_current_user_mixed_pe()
     }
     /// Presentation hint only. Guest must derive the current-user anchor
     /// from the actual measured user context, not from this string.
@@ -78,7 +88,8 @@ impl ExeInstallCaptureScope {
         match self {
             Self::MachineProgramFiles => r"C:\Program Files",
             Self::MachineProgramFilesX86 => r"C:\Program Files (x86)",
-            Self::CurrentUserLocalAppDataPrograms => {
+            Self::CurrentUserLocalAppDataPrograms
+            | Self::CurrentUserLocalAppDataProgramsMixedPe => {
                 r"C:\Users\AiwStandardUser\AppData\Local\Programs"
             }
         }
@@ -86,7 +97,9 @@ impl ExeInstallCaptureScope {
     fn compiled_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => COMPILED_EXE_INSTALL_CAPTURE_SCHEMA,
-            Self::MachineProgramFilesX86 => COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA,
+            Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
+                COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA
+            }
             Self::CurrentUserLocalAppDataPrograms => {
                 COMPILED_CURRENT_USER_EXE_INSTALL_CAPTURE_SCHEMA
             }
@@ -95,7 +108,9 @@ impl ExeInstallCaptureScope {
     fn request_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
-            Self::MachineProgramFilesX86 => MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+            Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
+                MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            }
             Self::CurrentUserLocalAppDataPrograms => {
                 CURRENT_USER_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             }
@@ -104,7 +119,9 @@ impl ExeInstallCaptureScope {
     fn observation_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
-            Self::MachineProgramFilesX86 => MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+            Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
+                MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA
+            }
             Self::CurrentUserLocalAppDataPrograms => {
                 CURRENT_USER_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA
             }
@@ -185,7 +202,8 @@ impl CompiledExeInstallCapture {
         self.operator.is_some()
     }
     pub fn is_current_user_installed_operator(&self) -> bool {
-        self.is_installed_operator() && self.scope.is_current_user()
+        self.is_installed_operator()
+            && self.scope == ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms
     }
     pub fn compiled_schema(&self) -> &'static str {
         if self.is_current_user_installed_operator() {
@@ -219,7 +237,7 @@ impl CompiledExeInstallCapture {
             || !id_ok(&self.scenario_id)
             || !hash_ok(&self.installer_sha256)
             || !(1..=MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES).contains(&self.installer_size_bytes)
-            || (if self.scope.is_machine_x86() {
+            || (if self.scope.allows_mixed_pe() {
                 !matches!(
                     self.installer_architecture,
                     Some(ApplicationArchitecture::X86 | ApplicationArchitecture::X64)
@@ -323,7 +341,7 @@ pub fn compile_exe_install_capture_operation(
         return Err("Choose one reviewed install scenario.".into());
     };
     if source.path != "payload.exe"
-        || (if scope.is_machine_x86() {
+        || (if scope.allows_mixed_pe() {
             !matches!(
                 source.architecture,
                 ApplicationArchitecture::X86 | ApplicationArchitecture::X64
@@ -370,7 +388,7 @@ pub fn compile_exe_install_capture_operation(
         semantic_sha256: String::new(),
         scenario_id: scenario_id.into(),
         installer_sha256: source.sha256.clone(),
-        installer_architecture: scope.is_machine_x86().then_some(source.architecture),
+        installer_architecture: scope.allows_mixed_pe().then_some(source.architecture),
         installer_size_bytes,
         arguments: source.silent_arguments.clone(),
         root_relative_path: root_relative_path.into(),
@@ -582,7 +600,7 @@ pub fn validate_installed_exe_candidates_for_scope(
             || !hash_ok(&candidate.sha256)
             || candidate.size_bytes == 0
             || !(candidate.architecture == ApplicationArchitecture::X64
-                || (scope.is_machine_x86()
+                || (scope.allows_mixed_pe()
                     && candidate.architecture == ApplicationArchitecture::X86))
             || !payload.manifest.entries.iter().any(|entry| {
                 entry.relative_path == candidate.relative_path
@@ -626,7 +644,7 @@ impl InstalledExeOperatorContract {
     }
     pub fn valid_for_scope(&self, root_relative_path: &str, scope: ExeInstallCaptureScope) -> bool {
         let selected = &self.selected;
-        if scope.is_machine_x86()
+        if scope.allows_mixed_pe()
             || !root_ok(root_relative_path)
             || !id_ok(&self.source_run_id)
             || !hash_ok(&self.source_receipt_sha256)
@@ -1949,6 +1967,122 @@ pub(crate) mod tests {
         });
         assert!(result.passed());
         result.validate_for(&request).unwrap();
+        assert!(
+            serde_json::to_value(&request.capture)
+                .unwrap()
+                .get("installerArchitecture")
+                .is_none()
+        );
+        for arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+            let mut project = fixture_project();
+            let ApplicationSource::Exe(source) = &mut project.application else {
+                unreachable!()
+            };
+            source.architecture = arch;
+            let scope = ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe;
+            let compiled = compile_exe_install_capture_with_scope(
+                &project,
+                "capture",
+                1024,
+                &request.capture.root_relative_path,
+                300,
+                scope,
+            )
+            .unwrap();
+            assert!(compiled.scope.is_current_user() && compiled.scope.allows_mixed_pe());
+            assert!(!compiled.scope.is_machine_x86());
+            assert_eq!(compiled.installer_execution_architecture(), arch);
+            assert_eq!(
+                compiled.schema_version,
+                COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA
+            );
+            assert_eq!(
+                compiled.scope.root_anchor_hint(),
+                request.capture.scope.root_anchor_hint()
+            );
+            assert_ne!(compiled.semantic_sha256, request.capture.semantic_sha256);
+            let mut wrong = compiled.clone();
+            wrong.scope = ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms;
+            wrong.semantic_sha256 = canonical_hash(&wrong, "semanticSha256").unwrap();
+            assert!(wrong.validate().is_err());
+            let new_request = ExeInstallCaptureGuestRequest::new(
+                &request.run_id,
+                &request.sandbox_id,
+                &request.config_sha256,
+                &request.agent_sha256,
+                &request.project_revision_sha256,
+                compiled,
+            )
+            .unwrap();
+            assert_eq!(
+                new_request.schema_version,
+                MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            );
+            let wire = serde_json::to_value(&new_request).unwrap();
+            assert_eq!(
+                wire["capture"]["scope"],
+                "currentUserLocalAppDataProgramsMixedPe"
+            );
+            assert_eq!(
+                wire["capture"]["installerArchitecture"],
+                serde_json::to_value(arch).unwrap()
+            );
+            let mut observed = result.clone();
+            observed.schema_version = MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA.into();
+            observed.scope = scope;
+            observed.request_sha256 = new_request.request_sha256.clone();
+            observed.semantic_sha256 = new_request.capture.semantic_sha256.clone();
+            observed.candidates[0].architecture = ApplicationArchitecture::X86;
+            let pair = crate::operator_execution::Wow64ArchitectureObservation {
+                process_machine: 0x014c,
+                native_machine: 0x8664,
+            };
+            if arch == ApplicationArchitecture::X86 {
+                assert!(observed.validate_for(&new_request).is_err());
+                observed.process.as_mut().unwrap().wow64_architecture = Some(pair.clone());
+            }
+            observed.validate_for(&new_request).unwrap();
+            assert!(observed.validate_for(&request).is_err());
+            let mut wrong = observed.clone();
+            wrong.account_cleanup = None;
+            assert!(!wrong.passed() && wrong.validate_for(&new_request).is_err());
+            let mut wrong = observed.clone();
+            wrong.standard_context = None;
+            assert!(wrong.validate_for(&new_request).is_err());
+            let mut wrong = observed.clone();
+            wrong.process.as_mut().unwrap().token.is_elevated = true;
+            assert!(wrong.validate_for(&new_request).is_err());
+            let mut wrong = observed.clone();
+            wrong.process.as_mut().unwrap().wow64_architecture =
+                if arch == ApplicationArchitecture::X86 {
+                    None
+                } else {
+                    Some(pair)
+                };
+            assert!(wrong.validate_for(&new_request).is_err());
+            let mut wrong = observed.clone();
+            wrong.scope = ExeInstallCaptureScope::MachineProgramFilesX86;
+            assert!(wrong.validate_for(&new_request).is_err());
+            let contract = fixture_installed_operator().operator.unwrap();
+            let mut operator_project = project.clone();
+            operator_project.scenarios[0]
+                .steps
+                .push(ScenarioStep::OperatorCheckpoint {
+                    prompt: contract.task.clone(),
+                });
+            assert!(
+                compile_exe_install_capture_operation(
+                    &operator_project,
+                    "capture",
+                    1024,
+                    &request.capture.root_relative_path,
+                    300,
+                    scope,
+                    Some(contract),
+                )
+                .is_err()
+            );
+        }
         assert!(result.validate_for(&super::tests::request()).is_err());
         let mut wrong = result.clone();
         wrong.scope = ExeInstallCaptureScope::MachineProgramFiles;

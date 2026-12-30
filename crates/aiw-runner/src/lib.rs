@@ -3521,6 +3521,7 @@ fn ensure_approval(
             current_user,
             installed_operator,
             machine_x86,
+            current_user_mixed_pe,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3534,6 +3535,7 @@ fn ensure_approval(
         if *current_user != capture.compiled.scope.is_current_user()
             || *installed_operator != capture.compiled.is_installed_operator()
             || *machine_x86 != capture.compiled.scope.is_machine_x86()
+            || *current_user_mixed_pe != capture.compiled.scope.is_current_user_mixed_pe()
             || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
@@ -3548,6 +3550,7 @@ fn ensure_approval(
                             *current_user,
                             *installed_operator,
                             *machine_x86,
+                            *current_user_mixed_pe,
                         )
                 })
                 .count()
