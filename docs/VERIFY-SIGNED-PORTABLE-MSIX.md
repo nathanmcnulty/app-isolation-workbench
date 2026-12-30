@@ -51,3 +51,21 @@ For the next step, use Workbench's **Prepare test package** for either verified 
 | Manifest | `b4f4aeff0029d3d5cecb34b337c7df7ffc9af8a8d6e9d18cb796de9f14658dec` |
 
 The one-time signing workflow was removed. This receipt covers the candidate and its declared mode only: no installation, activation, process-token observation or release occurred in the signing run.
+
+### Restricted operator GUI signing control
+
+[Run 52713096819](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/52713096819) at `bd38fea6125153b7ffb068df95a88f1a42760a45` assembled the fixed first-party `AIW.RestrictedOperatorControl` (x64, version 1.0.0.0, `fullTrust=false`, no declared capabilities). The [test-only source](../fixtures/msix-lifecycle/restricted-operator-control.rs) creates one visible editable field and waits for ordinary window close; it has no timer, file/network operations or automatic close. The [unsigned assembly helper](../scripts/one-shot-restricted-operator-msix.ps1) is retained for source-based reproduction; it does not acquire signing authority.
+
+The non-credentialed build, a single signing operation on a copy, and separate non-credentialed verification all succeeded. A second Windows machine independently verified the same full publisher above, valid signature, RFC 3161 timestamp and unchanged logical content.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Fixed GUI source | `c07ed8aea48d32b89c27e43846ad44fe699075266387f3865c4088bb81800965` |
+| Hosted x64 executable | `8909deee9ea6bf252aa9d6142fda66891196fdcc077953be455f8df5d8afa5e6` |
+| Original unsigned MSIX | `792e3b3b39997c0f370c405fdb5e83e96cfeda5aefef05b53494ce28a87cb04c` |
+| Signed copy | `1077cc70ec2bf5f32545ad6b1f87575cdf26ea9d3c4db91b5bfb451637965d17` |
+| Unchanged logical content | `73787487c540b59482df39f62cabca5a783b72b31dd4f96885353aa40406bb7a` |
+| Approved plan | `cf5ee3406a8d17a0c6cd44d44b5fd1dec5b590fabae951480e2dbd30a644eeaa` |
+| Manifest | `31f2b2002d48ec1cc1ec8a66c5e62bbdcef20297c4b3b2e41338bbc8f341b0fa` |
+
+The verified test files and receipts were privately retained and the three transient workflow artifacts were deleted (artifact list verified empty). The one-shot signing workflow has been removed; the normal verification path remains non-credentialed. This was a signing/verification qualification for a synthetic test, not installation, operator task completion, effective isolation, or a release.
