@@ -216,7 +216,8 @@ limits before Approval and Start. This is one fresh installation, not a prior
 machine discovery and reinstall. AIW requires the same ordinary user's unmanaged
 MSI registration, a previously absent root, bounded complete file capture,
 measured x64 executable candidates, and verified account/profile/environment
-teardown. No installed application is separately launched; Windows Installer
+teardown. AIW does not independently launch an installed application; installer service
+and custom-action behavior beyond the owned client job remains unmeasured. Windows Installer
 component registry key paths are not treated as executable paths.
 
 Open **View capture results** or reopen the retained MSI capture in Results.

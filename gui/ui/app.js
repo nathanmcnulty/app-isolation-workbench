@@ -1323,10 +1323,10 @@
       if (!approval.trustDeltas.length || !/^[a-f0-9]{64}$/.test(installerSha256) || !captureRoot ||
           !Number.isSafeInteger(installTimeoutSeconds) || !Number.isSafeInteger(maxEntries) || !Number.isSafeInteger(maxBytes)) return null;
       return {
-        execution:["Install the measured MSI once as a fresh ordinary user in an offline disposable Sandbox, without elevation or machine fallback.",
+        execution:["Start the measured MSI client once as a fresh ordinary user in an offline disposable Sandbox, without an AIW elevation or machine fallback.",
           "Installer SHA-256: "+installerSha256+"; installer limit: "+installTimeoutSeconds+" seconds.",
           "Require same-user unmanaged MSI registration, and capture only initially absent LocalAppData\\Programs\\"+captureRoot+".",
-          "Maximum "+maxEntries+" entries and "+maxBytes+" bytes. No application is launched; choose a measured x64 executable after capture. Account/profile/environment cleanup is required."].join("\n"),
+          "Maximum "+maxEntries+" entries and "+maxBytes+" bytes. AIW does not independently launch an installed application; choose a measured x64 executable after capture. Account/profile/environment cleanup is required. Installer service and custom-action behavior beyond the owned client job remains unmeasured."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
         lifetime:"The Sandbox is temporary and verified capture remains in local evidence. Registry, services, drivers and external dependencies are not captured. This does not convert the installer or establish isolation or compatibility.",
       };

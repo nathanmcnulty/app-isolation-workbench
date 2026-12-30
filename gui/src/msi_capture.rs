@@ -254,7 +254,7 @@ fn run_prepared_capture(
     };
     let dispatch = dispatch_with_gate(gate, &review, || {
         gate.progress(if current_user {
-            "Installing the reviewed MSI as a fresh ordinary user, without elevation, and capturing the reviewed LocalAppData Programs directory. No application will be launched."
+            "Starting the MSI client as a fresh ordinary user without an AIW elevation fallback and capturing the reviewed LocalAppData Programs directory. AIW does not independently launch an installed application; installer service and custom-action behavior beyond the owned client job remains unmeasured."
         } else {
             "Reinstalling the measured MSI in a fresh Sandbox and capturing the reviewed directory. No application will be launched."
         });
@@ -306,7 +306,7 @@ fn run_prepared_capture(
                 (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report))) if current_user && report.recorded_cleanup_verified=>{
                     let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
                         receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
-                    (Phase::Completed,ResultOutcome::Verified,"Current-user MSI installation, captured files and cleanup verified. No application launched.".into(),
+                    (Phase::Completed,ResultOutcome::Verified,"Current-user MSI installation, captured files and cleanup verified. AIW did not independently launch an installed application.".into(),
                     format!("Captured LocalAppData Programs directory: {}. {} measured x64 executable candidate(s); choose one in Results. Verified archive SHA-256: {}.\n\n{}",
                         report.captured_payload.root_relative_path,report.current_user_capture.candidates.len(),report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
                 }

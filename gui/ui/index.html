@@ -266,7 +266,7 @@
           <label class="field">Current-user task<select id="msiCurrentUserTask"><option value="installOnly">Assess installation and registration</option><option value="capture">Capture installed files for packaging</option></select></label>
           <div id="msiCurrentUserRootField" class="hidden">
             <label class="field">New directory relative to the fresh user's LocalAppData\Programs<input id="msiCurrentUserRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
-            <p class="helper">Enter only one known relative folder the installer creates. No application is launched; choose a measured executable after capture. Registry, services and dependencies outside that folder are not captured.</p>
+            <p class="helper">Enter only one known relative folder the installer creates. AIW does not independently launch an installed application; choose a measured executable after capture. Registry, services and dependencies outside that folder are not captured.</p>
           </div>
         </div>
         <div id="exeInstallerCaptureFields" class="hidden">
