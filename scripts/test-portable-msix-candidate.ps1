@@ -68,12 +68,51 @@ try {
     $project | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $root 'project.json')
     $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'settings.json')
     '{}' | Set-Content -LiteralPath (Join-Path $root 'inputs.json')
-    $export=& $Aiw application export-assessment-package --project "$root/project.json" --settings "$root/settings.json" --inputs "$root/inputs.json" --source $src --output-parent $root --package-id control
+    $export=& $Aiw application export-assessment-package --project "$root/project.json" --settings "$root/settings.json" --inputs "$root/inputs.json" --source $src --output-parent $root --package-id control-replay
     if ($LASTEXITCODE) { throw 'Control replay export failed.' }
     $package=($export -join "`n" | ConvertFrom-Json).package
     $pin=(Get-FileHash -LiteralPath (Join-Path $package 'package.json')).Hash.ToLowerInvariant()
     $argsForCandidate=@{Aiw=$Aiw;Package=$package;PackageSha256=$pin; Executable='control.exe';Name='AIW.PortableControl';Publisher='CN=AIW Control';Version='1.0.0.0'}
     $entry=Join-Path $PSScriptRoot 'New-AiwPortableMsix.ps1'
+    # The custom short name deliberately contains no "~". DirectoryInfo.Name
+    # does not expand it, whereas the real Win32 long-name query must.
+    . (Join-Path $PSScriptRoot 'portable-msix-candidate.ps1')
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class AiwOwnedMsixAliasTest {
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] public static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr sa,uint disposition,uint flags,IntPtr template);
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] public static extern bool SetFileShortNameW(SafeFileHandle handle,string name);
+}
+'@
+    function Set-OwnReplayAlias([string]$Name) {
+        if ([IO.Path]::GetDirectoryName($package) -cne $root) { throw 'Unexpected alias fixture' }
+        $handle=[AiwOwnedMsixAliasTest]::CreateFileW($package,0x10100,7,[IntPtr]::Zero,3,0x02200000,[IntPtr]::Zero)
+        try {
+            if ($handle.IsInvalid) { throw 'Could not open owned alias fixture' }
+            $ok=[AiwOwnedMsixAliasTest]::SetFileShortNameW($handle,$Name)
+            if (-not $ok) { return [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
+            return 0
+        } finally { $handle.Dispose() }
+    }
+    $aliasStatus=Set-OwnReplayAlias 'AIWALIAS'
+    if ($aliasStatus -eq 0) {
+        $alias=Join-Path $root 'AIWALIAS'
+        try {
+            if (-not [IO.Directory]::Exists($alias) -or
+                (Get-AiwExistingLocalDirectoryPath $alias) -ine (Get-AiwExistingLocalDirectoryPath $package)) {
+                throw 'Custom short replay alias did not resolve to the verified long directory.'
+            }
+            $argsForCandidate.Output=Join-Path $alias 'inside.msix'
+            Expect-Refusal { & $entry @argsForCandidate } 'outside the replay package'
+            Write-Host 'Custom NTFS no-tilde replay alias resolved and output refused.'
+        } finally {
+            if ((Set-OwnReplayAlias '') -ne 0) { throw 'Could not clear the owned short-name fixture.' }
+        }
+    } elseif ($aliasStatus -in @(5,50,87,1314)) {
+        Write-Host "Custom NTFS short-name fixture unsupported in this host context (Win32 $aliasStatus)."
+    } else { throw "Unexpected short-name fixture failure (Win32 $aliasStatus)." }
     # The controlled junction points only at an owned local directory. Refuse
     # it even when the descendant is absent, before looking below the redirect.
     $outputRedirect=Join-Path $root 'output-redirect'

@@ -1,5 +1,18 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
+# Canonicalize only an already validated existing local directory. Win32
+# expands even manually assigned NTFS short names that contain no tilde.
+function Get-AiwExistingLocalDirectoryPath([string]$Path) {
+    Assert-AiwBuildLocalDirectory $Path -Existing
+    if (-not ('AiwMsixLongPath' -as [type])) {
+        Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class AiwMsixLongPath { [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] public static extern uint GetLongPathNameW(string path, System.Text.StringBuilder output, uint capacity); }'
+    }
+    $long = [Text.StringBuilder]::new(32768)
+    $length = [AiwMsixLongPath]::GetLongPathNameW($Path,$long,[uint32]$long.Capacity)
+    if (-not $length -or $length -ge $long.Capacity) { throw 'Could not resolve the existing local directory name.' }
+    $canonical = $long.ToString()
+    if ($canonical.Length -gt 3) { $canonical.TrimEnd('\') } else { $canonical }
+}
 # The caller must authenticate and retain the replay; never accept UI-provided manifest bytes.
 function Invoke-AiwPortableMsixCandidate {
     [CmdletBinding()]
@@ -22,7 +35,7 @@ function Invoke-AiwPortableMsixCandidate {
         @($Version.Major,$Version.Minor,$Version.Build,$Version.Revision | Where-Object { $_ -gt 65535 }).Count) {
         throw 'Requires Windows and a four-part MSIX version (major >= 1, each component <= 65535).'
     }
-    $root = Get-AiwLocalDirectoryPath $Package -Existing
+    $root = Get-AiwExistingLocalDirectoryPath $Package
     if ($Output -cnotmatch '^[A-Za-z]:\\' -or $Output.Contains('\\')) { throw 'Choose an ordinary absolute local DOS output file.' }
     $separator = $Output.LastIndexOf('\')
     if ($separator -lt 2) { throw 'Choose a new absolute local .msix file.' }
@@ -30,7 +43,7 @@ function Invoke-AiwPortableMsixCandidate {
     Assert-AiwLocalPathComponent $leaf
     Assert-AiwPortableMsixPath $leaf
     if (-not $leaf -or [IO.Path]::GetExtension($leaf) -ine '.msix') { throw 'Choose a new .msix file.' }
-    $parent = Get-AiwLocalDirectoryPath ($Output.Substring(0,[Math]::Max(3,$separator))) -Existing
+    $parent = Get-AiwExistingLocalDirectoryPath ($Output.Substring(0,[Math]::Max(3,$separator)))
     $out = [IO.Path]::Combine($parent,$leaf)
     if ($out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $out)) {
         throw 'Choose a new .msix file outside the replay package in an existing local directory.'

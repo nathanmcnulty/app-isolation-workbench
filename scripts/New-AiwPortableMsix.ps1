@@ -23,9 +23,9 @@ $null = Assert-AiwPowerShellRuntime
 . (Join-Path $PSScriptRoot 'local-directory.ps1')
 . (Join-Path $PSScriptRoot 'machine-sdk.ps1')
 . (Join-Path $PSScriptRoot 'portable-msix-candidate.ps1')
-$root = Get-AiwLocalDirectoryPath $Package -Existing
+$root = Get-AiwExistingLocalDirectoryPath $Package
 if ($Aiw -cnotmatch '^[A-Za-z]:\\' -or $Aiw.Contains('/') -or $Aiw.Contains('\\') -or [IO.Path]::GetFileName($Aiw) -ine 'aiw.exe') { throw 'Supply the absolute local path to your trusted AIW CLI.' }
-$cliParent = Get-AiwLocalDirectoryPath ($Aiw.Substring(0,[Math]::Max(3,$Aiw.LastIndexOf('\')))) -Existing
+$cliParent = Get-AiwExistingLocalDirectoryPath ($Aiw.Substring(0,[Math]::Max(3,$Aiw.LastIndexOf('\'))))
 $cli = [IO.Path]::Combine($cliParent,'aiw.exe')
 if ([IO.Path]::GetFileName($cli) -ine 'aiw.exe' -or $cli.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
     throw 'Use your trusted AIW CLI from outside the package, never an executable supplied by the application.'
