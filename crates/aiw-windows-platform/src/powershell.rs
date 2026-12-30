@@ -582,7 +582,10 @@ $body = ($in | ConvertFrom-Json).body
         command
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AIW_CAPTURE_PID", &fixture);
-        let mut policy = CaptureProfile::LifecycleWorker.policy();
+        let mut policy = CaptureProfile::LifecycleWorker {
+            operator_seconds: None,
+        }
+        .policy();
         policy.deadline = Some(Duration::from_secs(7));
         let result = capture_process(&mut command, None, policy);
         let pid_text = std::fs::read_to_string(&fixture);
