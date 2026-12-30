@@ -104,6 +104,22 @@ fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
                 document.expected_sha256
             );
         }
+        if let (Some(artifact), Some(seconds)) = (
+            &msi.scenario.operator_artifact,
+            msi.scenario.interactive_session_seconds,
+        ) {
+            let input = artifact.input.as_ref().map(|input| format!("copies one reviewed input {} ({} bytes, SHA-256 {}) into guest-local scratch; ", input.leaf, input.size_bytes, input.sha256)).unwrap_or_default();
+            return format!(
+                "installs the approved MSI elevated in one offline disposable Windows Sandbox, rechecks the exact measured executable {} (SHA-256 {}) from run {}, and opens it as the fresh ordinary user without arguments; {input}allows {seconds} seconds from visible window readiness, verifies natural exit and job cleanup, then verifies absent-before-launch guest output {} under {} against the approved {} bytes (SHA-256 {}); retains only the matching output in the run evidence; no reference file transfer, host execution, clipboard, network, or additional host mappings",
+                selection.candidate.relative_path,
+                selection.candidate.sha256,
+                selection.source_run_id,
+                artifact.output.leaf,
+                aiw_provider_wsb::OPERATOR_ARTIFACT_GUEST_ROOT,
+                artifact.output.size_bytes,
+                artifact.output.sha256
+            );
+        }
         let close = if let Some(seconds) = msi.scenario.interactive_session_seconds {
             format!(
                 "allows a scratch-only operator session for up to {seconds} seconds after its own window is observed; requires natural exit and verifies job cleanup; scratch data is discarded"
@@ -351,25 +367,22 @@ impl WsbMsiApplication {
                 "MSI preparation bindings are inconsistent".to_owned(),
             ));
         }
-        let transfer = self.scenario.requires_document_transfer();
-        match (transfer, self.staged_document.as_ref()) {
-            (false, None) => {}
-            (true, Some(document)) => {
-                let contract = self.scenario.interactive_document.as_ref().ok_or_else(|| {
-                    WsbPreparationError::Contract(
-                        "interactive document profile has no input contract".to_owned(),
-                    )
-                })?;
-                if document.staged_payload.sha256 != contract.input_sha256
-                    || document.staged_payload.size_bytes != contract.input_size_bytes
-                    || document.staged_payload.size_bytes
-                        > aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES
+        match (
+            self.scenario.staged_auxiliary_input(),
+            self.staged_document.as_ref(),
+        ) {
+            (None, None) => {}
+            (Some(contract), Some(document)) => {
+                if document.staged_payload.sha256 != contract.sha256
+                    || document.staged_payload.size_bytes != contract.size_bytes
+                    || document.staged_payload.size_bytes > contract.maximum_bytes
                     || document.staged_payload.version.is_some()
                     || document.staged_payload.signature_status != ReadinessState::Unknown
                     || normalized_windows_path(&document.staged_payload.canonical_path)
                         != format!(
-                            "{}\\document-input.txt",
-                            normalized_windows_path(&workspace.tools.final_path)
+                            "{}\\{}",
+                            normalized_windows_path(&workspace.tools.final_path),
+                            contract.leaf
                         )
                     || normalized_windows_path(&document.staged_identity.final_path)
                         != normalized_windows_path(&document.staged_payload.canonical_path)
@@ -381,12 +394,12 @@ impl WsbMsiApplication {
                     ));
                 }
             }
-            (true, None) => {
+            (Some(_), None) => {
                 return Err(WsbPreparationError::Contract(
                     "interactive document profile requires a staged input".to_owned(),
                 ));
             }
-            (false, Some(_)) => {
+            (None, Some(_)) => {
                 return Err(WsbPreparationError::Contract(
                     "non-transfer MSI profile cannot stage an interactive document".to_owned(),
                 ));
@@ -1751,17 +1764,18 @@ fn prepare_bundle(
             .map_err(WsbPreparationError::Contract)?,
         _ => None,
     };
+    let operator_input = matches!(&application_input, Some(WsbPreparationApplicationInput::Msi(input)) if input.reviewed_entry_point.is_some());
     let held_document_input = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input)) => input
             .document_input
-            .map(open_interactive_document_input)
+            .map(|path| open_msi_auxiliary_input(path, operator_input))
             .transpose()?,
         _ => None,
     };
     let mut held_application = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input)) => {
             let scenario = if let Some(reviewed) = input.reviewed_entry_point {
-                if input.document_input.is_some() || input.launch_profile.is_some() {
+                if input.launch_profile.is_some() {
                     return Err(WsbPreparationError::Contract(
                         "reviewed MSI launch does not accept legacy launch options".into(),
                     ));
@@ -1783,6 +1797,23 @@ fn prepare_bundle(
                 aiw_provider_wsb::compile_imported_msi_scenario(project, input.scenario_id)
             }
             .map_err(|e| WsbPreparationError::Project(e.to_string()))?;
+            match (
+                scenario.staged_auxiliary_input(),
+                held_document_input.as_ref(),
+            ) {
+                (None, None) => (),
+                (Some(contract), Some(held))
+                    if held.observation().sha256 == contract.sha256
+                        && held.observation().size_bytes == contract.size_bytes =>
+                {
+                    ()
+                }
+                _ => {
+                    return Err(WsbPreparationError::Contract(
+                        "staged auxiliary input differs from reviewed contract".into(),
+                    ));
+                }
+            }
             if input.import_receipt.source_kind != aiw_probe::ApplicationInspectionKind::Msi
                 || input.import_receipt.sha256 != scenario.application_sha256
             {
@@ -1850,15 +1881,30 @@ fn prepare_bundle(
         ensure_empty_directory(&workspace.output_path())?;
         require_tools_allowlist(&workspace.tools_path())?;
         let (_held_agent, guest_agent) = stage_guest_agent(&mut held_guest_agent, &workspace)?;
-        let staged_document = if let Some(document) = &held_document_input {
-            Some(stage_interactive_document(document, &workspace)?)
+        let auxiliary_leaf = if held_document_input.is_some() {
+            Some(if operator_input {
+                aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE
+            } else {
+                "document-input.txt"
+            })
         } else {
             None
         };
+        let staged_document =
+            if let (Some(document), Some(leaf)) = (&held_document_input, auxiliary_leaf) {
+                Some(stage_msi_auxiliary_input(
+                    document,
+                    &workspace,
+                    leaf,
+                    operator_input,
+                )?)
+            } else {
+                None
+            };
         require_profile_tools_allowlist(
             &workspace.tools_path(),
             None, // The installer is staged only after the base preparation is built.
-            staged_document.is_some(),
+            auxiliary_leaf,
         )?;
         let mut artifacts = build_wsb_preparation(
             run_id,
@@ -2002,7 +2048,7 @@ fn prepare_bundle(
         require_profile_tools_allowlist(
             &workspace.tools_path(),
             application_file_name(&artifacts.receipt),
-            document_file_present(&artifacts.receipt),
+            document_file_name(&artifacts.receipt),
         )?;
         require_workspace_allowlist(workspace.root_path(), PreparationWorkspaceState::Building)?;
         if let Some((held, _)) = &mut held_application {
@@ -2379,13 +2425,14 @@ fn open_verified_preparation_with_inspector(
     } else {
         None
     };
-    let held_document = if let Some(document) = receipt
-        .msi
-        .as_ref()
-        .and_then(|msi| msi.staged_document.as_ref())
-    {
+    let held_document = if let Some(document) = receipt.msi.as_ref().and_then(|msi| {
+        msi.staged_document
+            .as_ref()
+            .zip(msi.scenario.staged_auxiliary_input())
+    }) {
+        let (document, contract) = document;
         let file = workspace
-            .reopen_tools_file_readonly("document-input.txt")
+            .reopen_tools_file_readonly(contract.leaf)
             .map_err(|e| WsbPreparationError::Workspace(e.to_string()))?;
         let observed = aiw_windows_platform::HeldApplicationFile::open(file.final_path())
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
@@ -2877,9 +2924,23 @@ fn open_guest_agent_source(
 }
 
 #[cfg(windows)]
-fn open_interactive_document_input(
+fn open_msi_auxiliary_input(
     source_path: &Path,
+    operator: bool,
 ) -> Result<aiw_windows_platform::HeldApplicationFile, WsbPreparationError> {
+    if operator {
+        let held_path = aiw_windows_platform::hold_existing_fixed_file(source_path)
+            .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        let held = aiw_windows_platform::HeldApplicationFile::open_bounded(
+            held_path.path(),
+            aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+        )
+        .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        held_path
+            .revalidate()
+            .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        return Ok(held);
+    }
     if !source_path.is_absolute() {
         return Err(WsbPreparationError::Contract(
             "interactive document input must be an absolute path".to_owned(),
@@ -2925,12 +2986,14 @@ fn open_interactive_document_input(
 }
 
 #[cfg(windows)]
-fn stage_interactive_document(
+fn stage_msi_auxiliary_input(
     source: &aiw_windows_platform::HeldApplicationFile,
     workspace: &aiw_windows_platform::HeldRunWorkspace,
+    leaf: &str,
+    operator: bool,
 ) -> Result<WsbMsiDocument, WsbPreparationError> {
     let created = workspace
-        .create_tools_file_new("document-input.txt")
+        .create_tools_file_new(leaf)
         .map_err(|error| WsbPreparationError::Workspace(error.to_string()))?;
     let mut destination = created.into_file();
     source
@@ -2938,14 +3001,21 @@ fn stage_interactive_document(
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
     drop(destination);
     let staged = workspace
-        .reopen_tools_file_readonly("document-input.txt")
+        .reopen_tools_file_readonly(leaf)
         .map_err(|error| WsbPreparationError::Workspace(error.to_string()))?;
     let observed = aiw_windows_platform::HeldApplicationFile::open(staged.final_path())
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
+    let bound = if operator {
+        aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES
+    } else {
+        aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES
+    };
     let bytes = observed
-        .read_bounded(aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES)
+        .read_bounded(bound)
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
-    validate_interactive_document_bytes(&bytes)?;
+    if !operator {
+        validate_interactive_document_bytes(&bytes)?;
+    }
     if observed.observation().sha256 != source.observation().sha256
         || observed.observation().size_bytes != source.observation().size_bytes
         || hex::encode(Sha256::digest(&bytes)) != source.observation().sha256
@@ -2993,7 +3063,7 @@ fn ensure_empty_directory(path: &Path) -> Result<(), WsbPreparationError> {
 
 #[cfg(windows)]
 fn require_tools_allowlist(path: &Path) -> Result<(), WsbPreparationError> {
-    require_profile_tools_allowlist(path, None, false)
+    require_profile_tools_allowlist(path, None, None)
 }
 
 #[cfg(windows)]
@@ -3008,18 +3078,23 @@ fn application_file_name(receipt: &WsbPreparationReceipt) -> Option<&'static str
 }
 
 #[cfg(windows)]
-fn document_file_present(receipt: &WsbPreparationReceipt) -> bool {
+fn document_file_name(receipt: &WsbPreparationReceipt) -> Option<&'static str> {
     receipt
         .msi
         .as_ref()
-        .is_some_and(|msi| msi.staged_document.is_some())
+        .and_then(|msi| {
+            msi.staged_document
+                .as_ref()
+                .zip(msi.scenario.staged_auxiliary_input())
+        })
+        .map(|(_, contract)| contract.leaf)
 }
 
 #[cfg(windows)]
 fn require_profile_tools_allowlist(
     path: &Path,
     application_file: Option<&str>,
-    document_file: bool,
+    document_file: Option<&str>,
 ) -> Result<(), WsbPreparationError> {
     let mut observed = std::fs::read_dir(path)
         .map_err(|error| WsbPreparationError::Workspace(error.to_string()))?
@@ -3035,17 +3110,17 @@ fn require_profile_tools_allowlist(
         .collect::<Result<Vec<_>, _>>()?;
     observed.sort();
     let mut expected = Vec::new();
-    if application_file.is_some() || document_file {
+    if application_file.is_some() || document_file.is_some() {
         expected.push(GUEST_AGENT_FILE);
     }
     if let Some(application_file) = application_file {
         expected.push(application_file);
     }
-    if document_file {
-        expected.push("document-input.txt");
+    if let Some(document_file) = document_file {
+        expected.push(document_file);
     }
     expected.sort_unstable();
-    let valid = if application_file.is_none() && !document_file {
+    let valid = if application_file.is_none() && document_file.is_none() {
         observed.is_empty() || observed == [GUEST_AGENT_FILE]
     } else {
         observed == expected
@@ -4283,13 +4358,35 @@ pub(crate) mod tests {
                 if document {
                     std::fs::write(temp.0.join("document-input.txt"), b"text").unwrap();
                 }
-                require_profile_tools_allowlist(&temp.0, None, document).unwrap();
+                require_profile_tools_allowlist(
+                    &temp.0,
+                    None,
+                    document.then_some("document-input.txt"),
+                )
+                .unwrap();
                 assert!(
-                    require_profile_tools_allowlist(&temp.0, Some(installer), document).is_err()
+                    require_profile_tools_allowlist(
+                        &temp.0,
+                        Some(installer),
+                        document.then_some("document-input.txt")
+                    )
+                    .is_err()
                 );
                 std::fs::write(temp.0.join(installer), b"installer fixture").unwrap();
-                require_profile_tools_allowlist(&temp.0, Some(installer), document).unwrap();
-                assert!(require_profile_tools_allowlist(&temp.0, None, document).is_err());
+                require_profile_tools_allowlist(
+                    &temp.0,
+                    Some(installer),
+                    document.then_some("document-input.txt"),
+                )
+                .unwrap();
+                assert!(
+                    require_profile_tools_allowlist(
+                        &temp.0,
+                        None,
+                        document.then_some("document-input.txt")
+                    )
+                    .is_err()
+                );
             }
         }
     }

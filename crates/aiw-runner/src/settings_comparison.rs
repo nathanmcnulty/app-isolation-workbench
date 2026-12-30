@@ -596,6 +596,7 @@ mod tests {
             process_closed: true,
             document_transfer: None,
             document_edit: None,
+            operator_artifact: None,
             install_discovery: None,
         };
         VerifiedTrial {

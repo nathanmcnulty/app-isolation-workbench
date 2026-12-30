@@ -470,6 +470,51 @@ pub struct Scenario {
     pub steps: Vec<ScenarioStep>,
 }
 
+/// Existing bounded guest artifact publication capacity; this operator contract
+/// admits one optional input and one independently expected output.
+pub const MAX_OPERATOR_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024 - 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorArtifactFile {
+    pub leaf: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+impl OperatorArtifactFile {
+    pub fn valid(&self) -> bool {
+        is_safe_relative_path(&self.leaf)
+            && !self.leaf.contains(['/', '\\'])
+            && self.leaf.is_ascii()
+            && !self.leaf.chars().any(char::is_control)
+            && self.leaf.encode_utf16().count() <= 255
+            && self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            && self.size_bytes <= MAX_OPERATOR_ARTIFACT_BYTES
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorArtifactContract {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<OperatorArtifactFile>,
+    pub output: OperatorArtifactFile,
+}
+
+impl OperatorArtifactContract {
+    pub fn valid(&self) -> bool {
+        self.output.valid()
+            && self.input.as_ref().is_none_or(|input| {
+                input.valid() && input.leaf.to_lowercase() != self.output.leaf.to_lowercase()
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(
     tag = "type",
@@ -503,6 +548,9 @@ pub enum ScenarioStep {
     },
     WaitForUserClose {
         timeout_seconds: u32,
+    },
+    VerifyOperatorArtifact {
+        contract: OperatorArtifactContract,
     },
     ObserveFile {
         path: String,
@@ -1675,6 +1723,22 @@ fn validate_scenario_steps(
                         &path,
                         "invalidWait",
                         "window waits require a non-empty title and bounded timeout",
+                    );
+                }
+            }
+            ScenarioStep::VerifyOperatorArtifact { contract } => {
+                if !matches!(application, ApplicationSource::Msi(_))
+                    || !contract.valid()
+                    || !matches!(
+                        step_index.checked_sub(1).and_then(|i| steps.get(i)),
+                        Some(ScenarioStep::WaitForUserClose { .. })
+                    )
+                {
+                    issue(
+                        issues,
+                        &path,
+                        "invalidOperatorArtifact",
+                        "operator artifact verification requires bounded distinct Windows leaf files and a preceding MSI operator wait",
                     );
                 }
             }

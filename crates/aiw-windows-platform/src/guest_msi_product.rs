@@ -551,6 +551,7 @@ pub struct ReviewedMsiNativeOutcome {
     pub exit_code: i32,
     pub graceful_close_requested: bool,
     pub document_edit: Option<aiw_provider_wsb::ReviewedMsiDocumentEdit>,
+    pub operator_artifact: Option<(aiw_provider_wsb::OperatorArtifactContract, Vec<u8>)>,
 }
 
 /// Runs only inside the already approved disposable worker. The selected
@@ -607,6 +608,25 @@ pub fn execute_reviewed_msi_launch(
     } else {
         None
     };
+    let artifact = operation
+        .operator_artifact
+        .as_ref()
+        .map(|contract| {
+            let input = contract
+                .input
+                .as_ref()
+                .map(crate::guest_msi::read_reviewed_operator_input)
+                .transpose()?;
+            ordinary.impersonate(|| {
+                crate::guest_document::OperatorGuestArtifact::prepare_at(
+                    ordinary.document_root(),
+                    contract,
+                    input.as_deref(),
+                )
+                .map_err(GuestMsiExecutionError::Process)
+            })
+        })
+        .transpose()?;
     let mut reviewed_input = None;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(
@@ -655,6 +675,13 @@ pub fn execute_reviewed_msi_launch(
                         .map_err(GuestMsiExecutionError::Process)
                 })?;
                 reviewed_input = Some((document, initial_sha256));
+            }
+            if let Some(artifact) = &artifact {
+                ordinary.impersonate(|| {
+                    artifact
+                        .verify_initial()
+                        .map_err(GuestMsiExecutionError::Process)
+                })?;
             }
             if Instant::now() >= deadline {
                 return Err(failure(
@@ -741,8 +768,22 @@ pub fn execute_reviewed_msi_launch(
             })
         })
         .transpose()?;
+    let operator_artifact = artifact
+        .map(|artifact| {
+            let bytes = ordinary.impersonate(|| {
+                artifact
+                    .observe_output()
+                    .map_err(GuestMsiExecutionError::Process)
+            })?;
+            let contract = operation.operator_artifact.clone().ok_or_else(|| {
+                failure("operator artifact contract disappeared", ERROR_INVALID_DATA)
+            })?;
+            Ok::<_, GuestMsiExecutionError>((contract, bytes))
+        })
+        .transpose()?;
     Ok(ReviewedMsiNativeOutcome {
         document_edit,
+        operator_artifact,
         discovery,
         application_token,
         operator_context: operation

@@ -100,6 +100,121 @@ pub(crate) struct FixedGuestDocument {
     expected_sha256: String,
 }
 
+/// A reviewed, generic operator artifact: one optional input and a distinct,
+/// initially absent output leaf under the same held fresh guest-local directory.
+pub(crate) struct OperatorGuestArtifact {
+    ancestors: Vec<File>,
+    scenario: File,
+    contract: aiw_provider_wsb::OperatorArtifactContract,
+}
+
+impl OperatorGuestArtifact {
+    pub(crate) fn prepare_at(
+        root: &Path,
+        contract: &aiw_provider_wsb::OperatorArtifactContract,
+        input_bytes: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        if !contract.valid()
+            || root != Path::new(crate::guest_standard_user::STANDARD_USER_DOCUMENT_ROOT)
+        {
+            return Err("invalid reviewed operator artifact contract".into());
+        }
+        let parent = root.parent().ok_or("operator artifact parent absent")?;
+        let ancestors =
+            held_directory_chain_with_sharing(parent, FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)?;
+        Self::prepare_with_ancestors(ancestors, contract, input_bytes)
+    }
+
+    fn prepare_with_ancestors(
+        mut ancestors: Vec<File>,
+        contract: &aiw_provider_wsb::OperatorArtifactContract,
+        input_bytes: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        if !contract.valid() {
+            return Err("invalid operator artifact contract".into());
+        }
+        let aiw = create_relative_directory(
+            ancestors
+                .last()
+                .ok_or("operator artifact parent not held")?,
+            "AIW",
+            FILE_SHARE_READ.0,
+        )
+        .map_err(|e| relative_error("create fresh operator artifact directory", e))?;
+        ancestors.push(aiw);
+        let aiw = ancestors
+            .last()
+            .ok_or("operator artifact directory not held")?;
+        let scenario = open_or_create_directory(aiw, SCENARIO_LEAF)?;
+        match (contract.input.as_ref(), input_bytes) {
+            (None, None) => (),
+            (Some(input), Some(bytes))
+                if bytes.len() as u64 == input.size_bytes && sha256(bytes) == input.sha256 =>
+            {
+                let mut file = create_new_file(&scenario, &input.leaf)?;
+                file.write_all(bytes)
+                    .map_err(|e| format!("write reviewed operator input: {e}"))?;
+                file.sync_all()
+                    .map_err(|e| format!("sync reviewed operator input: {e}"))?;
+            }
+            _ => return Err("reviewed operator input bytes differ from contract".into()),
+        }
+        let scenario = rehold_scenario_for_replace(aiw, scenario)?;
+        let result = Self {
+            ancestors,
+            scenario,
+            contract: contract.clone(),
+        };
+        result.verify_initial()?;
+        Ok(result)
+    }
+
+    pub(crate) fn verify_initial(&self) -> Result<(), String> {
+        self.revalidate()?;
+        if let Some(input) = &self.contract.input {
+            let bytes = read_ordinary_leaf_bounded(
+                &self.scenario,
+                &input.leaf,
+                aiw_provider_wsb::MAX_OPERATOR_ARTIFACT_BYTES,
+            )?
+            .ok_or("reviewed operator input missing before application launch")?;
+            if bytes.len() as u64 != input.size_bytes || sha256(&bytes) != input.sha256 {
+                return Err("reviewed operator input changed before application launch".into());
+            }
+        }
+        if open_relative_file(&self.scenario, &self.contract.output.leaf, FILE_READ_DATA.0)?
+            .is_some()
+        {
+            return Err("reviewed operator output must be absent before application launch".into());
+        }
+        self.revalidate()
+    }
+
+    pub(crate) fn observe_output(&self) -> Result<Vec<u8>, String> {
+        self.revalidate()?;
+        let output = &self.contract.output;
+        let bytes = read_ordinary_leaf_bounded(
+            &self.scenario,
+            &output.leaf,
+            aiw_provider_wsb::MAX_OPERATOR_ARTIFACT_BYTES,
+        )?
+        .ok_or("reviewed operator artifact missing after application close")?;
+        self.revalidate()?;
+        let observed = sha256(&bytes);
+        if bytes.len() as u64 != output.size_bytes || observed != output.sha256 {
+            return Err(format!(
+                "reviewed operator artifact mismatch (observed {} bytes, SHA-256 {observed})",
+                bytes.len()
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn revalidate(&self) -> Result<(), String> {
+        verify_held_scenario_directory(&self.ancestors, &self.scenario)
+    }
+}
+
 /// The one local-settings directory, created as the standard user before
 /// Notepad++ starts. Inherited permissions; no existing entry is adopted.
 pub(crate) struct FixedGuestSettingsDirectory {
@@ -310,30 +425,8 @@ impl FixedGuestDocument {
     /// explicit byte bound and before/after identity checks.
     pub(crate) fn read_bounded(&self, maximum_bytes: u64) -> Result<Vec<u8>, String> {
         self.revalidate()?;
-        let document = open_relative_file(&self.scenario, DOCUMENT_LEAF, FILE_READ_DATA.0)?
+        let bytes = read_ordinary_leaf_bounded(&self.scenario, DOCUMENT_LEAF, maximum_bytes)?
             .ok_or_else(|| "fixed document is absent".to_owned())?;
-        let before = file_information(&document)?;
-        if !ordinary_file(&before) {
-            return Err("fixed document is not an ordinary file".to_owned());
-        }
-        let length = file_length(&before);
-        if length > maximum_bytes {
-            return Err("fixed document exceeds its read bound".to_owned());
-        }
-        let mut bytes = Vec::with_capacity(
-            usize::try_from(length).map_err(|_| "fixed document is too large".to_owned())?,
-        );
-        (&document)
-            .take(maximum_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("read fixed document failed: {error}"))?;
-        let after = file_information(&document)?;
-        if bytes.len() as u64 != length
-            || !ordinary_file(&after)
-            || !same_file_information(&before, &after)
-        {
-            return Err("fixed document changed while it was read".to_owned());
-        }
         self.revalidate()?;
         Ok(bytes)
     }
@@ -343,23 +436,7 @@ impl FixedGuestDocument {
     /// process exits, and `observe_expected` invokes it before opening the
     /// saved document.
     pub(crate) fn revalidate(&self) -> Result<(), String> {
-        let aiw = self
-            ._ancestors
-            .last()
-            .ok_or_else(|| "fixed document AIW ancestor was not retained".to_owned())?;
-        let reopened = open_relative_directory(aiw, SCENARIO_LEAF, 0, FILE_SHARE_READ.0)?
-            .ok_or_else(|| "fixed document Scenario path is absent".to_owned())?;
-        let retained = file_information(&self.scenario)?;
-        let current = file_information(&reopened)?;
-        if !ordinary_directory(&retained)
-            || !ordinary_directory(&current)
-            || !same_file_information(&retained, &current)
-        {
-            return Err(
-                "fixed document Scenario path no longer binds the retained directory".to_owned(),
-            );
-        }
-        Ok(())
+        verify_held_scenario_directory(&self._ancestors, &self.scenario)
     }
 
     #[cfg(test)]
@@ -395,6 +472,55 @@ impl FixedGuestDocument {
             expected_sha256,
         })
     }
+}
+
+fn verify_held_scenario_directory(ancestors: &[File], scenario: &File) -> Result<(), String> {
+    let aiw = ancestors
+        .last()
+        .ok_or("fixed document AIW ancestor was not retained")?;
+    let reopened = open_relative_directory(aiw, SCENARIO_LEAF, 0, FILE_SHARE_READ.0)?
+        .ok_or("fixed document Scenario path is absent")?;
+    let retained = file_information(scenario)?;
+    let current = file_information(&reopened)?;
+    if !ordinary_directory(&retained)
+        || !ordinary_directory(&current)
+        || !same_file_information(&retained, &current)
+    {
+        return Err("fixed document Scenario path no longer binds the retained directory".into());
+    }
+    Ok(())
+}
+
+fn read_ordinary_leaf_bounded(
+    parent: &File,
+    leaf: &str,
+    maximum_bytes: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(file) = open_relative_file(parent, leaf, FILE_READ_DATA.0)? else {
+        return Ok(None);
+    };
+    let before = file_information(&file)?;
+    if !ordinary_file(&before) {
+        return Err("guest artifact is not an ordinary file".into());
+    }
+    let length = file_length(&before);
+    if length > maximum_bytes {
+        return Err("guest artifact exceeds its read bound".into());
+    }
+    let mut bytes =
+        Vec::with_capacity(usize::try_from(length).map_err(|_| "guest artifact is too large")?);
+    (&file)
+        .take(maximum_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read held guest artifact: {e}"))?;
+    let after = file_information(&file)?;
+    if bytes.len() as u64 != length
+        || !ordinary_file(&after)
+        || !same_file_information(&before, &after)
+    {
+        return Err("guest artifact changed while it was read".into());
+    }
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]
@@ -773,6 +899,39 @@ fn sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_operator_output_requires_absence_and_exact_bytes() {
+        let root = fixture_root();
+        std::fs::create_dir(&root).unwrap();
+        let file = |leaf: &str, bytes: &[u8]| aiw_provider_wsb::OperatorArtifactFile {
+            leaf: leaf.into(),
+            size_bytes: bytes.len() as u64,
+            sha256: sha256(bytes),
+        };
+        let contract = aiw_provider_wsb::OperatorArtifactContract {
+            input: Some(file("source.bin", b"input\0")),
+            output: file("result.txt", b"expected\n"),
+        };
+        let artifact = OperatorGuestArtifact::prepare_with_ancestors(
+            vec![open_fixture_root(&root).unwrap()],
+            &contract,
+            Some(b"input\0"),
+        )
+        .unwrap();
+        let local = root.join("AIW").join(SCENARIO_LEAF);
+        assert_eq!(std::fs::read(local.join("source.bin")).unwrap(), b"input\0");
+        artifact.verify_initial().unwrap();
+        assert!(artifact.observe_output().unwrap_err().contains("missing"));
+        std::fs::write(local.join("result.txt"), b"expected\n").unwrap();
+        assert!(artifact.verify_initial().unwrap_err().contains("absent"));
+        std::fs::write(local.join("result.txt"), b"expected\r\n").unwrap();
+        assert!(artifact.observe_output().unwrap_err().contains("mismatch"));
+        std::fs::write(local.join("result.txt"), b"expected\n").unwrap();
+        assert_eq!(artifact.observe_output().unwrap(), b"expected\n");
+        drop(artifact);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn local_settings_are_fresh_writable_and_held_against_replacement() {

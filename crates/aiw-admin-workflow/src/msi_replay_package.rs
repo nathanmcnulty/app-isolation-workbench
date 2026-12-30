@@ -229,6 +229,7 @@ pub fn prepare_new_install(
         pin,
         parent,
         MsiPreparationKind::NewInstall,
+        None,
     )?;
     Ok((
         prepared,
@@ -248,6 +249,7 @@ fn stage_install(
     guest_agent_sha256: &str,
     evidence_parent: &Path,
     kind: MsiPreparationKind,
+    auxiliary_input: Option<&Path>,
 ) -> Result<aiw_runner::PreparedWsbArtifacts> {
     aiw_runner::preflight_windows_sandbox_guest_agent(guest_agent, guest_agent_sha256)?;
 
@@ -313,7 +315,7 @@ fn stage_install(
                 import_receipt: &intake,
                 scenario_id,
                 reviewed_entry_point: verified_entry_point,
-                document_input: None,
+                document_input: auxiliary_input,
                 launch_profile: None,
             },
         )
@@ -386,6 +388,7 @@ impl VerifiedMsiReplay {
             guest_agent_sha256,
             evidence_parent,
             MsiPreparationKind::Replay,
+            None,
         )
     }
 
@@ -568,15 +571,23 @@ pub fn requested_operator_task(project: &Project) -> Option<&str> {
     if scenario.id != GUIDED_MSI_LAUNCH_SCENARIO {
         return None;
     }
-    let [
-        ScenarioStep::Install,
-        ScenarioStep::Launch { .. },
-        ScenarioStep::WaitForProcess { .. },
-        ScenarioStep::WaitForUserClose { timeout_seconds },
-        ScenarioStep::ExpectExitCode { value: 0 },
-    ] = scenario.steps.as_slice()
-    else {
-        return None;
+    let timeout_seconds = match scenario.steps.as_slice() {
+        [
+            ScenarioStep::Install,
+            ScenarioStep::Launch { .. },
+            ScenarioStep::WaitForProcess { .. },
+            ScenarioStep::WaitForUserClose { timeout_seconds },
+            ScenarioStep::ExpectExitCode { value: 0 },
+        ]
+        | [
+            ScenarioStep::Install,
+            ScenarioStep::Launch { .. },
+            ScenarioStep::WaitForProcess { .. },
+            ScenarioStep::WaitForUserClose { timeout_seconds },
+            ScenarioStep::VerifyOperatorArtifact { .. },
+            ScenarioStep::ExpectExitCode { value: 0 },
+        ] => timeout_seconds,
+        _ => return None,
     };
     let task = scenario.description.strip_prefix(OPERATOR_TASK_PREFIX)?;
     if !(30..=600).contains(timeout_seconds)
@@ -588,6 +599,58 @@ pub fn requested_operator_task(project: &Project) -> Option<&str> {
         return None;
     }
     Some(task)
+}
+
+/// Optional file-check selection. The reference is measured locally only;
+/// the approved project contains its digest and size, never a host path.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorArtifactSelection {
+    pub input: Option<PathBuf>,
+    pub expected_reference: PathBuf,
+    pub output_leaf: String,
+}
+
+pub use aiw_schema::{MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract};
+
+fn measure_operator_file(path: &Path, leaf: String) -> Result<aiw_schema::OperatorArtifactFile> {
+    let held_path = aiw_windows_platform::hold_existing_fixed_file(path)?;
+    let held = HeldApplicationFile::open_bounded(held_path.path(), MAX_OPERATOR_ARTIFACT_BYTES)?;
+    let result = aiw_schema::OperatorArtifactFile {
+        leaf,
+        sha256: held.observation().sha256.clone(),
+        size_bytes: held.observation().size_bytes,
+    };
+    if !result.valid() {
+        bail!("Choose a bounded ordinary file and a safe single Windows filename.");
+    }
+    held.revalidate()?;
+    held_path.revalidate()?;
+    Ok(result)
+}
+
+fn measure_operator_selection(
+    selection: &OperatorArtifactSelection,
+) -> Result<aiw_schema::OperatorArtifactContract> {
+    let input = selection
+        .input
+        .as_ref()
+        .map(|path| {
+            let leaf = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| anyhow!("Input needs a safe filename."))?
+                .to_owned();
+            measure_operator_file(path, leaf)
+        })
+        .transpose()?;
+    let output =
+        measure_operator_file(&selection.expected_reference, selection.output_leaf.clone())?;
+    let contract = aiw_schema::OperatorArtifactContract { input, output };
+    if !contract.valid() {
+        bail!("Input and output must use distinct safe Windows filenames.");
+    }
+    Ok(contract)
 }
 
 /// Describe a basic launch for the exact executable from retained discovery.
@@ -678,6 +741,7 @@ pub fn prepare_reviewed_launch(
     agent: &Path,
     pin: &str,
     evidence_parent: &Path,
+    artifact: Option<&OperatorArtifactSelection>,
 ) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf)> {
     if !valid_sha256(pin) {
         bail!("An independently enrolled guest agent SHA-256 is required.");
@@ -694,8 +758,19 @@ pub fn prepare_reviewed_launch(
             "The retained MSI bytes differ from verified discovery. Reopen the original install result."
         );
     }
-    let (launch, scenario_id) =
+    let (mut launch, scenario_id) =
         build_reviewed_launch_project(install, verified.selection(), check)?;
+    if let Some(selection) = artifact {
+        if !matches!(check, MsiLaunchCheck::UseItMyself { .. }) {
+            bail!("File verification requires operator use.");
+        }
+        let contract = measure_operator_selection(selection)?;
+        let steps = &mut launch.scenarios[0].steps;
+        steps.insert(
+            steps.len() - 1,
+            aiw_schema::ScenarioStep::VerifyOperatorArtifact { contract },
+        );
+    }
     let id = format!("msi-launch-{}", nonce());
     // Refuse unsupported plans before creating any new inputs.
     compile_reviewed_msi_launch(&launch, scenario_id, &id, verified.selection())
@@ -710,6 +785,7 @@ pub fn prepare_reviewed_launch(
         pin,
         evidence_parent,
         MsiPreparationKind::GuidedLaunch,
+        artifact.and_then(|selection| selection.input.as_deref()),
     )?;
     Ok((
         prepared,
@@ -1170,6 +1246,7 @@ mod tests {
                 pin,
                 &evidence,
                 MsiPreparationKind::NewInstall,
+                None,
             )
         };
         assert!(stage(&"0".repeat(64)).is_err());

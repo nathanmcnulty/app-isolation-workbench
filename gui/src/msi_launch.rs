@@ -7,7 +7,9 @@ use crate::{
 };
 use aiw_admin_workflow::{
     ApprovalGate, ApprovalReview, application_assessment,
-    msi_replay_package::{MsiLaunchCheck, prepare_reviewed_launch, requested_operator_task},
+    msi_replay_package::{
+        MsiLaunchCheck, OperatorArtifactSelection, prepare_reviewed_launch, requested_operator_task,
+    },
 };
 use aiw_runner::{FailureProgressEvidence, UnverifiedGuestDiagnostic, WsbMsiRunReport};
 use anyhow::{Result, anyhow, bail};
@@ -27,6 +29,8 @@ pub struct MsiLaunchInputs {
     entry_point: String,
     check: MsiLaunchCheck,
     operator: String,
+    #[serde(default)]
+    artifact: Option<OperatorArtifactSelection>,
 }
 
 fn hold(label: &str, path: &Path, kind: LocalLocationKind) -> Result<LocalChain> {
@@ -90,6 +94,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
             agent.resolved_path(),
             &pin,
             parent.resolved_path(),
+            inputs.artifact.as_ref(),
         )?
     };
     let project = hold("the generated launch project", &launch_path, File)?;
@@ -127,6 +132,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
         "processWaitTimeoutSeconds":scenario.process_wait_timeout_seconds,
         "interactiveSessionSeconds":interactive_seconds,
         "operatorTask":operator_task,
+        "operatorArtifact":scenario.operator_artifact,
     });
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
     let review = ApprovalReview {
@@ -191,7 +197,11 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
             match (start, report) {
                 (Ok(()), Ok(WsbMsiRunReport::InteractiveSession(report))) if interactive_seconds.is_some() => (
                     Phase::Completed, ResultOutcome::Verified,
-                    "Application window and natural exit verified in the ordinary-user Sandbox session; cleanup verified. The requested task was not independently measured.".into(),
+                    if report.scenario.operator_artifact.is_some() {
+                        "Application window, natural exit, declared expected output bytes and cleanup verified. Other task details were not independently measured.".into()
+                    } else {
+                        "Application window and natural exit verified in the ordinary-user Sandbox session; cleanup verified. The requested task was not independently measured.".into()
+                    },
                     report.to_markdown(),
                 ),
                 (Ok(()), Ok(WsbMsiRunReport::CompletedAssessment(report))) if interactive_seconds.is_none()

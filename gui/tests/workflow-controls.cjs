@@ -627,12 +627,18 @@ test("reviewed MSI Results use only the retained verifier and show exact accepte
   assert.equal(element("reviewedMsiTaskFact").hidden,false);
   assert.equal(element("reviewedMsiTask").textContent,"Try <literal> task");
   assert.equal(element("reviewedMsiLimit").textContent,"120 seconds");
+  response = { ...base, outcome:"interactiveSession", launchExitCode:0, documentEdit:null,
+    verifiedArtifact:{output:{leaf:"result.bin",sizeBytes:3,sha256:"d".repeat(64)}}};
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiArtifactFact").hidden,false);
+  assert.match(element("reviewedMsiArtifact").textContent,/result.bin.*3 bytes.*SHA-256/);
   response = { ...base, outcome:"basicClose", launchExitCode:0 };
   await open.handlers.click();
   assert.match(element("reviewedMsiOutcome").textContent,/Process observed.*Normal close.*exit code 0.*not measured/);
   assert.equal(element("reviewedMsiTaskFact").hidden,true);
   assert.equal(element("reviewedMsiDocumentFact").hidden,true);
   assert.equal(element("reviewedMsiLimitFact").hidden,true);
+  assert.equal(element("reviewedMsiArtifactFact").hidden,true);
   set("reviewedMsiGuestHash", "");
   assert.equal(element("reviewedMsiResult").hidden, true);
   set("reviewedMsiGuestHash", guestAgentSha256);
@@ -1235,6 +1241,14 @@ test("review overview stays inert, preserves expanded details, and resets on a n
   assert.match(element("reviewExecution").textContent,/ordinary user, with no arguments: Vendor\\app.exe/);
   assert.match(element("reviewExecution").textContent,/within 120 seconds.*not independently measured.*Try <literal> task/);
   assert.equal(element("reviewExecution").innerHTML,"untouched");
+  const artifactRecipe = JSON.parse(snapshot.review.recipeJson);
+  artifactRecipe.operatorArtifact={input:{leaf:"source.bin",sizeBytes:7,sha256:"b".repeat(64)},output:{leaf:"result.bin",sizeBytes:3,sha256:"a".repeat(64)}};
+  snapshot.review={...snapshot.review,challengeId:"artifact-msi",recipeJson:JSON.stringify(artifactRecipe)};
+  await poll();
+  assert.match(element("reviewExecution").textContent,/Open the selected input.*source.bin/);
+  assert.match(element("reviewExecution").textContent,/Save the expected output.*result.bin/);
+  assert.match(element("reviewExecution").textContent,/reference stays on the host/);
+  assert.equal(element("reviewExecution").innerHTML,"untouched");
   snapshot.review = { ...snapshot.review, challengeId: "invalid-msi", approvalJson: "{}" };
   await poll();
   assert.equal(element("reviewSummary").hidden, true);
@@ -1484,10 +1498,10 @@ test("verified MSI discovery prepares a basic or operator-use test with exact so
   const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
   const candidate = { relativePath: "Vendor\\app.exe", componentCode: "{GUID}", sizeBytes: 3, sha256: pin };
   const selected = { workspace:"C:\\runs\\source", "assessment-project":"C:\\install.json" };
-  let snapshot = { phase:"idle" }, refuse = false;
+  let snapshot = { phase:"idle" }, refuse = false, artifactFile = null;
   const {element,calls,poll} = await retainedResultsFixture((name,args) => {
     if (name === "get_state") return snapshot;
-    if (name === "choose_input") return selected[args.kind];
+    if (name === "choose_input") return args.kind === "assessment-input" ? artifactFile : selected[args.kind];
     if (name === "load_msi_install_discovery") {
       if (refuse) throw new Error("Stale result");
       return {runId:"source",installerSha256:pin,recordedCleanupVerified:true,
@@ -1521,6 +1535,20 @@ test("verified MSI discovery prepares a basic or operator-use test with exact so
   await click("prepareMsiTest");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.name==="prepare_reviewed_msi_launch").at(-1).args.inputs.check)),
     {type:"useItMyself",timeoutSeconds:120,task:"Inspect menus <literal>"});
+  element("msiTestArtifactEnabled").checked=true; element("msiTestArtifactEnabled").handlers.input();
+  assert.equal(element("prepareMsiTest").disabled,true);
+  artifactFile="C:\\Reference\\result.bin";
+  await click("chooseMsiTestArtifactReference");
+  assert.equal(element("msiTestArtifactLeaf").value,"result.bin");
+  assert.equal(element("prepareMsiTest").disabled,false);
+  artifactFile="C:\\Inputs\\input.bin";
+  await click("chooseMsiTestArtifactInput");
+  await click("prepareMsiTest");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.name==="prepare_reviewed_msi_launch").at(-1).args.inputs.artifact)),
+    {input:"C:\\Inputs\\input.bin",expectedReference:"C:\\Reference\\result.bin",outputLeaf:"result.bin"});
+  await click("clearMsiTestArtifactInput");
+  await click("prepareMsiTest");
+  assert.equal(calls.filter(c=>c.name==="prepare_reviewed_msi_launch").at(-1).args.inputs.artifact.input,null);
   assert.equal(calls.filter(c=>["submit_approval","start_approved_workflow","export_reviewed_msi_package"].includes(c.name)).length,0);
   snapshot={phase:"idle",pairedRecoveryRequired:true}; await poll();
   assert.equal(element("prepareMsiTest").disabled,true);

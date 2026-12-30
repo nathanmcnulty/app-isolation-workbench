@@ -2291,12 +2291,8 @@ fn build_execution_context(
         completion.artifacts[1].maximum_bytes =
             aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64;
     }
-    if request
-        .msi
-        .as_ref()
-        .is_some_and(|msi| msi.scenario.requires_document_transfer())
-    {
-        add_msi_document_artifact_expectation(&mut completion);
+    if let Some(msi) = &request.msi {
+        add_msi_output_artifact_expectation(&mut completion, &msi.scenario);
     }
     if request.paired_controls.is_some() {
         completion.artifacts[0].maximum_bytes = 64 * 1024;
@@ -3634,14 +3630,39 @@ fn msi_execution_schema(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> &'s
     }
 }
 
-fn add_msi_document_artifact_expectation(expectation: &mut WindowsSandboxCompletionExpectation) {
-    expectation.artifacts.push(CompletionArtifactExpectation {
-        path: "document-output.txt".to_owned(),
-        role: aiw_evidence::ArtifactRole::ScenarioResults,
-        sensitivity: aiw_evidence::DataSensitivity::Internal,
-        media_type: "text/plain".to_owned(),
-        maximum_bytes: aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES,
-    });
+fn msi_output_artifact(
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+) -> Option<(&'static str, &'static str, u64)> {
+    if scenario.is_reviewed_operator_artifact() {
+        Some((
+            aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
+            "application/octet-stream",
+            aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+        ))
+    } else if scenario.requires_document_transfer() {
+        Some((
+            "document-output.txt",
+            "text/plain",
+            aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES,
+        ))
+    } else {
+        None
+    }
+}
+
+fn add_msi_output_artifact_expectation(
+    expectation: &mut WindowsSandboxCompletionExpectation,
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+) {
+    if let Some((leaf, media_type, maximum_bytes)) = msi_output_artifact(scenario) {
+        expectation.artifacts.push(CompletionArtifactExpectation {
+            path: leaf.to_owned(),
+            role: aiw_evidence::ArtifactRole::ScenarioResults,
+            sensitivity: aiw_evidence::DataSensitivity::Internal,
+            media_type: media_type.to_owned(),
+            maximum_bytes,
+        });
+    }
 }
 fn progress(layout: &RunLayout, detail: &str) -> Result<(), RunnerError> {
     layout

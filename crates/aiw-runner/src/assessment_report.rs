@@ -437,6 +437,11 @@ impl WsbMsiInteractiveReport {
                 value.output_size_bytes,
                 value.output_sha256
             )
+        } else if let Some(artifact) = &self.scenario.operator_artifact {
+            format!(
+                "Declared output {} matched the independently expected {} bytes (SHA-256 `{}`). The exact output is retained as a receipt-bound evidence artifact, not an exported host file. Human interaction is not independently verified.",
+                artifact.output.leaf, artifact.output.size_bytes, artifact.output.sha256
+            )
         } else {
             "No document workflow or human interaction is verified. Scratch data is discarded with the worker; no host document transfer was requested.".to_owned()
         };
@@ -1008,21 +1013,24 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
     {
         return Err(RunnerError::Drift);
     }
-    let staged_document = if let Some(expected) = &msi.staged_document {
+    let staged_document = if let Some((expected, contract)) = msi
+        .staged_document
+        .as_ref()
+        .zip(msi.scenario.staged_auxiliary_input())
+    {
         let file = held
-            .reopen_tools_file_readonly("document-input.txt")
+            .reopen_tools_file_readonly(contract.leaf)
             .map_err(|_| RunnerError::Drift)?;
         let observed = aiw_windows_platform::HeldApplicationFile::open(file.final_path())
             .map_err(|_| RunnerError::Drift)?;
         let bytes = observed
-            .read_bounded(aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES)
+            .read_bounded(contract.maximum_bytes)
             .map_err(|_| RunnerError::Drift)?;
         if file.identity() != &expected.staged_identity
             || observed.observation().identity != expected.staged_identity
             || observed.observation().sha256 != expected.staged_payload.sha256
             || observed.observation().size_bytes != expected.staged_payload.size_bytes
-            || std::str::from_utf8(&bytes).is_err()
-            || bytes.contains(&0)
+            || (contract.text_only && (std::str::from_utf8(&bytes).is_err() || bytes.contains(&0)))
         {
             return Err(RunnerError::Drift);
         }
@@ -1129,9 +1137,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
             },
         )));
     }
-    if msi.scenario.requires_document_transfer() {
-        add_msi_document_artifact_expectation(&mut expectation);
-    }
+    add_msi_output_artifact_expectation(&mut expectation, &msi.scenario);
     use std::os::windows::fs::OpenOptionsExt;
     let mut _output_files = ["completion.json", "scenario-result.json", "evidence.jsonl"]
         .into_iter()
@@ -1145,8 +1151,8 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
                 .map_err(|_| RunnerError::Drift)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if msi.scenario.requires_document_transfer() {
-        let path = held.output_path().join("document-output.txt");
+    if let Some((leaf, _, _)) = msi_output_artifact(&msi.scenario) {
+        let path = held.output_path().join(leaf);
         ensure_ordinary_file(&path)?;
         _output_files.push(
             OpenOptions::new()

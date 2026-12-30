@@ -86,6 +86,8 @@ pub struct CompiledMsiScenario {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactive_document: Option<InteractiveDocumentTransfer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_entry_point: Option<crate::MsiReviewedEntryPoint>,
 }
 
@@ -96,6 +98,15 @@ pub struct CompiledMsiScenario {
 pub struct InteractiveDocumentTransfer {
     pub input_sha256: String,
     pub input_size_bytes: u64,
+}
+
+/// Exact fixed tools transport for either legacy document or reviewed input.
+pub struct MsiStagedAuxiliaryInput<'a> {
+    pub leaf: &'static str,
+    pub sha256: &'a str,
+    pub size_bytes: u64,
+    pub maximum_bytes: u64,
+    pub text_only: bool,
 }
 
 impl InteractiveDocumentTransfer {
@@ -149,6 +160,13 @@ const REVIEWED_MSI_OPERATOR_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha14";
 const REVIEWED_MSI_DOCUMENT_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha15";
+const REVIEWED_MSI_ARTIFACT_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha18";
+pub const OPERATOR_ARTIFACT_GUEST_ROOT: &str =
+    r"C:\Users\AiwStandardUser\AppData\Local\AIW\Scenario";
+pub const OPERATOR_ARTIFACT_INPUT_PATH: &str = r"C:\AIW\Tools\operator-input.bin";
+pub const OPERATOR_ARTIFACT_OUTPUT_FILE: &str = "operator-output.bin";
+pub const OPERATOR_ARTIFACT_INPUT_FILE: &str = "operator-input.bin";
 const CURRENT_USER_MSI_INSTALL_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-install/v0alpha1";
 const CURRENT_USER_MSI_SCENARIO_VERSION: &str =
@@ -269,6 +287,21 @@ pub fn compile_reviewed_msi_launch(
         .iter()
         .find(|scenario| scenario.id == scenario_id)
         .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    let steps = scenario.steps.as_slice();
+    let (leading, artifact) = match steps {
+        [
+            install,
+            launch,
+            wait,
+            close,
+            ScenarioStep::VerifyOperatorArtifact { contract },
+            exit,
+        ] if contract.valid() && matches!(close, ScenarioStep::WaitForUserClose { .. }) => {
+            ([install, launch, wait, close, exit], Some(contract.clone()))
+        }
+        [install, launch, wait, close, exit] => ([install, launch, wait, close, exit], None),
+        _ => return Err(ScenarioCompileError::UnsupportedScenario),
+    };
     let [
         ScenarioStep::Install,
         ScenarioStep::Launch {
@@ -281,7 +314,7 @@ pub fn compile_reviewed_msi_launch(
         },
         close_step,
         ScenarioStep::ExpectExitCode { value: 0 },
-    ] = scenario.steps.as_slice()
+    ] = leading
     else {
         return Err(ScenarioCompileError::UnsupportedScenario);
     };
@@ -309,7 +342,18 @@ pub fn compile_reviewed_msi_launch(
         }
         _ => return Err(ScenarioCompileError::UnsupportedScenario),
     };
-    operation.schema_version = schema_version.into();
+    if artifact.is_some()
+        && (schema_version != REVIEWED_MSI_OPERATOR_VERSION || !arguments.is_empty())
+    {
+        return Err(ScenarioCompileError::UnsupportedScenario);
+    }
+    operation.schema_version = if artifact.is_some() {
+        REVIEWED_MSI_ARTIFACT_VERSION
+    } else {
+        schema_version
+    }
+    .into();
+    operation.operator_artifact = artifact;
     operation.profile = REVIEWED_MSI_LAUNCH_PROFILE.into();
     operation.launch_path = format!(r"{MSI_PROGRAM_FILES}\{path}");
     operation.process_image = leaf.into();
@@ -368,6 +412,7 @@ fn generic_msi_operation(
         document_exercise: None,
         interactive_session_seconds: None,
         interactive_document: None,
+        operator_artifact: None,
         reviewed_entry_point: None,
     })
 }
@@ -425,8 +470,38 @@ impl CompiledMsiScenario {
         self.is_reviewed_launch()
             && matches!(
                 self.schema_version.as_str(),
-                REVIEWED_MSI_OPERATOR_VERSION | REVIEWED_MSI_DOCUMENT_VERSION
+                REVIEWED_MSI_OPERATOR_VERSION
+                    | REVIEWED_MSI_DOCUMENT_VERSION
+                    | REVIEWED_MSI_ARTIFACT_VERSION
             )
+    }
+
+    pub fn staged_auxiliary_input(&self) -> Option<MsiStagedAuxiliaryInput<'_>> {
+        if let Some(document) = &self.interactive_document {
+            Some(MsiStagedAuxiliaryInput {
+                leaf: "document-input.txt",
+                sha256: &document.input_sha256,
+                size_bytes: document.input_size_bytes,
+                maximum_bytes: MAX_INTERACTIVE_DOCUMENT_BYTES,
+                text_only: true,
+            })
+        } else {
+            self.operator_artifact
+                .as_ref()?
+                .input
+                .as_ref()
+                .map(|input| MsiStagedAuxiliaryInput {
+                    leaf: OPERATOR_ARTIFACT_INPUT_FILE,
+                    sha256: &input.sha256,
+                    size_bytes: input.size_bytes,
+                    maximum_bytes: aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+                    text_only: false,
+                })
+        }
+    }
+
+    pub fn is_reviewed_operator_artifact(&self) -> bool {
+        self.is_reviewed_launch() && self.schema_version == REVIEWED_MSI_ARTIFACT_VERSION
     }
 
     pub fn is_reviewed_document_edit(&self) -> bool {
@@ -460,8 +535,16 @@ impl CompiledMsiScenario {
         } else {
             self.document_exercise.is_none()
         };
+        let valid_artifact = if self.is_reviewed_operator_artifact() {
+            self.operator_artifact
+                .as_ref()
+                .is_some_and(aiw_schema::OperatorArtifactContract::valid)
+        } else {
+            self.operator_artifact.is_none()
+        };
         if !valid_close
             || !valid_document
+            || !valid_artifact
             || !self.launch_arguments.is_empty()
             || !valid_id(&self.scenario_id)
             || self.installer_path != STAGED_INSTALLER_PATH
@@ -519,6 +602,9 @@ impl CompiledMsiScenario {
     }
     /// Validates the fixed profile constants and the copied source binding.
     pub fn validate(&self) -> Result<(), ScenarioCompileError> {
+        if self.operator_artifact.is_some() && !self.is_reviewed_operator_artifact() {
+            return Err(ScenarioCompileError::InvalidCompiledProfile);
+        }
         if self.is_generic_install_only() {
             if self.reviewed_entry_point.is_some() {
                 return Err(ScenarioCompileError::InvalidCompiledProfile);
@@ -883,6 +969,7 @@ pub fn compile_notepad_plus_plus_msi_scenario(
         document_exercise: Some(FixedDocumentExercise::standard_user()),
         interactive_session_seconds: interactive_seconds,
         interactive_document: None,
+        operator_artifact: None,
         reviewed_entry_point: None,
     };
     if interactive_seconds.is_some() {
@@ -1239,6 +1326,50 @@ mod tests {
                 Err(crate::ImportedMsiRequestError::InvalidRequest)
             );
         }
+    }
+
+    #[test]
+    fn reviewed_operator_artifact_binds_exact_contract_without_legacy_transfer() {
+        let (mut project, reviewed) = reviewed_test_project();
+        let file = |leaf: &str, digest: &str| aiw_schema::OperatorArtifactFile {
+            leaf: leaf.into(),
+            sha256: digest.repeat(64),
+            size_bytes: 3,
+        };
+        let contract = aiw_schema::OperatorArtifactContract {
+            input: Some(file("input.bin", "a")),
+            output: file("output.dat", "b"),
+        };
+        project.scenarios[0].steps[3] = ScenarioStep::WaitForUserClose {
+            timeout_seconds: 120,
+        };
+        project.scenarios[0].steps.insert(
+            4,
+            ScenarioStep::VerifyOperatorArtifact {
+                contract: contract.clone(),
+            },
+        );
+        let compiled =
+            compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).unwrap();
+        assert!(compiled.is_reviewed_operator_session());
+        assert!(compiled.is_reviewed_operator_artifact());
+        assert!(!compiled.requires_document_transfer());
+        assert_eq!(compiled.operator_artifact, Some(contract.clone()));
+        assert_eq!(
+            compiled.staged_auxiliary_input().unwrap().leaf,
+            OPERATOR_ARTIFACT_INPUT_FILE
+        );
+        assert!(compiled.effective_launch_arguments().is_empty());
+        let mut altered = compiled.clone();
+        altered.operator_artifact = None;
+        assert!(altered.validate().is_err());
+        let mut alias = contract.clone();
+        alias.output.leaf = "INPUT.BIN".into();
+        project.scenarios[0].steps[4] = ScenarioStep::VerifyOperatorArtifact { contract: alias };
+        assert!(compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).is_err());
+        project.scenarios[0].steps[4] = ScenarioStep::VerifyOperatorArtifact { contract };
+        project.scenarios[0].steps[3] = ScenarioStep::GracefulClose;
+        assert!(compile_reviewed_msi_launch(&project, "first-run", "fresh", &reviewed).is_err());
     }
 
     #[test]

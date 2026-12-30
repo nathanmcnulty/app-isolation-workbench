@@ -514,6 +514,9 @@
     const mode = $("msiExportMode"), exportButton = $("msiExportButton");
     const testMode = $("msiTestMode"), testMinutes = $("msiTestMinutes"), testTask = $("msiTestTask"), testOperator = $("msiTestOperator");
     const testButton = $("prepareMsiTest");
+    const artifactEnabled = $("msiTestArtifactEnabled"), artifactLeaf = $("msiTestArtifactLeaf");
+    let artifactInput = null, artifactReference = null;
+    const artifactInputButton = $("chooseMsiTestArtifactInput"), artifactReferenceButton = $("chooseMsiTestArtifactReference"), artifactClear = $("clearMsiTestArtifactInput");
     function clearExport() {
       revision++;
       exported = null;
@@ -544,11 +547,17 @@
       const locked = !invoke || busy || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const field of [testMode, testMinutes, testTask, testOperator]) field.disabled = !!locked || !source;
+      const artifact = interactive && artifactEnabled.checked;
+      show("msiTestArtifactPanel", !!artifact);
+      artifactEnabled.disabled = !!locked || !source || !interactive;
+      artifactInputButton.disabled = artifactReferenceButton.disabled = artifactLeaf.disabled = !!locked || !source || !artifact;
+      artifactClear.disabled = !!locked || !source || !artifact || !artifactInput;
       const seconds = Number(testMinutes.value) * 60;
       testButton.disabled = !!locked || !source || !entry.value || !testOperator.value.trim() ||
         !["openAndClose","useItMyself"].includes(testMode.value) ||
         (interactive && (!Number.isSafeInteger(seconds) || seconds < 30 || seconds > 600 ||
-          !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256));
+          !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
+        (!!artifact && (!artifactReference || !artifactLeaf.value.trim()));
       run.disabled = hash.disabled = !invoke || busy;
       discovery.disabled = open.disabled = !invoke || busy || !ready();
     }
@@ -566,6 +575,9 @@
       testMode.value = "openAndClose";
       testMinutes.value = "2";
       testTask.value = "";
+      artifactEnabled.checked = false;
+      artifactInput = artifactReference = null;
+      artifactLeaf.value = $("msiTestArtifactInput").value = $("msiTestArtifactReference").value = "";
       text("msiTestStatus", "");
       show("msiExportPanel", false);
       $("msiDiscoveryCandidates").replaceChildren();
@@ -575,6 +587,8 @@
       show("reviewedMsiDiagnostic", false);
       show("reviewedMsiTaskFact", false);
       show("reviewedMsiLimitFact", false);
+      show("reviewedMsiArtifactFact", false);
+      text("reviewedMsiArtifact", "");
       show("reviewedMsiDocumentFact", true);
       for (const id of ["Outcome", "Cleanup", "EditStatus", "InitialHash", "SavedHash", "Diagnostic", "Task", "Limit"]) {
         text("reviewedMsi" + id, "");
@@ -617,7 +631,19 @@
     for (const field of [entry, mode, scenario, folder]) {
       field.addEventListener("input", () => { clearExport(); controls(); });
     }
-    for (const field of [entry, testMode, testMinutes, testTask, testOperator]) {
+    artifactInputButton.addEventListener("click", () => withControls(artifactInputButton, async () => {
+      const selected = await call("choose_input", {kind:"assessment-input"});
+      if (!selected) return;
+      artifactInput = selected; $("msiTestArtifactInput").value = clean(selected);
+    }));
+    artifactReferenceButton.addEventListener("click", () => withControls(artifactReferenceButton, async () => {
+      const selected = await call("choose_input", {kind:"assessment-input"});
+      if (!selected) return;
+      artifactReference = selected; $("msiTestArtifactReference").value = clean(selected);
+      artifactLeaf.value = selected.split(/[\\/]/).pop() || "";
+    }));
+    artifactClear.addEventListener("click", () => { if (artifactClear.disabled) return; artifactInput = null; $("msiTestArtifactInput").value = ""; controls(); });
+    for (const field of [entry, testMode, testMinutes, testTask, testOperator, artifactEnabled, artifactLeaf]) {
       field.addEventListener("input", () => { text("msiTestStatus", ""); controls(); });
     }
     testButton.addEventListener("click", () => withControls(testButton, async () => {
@@ -625,6 +651,9 @@
         ? {type:"useItMyself", timeoutSeconds: Number(testMinutes.value) * 60, task:testTask.value.trim()}
         : {type:"openAndClose"};
       const inputs = {...source, entryPoint:entry.value, check, operator:testOperator.value.trim()};
+      if (testMode.value === "useItMyself" && artifactEnabled.checked) {
+        inputs.artifact = {input:artifactInput, expectedReference:artifactReference, outputLeaf:artifactLeaf.value.trim()};
+      }
       text("msiTestStatus", "Preparing a fresh Sandbox test for review. Nothing has started.");
       await action("prepare_reviewed_msi_launch", { inputs }, "msiTestStatus");
     }));
@@ -771,6 +800,9 @@
       text("reviewedMsiTask", result.requestedTask || "");
       show("reviewedMsiLimitFact", Number.isSafeInteger(result.sessionLimitSeconds) && result.sessionLimitSeconds > 0);
       text("reviewedMsiLimit", result.sessionLimitSeconds ? String(result.sessionLimitSeconds) + " seconds" : "");
+      const output = result.verifiedArtifact?.output;
+      show("reviewedMsiArtifactFact", !!output);
+      text("reviewedMsiArtifact", output ? output.leaf + " — " + output.sizeBytes + " bytes, SHA-256 " + output.sha256 : "");
       text("reviewedMsiEditStatus", edit ? "Saved bytes matched the approved edit" : "No accepted edit measurement");
       if (edit) {
         text("reviewedMsiInitialHash", edit.initialSha256);
@@ -983,7 +1015,7 @@
       };
     }
     if (recipe?.schemaVersion === "aiw.dev/msi-launch-review/v0alpha1") {
-      const {entryPoint, launchMode, installTimeoutSeconds, processWaitTimeoutSeconds, interactiveSessionSeconds, operatorTask} = recipe;
+      const {entryPoint, launchMode, installTimeoutSeconds, processWaitTimeoutSeconds, interactiveSessionSeconds, operatorTask, operatorArtifact} = recipe;
       if (!approval.trustDeltas.length || typeof entryPoint !== "string" || !entryPoint ||
           !["openAndClose","useItMyself"].includes(launchMode) ||
           !Number.isSafeInteger(installTimeoutSeconds) || installTimeoutSeconds <= 0 ||
@@ -992,7 +1024,16 @@
       if (interactive ? (!Number.isSafeInteger(interactiveSessionSeconds) ||
           interactiveSessionSeconds < 30 || interactiveSessionSeconds > 600 ||
           typeof operatorTask !== "string" || !operatorTask.trim()) :
-          (interactiveSessionSeconds != null || operatorTask != null)) return null;
+          (interactiveSessionSeconds != null || operatorTask != null || operatorArtifact != null)) return null;
+      const file = operatorArtifact?.output, input = operatorArtifact?.input;
+      const validFile = f => f && typeof f.leaf === "string" && Number.isSafeInteger(f.sizeBytes) && f.sizeBytes >= 0 && /^[a-f0-9]{64}$/.test(f.sha256);
+      if (operatorArtifact != null && (!validFile(file) || (input != null && !validFile(input)))) return null;
+      const guest = "C:\\Users\\AiwStandardUser\\AppData\\Local\\AIW\\Scenario\\";
+      const artifactInstructions = file ? [
+        ...(input ? ["Open the selected input in the app from " + guest + input.leaf] : []),
+        "Save the expected output in the fresh Sandbox folder: " + guest + file.leaf,
+        "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference stays on the host; only a matching output is retained in evidence."
+      ] : [];
       return {
         execution: [
           "Install the same reviewed MSI in a fresh disposable Windows Sandbox with networking blocked. The earlier Sandbox is not reused.",
@@ -1002,6 +1043,7 @@
           interactive
             ? "Use the application yourself and close it within " + interactiveSessionSeconds + " seconds. Requested task (not independently measured): " + operatorTask
             : "Request a normal close and check natural exit code 0. Application functionality is not measured.",
+          ...artifactInstructions,
         ].join("\n"),
         changes: approval.trustDeltas.join("\n\n"),
         lifetime: "The Sandbox and installation are temporary. Retained evidence stays on this computer. This does not export a package or establish effective isolation.",
