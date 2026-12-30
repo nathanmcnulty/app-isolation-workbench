@@ -5,7 +5,10 @@ use aiw_provider_wsb::assessment::{
     AssessmentAssertion, AssessmentInput, AssessmentMode, AssessmentSettings,
     AssessmentUserContext, CompiledAssessmentStep,
 };
-use aiw_provider_wsb::assessment::{CompiledAssessment, compile_assessment};
+use aiw_provider_wsb::assessment::{
+    COMPILED_X86_PACKAGING_SOURCE_SCHEMA, CompiledAssessment, compile_assessment,
+    compile_x86_packaging_source,
+};
 #[cfg(windows)]
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,6 +109,12 @@ impl std::fmt::Display for ReplayValidationError {
 impl std::error::Error for ReplayValidationError {}
 
 impl ApplicationReplayPackage {
+    /// An x86 source can only be assembled into an unsigned package. It is
+    /// intentionally not an unattended assessment plan or execution authority.
+    pub fn is_packaging_only(&self) -> bool {
+        self.compiled.schema_version == COMPILED_X86_PACKAGING_SOURCE_SCHEMA
+    }
+
     pub fn validate(&self) -> Result<()> {
         use anyhow::Context;
 
@@ -118,10 +127,12 @@ impl ApplicationReplayPackage {
         ) {
             return Err(ReplayValidationError::InvalidPlan.into());
         }
-        self.compiled
-            .validate()
-            .map_err(|e| anyhow!("invalid package plan: {e:?}"))
-            .context(ReplayValidationError::InvalidPlan)?;
+        if !self.is_packaging_only() {
+            self.compiled
+                .validate()
+                .map_err(|e| anyhow!("invalid package plan: {e:?}"))
+                .context(ReplayValidationError::InvalidPlan)?;
+        }
         let manifest = aiw_probe::PortableContentManifest {
             schema_version: aiw_probe::PORTABLE_MANIFEST_SCHEMA.into(),
             root_path: "external".into(),
@@ -129,9 +140,13 @@ impl ApplicationReplayPackage {
             total_size_bytes: self.compiled.portable_total_size_bytes,
             manifest_sha256: self.compiled.portable_manifest_sha256.clone(),
         };
-        let actual = compile_assessment(&self.project, &self.compiled.settings, &manifest)
-            .map_err(|e| anyhow!("package capabilities blocked: {e:?}"))
-            .context(ReplayValidationError::InvalidPlan)?;
+        let actual = if self.is_packaging_only() {
+            compile_x86_packaging_source(&self.project, &self.compiled.settings, &manifest)
+        } else {
+            compile_assessment(&self.project, &self.compiled.settings, &manifest)
+        }
+        .map_err(|e| anyhow!("package capabilities blocked: {e:?}"))
+        .context(ReplayValidationError::InvalidPlan)?;
         if actual != self.compiled {
             return Err(ReplayValidationError::InvalidPlan.into());
         }
@@ -260,6 +275,15 @@ pub fn verify_package_with_manifest_sha256(
         }
         return Err(ReplayValidationError::ContentMismatch.into());
     }
+    if package.is_packaging_only() {
+        let entry = x86_packaging_entry(&package.compiled)?;
+        let actual = held
+            .execution_architecture(&format!("payload/{entry}"))
+            .map_err(anyhow::Error::msg)?;
+        if actual != aiw_schema::ApplicationArchitecture::X86 {
+            bail!("The held packaging source does not contain the reviewed x86 PE32 executable.");
+        }
+    }
     manifest_file.revalidate()?;
     held.revalidate()?;
     let manifest_sha256 = &manifest_file.observation().sha256;
@@ -281,6 +305,10 @@ pub fn verify_package_with_manifest_sha256(
 pub struct ReplayPackageReview {
     schema_version: &'static str,
     package_schema_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packaging_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architecture: Option<aiw_schema::ApplicationArchitecture>,
     package_manifest_sha256: String,
     portable_manifest_sha256: String,
     semantic_sha256: String,
@@ -370,6 +398,11 @@ fn review_verified_package(verified: &VerifiedApplicationReplayPackage) -> Repla
     ReplayPackageReview {
         schema_version: "aiw.dev/application-replay-package-review/v0alpha1",
         package_schema_version: verified.package.schema_version.clone(),
+        packaging_only: verified.package.is_packaging_only().then_some(true),
+        architecture: verified
+            .package
+            .is_packaging_only()
+            .then_some(aiw_schema::ApplicationArchitecture::X86),
         package_manifest_sha256: verified.manifest_sha256.clone(),
         portable_manifest_sha256: compiled.portable_manifest_sha256.clone(),
         semantic_sha256: compiled.semantic_sha256.clone(),
@@ -528,7 +561,7 @@ pub fn export_package_with_pin(
         inputs,
         parent,
         leaf,
-        expected_semantic_sha256,
+        ReplayCompilation::Assessment(expected_semantic_sha256),
     )
 }
 
@@ -543,6 +576,66 @@ pub fn export_standalone_packaging_source(
     expected_source_manifest_sha256: &str,
     parent: &Path,
     leaf: &str,
+) -> Result<(PathBuf, String)> {
+    export_operator_standalone_source(
+        project,
+        settings,
+        source,
+        expected_source_manifest_sha256,
+        parent,
+        leaf,
+        ReplayCompilation::Assessment(None),
+    )
+}
+
+/// A retained x86 assessment is strictly input for unsigned packaging. It
+/// reuses the same protected payload writer and manifest verifier; no runner
+/// or guest can consume its packaging-only compiled schema.
+#[cfg(windows)]
+pub(super) fn export_x86_packaging_source(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    standalone_exe: bool,
+    expected_manifest_sha256: &str,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
+    if standalone_exe {
+        return export_operator_standalone_source(
+            project,
+            settings,
+            source,
+            expected_manifest_sha256,
+            parent,
+            leaf,
+            ReplayCompilation::X86PackagingOnly,
+        );
+    }
+    let source = aiw_windows_platform::HeldPortableDirectory::open(source)?;
+    if source.manifest().manifest_sha256 != expected_manifest_sha256 {
+        bail!("The retained application differs from its assessed source manifest.");
+    }
+    export_held_package(
+        project,
+        settings,
+        &ReplayPayload::Directory(&source),
+        &BTreeMap::new(),
+        parent,
+        leaf,
+        ReplayCompilation::X86PackagingOnly,
+    )
+}
+
+#[cfg(windows)]
+fn export_operator_standalone_source(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    expected_source_manifest_sha256: &str,
+    parent: &Path,
+    leaf: &str,
+    compilation: ReplayCompilation<'_>,
 ) -> Result<(PathBuf, String)> {
     let held = super::application_assessment::hold_standalone_exe(source)?;
     let observed = held.observation();
@@ -569,8 +662,28 @@ pub fn export_standalone_packaging_source(
         &BTreeMap::new(),
         parent,
         leaf,
-        None,
+        compilation,
     )
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum ReplayCompilation<'a> {
+    Assessment(Option<&'a str>),
+    X86PackagingOnly,
+}
+
+#[cfg(windows)]
+fn x86_packaging_entry(compiled: &CompiledAssessment) -> Result<&str> {
+    match compiled.steps.as_slice() {
+        [
+            CompiledAssessmentStep::StagePortable,
+            CompiledAssessmentStep::Launch {
+                path, arguments, ..
+            },
+        ] if arguments.is_empty() => Ok(path),
+        _ => bail!("The x86 packaging source must contain one reviewed no-argument entry."),
+    }
 }
 
 #[cfg(windows)]
@@ -591,6 +704,19 @@ impl ReplayPayload<'_> {
         }
     }
 
+    fn execution_architecture(&self, path: &str) -> Result<aiw_schema::ApplicationArchitecture> {
+        match self {
+            Self::Directory(directory) => directory.execution_architecture(path),
+            Self::Standalone { file, .. }
+                if path == aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF =>
+            {
+                file.execution_architecture()
+            }
+            _ => return Err(anyhow!("Unexpected standalone packaging entry")),
+        }
+        .map_err(anyhow::Error::msg)
+    }
+
     fn revalidate(&self) -> Result<()> {
         match self {
             Self::Directory(directory) => directory.revalidate()?,
@@ -608,17 +734,29 @@ fn export_held_package(
     inputs: &BTreeMap<String, PathBuf>,
     parent: &Path,
     leaf: &str,
-    expected_semantic_sha256: Option<&str>,
+    compilation: ReplayCompilation<'_>,
 ) -> Result<(PathBuf, String)> {
     use aiw_probe::PortableContentEntryKind as Kind;
     use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile};
     use sha2::{Digest, Sha256};
-    let compiled = compile_assessment(project, settings, held.manifest())
-        .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
-    if expected_semantic_sha256.is_some_and(|expected| expected != compiled.semantic_sha256) {
+    let compiled = match compilation {
+        ReplayCompilation::Assessment(_) => compile_assessment(project, settings, held.manifest()),
+        ReplayCompilation::X86PackagingOnly => {
+            compile_x86_packaging_source(project, settings, held.manifest())
+        }
+    }
+    .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
+    if matches!(compilation, ReplayCompilation::Assessment(Some(expected)) if expected != compiled.semantic_sha256)
+    {
         bail!(
             "The assessment changed after preview. Preview the selected inputs again before exporting."
         );
+    }
+    if matches!(compilation, ReplayCompilation::X86PackagingOnly)
+        && held.execution_architecture(x86_packaging_entry(&compiled)?)?
+            != aiw_schema::ApplicationArchitecture::X86
+    {
+        bail!("The held application differs from the reviewed x86 PE32 executable.");
     }
     let package = ApplicationReplayPackage {
         schema_version: REPLAY_PACKAGE_SCHEMA.into(),
@@ -924,6 +1062,7 @@ mod tests {
                     manifest,
                     standalone_exe: standalone,
                     executable: entry.into(),
+                    architecture: aiw_schema::ApplicationArchitecture::X64,
                     mode: AssessmentMode::ClassicAppContainer,
                     run_id: "retained-run".into(),
                     project_revision_sha256: "a".repeat(64),
@@ -961,6 +1100,105 @@ mod tests {
             assert!(verified.package.compiled.steps.iter().any(|step| matches!(step,
                 CompiledAssessmentStep::Launch { path, arguments, .. } if path == entry && arguments.is_empty())));
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_x86_packaging_source_is_held_data_only_and_rejects_wrong_pe() {
+        use aiw_runner::WsbPortableOperatorPackageSource;
+        use aiw_schema::ApplicationArchitecture;
+        use sha2::{Digest, Sha256};
+        let (root, folder, _, _, _) = fixture();
+        let mut bytes = vec![0u8; 200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60] = 64;
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes[68..70].copy_from_slice(&0x014cu16.to_le_bytes());
+        bytes[84..86].copy_from_slice(&96u16.to_le_bytes());
+        bytes[86..88].copy_from_slice(&2u16.to_le_bytes());
+        bytes[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+        std::fs::write(folder.join("tool.exe"), &bytes).unwrap();
+        let held = aiw_windows_platform::HeldPortableDirectory::open(&folder).unwrap();
+        let folder_manifest = held.manifest().clone();
+        drop(held);
+        let exe = root.join("single.exe");
+        std::fs::write(&exe, &bytes).unwrap();
+        let single_manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &hex::encode(Sha256::digest(&bytes)),
+            bytes.len() as u64,
+        );
+        let retained =
+            |source, manifest, standalone_exe, executable: &str| WsbPortableOperatorPackageSource {
+                source,
+                manifest,
+                standalone_exe,
+                executable: executable.into(),
+                architecture: ApplicationArchitecture::X86,
+                mode: AssessmentMode::ClassicAppContainer,
+                run_id: "retained-x86".into(),
+                project_revision_sha256: "a".repeat(64),
+                receipt_sha256: Some("b".repeat(64)),
+            };
+        for (index, (source, manifest, standalone, entry)) in [
+            (folder, folder_manifest, false, "tool.exe"),
+            (exe, single_manifest, true, "payload.exe"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let original = manifest.clone();
+            let (output, pin) = super::super::guided_assessment::export_operator_packaging_source(
+                retained(source, manifest, standalone, entry),
+                &root,
+                &format!("x86-{index}"),
+            )
+            .unwrap();
+            let verified = verify_package_with_manifest_sha256(&output, Some(&pin)).unwrap();
+            assert!(verified.package.is_packaging_only());
+            assert_eq!(verified.package.compiled.portable_entries, original.entries);
+            assert_eq!(
+                verified.package.compiled.portable_manifest_sha256,
+                original.manifest_sha256
+            );
+            assert!(verified.package.compiled.validate().is_err());
+            assert!(verified.inputs.is_empty());
+            assert!(verified.package.compiled.settings.assertions.is_empty());
+            assert_eq!(
+                x86_packaging_entry(&verified.package.compiled).unwrap(),
+                entry
+            );
+            assert_eq!(
+                verified.package.project.metadata.labels["aiw.sourceRunId"],
+                "retained-x86"
+            );
+            assert_eq!(std::fs::read(verified.source.join(entry)).unwrap(), bytes);
+            let review = serde_json::to_value(review_verified_package(&verified)).unwrap();
+            assert_eq!(review["architecture"], "x86");
+            assert_eq!(review["packagingOnly"], true);
+            drop(verified);
+            let error = super::super::application_assessment::prepare_package_for_review_with_manifest_sha256(
+                &output, Some(&pin), &root.join("absent-agent.exe"), &"c".repeat(64), &root, "test",
+            ).err().unwrap();
+            assert!(error.to_string().contains("packaging only"));
+        }
+        bytes[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        bytes[84..86].copy_from_slice(&112u16.to_le_bytes());
+        bytes[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+        let wrong = root.join("wrong.exe");
+        std::fs::write(&wrong, &bytes).unwrap();
+        let wrong_manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &hex::encode(Sha256::digest(&bytes)),
+            bytes.len() as u64,
+        );
+        assert!(
+            super::super::guided_assessment::export_operator_packaging_source(
+                retained(wrong, wrong_manifest, true, "payload.exe"),
+                &root,
+                "wrong-architecture",
+            )
+            .is_err()
+        );
+        assert!(!root.join("wrong-architecture").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

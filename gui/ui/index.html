@@ -80,7 +80,7 @@
         </section>
         <section id="portableOperatorPackaging" class="hidden">
           <h3>Package this assessed application</h3>
-          <p>Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Separately staged task files, results and approvals stay in the assessment. A package still needs its own review and testing.</p>
+          <p id="portableOperatorPackagingHint">Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Separately staged task files, results and approvals stay in the assessment. A package still needs its own review and testing.</p>
           <label class="field">New source folder name<input id="portableOperatorPackageId" type="text" autocomplete="off" placeholder="app-package-source"></label>
           <button id="exportOperatorPackagingSource" class="secondary" type="button" disabled>Prepare unsigned MSIX source</button>
           <p id="portableOperatorPackageStatus" role="status"></p>
@@ -318,7 +318,7 @@
       <div id="assessmentPortableForm" class="hidden">
       <h3>Assess a portable application</h3>
       <div id="assessmentGuidedFields" class="hidden">
-        <p>Choose a portable folder or standalone EXE (not an EXE installer). AIW measures the selected executable's x86 or x64 architecture from its held bytes. x86 currently supports Use it myself in an ordinary or Classic AppContainer session; basic/unattended checks and packaging remain x64 only.</p>
+        <p>Choose a portable folder or standalone EXE (not an EXE installer). AIW measures the selected executable's x86 or x64 architecture from its held bytes. x86 currently supports Use it myself in an ordinary or Classic AppContainer session; basic/unattended checks remain x64 only. Retained x86 results can prepare unsigned MSIX packaging, not executable replay or packaged runtime tests.</p>
         <p>The basic check starts the selected program without arguments and waits up to 30 seconds for a normal exit with code 0 and empty standard error. It does not close a GUI for you or prove isolation. Choose Advanced for a different check.</p>
       </div>
       <div class="field-grid" id="assessmentAuthoredFields">
@@ -387,7 +387,7 @@
     </section>
 
     <section class="card" aria-labelledby="replay-review-title">
-      <h2 id="replay-review-title">Review a replay package</h2>
+      <h2 id="replay-review-title">Review a replay or packaging source</h2>
       <p class="section-intro">Verify the candidate in place. Portable packages support baseline comparison and an optional expected manifest SHA-256. MSI packages require an expected SHA-256. Exports carry their manifest SHA-256 here automatically.</p>
       <div class="field-grid">
         <label class="field"><span>Package type</span><select id="replayType"><option value="portable">Portable assessment</option><option value="msi">MSI replay</option></select></label>
@@ -407,7 +407,8 @@
         <details class="advanced"><summary>Declared workflow details</summary><pre id="replayReviewDetails"></pre></details>
         <details id="msixBridge" class="advanced hidden">
           <summary>Build an unsigned MSIX</summary>
-          <p>Choose how Windows should run the packaged app. Packaging alone does not prove isolation. The app is not run, installed or signed. Workbench uses its verified replay and the reviewed Windows SDK.</p>
+          <p>Choose the requested package execution mode. Packaging alone does not prove isolation. The app is not run, installed or signed. Workbench uses its verified source and the reviewed Windows SDK.</p>
+          <p id="msixArchitecture" class="helper"></p>
           <p class="helper">Choose a local output folder where only trusted operators can write.</p>
           <p>Compare the verified manifest SHA-256 above with your export or trusted record. Select a reviewed executable and enter the identity you intend to sign later.</p>
           <div class="field-grid">
@@ -437,7 +438,7 @@
             <label id="msixCommandField" class="field hidden">Run in trusted x64 PowerShell 7.6+. Read the plan before typing BUILD. Enter cancels.<textarea id="msixCommand" class="mono" rows="8" readonly spellcheck="false"></textarea></label>
           </details>
         </details>
-        <details class="advanced">
+        <details id="prepareReplayPanel" class="advanced">
           <summary>Prepare the verified replay</summary>
           <p id="replayPortableHelp" class="helper">Use the enrolled guest agent and an existing evidence folder outside the package. Workbench rechecks the package and prepares a fresh plan. Review, approve and Start separately.</p>
           <p id="replayMsiHelp" class="helper hidden">Workbench rechecks the MSI package and prepares a fresh install-only plan. Verify the plan, approve it, then choose Start separately. Start installs and discovers entry points; it does not launch the application.</p>
@@ -467,7 +468,7 @@
         <button id="saveRetainedMsixReceipts" class="secondary" type="button">Save receipts</button>
         <p id="savedMsixReceiptsPath"></p>
         <details class="advanced"><summary>Review and build receipts</summary><pre id="signedMsixPairDetails"></pre></details>
-        <div class="field-grid">
+        <div id="signedMsixVerificationFields" class="field-grid">
           <div class="field"><label for="originalUnsignedMsix">Original unsigned file</label><div class="input-action"><input id="originalUnsignedMsix" readonly><button id="chooseOriginalUnsignedMsix" class="secondary" type="button">Choose moved original</button></div></div>
           <div class="field"><label for="signedMsixCopy">Externally signed copy</label><div class="input-action"><input id="signedMsixCopy" readonly><button id="chooseSignedMsixCopy" class="secondary" type="button">Choose signed .msix</button></div></div>
         </div>

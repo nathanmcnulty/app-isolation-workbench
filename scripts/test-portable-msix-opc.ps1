@@ -1,10 +1,46 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
+# Header/manifest-only controls: no PE execution, package signing or runtime claim.
+function Test-AiwPortableMsixArchitectures([string]$Root,[string]$X64Control) {
+    $synthetic=Join-Path $Root 'x86-header-only.exe'
+    $bytes=[byte[]]::new(200)
+    $bytes[0]=0x4d; $bytes[1]=0x5a; $bytes[60]=64
+    $bytes[64]=0x50; $bytes[65]=0x45
+    $bytes[68]=0x4c; $bytes[69]=1
+    $bytes[84]=96; $bytes[86]=2; $bytes[88]=0x0b; $bytes[89]=1
+    [IO.File]::WriteAllBytes($synthetic,$bytes)
+    Assert-AiwMsixArchitecture $synthetic x86
+    Assert-AiwMsixArchitecture $X64Control x64
+    Expect-Refusal { Assert-AiwMsixArchitecture $synthetic x64 } 'reviewed x64 PE'
+    Expect-Refusal { Assert-AiwMsixArchitecture $X64Control x86 } 'reviewed x86 PE'
+    $bytes[87]=0x20 # DLL characteristics, never an executable entry.
+    [IO.File]::WriteAllBytes($synthetic,$bytes)
+    Expect-Refusal { Assert-AiwMsixArchitecture $synthetic x86 } 'bounded x86 executable'
+    $bytes[87]=0; $bytes[89]=2 # Mismatched PE32+ optional magic.
+    [IO.File]::WriteAllBytes($synthetic,$bytes)
+    Expect-Refusal { Assert-AiwMsixArchitecture $synthetic x86 } 'bounded x86 executable'
+    $bytes[89]=1; $bytes[84]=2 # Truncated declared optional header.
+    [IO.File]::WriteAllBytes($synthetic,$bytes)
+    Expect-Refusal { Assert-AiwMsixArchitecture $synthetic x86 } 'bounded x86 executable'
+    $x64=New-AiwPortableMsixManifest 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' 'control.exe'
+    $explicit=New-AiwPortableMsixManifest 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' 'control.exe' $true x64
+    if($x64 -cne $explicit){throw 'Historical default x64 manifest changed.'}
+    $canonical=$x64.Replace([string][char]13+[char]10,[string][char]10).Replace([string][char]10,[string][char]13+[char]10)
+    if((Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes($canonical))) -cne '4fdc2802c923e71c5e2c2502ce35106154b18f1d72cfc48e27acd5b3912994a1'){throw 'Historical exact x64 manifest changed.'}
+    foreach($fullTrust in $true,$false){
+        $xml=[xml](New-AiwPortableMsixManifest 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' 'control.exe' $fullTrust x86)
+        Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' x86 'control.exe' $fullTrust
+        Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' x64 'control.exe' $fullTrust } 'Manifest differs'
+        Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' x86 'control.exe' (!$fullTrust) } 'Manifest differs'
+    }
+    [IO.File]::Delete($synthetic)
+}
+
 # Alter only a copy of the project-owned test archive; recompute its manifest hash
 # in the test plan to exercise semantic policy separately from byte authentication.
 function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
     $bytes=[IO.File]::ReadAllBytes($Path)
-    foreach ($change in 'none','wrongPlan','extraCapability','fullTrust','missingCapabilities','conflictingTrust','extension') {
+    foreach ($change in 'none','wrongPlan','wrongArchitecture','wrongArchitectureWithPlan','extraCapability','fullTrust','missingCapabilities','conflictingTrust','extension') {
         $plan=@{} + $ReviewedPlan
         $ms=[IO.MemoryStream]::new()
         try {
@@ -19,6 +55,12 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
                     if (!$manifest.Contains("EntryPoint='windows.partialTrustApplication'") -or !$manifest.Contains('<Capabilities></Capabilities>') -or $manifest.Contains('runFullTrust')) { throw 'Native restricted manifest was not as requested.' }
                     switch ($change) {
                         wrongPlan { $plan.fullTrust=$true }
+                        wrongArchitecture { $other=if($ReviewedPlan.architecture -ceq 'x86'){'x64'}else{'x86'}; $manifest=$manifest.Replace("ProcessorArchitecture='$($ReviewedPlan.architecture)'","ProcessorArchitecture='$other'") }
+                        wrongArchitectureWithPlan {
+                            $other=if($ReviewedPlan.architecture -ceq 'x86'){'x64'}else{'x86'}
+                            $manifest=$manifest.Replace("ProcessorArchitecture='$($ReviewedPlan.architecture)'","ProcessorArchitecture='$other'")
+                            $plan.architecture=$other
+                        }
                         extraCapability { $manifest=$manifest.Replace('<Capabilities>',"<Capabilities><Capability Name='internetClient'/>") }
                         fullTrust { $manifest=$manifest.Replace('windows.partialTrustApplication','Windows.FullTrustApplication') }
                         missingCapabilities { $manifest=$manifest.Replace('<Capabilities></Capabilities>','') }
@@ -32,6 +74,7 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
             } finally { $zip.Dispose() }
             $ms.Position=0
             if ($change -ceq 'none') { $null=Test-AiwPortableMsixArchive $ms $plan }
+            elseif ($change -ceq 'wrongArchitectureWithPlan') { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'reviewed (x64|x86) PE|bounded (x64|x86) executable' }
             else { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'Manifest differs' }
         } finally { $ms.Dispose() }
     }

@@ -157,7 +157,7 @@
       if(architecture==="x86") $("portableCheckKind").value="operator";
       $("portableCheckKind").disabled = disabled || architecture==="x86";
       text("portableArchitectureFact",observed&&value("portableEntry")?
-        architecture==="x86"?"Measured x86 executable — Use it myself only. Runtime WOW64 evidence will be checked separately; basic/unattended checks and packaging are not available.":
+        architecture==="x86"?"Measured x86 executable — Use it myself only. Runtime WOW64 evidence will be checked separately; Basic/unattended checks remain unavailable; retained results can prepare an unsigned x86 MSIX packaging source.":
         architecture==="x64"?"Measured x64 executable.":"The selected file does not have a recognized x86 or x64 Windows executable header. No guided run is available.":"");
       $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
       $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(value("portableEntry"));
@@ -494,7 +494,8 @@
       const mode = reusable?.portableOperatorMode;
       show("assessmentCompareHandoff", !!reusable);
       show("portableOperatorRepeat", !!mode);
-      const packagingAvailable=!!mode&&!x86Run(reusable);
+      const packagingAvailable=!!mode;
+      text("portableOperatorPackagingHint",x86Run(reusable)?"Copy the exact reviewed application inventory for unsigned x86 MSIX packaging only. No replay, signing verification or packaged runtime test is supported.":"Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Separately staged task files, results and approvals stay in the assessment. A package still needs its own review and testing.");
       show("portableOperatorPackaging", packagingAvailable);
       $("repeatPortableOperator").disabled = !mode || !value("repeatPortableOperatorIdentity");
       $("portableOperatorPackageId").disabled = !packagingAvailable;
@@ -580,7 +581,7 @@
     });
     $("exportOperatorPackagingSource").addEventListener("click", () => {
       const run = reusableRun(), packageId = value("portableOperatorPackageId");
-      if (!run?.portableOperatorMode || x86Run(run) || !packageId) return;
+      if (!run?.portableOperatorMode || !packageId) return;
       const sameRun = () => !state.stateReadError && !state.busy &&
         state.current?.result?.workspace === run.workspace && state.current?.result?.runId === run.runId &&
         renderedAssessment.runId === run.runId;
@@ -1382,7 +1383,7 @@
       if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
       const architecture=session.architecture??"x64";
       if(!["x64","x86"].includes(architecture))return null;
-      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment, capture or packaging."]:["Reviewed executable architecture: x64."];
+      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment or installer capture. Retained results may prepare unsigned x86 MSIX packaging only, without signing verification or packaged runtime testing."]:["Reviewed executable architecture: x64."];
       const state = session.stateScope;
       const stateInstructions = [];
       if (state != null) {

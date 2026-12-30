@@ -824,8 +824,16 @@ through the observed WOW64 process and native machine pair. A requested x86
 architecture alone does not establish a successful root measurement. Results
 retain the standard window, natural exit, token and cleanup facts; the same task
 can be repeated in the other mode. No x86 unattended/basic assessment,
-installer capture, portable packaging or MSIX output is supported by this
-interactive workflow. A missing or unsupported header or runtime observation is
+installer capture or executable assessment replay is supported. From settled
+operator Results, use **Package this assessed application** to prepare an
+unsigned x86 MSIX packaging source. AIW rechecks the held executable and exact
+source inventory; the package architecture is measured, not entered by the
+administrator. Review the unsigned package identity and requested full-trust
+or AppContainer manifest using the same MSIX review and Build controls. The
+packaging-only source cannot start a replay; the retained review and Build
+receipts can be saved and reopened, but signed-copy verification, installation
+and packaged runtime testing are not yet supported for x86. A missing or
+unsupported header or runtime observation is
 not an isolation verdict or proof of incompatibility.
 
 ## Review a standalone EXE

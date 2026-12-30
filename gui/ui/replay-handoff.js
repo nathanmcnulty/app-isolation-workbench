@@ -20,6 +20,7 @@
     if (!review || !/^[a-f0-9]{64}$/.test(review.manifestSha256)) {
       throw new Error("Verify the candidate package before generating a command.");
     }
+    if (review.packagingOnly === true || review.architecture === "x86") throw new Error("x86 packaging sources do not support executable replay preparation.");
     const cli = absolutePath(inputs.cli.trim(), "The trusted AIW CLI");
     if (!/\.exe$/i.test(cli)) throw new Error("Choose the AIW CLI executable.");
     const guestAgent = absolutePath(inputs.guestAgent.trim(), "The enrolled guest agent");

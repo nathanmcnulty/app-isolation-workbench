@@ -49,6 +49,8 @@
   let msixPlan = null;
   let receiptPair = null;
   const receiptSchema = "aiw.dev/portable-msix-receipts/v1";
+  const packagingOnly = () => reviewedCandidate?.packagingOnly === true;
+  const unsignedOnly = () => receiptPair?.review?.plan?.architecture === "x86";
   const originalUnsigned = $("originalUnsignedMsix");
   const signedCopy = $("signedMsixCopy");
   const signedStatus = $("signedMsixStatus");
@@ -98,12 +100,12 @@
     receiptPair = pair;
     clearSignedProof();
     $("signedMsixInputs").classList.toggle("hidden", !pair);
-    $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
+    $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + (unsignedOnly()?" · x86 packaging only":"") + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
     $("signedMsixPairDetails").textContent = pair ? clean(JSON.stringify(pair, null, 2)) : "";
     $("savedMsixReceiptsPath").textContent = source ? clean("Receipts: " + source) : "";
     originalUnsigned.value = pair?.buildReceipt.path || "";
     signedCopy.value = "";
-    signedStatus.textContent = pair ? "Receipts ready. Choose a separately signed copy. No signature has been verified." : "Build an unsigned candidate or open its saved receipts to begin.";
+    signedStatus.textContent = pair ? unsignedOnly()?"Unsigned x86 packaging receipts ready. Save or reopen these receipts; signed-copy verification and packaged runtime testing are not supported.":"Receipts ready. Choose a separately signed copy. No signature has been verified." : "Build an unsigned candidate or open its saved receipts to begin.";
     $("saveBuiltMsixReceipts").classList.toggle("hidden", true);
     updateControls();
   }
@@ -149,6 +151,7 @@
     msixReview = null;
     clearMsixPlan();
     $("msixBridge").open = false;
+    $("msixArchitecture").textContent = "";
     $("msixBridge").classList.toggle("hidden", true);
     for (const field of ["name", "publisher", "output"]) msixInputs[field].value = "";
     // A Results packaging handoff suggests the mode from the independently
@@ -164,6 +167,7 @@
     }));
     if (paths.length) {
       msixReview = review;
+      $("msixArchitecture").textContent = review.packagingOnly ? "Measured x86 executable. Unsigned packaging only; replay, signature verification and packaged runtime testing are unavailable."  : "";
       $("msixBridge").classList.toggle("hidden", false);
       $("msixBridge").open = openMsix;
     }
@@ -186,7 +190,7 @@
 
   function canPreparePortable() {
     const { guestAgent, guestAgentSha256, evidenceParent, operator } = portableInputs();
-    return !!invoke && !busy && reviewedCandidate &&
+    return !!invoke && !busy && reviewedCandidate && !packagingOnly() &&
       /^[a-f0-9]{64}$/.test(reviewedCandidate.manifestSha256) &&
       /^(?!0{64}$)[a-f0-9]{64}$/.test(guestAgentSha256) &&
       !!guestAgent && !!evidenceParent && !!operator;
@@ -199,14 +203,17 @@
       ["executable", "name", "publisher", "version", "output"].some(key => !msixInputs[key].value.trim());
     $("buildMsix").disabled = $("cancelMsix").disabled = !msixPlan || busy || !invoke;
     $("loadMsixReceipts").disabled = busy || !invoke;
-    for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts", "chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || busy || !invoke;
-    $("verifySignedMsix").disabled = !receiptPair || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
-    workerId.disabled = msixTestMode.disabled = !signedProof || busy || !invoke;
+    for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts"]) $(id).disabled = !receiptPair || busy || !invoke;
+    for (const id of ["chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || unsignedOnly() || busy || !invoke;
+    $("signedMsixVerificationFields").classList.toggle("hidden", unsignedOnly());
+    $("verifySignedMsix").classList.toggle("hidden", unsignedOnly());
+    $("verifySignedMsix").disabled = !receiptPair || unsignedOnly() || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
+    workerId.disabled = msixTestMode.disabled = !signedProof || unsignedOnly() || busy || !invoke;
     const operatorMode = msixTestMode.value === "operator";
     $("msixTestOperatorFields").classList.toggle("hidden", !operatorMode);
     msixTestOperatorSeconds.disabled = msixTestOperatorTask.disabled = workerId.disabled || !operatorMode;
     artifactForm.update(operatorMode, workerId.disabled);
-    $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke ||
+    $("prepareMsixTestPackage").disabled = !signedProof || unsignedOnly() || busy || !invoke ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim()) ||
       requestedMsixOperatorUse() === undefined || !artifactForm.ready();
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
@@ -219,18 +226,19 @@
     $("replayHandoffCliField").classList.toggle("hidden", !msi);
     $("replayPortableHelp").classList.toggle("hidden", msi);
     $("replayMsiHelp").classList.toggle("hidden", !msi);
-    preparePortable.classList.toggle("hidden", false);
+    $("prepareReplayPanel").classList.toggle("hidden", packagingOnly());
+    preparePortable.classList.toggle("hidden", packagingOnly());
     generateCommand.classList.toggle("hidden", !msi);
-    for (const field of Object.values(handoffFields)) field.disabled = busy || !invoke;
+    for (const field of Object.values(handoffFields)) field.disabled = busy || !invoke || packagingOnly();
     clearBaseline.classList.toggle("hidden", msi);
     chooseCandidate.disabled = chooseBaseline.disabled = busy || !invoke;
-    chooseAgent.disabled = chooseEvidence.disabled = busy || !invoke;
+    chooseAgent.disabled = chooseEvidence.disabled = busy || !invoke || packagingOnly();
     chooseBaseline.disabled ||= msi;
     clearBaseline.disabled = busy || msi || !baseline.value;
     reviewButton.disabled = busy || !invoke || !candidate.value ||
         ((msi || !!manifestPin()) && !/^[a-f0-9]{64}$/.test(manifestPin()));
     preparePortable.disabled = !canPreparePortable();
-    generateCommand.disabled = busy || !msi || !reviewedCandidate;
+    generateCommand.disabled = busy || !msi || !reviewedCandidate || packagingOnly();
   }
 
   function clearReview(message) {
@@ -315,9 +323,10 @@
         const review = await invoke("review_portable_msix", {request});
         if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
         if (!["FullTrust", "AppContainer"].includes(request.packageMode) || review.plan.fullTrust !== (request.packageMode === "FullTrust")) throw new Error("Returned package mode does not match your selection.");
+        if ((review.plan.architecture??"x64") !== (msixReview.architecture??"x64")) throw new Error("Returned package architecture does not match the verified source.");
         msixPlan = {request, approval: review.planSha256, review};
         const p = review.plan;
-        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + (p.architecture==="x86"?" · x86 packaging only":"") + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
         $("msixPlanField").classList.toggle("hidden", false);
         $("msixStatus").textContent = "Review ready. No package written.";
@@ -344,7 +353,7 @@
         $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
         $("msixReceipt").classList.toggle("hidden", false);
         $("saveBuiltMsixReceipts").classList.toggle("hidden", false);
-        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file. Installation and isolation are not tested.";
+        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file." + (approved.review.plan.architecture==="x86"?" x86 packaging only; no signature or packaged runtime test supported.":" Installation and isolation are not tested.");
       } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
     });
   });
@@ -365,7 +374,7 @@
   });
   for (const [id, field] of [["chooseOriginalUnsignedMsix", originalUnsigned], ["chooseSignedMsixCopy", signedCopy]]) {
     $(id).addEventListener("click", () => {
-      if (!receiptPair || busy || !invoke) return;
+      if (!receiptPair || unsignedOnly() || busy || !invoke) return;
       return withBusy(async () => {
         try {
           const path = await invoke("choose_input", {kind: "msix-file"});
@@ -378,7 +387,7 @@
     });
   }
   $("verifySignedMsix").addEventListener("click", () => {
-    if ($("verifySignedMsix").disabled || !receiptPair || busy || !invoke) return;
+    if ($("verifySignedMsix").disabled || !receiptPair || unsignedOnly() || busy || !invoke) return;
     const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
     return withBusy(async () => {
       clearSignedProof();
@@ -406,7 +415,7 @@
   msixTestOperatorSeconds.addEventListener("input", testSelectionChanged);
   msixTestOperatorTask.addEventListener("input", testSelectionChanged);
   $("prepareMsixTestPackage").addEventListener("click", () => {
-    if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || busy || !invoke) return;
+    if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || unsignedOnly() || busy || !invoke) return;
     const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
     const target = workerId.value.trim().toLowerCase();
     const expectedSignedSha256 = signedProof.signedSha256;
@@ -592,13 +601,15 @@
         (manifestPin() && review.packageManifestSha256 !== manifestPin())) {
         throw new Error("The portable package does not match the expected manifest SHA-256. Review the original export.");
       }
-      reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256 };
+      const architecture=review.architecture??"x64";
+      if (!["x86","x64"].includes(architecture) || (architecture==="x86") !== (review.packagingOnly===true)) throw new Error("The verified package architecture and purpose do not match.");
+      reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256, architecture, packagingOnly:review.packagingOnly===true };
       if (openMsix && !["ordinary", "classicAppContainer"].includes(review.mode)) {
         throw new Error("The verified replay has no supported packaging mode.");
       }
       setMsixReview({ ...reviewedCandidate, steps: review.steps, mode: review.mode }, openMsix);
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;
-      $("replayReviewMode").textContent = clean("Requested mode: " + mode + " · Scenario: " + review.scenarioId);
+      $("replayReviewMode").textContent = clean(packagingOnly()?"Measured x86 · Unsigned MSIX packaging only · Requested package mode: "+mode:"Requested mode: " + mode + " · Scenario: " + review.scenarioId);
       if (response.changes) {
         const labels = Object.keys(changeLabels).filter((key) => response.changes[key]).map((key) => changeLabels[key]);
         changes.textContent = labels.length ? "Changed: " + labels.join(", ") : "The verified package declarations are identical.";
@@ -606,7 +617,7 @@
       }
       pin.value = review.packageManifestSha256;
       $("replayReviewDetails").textContent = clean(JSON.stringify(review, null, 2));
-      status.textContent = baseline.value ? "Both packages verified." : "Candidate package verified.";
+      status.textContent = packagingOnly()?"Packaging source verified. No executable replay, signing verification or packaged runtime testing is supported.":baseline.value ? "Both packages verified." : "Candidate package verified.";
       result.classList.toggle("hidden", false);
     });
   }

@@ -25,33 +25,6 @@ function Assert-AiwPortableMsixPath([string]$Path) {
             $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)') { throw 'Unsupported or ambiguous payload path.' }
     }
 }
-function Assert-AiwMsixX64([string]$Path) {
-    $r = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
-    try {
-        if ($r.ReadUInt16() -ne 0x5a4d) { throw 'Missing PE DOS header.' }
-        $r.BaseStream.Position=60; $offset=$r.ReadInt32()
-        if ($offset -lt 64 -or $offset -gt $r.BaseStream.Length-26) { throw 'Invalid PE offset.' }
-        $r.BaseStream.Position=$offset
-        if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne 0x8664) { throw 'Selected executable is not an x64 PE.' }
-        $r.BaseStream.Position=$offset+22
-        $flags=$r.ReadUInt16()
-        if (-not ($flags -band 2) -or ($flags -band 0x2000) -or $r.ReadUInt16() -ne 0x20b) { throw 'Selected file is not a PE32+ executable image.' }
-    } finally { $r.Dispose() }
-}
-function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true) {
-    # Caller validates names before interpolation. No signing OID, extensions, services or implicit network grants.
-    $target=[Security.SecurityElement]::Escape('App\'+$Executable.Replace('/','\'))
-    $entry=if ($FullTrust) { 'Windows.FullTrustApplication' } else { 'windows.partialTrustApplication' }
-    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } else { '' }
-    $pub=[Security.SecurityElement]::Escape($Publisher)
-    "<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:uap='http://schemas.microsoft.com/appx/manifest/uap/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' IgnorableNamespaces='uap rescap'>
-<Identity Name='$Name' Publisher='$pub' Version='$Version' ProcessorArchitecture='x64'/>
-<Properties><DisplayName>$Name</DisplayName><PublisherDisplayName>$pub</PublisherDisplayName><Logo>Logo.png</Logo></Properties>
-<Dependencies><TargetDeviceFamily Name='Windows.Desktop' MinVersion='10.0.19041.0' MaxVersionTested='10.0.26100.0'/></Dependencies>
-<Resources><Resource Language='en-us'/></Resources>
-<Applications><Application Id='App' Executable='$target' EntryPoint='$entry'><uap:VisualElements DisplayName='$Name' Description='$Name' Square150x150Logo='Logo.png' Square44x44Logo='Logo.png' BackgroundColor='transparent'/></Application></Applications>
-<Capabilities>$cap</Capabilities></Package>"
-}
 function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
     Test-AiwPortableMsixLogicalArchive $Stream $Plan
 }

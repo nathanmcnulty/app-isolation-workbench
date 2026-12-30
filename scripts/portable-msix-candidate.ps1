@@ -44,6 +44,26 @@ public static class AiwMsixDirectoryPath {
         } finally { $directory.Dispose() }
     } finally { $rootHandle.Dispose() }
 }
+function Assert-AiwMsixArchitecture([string]$Path,[string]$Architecture) {
+    $held=[IO.File]::OpenRead($Path)
+    try { Assert-AiwMsixExecutableArchitecture $held $held.Length $Architecture }
+    finally { $held.Dispose() }
+}
+function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true,[string]$Architecture='x64') {
+    if ($Architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed package architecture.' }
+    # Caller validates names before interpolation. No signing OID, extensions, services or implicit network grants.
+    $target=[Security.SecurityElement]::Escape('App\'+$Executable.Replace('/','\'))
+    $entry=if ($FullTrust) { 'Windows.FullTrustApplication' } else { 'windows.partialTrustApplication' }
+    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } else { '' }
+    $pub=[Security.SecurityElement]::Escape($Publisher)
+    "<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:uap='http://schemas.microsoft.com/appx/manifest/uap/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' IgnorableNamespaces='uap rescap'>
+<Identity Name='$Name' Publisher='$pub' Version='$Version' ProcessorArchitecture='$Architecture'/>
+<Properties><DisplayName>$Name</DisplayName><PublisherDisplayName>$pub</PublisherDisplayName><Logo>Logo.png</Logo></Properties>
+<Dependencies><TargetDeviceFamily Name='Windows.Desktop' MinVersion='10.0.19041.0' MaxVersionTested='10.0.26100.0'/></Dependencies>
+<Resources><Resource Language='en-us'/></Resources>
+<Applications><Application Id='App' Executable='$target' EntryPoint='$entry'><uap:VisualElements DisplayName='$Name' Description='$Name' Square150x150Logo='Logo.png' Square44x44Logo='Logo.png' BackgroundColor='transparent'/></Application></Applications>
+<Capabilities>$cap</Capabilities></Package>"
+}
 # The caller must authenticate and retain the replay; never accept UI-provided manifest bytes.
 function Invoke-AiwPortableMsixCandidate {
     [CmdletBinding()]
@@ -85,7 +105,9 @@ function Invoke-AiwPortableMsixCandidate {
     if ($kit.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'Never use SDK tools from inside the replay package.'
     }
-    if ($source.project.application.architecture -cne 'x64') { throw 'Only reviewed x64 portable sources are supported.' }
+    $architecture = [string]$source.project.application.architecture
+    if ($architecture -cnotin @('x64','x86')) { throw 'Only reviewed x64 or x86 portable sources are supported.' }
+    if ($architecture -ceq 'x86' -and $source.compiled.schemaVersion -cne 'aiw.dev/compiled-x86-packaging-source/v0alpha1') { throw 'A reviewed x86 packaging-only source is required.' }
     $files = @($source.compiled.portableEntries | Where-Object kind -ceq file | ForEach-Object {
         $rel = [string]$_.relativePath
         Assert-AiwPortableMsixPath $rel
@@ -94,16 +116,16 @@ function Invoke-AiwPortableMsixCandidate {
     $launches = @($source.compiled.steps | Where-Object { $_.type -ceq 'launch' -and $_.path -ceq $Executable })
     if (@($launches | Where-Object { $_.arguments.Count -eq 0 }).Count -eq 0 -or @($files | Where-Object source -ceq $Executable).Count -ne 1 -or
         -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose an exact executable launched without arguments by the reviewed replay project.' }
-    Assert-AiwMsixX64 (Join-Path (Join-Path $root 'payload') $Executable)
+    Assert-AiwMsixArchitecture (Join-Path (Join-Path $root 'payload') $Executable) $architecture
     $fullTrust = $PackageMode -ieq 'FullTrust'
-    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust
+    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust $architecture
     # Preserve the original Windows manifest bytes whether the shared function
     # came from a CRLF checkout or LF embedded native transport.
     $manifest = $manifest.Replace([string][char]13+[char]10,[string][char]10).Replace([string][char]10,[string][char]13+[char]10)
     $utf8 = [Text.UTF8Encoding]::new($false)
     $manifestBytes = $utf8.GetBytes($manifest)
     $plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackage=$root; sourcePackageSha256=$PackageSha256; name=$Name;
-        publisher=$Publisher; version=$Version.ToString(); architecture='x64'; fullTrust=$fullTrust; executable=$Executable;
+        publisher=$Publisher; version=$Version.ToString(); architecture=$architecture; fullTrust=$fullTrust; executable=$Executable;
         payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
         verificationEngine=$VerificationEngine; verificationEngineSha256=$VerificationEngineSha256; makeAppxSha256=$kitPin; output=$out}
     $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
@@ -134,7 +156,7 @@ function Invoke-AiwPortableMsixCandidate {
             } finally { $inputStream.Dispose() }
             if ((Get-FileHash -LiteralPath $dst).Hash -ine $file.sha256 -or (Get-Item -LiteralPath $dst).Length -ne $file.size) { throw 'Source changed after review.' }
         }
-        Assert-AiwMsixX64 (Join-Path $stage ('App/'+$Executable))
+        Assert-AiwMsixArchitecture (Join-Path $stage ('App/'+$Executable)) $architecture
         [IO.File]::WriteAllBytes((Join-Path $stage 'AppxManifest.xml'),$manifestBytes)
         [IO.File]::WriteAllBytes((Join-Path $stage 'Logo.png'),$logoBytes)
         $scratch = Join-Path $owned 'candidate.msix'

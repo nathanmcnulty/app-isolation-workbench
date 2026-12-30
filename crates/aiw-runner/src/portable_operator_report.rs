@@ -77,6 +77,8 @@ pub struct WsbPortableOperatorPackageSource {
     pub manifest: aiw_probe::PortableContentManifest,
     pub standalone_exe: bool,
     pub executable: String,
+    /// From the retained compiled selection and independently held executable.
+    pub architecture: aiw_schema::ApplicationArchitecture,
     pub mode: AssessmentMode,
     pub run_id: String,
     pub project_revision_sha256: String,
@@ -446,8 +448,14 @@ pub fn with_verified_portable_operator_package_source<T>(
                     "Packaging requires a settled retained attempt with verified historical Sandbox cleanup".into(),
                 ));
             }
-            if operator.compiled.architecture != aiw_schema::ApplicationArchitecture::X64 {
-                return Err(RunnerError::Preparation("Unsigned MSIX packaging remains x64-only; x86 operator evidence does not establish packaging support".into()));
+            if !matches!(
+                operator.compiled.architecture,
+                aiw_schema::ApplicationArchitecture::X64 | aiw_schema::ApplicationArchitecture::X86
+            ) {
+                return Err(RunnerError::Preparation(
+                    "Unsigned MSIX packaging requires a supported reviewed x64 or x86 executable"
+                        .into(),
+                ));
             }
             if !operator.compiled.arguments.is_empty() {
                 return Err(RunnerError::Preparation(
@@ -459,6 +467,7 @@ pub fn with_verified_portable_operator_package_source<T>(
                 manifest: retained_operator_manifest(operator),
                 standalone_exe: operator.compiled.standalone_exe,
                 executable: operator.compiled.path.clone(),
+                architecture: operator.compiled.architecture,
                 mode: operator.compiled.mode,
                 run_id: report.run_id,
                 project_revision_sha256: report.project_revision_sha256,
