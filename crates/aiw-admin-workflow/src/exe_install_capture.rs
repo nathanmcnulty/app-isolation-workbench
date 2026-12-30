@@ -30,7 +30,7 @@ pub fn prepare_new_exe_install_capture(
     let observed = source_held.observation();
     // New legacy-install destination is an explicit capture profile, not an
     // architecture guess from the folder or from the installed payload.
-    let installer_architecture = if scope.is_machine_x86() {
+    let installer_architecture = if scope.allows_mixed_pe() {
         source_held
             .execution_architecture()
             .map_err(anyhow::Error::msg)?
@@ -39,7 +39,9 @@ pub fn prepare_new_exe_install_capture(
     };
     let identity =
         aiw_windows_platform::inspect_windows_sandbox_static().map_err(anyhow::Error::msg)?;
-    let description = if scope.is_current_user() {
+    let description = if scope.is_current_user() && scope.allows_mixed_pe() {
+        "Install as a fresh ordinary user in an offline Sandbox and capture one new LocalAppData\\Programs directory; measure x86/x64 executable candidates, with no separate installed application test."
+    } else if scope.is_current_user() {
         "Install as a fresh ordinary user in an offline Sandbox and capture one new LocalAppData\\Programs directory; no separate AIW application launch."
     } else if scope.is_machine_x86() {
         "Install in a fresh Sandbox and capture one new Program Files (x86) directory; measure x86/x64 executable candidates, with no separate installed application test."
@@ -187,6 +189,11 @@ pub fn prepare_installed_exe_operator(
         bail!("Choose a settled receipt-bound installer capture with matching evidence.");
     }
     let scope = prior.requested_scope;
+    if scope.allows_mixed_pe() {
+        bail!(
+            "This mixed-architecture scope is capture-only. Export a measured candidate for a separate portable assessment."
+        );
+    }
     let project =
         aiw_runner::installed_exe_operator_project_with_scope(input.project, task, scope)?;
     let run_id = format!("exe-installed-operator-{}", nonce());

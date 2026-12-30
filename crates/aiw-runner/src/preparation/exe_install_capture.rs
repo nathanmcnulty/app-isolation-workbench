@@ -31,7 +31,7 @@ pub struct WsbExeInstallCapture {
 
 impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
-        if self.compiled.scope.is_machine_x86() {
+        if self.compiled.scope.allows_mixed_pe() {
             MACHINE_X86_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
         } else if self.compiled.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
@@ -44,7 +44,7 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn start_schema(&self) -> &'static str {
-        if self.compiled.scope.is_machine_x86() {
+        if self.compiled.scope.allows_mixed_pe() {
             "aiw.dev/wsb-exe-install-capture-start/v5"
         } else if self.compiled.is_current_user_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-start/v4"
@@ -57,7 +57,7 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn import_schema(&self) -> &'static str {
-        if self.compiled.scope.is_machine_x86() {
+        if self.compiled.scope.allows_mixed_pe() {
             aiw_orchestrator::WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
         } else if self.compiled.is_current_user_installed_operator() {
             aiw_orchestrator::WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
@@ -138,7 +138,7 @@ impl WsbExeInstallCapture {
         };
         let intake =
             exe_capture_intake::HeldExeCaptureIntake::open(workspace, receipt, &self.staged)?;
-        if self.compiled.scope.is_machine_x86() {
+        if self.compiled.scope.allows_mixed_pe() {
             intake
                 .verify_execution_architecture(self.compiled.installer_execution_architecture())?;
         }
@@ -215,7 +215,7 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
             "Selected installer differs from reviewed EXE.".into(),
         ));
     }
-    if compiled.scope.is_machine_x86()
+    if compiled.scope.allows_mixed_pe()
         && source
             .execution_architecture()
             .map_err(WsbPreparationError::Contract)?
@@ -252,7 +252,7 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
             staged,
         };
         capture.validate(workspace.evidence())?;
-        if capture.compiled.scope.is_machine_x86() {
+        if capture.compiled.scope.allows_mixed_pe() {
             custody.verify_execution_architecture(
                 capture.compiled.installer_execution_architecture(),
             )?;
@@ -348,6 +348,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 current_user: capture.compiled.scope.is_current_user(),
                 machine_x86: capture.compiled.scope.is_machine_x86(),
+                current_user_mixed_pe: capture.compiled.scope.is_current_user_mixed_pe(),
                 installed_operator: capture.compiled.is_installed_operator(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
@@ -365,6 +366,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
                 capture.compiled.scope.is_current_user(),
                 capture.compiled.is_installed_operator(),
                 capture.compiled.scope.is_machine_x86(),
+                capture.compiled.scope.is_current_user_mixed_pe(),
             )
             .into(),
             TRUST_DELTA_MAPPINGS.into(),

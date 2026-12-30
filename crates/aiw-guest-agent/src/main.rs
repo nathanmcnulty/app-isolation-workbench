@@ -1861,16 +1861,21 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn machine_x86_exe_capture_v5_dispatches_only_at_fixed_request_path() {
+    fn mixed_pe_exe_capture_v5_dispatches_only_at_fixed_request_path() {
         use aiw_provider_wsb::exe_install_capture::{
             COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA, EXE_INSTALL_CAPTURE_REQUEST_PATH,
             ExeInstallCaptureGuestRequest, MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
         };
         // Synthetic reviewed input only, no installer/provider execution or guest path writes.
-        for architecture in ["x86", "x64"] {
+        for (scope, architecture) in [
+            ("machineProgramFilesX86", "x86"),
+            ("machineProgramFilesX86", "x64"),
+            ("currentUserLocalAppDataProgramsMixedPe", "x86"),
+            ("currentUserLocalAppDataProgramsMixedPe", "x64"),
+        ] {
             let mut capture = serde_json::json!({
                 "schemaVersion": COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA,
-                "scope": "machineProgramFilesX86",
+                "scope": scope,
                 "installerArchitecture": architecture,
                 "semanticSha256": "",
                 "scenarioId": "capture",
@@ -1883,7 +1888,7 @@ mod tests {
             let semantic = hex::encode(Sha256::digest(canonical_json_bytes(&capture).unwrap()));
             capture["semanticSha256"] = serde_json::Value::String(semantic);
             let request = ExeInstallCaptureGuestRequest::new(
-                "machine-x86-exe-capture",
+                "mixed-pe-exe-capture",
                 "12345678-1234-1234-1234-123456789abc",
                 &"1".repeat(64),
                 &"2".repeat(64),
@@ -1906,7 +1911,7 @@ mod tests {
                 GuestRequest::ExeInstallCapture(actual) => assert_eq!(*actual, request),
                 _ => panic!("x86 EXE capture dispatched to a different role"),
             }
-            let root = test_root("machine-x86-exe-wrong-request-path");
+            let root = test_root("mixed-pe-exe-wrong-request-path");
             let wrong = root.join("request.json");
             fs::write(&wrong, &bytes).unwrap();
             let error = match read_request(&wrong) {

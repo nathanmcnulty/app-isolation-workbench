@@ -1834,11 +1834,11 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
-test("measured Program Files (x86) EXE capture selects measured candidates and remeasures the protected export", async()=>{
+for(const scope of ["machineProgramFilesX86","currentUserLocalAppDataProgramsMixedPe"]) test(`measured ${scope} EXE capture selects measured candidates and remeasures the protected export`, async()=>{
   const source="C:\\installer.exe",agent="C:\\agent.exe",parent="C:\\evidence",output="C:\\export";
   const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
-  const scope="machineProgramFilesX86",entry="bin/legacy.exe",exported={sourcePath:"C:\\export\\candidate",entrypointRelativePath:entry,manifestSha256:manifest};
-  let snapshot={phase:"idle"},sent,installerArch="x86",wow64=true,entryArch="x86",exportArch="x64";
+  const currentUser=scope==="currentUserLocalAppDataProgramsMixedPe",entry="bin/legacy.exe",exported={sourcePath:"C:\\export\\candidate",entrypointRelativePath:entry,manifestSha256:manifest};
+  let snapshot={phase:"idle"},sent,installerArch="x86",wow64=true,entryArch="x86",exportArch="x64",accountComplete=true;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return {"assessment-exe":source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
@@ -1846,7 +1846,8 @@ test("measured Program Files (x86) EXE capture selects measured candidates and r
     if(name==="load_exe_install_capture")return {schemaVersion:"aiw.dev/wsb-exe-install-capture-report/v5",runId:"capture",requestedScope:scope,
       requestedInstallerArchitecture:installerArch,receiptSha256:receipt,evidenceRootHash:evidence,recordedOutcome:"insufficientEvidence",
       recordedCleanupVerified:true,evidenceStatus:"receiptBound",observation:{scope,sourceStaged:true,rootAbsentBefore:true,exitCode:0,jobEmpty:true,candidateScanComplete:true,
-        process:{token:{isElevated:true,integrity:{level:"high"}},...(wow64?{wow64Architecture:{processMachine:332,nativeMachine:34404}}:{})},
+        ...(currentUser?{standardContext:{userSid:"S-1-5-21-1-2-3-1001",administratorsEnabled:false,localAppData:"C:\\Users\\AiwStandardUser\\AppData\\Local"},accountCleanup:{environmentDestroyed:true,profileUnloaded:accountComplete,accountDeleted:true,errors:[]}}:{}),
+        process:{processSessionId:1,tokenSessionId:1,agentSessionId:1,token:currentUser?{userSid:"S-1-5-21-1-2-3-1001",isElevated:false,isAppContainer:false,integrity:{level:"medium",rid:8192}}:{isElevated:true,integrity:{level:"high"}},...(wow64?{wow64Architecture:{processMachine:332,nativeMachine:34404}}:{})},
         candidates:[{relativePath:entry,architecture:"x86",sha256:pin,sizeBytes:3},{relativePath:"bin/helper.exe",architecture:"x64",sha256:pin,sizeBytes:3}],
         capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{},{}],totalSizeBytes:6}}}};
     if(name==="export_exe_install_capture"){
@@ -1861,14 +1862,15 @@ test("measured Program Files (x86) EXE capture selects measured candidates and r
   set("assessmentIntakeMode","exeInstaller","change");await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");
   set("newMsiPin",pin);set("newMsiOperator","Lab Admin");set("exeInstallerRoot","Vendor");set("exeInstallerTimeout","300");
   set("exeInstallerArguments","[]");set("exeInstallerScope",scope,"change");
-  assert.match(element("exeInstallerRootLabel").textContent,/Program Files \(x86\)/);
+  assert.match(element("exeInstallerRootLabel").textContent,currentUser?/LocalAppData\\Programs/:/Program Files \(x86\)/);
   assert.equal(element("prepareNewMsi").disabled,false);await click("prepareNewMsi");
   assert.equal(sent.scope,scope);assert.equal(sent.installerArchitecture,undefined);
   snapshot={phase:"review",workflowId:"legacy-capture",review:{challengeId:"review",exactConfirmation:"approve",recipeJson:JSON.stringify({
     schemaVersion:"aiw.dev/exe-install-capture-review/v0alpha1",capture:{scope,installerArchitecture:"x86",arguments:[],rootRelativePath:"Vendor",installerSha256:pin,installerSizeBytes:3,timeoutSeconds:300},maxEntries:2048,maxBytes:268435456}),
     approvalJson:JSON.stringify({trustDeltas:["Reviewed x86 destination and installer"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Measured installer architecture: x86/);
-  assert.match(element("reviewExecution").textContent,/Program Files \(x86\)\\Vendor/);
+  assert.match(element("reviewExecution").textContent,currentUser?/LocalAppData\\Programs\\Vendor/:/Program Files \(x86\)\\Vendor/);
+  if(currentUser)assert.match(element("reviewExecution").textContent,/fresh ordinary user \(no elevation\)/);
   snapshot={phase:"completed",workflowId:"legacy-capture",result:{outcome:"verified",runId:"capture",workspace:"C:\\capture",
     exeInstallCapture:{project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
   wow64=false;await click("viewExeCaptureResults");
@@ -1877,8 +1879,11 @@ test("measured Program Files (x86) EXE capture selects measured candidates and r
   installerArch="x64";await click("viewExeCaptureResults");
   assert.equal(element("msiCaptureExportPanel").hidden,false);
   assert.equal(element("exeInstalledOperatorPanel").hidden,true);
-  installerArch="x86";wow64=true;await click("viewExeCaptureResults");
+  installerArch="x86";wow64=true;
+  if(currentUser){accountComplete=false;await click("viewExeCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);assert.match(element("msiCaptureSummary").textContent,/profile unloaded not verified/);accountComplete=true;}
+  await click("viewExeCaptureResults");
   assert.match(element("msiCaptureSummary").textContent,/1 measured x86, 1 measured x64.*WOW64\) observed/);
+  if(currentUser)assert.match(element("msiCaptureSummary").textContent,/elevated: no.*account deleted verified/);
   assert.equal(element("exeInstalledOperatorPanel").hidden,true);
   assert.match(element("exeCaptureEntry").children[0].textContent,/legacy\.exe \(x86\)/);
   assert.match(element("exeCaptureEntry").children[1].textContent,/helper\.exe \(x64\)/);

@@ -61,6 +61,7 @@ pub const MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
 pub const WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import/exe-install-capture/v5";
 pub const MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact measured x86 or x64 reviewed EXE installer and explicit arguments elevated in a fresh offline disposable Windows Sandbox, maps only separately staged ordinary bytes and archives download metadata on the host, measures actual I386-on-AMD64 for an x86 installer root, requires natural exit and empty owned job, captures only one reviewed initially absent Program Files (x86) subtree and independently measured x86/x64 PE candidates into bounded retained evidence; no host install, separate installed application test, MSI registration, automatic export, reboot, or compatibility/isolation claim; behavior outside the owned job is unmeasured";
+pub const CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact measured x86 or x64 reviewed EXE installer and explicit arguments as a fresh ordinary user in the interactive session of one offline disposable Windows Sandbox, with no elevation or machine-scope fallback; maps only separately staged ordinary bytes and keeps archived download metadata on the host; measures actual I386-on-AMD64 for an x86 installer root, requires same-user natural exit, empty owned job and verified account/profile cleanup; captures only one reviewed initially absent subtree of that user's LocalAppData Programs directory and independently measured x86/x64 PE candidates into bounded retained evidence; no host installation, separate installed application test, MSI registration, automatic export, reboot, or compatibility/isolation claim; behavior outside the owned job is unmeasured";
 pub const EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-install-capture/v1";
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
     "aiw.dev/run-plan/exe-install-capture/v2";
@@ -83,8 +84,11 @@ pub fn exe_install_capture_operation_trust_delta(
     current_user: bool,
     installed_operator: bool,
     machine_x86: bool,
+    current_user_mixed_pe: bool,
 ) -> &'static str {
-    if machine_x86 {
+    if current_user_mixed_pe {
+        CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA
+    } else if machine_x86 {
         MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA
     } else if installed_operator && current_user {
         CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA
@@ -206,6 +210,8 @@ pub enum PlannedAction {
         installed_operator: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         machine_x86: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        current_user_mixed_pe: bool,
         provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
         sandbox_plan_sha256: String,
         provider_sha256: String,
@@ -487,6 +493,9 @@ impl RunPlan {
                     action,
                     PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                         machine_x86: true,
+                        ..
+                    } | PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                        current_user_mixed_pe: true,
                         ..
                     }
                 )
@@ -4387,11 +4396,14 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
-    let has_machine_x86_exe_capture = plan.actions.iter().any(|action| {
+    let has_mixed_pe_exe_capture = plan.actions.iter().any(|action| {
         matches!(
             action,
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 machine_x86: true,
+                ..
+            } | PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                current_user_mixed_pe: true,
                 ..
             }
         )
@@ -4405,7 +4417,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
-    let expected_schema = if has_machine_x86_exe_capture {
+    let expected_schema = if has_mixed_pe_exe_capture {
         MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
     } else if has_installed_exe_operator && has_current_user_exe_capture {
         CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
@@ -4579,6 +4591,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 current_user,
                 installed_operator,
                 machine_x86,
+                current_user_mixed_pe,
                 provider_protocol,
                 sandbox_plan_sha256,
                 provider_sha256,
@@ -4610,6 +4623,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                     *current_user,
                                     *installed_operator,
                                     *machine_x86,
+                                    *current_user_mixed_pe,
                                 )
                         })
                         .count()
@@ -4620,6 +4634,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                             CURRENT_USER_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                             MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA,
+                            CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                         ]
                         .contains(&v.as_str())
@@ -4627,9 +4642,12 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                 *current_user,
                                 *installed_operator,
                                 *machine_x86,
+                                *current_user_mixed_pe,
                             )
                     })
-                    || (*machine_x86 && (*current_user || *installed_operator))
+                    || (*machine_x86
+                        && (*current_user || *installed_operator || *current_user_mixed_pe))
+                    || (*current_user_mixed_pe && (!*current_user || *installed_operator))
                 {
                     return Err(run_error(
                         "AIW_EXE_INSTALL_CAPTURE_BINDING_INVALID",
@@ -5000,6 +5018,7 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             current_user,
             installed_operator,
             machine_x86,
+            current_user_mixed_pe,
             sandbox_plan_sha256,
             provider_sha256,
             guest_agent_sha256,
@@ -5007,7 +5026,7 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
             ..
         } => (
-            if *machine_x86 {
+            if *machine_x86 || *current_user_mixed_pe {
                 WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
             } else if *installed_operator && *current_user {
                 WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
@@ -7270,6 +7289,7 @@ mod tests {
             current_user: false,
             installed_operator: false,
             machine_x86: false,
+            current_user_mixed_pe: false,
             provider_protocol: aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol(),
             sandbox_plan_sha256: "a".repeat(64),
             provider_sha256: "b".repeat(64),
@@ -7473,6 +7493,96 @@ mod tests {
                 .is_err()
             );
         }
+        let mut mixed_user_action = user_action.clone();
+        let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            current_user_mixed_pe,
+            ..
+        } = &mut mixed_user_action
+        else {
+            unreachable!()
+        };
+        *current_user_mixed_pe = true;
+        let mixed_trust = vec![CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA.into()];
+        let mixed_plan = make(
+            RunLifecycleKind::Assessment,
+            vec![mixed_user_action.clone()],
+            mixed_trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            mixed_plan.schema,
+            MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+        );
+        let mixed_wire = serde_json::to_value(&mixed_plan).unwrap();
+        assert_eq!(mixed_wire["actions"][0]["currentUser"], true);
+        assert_eq!(mixed_wire["actions"][0]["currentUserMixedPe"], true);
+        assert!(mixed_wire["actions"][0].get("machineX86").is_none());
+        assert!(
+            machine_wire["actions"][0]
+                .get("currentUserMixedPe")
+                .is_none()
+        );
+        assert!(user_wire["actions"][0].get("currentUserMixedPe").is_none());
+        assert_ne!(mixed_plan.hash().unwrap(), user_plan.hash().unwrap());
+        assert_ne!(mixed_plan.hash().unwrap(), x86_plan.hash().unwrap());
+        assert_eq!(
+            RunPlan::from_retained_value(mixed_wire)
+                .unwrap()
+                .hash()
+                .unwrap(),
+            mixed_plan.hash().unwrap()
+        );
+        let mixed_import = wsb_import(&mixed_plan);
+        assert_eq!(
+            mixed_import.schema_version,
+            WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        );
+        validate_wsb_import(&mixed_import, &mixed_plan).unwrap();
+        assert!(validate_wsb_import(&mixed_import, &x86_plan).is_err());
+        assert!(validate_wsb_import(&x86_import, &mixed_plan).is_err());
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![mixed_user_action.clone()],
+                user_trust.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![mixed_user_action.clone()],
+                x86_trust.clone()
+            )
+            .is_err()
+        );
+        for (user, machine, installed) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let mut incompatible = mixed_user_action.clone();
+            let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                current_user,
+                machine_x86,
+                installed_operator,
+                ..
+            } = &mut incompatible
+            else {
+                unreachable!()
+            };
+            *current_user = user;
+            *machine_x86 = machine;
+            *installed_operator = installed;
+            assert!(
+                make(
+                    RunLifecycleKind::Assessment,
+                    vec![incompatible],
+                    mixed_trust.clone()
+                )
+                .is_err()
+            );
+        }
         let machine_import = wsb_import(&plan);
         assert_eq!(
             machine_import.schema_version,
@@ -7604,6 +7714,7 @@ mod tests {
                 current_user,
                 installed_operator,
                 machine_x86,
+                current_user_mixed_pe,
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -7611,7 +7722,7 @@ mod tests {
                 workspace_identity_sha256,
                 ..
             } => (
-                if *machine_x86 {
+                if *machine_x86 || *current_user_mixed_pe {
                     WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
                 } else if *installed_operator && *current_user {
                     WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA

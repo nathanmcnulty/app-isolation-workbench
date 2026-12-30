@@ -94,8 +94,9 @@ relative directory and a bounded installation timeout. Choose **For everyone
 (Program Files)** for the existing elevated x64 machine install in the Sandbox,
 **For this user (LocalAppData\Programs)** for a fresh ordinary user without
 elevation and x64 installer, or **For everyone (Program Files (x86))** for a
-machine capture of one fresh subtree under that fixed root. The latter
-automatically measures a supported x86 or x64 installer PE from its held
+machine capture of one fresh subtree under that fixed root, or **For this user
+(LocalAppData\Programs, x86/x64 capture)** for an ordinary-user mixed-architecture
+capture. Both explicit mixed-PE scopes automatically measure a supported x86 or x64 installer PE from its held
 bytes; the selected root is not an architecture override. For an x86 installer
 the guest must also observe the actual held installer root as I386 on AMD64
 (WOW64). Enter only the relative folder (for example `Vendor\Application`);
@@ -126,9 +127,9 @@ timeout, incomplete scan or cleanup failure does not yield an exportable payload
 Results reopen the requested scope, the observed installer root token and
 current-user context/cleanup when available, candidate executable
 hashes and bounded archive, or the retained unsuccessful observations. The new
-Program Files (x86) capture independently measures both x86 and x64 executable
-candidates, regardless of installer architecture. That root is capture-only and
-does not offer **Test installed app**. The older capture paths stay x64. The
+Program Files (x86) and current-user mixed-PE capture scopes independently
+measure both x86 and x64 executable candidates, regardless of installer
+architecture. Both scopes are capture-only and neither offers **Test installed app**. The older capture paths stay x64. The
 administrator chooses a measured candidate from the completed result and
 exports the verified closed subtree to a fresh protected directory. From there
 the normal **portable application** Assess, Compare and unsigned MSIX paths
@@ -800,7 +801,7 @@ coverage transfers.
 
 ### Test an application in its installed context
 
-From a verified **machine Program Files or current-user EXE capture** result (not the separate capture-only Program Files (x86) scope), select the measured x64
+From a verified **machine Program Files or current-user EXE capture** result (not the separate capture-only Program Files (x86) or LocalAppData Programs mixed-PE scopes), select the measured x64
 executable and choose **Test installed app**. Enter the intended task and any
 known exact launch arguments; the default window wait and use time are editable.
 The next review binds the retained installer, its installer arguments, the prior
@@ -850,9 +851,10 @@ The disposable x64 Windows guest separately verifies the actual x86 root
 through the observed WOW64 process and native machine pair. A requested x86
 architecture alone does not establish a successful root measurement. Results
 retain the standard window, natural exit, token and cleanup facts; the same task
-can be repeated in the other mode. No x86 unattended/basic assessment,
-executable assessment replay is supported. The separate machine EXE capture
-workflow can capture reviewed x86 or x64 candidates from Program Files (x86). From settled
+can be repeated in the other mode. Neither x86 unattended/basic assessment nor executable assessment replay is
+supported. Use the [separate EXE installer capture workflow](#capture-files-from-an-offline-exe-installer)
+for reviewed mixed-PE candidates from Program Files (x86) or the fresh ordinary
+user's LocalAppData\Programs. From settled
 operator Results, use **Package this assessed application** to prepare an
 unsigned x86 MSIX packaging source. AIW rechecks the held executable and exact
 source inventory; the package architecture is measured, not entered by the
