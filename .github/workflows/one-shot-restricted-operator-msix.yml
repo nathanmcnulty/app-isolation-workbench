@@ -96,6 +96,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CLI control build failed' }
           . .\scripts\local-directory.ps1
           . .\scripts\portable-msix-verification.ps1
+          . .\scripts\machine-sdk.ps1
           # Prefer an already-qualified installed kit. If the hosted image drifts,
           # supply an immutable official 28000 kit in this non-credentialed,
           # disposable build job only. Never modify the operator's SDK.
