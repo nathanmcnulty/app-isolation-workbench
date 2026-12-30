@@ -36,7 +36,7 @@ On December 30, 2026, [run 52656827354](https://github.com/nathanmcnulty/app-iso
 
 Source: `dbdde3df4bf799c91be8f0eae7625d733cccd9d3`. This was a signing verification, not an installation, isolation assessment or release. The one-time workflow was retired; normal verification needs no access to this signing identity.
 
-For a verified full-trust or restricted candidate's next standalone development test (root-token observation, not an isolation claim), see [Test a signed MSIX in the disposable worker](SIGNED-MSIX-LIFECYCLE.md).
+For the next step, use Workbench's **Prepare test package** for either verified mode on a separate test PC, or see the [signed MSIX test workflow](SIGNED-MSIX-LIFECYCLE.md). Root-token observation is not a broad isolation claim.
 
 ### Restricted AppContainer control
 

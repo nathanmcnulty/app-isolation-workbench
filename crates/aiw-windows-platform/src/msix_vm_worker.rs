@@ -222,6 +222,13 @@ fn collect(root: &Path, destination: &Path) -> Result<BTreeMap<String, Vec<u8>>>
 
 pub fn run() -> Result<()> {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.first().is_some_and(|op| op == "worker-id") {
+        if arguments.len() != 1 {
+            return Err("worker-id takes no arguments".into());
+        }
+        println!("{}", crate::observe_msix_worker_id()?);
+        return Ok(());
+    }
     if arguments
         .first()
         .is_some_and(|op| op == "candidate-lifecycle")

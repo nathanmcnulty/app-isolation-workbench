@@ -13,7 +13,7 @@ $result=[ordered]@{
  requestSha256=$inputData.requestSha256
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
- workerUuid=$request.workerUuid
+ workerUuid=$request.workerUuid; observedWorkerUuid=$null
  status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
  installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
  activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;expectedAppContainerSid=$null;restrictedCapabilityEvidence=$null;observedRootTokenMode=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
@@ -33,7 +33,8 @@ $ownedRegistration=$null
 $activation=$null
 $runtimeMatched=$false
 try {
- if((Get-CimInstance Win32_ComputerSystemProduct).UUID -ine $request.workerUuid){throw 'Wrong disposable worker.'}
+ $result.observedWorkerUuid=([string](Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).UUID).ToLowerInvariant()
+ if($result.observedWorkerUuid -cne $request.workerUuid){throw 'Wrong test PC.'}
  $current=[Diagnostics.Process]::GetCurrentProcess()
  try {
   $operator=[AiwMsixNative]::Observe($current.Handle)
