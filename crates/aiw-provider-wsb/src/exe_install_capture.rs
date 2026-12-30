@@ -1271,7 +1271,7 @@ pub(crate) mod tests {
         assert!(user_result.current_user_same_logon_verified());
         assert!(user_result.passed());
         user_result.validate_for(&user_request).unwrap();
-        for invalid in 0..8 {
+        for invalid in 0..9 {
             let mut drift = user_result.clone();
             match invalid {
                 0 => drift.installer_authentication_id = None,
@@ -1300,6 +1300,20 @@ pub(crate) mod tests {
                         drift.account_cleanup.clone().unwrap()
                 }
                 6 => drift.account_cleanup.as_mut().unwrap().account_deleted = None,
+                7 => {
+                    drift
+                        .operator
+                        .as_mut()
+                        .unwrap()
+                        .process
+                        .as_mut()
+                        .unwrap()
+                        .wow64_architecture =
+                        Some(crate::operator_execution::Wow64ArchitectureObservation {
+                            process_machine: 0x014c,
+                            native_machine: 0x8664,
+                        })
+                }
                 _ => drift.process.as_mut().unwrap().token.is_elevated = true,
             }
             assert!(
@@ -1322,6 +1336,16 @@ pub(crate) mod tests {
         user_failed.error = Some("Selected application not available".into());
         assert!(!user_failed.passed());
         user_failed.validate_for(&user_request).unwrap();
+        // A known pre-creation platform refusal may still retain the exact
+        // selected candidate and verified sole installer-account cleanup;
+        // no app process, LUID, window, natural exit or job fact is invented.
+        let mut refused = user_failed.clone();
+        refused.operator.as_mut().unwrap().selected =
+            user_result.operator.as_ref().unwrap().selected.clone();
+        refused.error = Some("Primary process creation refused before a child existed".into());
+        assert!(!refused.passed());
+        assert!(!refused.current_user_same_logon_verified());
+        refused.validate_for(&user_request).unwrap();
         let legacy_wire = serde_json::to_value(&result).unwrap();
         assert!(legacy_wire.get("installerAuthenticationId").is_none());
         assert!(legacy_wire["operator"].get("authenticationId").is_none());
