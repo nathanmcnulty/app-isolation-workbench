@@ -1598,6 +1598,11 @@ mod tests {
             archive_size_bytes: 512,
         };
         let observed = crate::CurrentUserMsiCaptureObservation {
+            job_empty: true,
+            process_session_id: 1,
+            token_session_id: 1,
+            agent_session_id: 1,
+            installer_image_path: crate::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.into(),
             root_absent_before: true,
             candidate_scan_complete: true,
             candidates: vec![crate::InstalledExeCandidate {
@@ -1630,6 +1635,26 @@ mod tests {
             !result.successful(),
             "install capture is not a launched application assessment"
         );
+        for change in 0..5 {
+            let mut wrong = result.clone();
+            let observed = wrong.current_user_capture.as_mut().unwrap();
+            match change {
+                0 => observed.job_empty = false,
+                1 => observed.process_session_id = 2,
+                2 => observed.token_session_id = 2,
+                3 => observed.agent_session_id = 0,
+                _ => observed.installer_image_path = r"C:\Windows\Temp\msiexec.exe".into(),
+            }
+            assert!(wrong.validate_for_request(&request).is_err());
+        }
+        let mut wrong = result.clone();
+        {
+            let observed = wrong.current_user_capture.as_mut().unwrap();
+            observed.process_session_id = 0;
+            observed.token_session_id = 0;
+            observed.agent_session_id = 0;
+        }
+        assert!(wrong.validate_for_request(&request).is_err());
         let mut wrong = result.clone();
         wrong.current_user_capture = None;
         assert!(wrong.validate_for_request(&request).is_err());

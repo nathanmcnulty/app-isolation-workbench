@@ -37,6 +37,7 @@ pub const CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha6";
 pub const CURRENT_USER_MSI_CAPTURE_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha10";
+pub const CURRENT_USER_MSI_CLIENT_IMAGE_PATH: &str = r"C:\Windows\System32\msiexec.exe";
 const REVIEWED_MSI_ARTIFACT_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha8";
 pub const MAX_MSI_LAUNCH_CANDIDATES: usize = 32;
@@ -591,6 +592,11 @@ pub struct ImportedMsiScenarioResult {
 #[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentUserMsiCaptureObservation {
+    pub job_empty: bool,
+    pub process_session_id: u32,
+    pub token_session_id: u32,
+    pub agent_session_id: u32,
+    pub installer_image_path: String,
     pub root_absent_before: bool,
     pub candidate_scan_complete: bool,
     pub candidates: Vec<crate::InstalledExeCandidate>,
@@ -598,7 +604,14 @@ pub struct CurrentUserMsiCaptureObservation {
 }
 impl CurrentUserMsiCaptureObservation {
     fn validate(&self, payload: &MsiCapturedPayload) -> Result<(), ImportedMsiRequestError> {
-        if !self.root_absent_before
+        if !self.job_empty
+            || self.agent_session_id == 0
+            || self.process_session_id != self.agent_session_id
+            || self.token_session_id != self.agent_session_id
+            || !self
+                .installer_image_path
+                .eq_ignore_ascii_case(CURRENT_USER_MSI_CLIENT_IMAGE_PATH)
+            || !self.root_absent_before
             || !self.candidate_scan_complete
             || self.account_cleanup.environment_destroyed != Some(true)
             || self.account_cleanup.profile_unloaded != Some(true)
