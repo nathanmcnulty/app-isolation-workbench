@@ -56,6 +56,14 @@
   const msixTestMode = $("msixTestMode");
   const msixTestOperatorSeconds = $("msixTestOperatorSeconds");
   const msixTestOperatorTask = $("msixTestOperatorTask");
+  const artifactForm = window.AiwOperatorArtifactForm("msixTestArtifact", {
+    get:$, clean,
+    pick:(_button, apply) => withBusy(async () => {
+      try { apply(await invoke("choose_input", {kind:"assessment-input"})); }
+      catch (error) { $("msixTestPackageStatus").textContent = clean(error?.message || error); }
+    }),
+    changed:() => testSelectionChanged()
+  });
   function requestedMsixOperatorUse() {
     if (msixTestMode.value !== "operator") return null;
     const timeoutSeconds = Number(msixTestOperatorSeconds.value);
@@ -80,6 +88,7 @@
   }
   function clearSignedProof() {
     signedProof = null;
+    artifactForm.reset();
     clearTestHandoff();
     $("signedMsixProof").classList.toggle("hidden", true);
     $("signedMsixProofSummary").textContent = "";
@@ -196,9 +205,10 @@
     const operatorMode = msixTestMode.value === "operator";
     $("msixTestOperatorFields").classList.toggle("hidden", !operatorMode);
     msixTestOperatorSeconds.disabled = msixTestOperatorTask.disabled = workerId.disabled || !operatorMode;
+    artifactForm.update(operatorMode, workerId.disabled);
     $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim()) ||
-      requestedMsixOperatorUse() === undefined;
+      requestedMsixOperatorUse() === undefined || !artifactForm.ready();
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
     $("openMsixTestResult").disabled = busy || !invoke || !testFolder.value || !testResult.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
@@ -402,20 +412,30 @@
     const expectedSignedSha256 = signedProof.signedSha256;
     const operatorUse = requestedMsixOperatorUse();
     if (operatorUse === undefined) return;
+    const artifact = artifactForm.selection();
     return withBusy(async () => {
       try {
-        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse});
+        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse, ...(artifact ? {artifact} : {})});
         if (!handoff) return; // A cancelled output picker changes nothing.
         clearTestHandoff();
         const actualOperator = handoff.operatorUse ?? null;
+        const checkedFile = handoff.operatorArtifact ?? null;
         if ((operatorUse === null ? actualOperator !== null :
             actualOperator?.timeoutSeconds !== operatorUse.timeoutSeconds || actualOperator?.task !== operatorUse.task) ||
+            (artifact === null ? checkedFile !== null :
+              checkedFile?.output?.leaf !== artifact.outputLeaf || !!checkedFile.input !== !!artifact.input ||
+              handoff.operatorArtifactDataSubpath !== "LocalState\\AIW\\Scenario") ||
             handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
             handoff.fullTrust !== request.receipts.review.plan.fullTrust || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
           throw new Error("No matching test package receipt returned. Inspect the selected output.");
         }
         $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + (handoff.fullTrust ? "Full-trust MSIX" : "AppContainer") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
         $("msixTestPackageTask").textContent = operatorUse ? clean("Use it myself: " + operatorUse.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + operatorUse.task + ". Close normally.") : "Basic open and close.";
+        if (checkedFile) {
+          const input = checkedFile.input ? "Open " + checkedFile.input.leaf + ". " : "";
+          $("msixTestPackageTask").textContent += clean(" In the app's own %LOCALAPPDATA%\\Packages\\<package family>\\LocalState\\AIW\\Scenario folder: " + input +
+            "Save " + checkedFile.output.leaf + " (expected " + checkedFile.output.sizeBytes + " bytes, SHA-256 " + checkedFile.output.sha256 + "). Return the report and operator-output.bin together if the file check passes.");
+        }
         $("msixTestPackageCommand").value = ".\\aiw-msix-worker.exe candidate-lifecycle (Join-Path $PWD 'request.json') " + handoff.requestSha256 + " (Join-Path $PWD 'signed.msix')";
         $("msixTestPackageHandoff").classList.toggle("hidden", false);
         $("msixTestPackageStatus").textContent = "Test package prepared. No installation or execution has occurred.";
@@ -471,6 +491,12 @@
             " | Limit: " + request.operatorUse.timeoutSeconds + "s | " + window + " | " + close);
         } else {
           $("msixTestResultTask").textContent = "Basic open and close.";
+        }
+        if (request.operatorArtifact) {
+          const output = result.status === "passed" ? result.verifiedArtifact?.output : null;
+          $("msixTestResultTask").textContent += clean(output ?
+            " | Saved file matched: " + output.leaf + " (" + output.sizeBytes + " bytes; SHA-256 " + output.sha256 + ")." :
+            " | No verified saved file was accepted.");
         }
         $("msixTestResultCleanup").textContent = clean("Registration cleanup: " + (result.cleanup?.registrationAbsent === true ? "Removed" :
           result.cleanup?.registrationAbsent === false ? "Still present" : "Unverified") + ". Broader isolation was not tested.");

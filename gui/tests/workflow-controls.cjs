@@ -44,7 +44,7 @@ test("generic retained results use only the read-only load action", async () => 
       querySelectorAll: () => [],
     },
     window: {
-      AiwDisplay: display,
+      AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display,
       __TAURI__: { core: { invoke: async (name, args) => {
         calls.push({ name, args });
         return snapshot;
@@ -94,7 +94,7 @@ async function retainedResultsFixture(invoke, includeReplayReview = false) {
         replaceChildren(...children) { this.children = children; }, set innerHTML(_) { throw new Error("HTML injection"); } }),
       querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [],
     },
-    window: { AiwDisplay: display, AiwPortableMsix: require("../ui/portable-msix-handoff.js"), __TAURI__: { core: { invoke: async (name, args) => {
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, AiwPortableMsix: require("../ui/portable-msix-handoff.js"), __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
       return invoke(name, args);
     } } } },
@@ -1112,7 +1112,7 @@ test("MSIX selects its own file path and keeps editing and recovery under backen
   const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
   const radios=[{value:"msix",handlers:{},addEventListener(event,handler){this.handlers[event]=handler;}}];
   const calls=[],intervals=[];let snapshot={phase:"idle",workflowId:null};
-  const context={document:{getElementById:element,querySelector:()=>({value:"msix"}),querySelectorAll:()=>radios},window:{AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{calls.push({name,args});if(name==="choose_input")return "C:\\input\\application.msix";return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
+  const context={document:{getElementById:element,querySelector:()=>({value:"msix"}),querySelectorAll:()=>radios},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{calls.push({name,args});if(name==="choose_input")return "C:\\input\\application.msix";return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);
   await new Promise(setImmediate);radios[0].handlers.change();
   await element("chooseInstaller").handlers.click();assert.equal(calls.at(-1).args.kind,"msix");
@@ -1144,7 +1144,7 @@ test("verified transfer restores destination selection after a busy action", asy
       querySelector: () => ({ value: "interactive" }),
       querySelectorAll: () => [],
     },
-    window: { AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name) => {
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name) => {
       if (name === "prepare_workflow") snapshot = { phase: "preparing", workflowId: "first" };
       return snapshot;
     } } } },
@@ -1179,7 +1179,7 @@ test("review overview stays inert, preserves expanded details, and resets on a n
   const intervals = [], calls = [];
   const context = {
     document: { getElementById: element, querySelector: () => ({ value: "bambu" }), querySelectorAll: () => [] },
-    window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => { calls.push({ name, args }); return snapshot; } } } },
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => { calls.push({ name, args }); return snapshot; } } } },
     setInterval: (callback) => intervals.push(callback),
   };
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
@@ -1277,7 +1277,7 @@ test("Bambu mode selects the EXE path and dispatches the fixed workflow without 
       querySelector: () => ({ value: selectedKind }),
       querySelectorAll: () => radios,
     },
-    window: { AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name, args) => {
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
       if (name === "choose_input") return "C:\\input\\BambuStudio.exe";
       if (name === "prepare_workflow") snapshot = { phase: "preparing", workflowId: "bambu-run" };
@@ -1316,7 +1316,7 @@ test("paired workflow drops installer inputs, fences stale polling and serialize
   };
   let snapshot={phase:"idle",workflowId:null}, heldPoll=null, releaseAction=null;
   const context={document:{getElementById:element,querySelector:()=>({value:"paired"}),querySelectorAll:()=>[]},
-    window:{AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
+    window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
       calls.push({name,args});
       if(name==="get_state") { if(heldPoll) { const held=heldPoll; heldPoll=null; return held.promise; } return snapshot; }
       if(name==="prepare_workflow") { await new Promise(resolve=>releaseAction=resolve); snapshot={phase:"preparing",workflowId:"owned-pair"}; }
@@ -1366,7 +1366,7 @@ test("paired workflow drops installer inputs, fences stale polling and serialize
 test("phase transitions focus their destination without stealing focus on repeated polls", async () => {
   const elements=new Map(),intervals=[];let focused=null,snapshot={phase:"idle",workflowId:null},fail=false,view="workflowView";
   const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},focus(){focused=id;},click(){if(id==="workflowView"||id==="resultsView")view=id;},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
-  const context={document:{getElementById:element,querySelector:()=>({value:"paired"}),querySelectorAll:()=>[]},window:{AiwDisplay:display,__TAURI__:{core:{invoke:async()=>{if(fail)throw new Error("synthetic failure");return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
+  const context={document:{getElementById:element,querySelector:()=>({value:"paired"}),querySelectorAll:()=>[]},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async()=>{if(fail)throw new Error("synthetic failure");return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);await new Promise(setImmediate);
   const poll=intervals.find(callback=>callback.name==="poll");
   snapshot={phase:"review",workflowId:"owned",review:{challengeId:"exact",recipeJson:"{}",planJson:"{}",approvalJson:"{}",exactConfirmation:"approve exact"}};

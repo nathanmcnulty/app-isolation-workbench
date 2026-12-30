@@ -82,16 +82,14 @@
     const guided = () => value("assessmentIntakeMode") === "portable";
     const operatorMode = () => guided() && value("portableCheckKind") === "operator";
     const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry"));
-    let artifactInput = null, artifactReference = null;
-    const artifactEnabled = $("portableArtifactEnabled"), artifactLeaf = $("portableArtifactLeaf");
-    const artifactReady = () => !artifactEnabled.checked || !!artifactReference && !!artifactLeaf.value.trim();
-    const clearArtifact = () => {
-      artifactEnabled.checked = false; artifactInput = artifactReference = null;
-      artifactLeaf.value = $("portableArtifactInput").value = $("portableArtifactReference").value = "";
-    };
+    const artifactForm = window.AiwOperatorArtifactForm("portableArtifact", {
+      get:$, clean,
+      pick:(_button, apply) => withControls("assessmentPreparationStatus", async () => apply(await call("choose_input", {kind:"assessment-input"}))),
+      changed:() => editPreparation()
+    });
     const operatorReady = () => operatorSelected() &&
       /^\d+$/.test(value("portableOperatorSeconds")) && Number(value("portableOperatorSeconds")) >= 30 &&
-      Number(value("portableOperatorSeconds")) <= 600 && artifactReady();
+      Number(value("portableOperatorSeconds")) <= 600 && artifactForm.ready();
     let observed = null;
     let previewReady = false;
     let exported = null;
@@ -144,12 +142,7 @@
       $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || !observed?.executables.includes(value("portableEntry"));
       show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
-      const artifactActive = operatorMode() && artifactEnabled.checked;
-      show("portableArtifactPanel", artifactActive);
-      artifactEnabled.disabled = disabled || !operatorMode();
-      for (const id of ["choosePortableArtifactInput", "choosePortableArtifactReference", "portableArtifactLeaf"])
-        $(id).disabled = disabled || !artifactActive;
-      $("clearPortableArtifactInput").disabled = disabled || !artifactActive || !artifactInput;
+      artifactForm.update(operatorMode(), disabled);
       show("savePortableCheck", !operatorMode());
       show("assessmentPreparation", previewReady || operatorSelected());
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
@@ -203,7 +196,7 @@
       show("previewAssessment", !guided());
     };
     $("assessmentIntakeMode").addEventListener("change", () => {
-      forgetDraft(); forgetInspection(); clearArtifact();
+      forgetDraft(); forgetInspection(); artifactForm.reset();
       paths.source = ""; $("assessmentSource").value = "";
       visibleIntake(); updateControls();
       text("assessmentPreviewStatus", guided() ? "Choose a portable folder or standalone executable." : "Choose the project, settings, and application source.");
@@ -260,7 +253,7 @@
         paths[key] = selected;
         if (key === "source") {
           portableSource = kind === "workspace";
-          if (guided()) { forgetInspection(); forgetDraft(); clearArtifact(); }
+          if (guided()) { forgetInspection(); forgetDraft(); artifactForm.reset(); }
         }
         $(input).value = clean(selected);
         reset();
@@ -277,24 +270,6 @@
       }));
     }
     for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", editPreparation);
-    for (const [button, isInput] of [["choosePortableArtifactInput", true], ["choosePortableArtifactReference", false]]) {
-      $(button).addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
-        const selected = await call("choose_input", { kind: "assessment-input" });
-        if (!selected || !operatorMode() || !artifactEnabled.checked) return;
-        if (isInput) {
-          artifactInput = selected; $("portableArtifactInput").value = clean(selected);
-        } else {
-          artifactReference = selected; $("portableArtifactReference").value = clean(selected);
-          artifactLeaf.value = selected.split(/[\\/]/).pop() || "";
-        }
-        editPreparation();
-      }));
-    }
-    $("clearPortableArtifactInput").addEventListener("click", () => {
-      if ($("clearPortableArtifactInput").disabled) return;
-      artifactInput = null; $("portableArtifactInput").value = ""; editPreparation();
-    });
-    for (const field of [artifactEnabled, artifactLeaf]) field.addEventListener("input", editPreparation);
     const previewCurrent = async () => {
       if (!ready()) return;
       reset();
@@ -341,7 +316,7 @@
     $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
     window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
       $("assessmentIntakeMode").value="portable"; visibleIntake();
-      forgetDraft(); forgetInspection(); clearArtifact(); paths.source=exported.sourcePath; portableSource=true;
+      forgetDraft(); forgetInspection(); artifactForm.reset(); paths.source=exported.sourcePath; portableSource=true;
       $("assessmentSource").value=clean(paths.source);
       $("workflowView").click();
       await inspectCurrent(exported);
@@ -389,10 +364,11 @@
       const previousId = state.current?.workflowId;
       text("assessmentPreparationStatus", "Preparing the assessment…");
       const common = {...preparation, guestAgentSha256:value("assessmentAgentSha256").toLowerCase(),operator:value("assessmentOperator")};
+      const artifact = artifactForm.selection();
       const accepted = operatorMode() ? await action("prepare_portable_operator_session", {
         ...common, source:paths.source, kind:portableSource?"folder":"exe", manifestSha256:observed.manifestSha256,entry:value("portableEntry"),
         seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask"),mode:value("portableMode"),
-        ...(artifactEnabled.checked ? {artifact:{input:artifactInput,expectedReference:artifactReference,outputLeaf:artifactLeaf.value.trim()}} : {})
+        ...(artifact ? {artifact} : {})
       }, "assessmentPreparationStatus") : await action("prepare_application_assessment", {
         ...paths, ...common, inputs:Object.fromEntries(fixtures.map(({ id,path })=>[id,path]))
       }, "assessmentPreparationStatus");
@@ -641,9 +617,11 @@
     function clearCaptureExport() {
       captureExported = null; show("assessMsiCapture",false); text("msiCaptureExportStatus","");
     }
-    const artifactEnabled = $("msiTestArtifactEnabled"), artifactLeaf = $("msiTestArtifactLeaf");
-    let artifactInput = null, artifactReference = null;
-    const artifactInputButton = $("chooseMsiTestArtifactInput"), artifactReferenceButton = $("chooseMsiTestArtifactReference"), artifactClear = $("clearMsiTestArtifactInput");
+    const artifactForm = window.AiwOperatorArtifactForm("msiTestArtifact", {
+      get:$, clean,
+      pick:(button, apply) => withControls(button, async () => apply(await call("choose_input", {kind:"assessment-input"}))),
+      changed:() => {text("msiTestStatus", ""); controls();}
+    });
     function clearExport() {
       revision++;
       exported = null;
@@ -677,18 +655,14 @@
       const locked = !invoke || busy || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const field of [testMode, testMinutes, testTask, testOperator, captureRoot]) field.disabled = !!locked || !source;
-      const artifact = interactive && artifactEnabled.checked;
-      show("msiTestArtifactPanel", !!artifact);
-      artifactEnabled.disabled = !!locked || !source || !interactive;
-      artifactInputButton.disabled = artifactReferenceButton.disabled = artifactLeaf.disabled = !!locked || !source || !artifact;
-      artifactClear.disabled = !!locked || !source || !artifact || !artifactInput;
+      artifactForm.update(interactive, !!locked || !source);
       const seconds = Number(testMinutes.value) * 60;
       testButton.disabled = !!locked || !source || !entry.value || !testOperator.value.trim() ||
         !["openAndClose","useItMyself","capture"].includes(testMode.value) ||
         (capture && !captureRoot.value) ||
         (interactive && (!Number.isSafeInteger(seconds) || seconds < 30 || seconds > 600 ||
           !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
-        (!!artifact && (!artifactReference || !artifactLeaf.value.trim()));
+        !artifactForm.ready();
       run.disabled = hash.disabled = !invoke || busy;
       discovery.disabled = open.disabled = captureOpen.disabled = !invoke || busy || !ready();
       $("chooseMsiCaptureParent").disabled = !captureSource || busy;
@@ -712,9 +686,7 @@
       testMode.value = "openAndClose";
       testMinutes.value = "2";
       testTask.value = "";
-      artifactEnabled.checked = false;
-      artifactInput = artifactReference = null;
-      artifactLeaf.value = $("msiTestArtifactInput").value = $("msiTestArtifactReference").value = "";
+      artifactForm.reset();
       text("msiTestStatus", "");
       show("msiExportPanel", false);
       $("msiDiscoveryCandidates").replaceChildren();
@@ -768,19 +740,7 @@
     for (const field of [entry, mode, scenario, folder]) {
       field.addEventListener("input", () => { clearExport(); controls(); });
     }
-    artifactInputButton.addEventListener("click", () => withControls(artifactInputButton, async () => {
-      const selected = await call("choose_input", {kind:"assessment-input"});
-      if (!selected) return;
-      artifactInput = selected; $("msiTestArtifactInput").value = clean(selected);
-    }));
-    artifactReferenceButton.addEventListener("click", () => withControls(artifactReferenceButton, async () => {
-      const selected = await call("choose_input", {kind:"assessment-input"});
-      if (!selected) return;
-      artifactReference = selected; $("msiTestArtifactReference").value = clean(selected);
-      artifactLeaf.value = selected.split(/[\\/]/).pop() || "";
-    }));
-    artifactClear.addEventListener("click", () => { if (artifactClear.disabled) return; artifactInput = null; $("msiTestArtifactInput").value = ""; controls(); });
-    for (const field of [entry, testMode, testMinutes, testTask, testOperator, artifactEnabled, artifactLeaf, captureRoot]) {
+    for (const field of [entry, testMode, testMinutes, testTask, testOperator, captureRoot]) {
       field.addEventListener("input", () => { text("msiTestStatus", ""); controls(); });
     }
     testButton.addEventListener("click", () => withControls(testButton, async () => {
@@ -794,8 +754,9 @@
         ? {type:"useItMyself", timeoutSeconds: Number(testMinutes.value) * 60, task:testTask.value.trim()}
         : {type:"openAndClose"};
       const inputs = {...source, entryPoint:entry.value, check, operator:testOperator.value.trim()};
-      if (testMode.value === "useItMyself" && artifactEnabled.checked) {
-        inputs.artifact = {input:artifactInput, expectedReference:artifactReference, outputLeaf:artifactLeaf.value.trim()};
+      const artifact = artifactForm.selection();
+      if (artifact) {
+        inputs.artifact = artifact;
       }
       text("msiTestStatus", "Preparing a fresh Sandbox test for review. Nothing has started.");
       await action("prepare_reviewed_msi_launch", { inputs }, "msiTestStatus");
