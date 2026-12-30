@@ -176,6 +176,7 @@ impl OperatorGuestArtifact {
                 &self.scenario,
                 &input.leaf,
                 aiw_provider_wsb::MAX_OPERATOR_ARTIFACT_BYTES,
+                true,
             )?
             .ok_or("reviewed operator input missing before application launch")?;
             if bytes.len() as u64 != input.size_bytes || sha256(&bytes) != input.sha256 {
@@ -197,6 +198,7 @@ impl OperatorGuestArtifact {
             &self.scenario,
             &output.leaf,
             aiw_provider_wsb::MAX_OPERATOR_ARTIFACT_BYTES,
+            true,
         )?
         .ok_or("reviewed operator artifact missing after application close")?;
         self.revalidate()?;
@@ -425,8 +427,9 @@ impl FixedGuestDocument {
     /// explicit byte bound and before/after identity checks.
     pub(crate) fn read_bounded(&self, maximum_bytes: u64) -> Result<Vec<u8>, String> {
         self.revalidate()?;
-        let bytes = read_ordinary_leaf_bounded(&self.scenario, DOCUMENT_LEAF, maximum_bytes)?
-            .ok_or_else(|| "fixed document is absent".to_owned())?;
+        let bytes =
+            read_ordinary_leaf_bounded(&self.scenario, DOCUMENT_LEAF, maximum_bytes, false)?
+                .ok_or_else(|| "fixed document is absent".to_owned())?;
         self.revalidate()?;
         Ok(bytes)
     }
@@ -495,13 +498,14 @@ fn read_ordinary_leaf_bounded(
     parent: &File,
     leaf: &str,
     maximum_bytes: u64,
+    single_link: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let Some(file) = open_relative_file(parent, leaf, FILE_READ_DATA.0)? else {
         return Ok(None);
     };
     let before = file_information(&file)?;
-    if !ordinary_file(&before) {
-        return Err("guest artifact is not an ordinary file".into());
+    if !ordinary_file(&before) || (single_link && before.nNumberOfLinks != 1) {
+        return Err("guest artifact is not an ordinary unlinked file".into());
     }
     let length = file_length(&before);
     if length > maximum_bytes {
@@ -923,6 +927,15 @@ mod tests {
         assert_eq!(std::fs::read(local.join("source.bin")).unwrap(), b"input\0");
         artifact.verify_initial().unwrap();
         assert!(artifact.observe_output().unwrap_err().contains("missing"));
+        std::fs::write(root.join("outside.txt"), b"expected\n").unwrap();
+        std::fs::hard_link(root.join("outside.txt"), local.join("result.txt")).unwrap();
+        assert!(
+            artifact
+                .observe_output()
+                .unwrap_err()
+                .contains("ordinary unlinked")
+        );
+        std::fs::remove_file(local.join("result.txt")).unwrap();
         std::fs::write(local.join("result.txt"), b"expected\n").unwrap();
         assert!(artifact.verify_initial().unwrap_err().contains("absent"));
         std::fs::write(local.join("result.txt"), b"expected\r\n").unwrap();

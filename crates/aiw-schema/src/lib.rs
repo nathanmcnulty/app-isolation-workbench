@@ -484,7 +484,15 @@ pub struct OperatorArtifactFile {
 
 impl OperatorArtifactFile {
     pub fn valid(&self) -> bool {
+        let stem = self
+            .leaf
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ');
         is_safe_relative_path(&self.leaf)
+            && !is_reserved_windows_name(stem)
+            && !matches!(stem.to_ascii_uppercase().as_str(), "CONIN$" | "CONOUT$")
             && !self.leaf.contains(['/', '\\'])
             && self.leaf.is_ascii()
             && !self.leaf.chars().any(char::is_control)

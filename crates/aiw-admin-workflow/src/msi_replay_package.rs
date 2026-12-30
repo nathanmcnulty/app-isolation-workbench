@@ -611,6 +611,7 @@ pub struct OperatorArtifactSelection {
     pub output_leaf: String,
 }
 
+pub use aiw_provider_wsb::OPERATOR_ARTIFACT_GUEST_ROOT;
 pub use aiw_schema::{MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract};
 
 fn measure_operator_file(path: &Path, leaf: String) -> Result<aiw_schema::OperatorArtifactFile> {

@@ -802,7 +802,7 @@
       text("reviewedMsiLimit", result.sessionLimitSeconds ? String(result.sessionLimitSeconds) + " seconds" : "");
       const output = result.verifiedArtifact?.output;
       show("reviewedMsiArtifactFact", !!output);
-      text("reviewedMsiArtifact", output ? output.leaf + " — " + output.sizeBytes + " bytes, SHA-256 " + output.sha256 : "");
+      text("reviewedMsiArtifact", output ? output.leaf + " — " + output.sizeBytes + " bytes, SHA-256 " + output.sha256 + ". Retained in the run workspace: output\\operator-output.bin" : "");
       text("reviewedMsiEditStatus", edit ? "Saved bytes matched the approved edit" : "No accepted edit measurement");
       if (edit) {
         text("reviewedMsiInitialHash", edit.initialSha256);
@@ -1030,7 +1030,7 @@
       if (operatorArtifact != null && (!validFile(file) || (input != null && !validFile(input)))) return null;
       const guest = "C:\\Users\\AiwStandardUser\\AppData\\Local\\AIW\\Scenario\\";
       const artifactInstructions = file ? [
-        ...(input ? ["Open the selected input in the app from " + guest + input.leaf] : []),
+        ...(input ? ["Open the selected input in the app from " + guest + input.leaf + " (" + input.sizeBytes + " bytes, SHA-256 " + input.sha256 + ")."] : []),
         "Save the expected output in the fresh Sandbox folder: " + guest + file.leaf,
         "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference stays on the host; only a matching output is retained in evidence."
       ] : [];

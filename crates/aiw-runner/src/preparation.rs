@@ -1790,8 +1790,8 @@ fn prepare_bundle(
                 aiw_provider_wsb::compile_notepad_plus_plus_msi_scenario_with_document(
                     project,
                     input.scenario_id,
-                    &document.observation().sha256,
-                    document.observation().size_bytes,
+                    &document.0.observation().sha256,
+                    document.0.observation().size_bytes,
                 )
             } else {
                 aiw_provider_wsb::compile_imported_msi_scenario(project, input.scenario_id)
@@ -1803,8 +1803,8 @@ fn prepare_bundle(
             ) {
                 (None, None) => (),
                 (Some(contract), Some(held))
-                    if held.observation().sha256 == contract.sha256
-                        && held.observation().size_bytes == contract.size_bytes =>
+                    if held.0.observation().sha256 == contract.sha256
+                        && held.0.observation().size_bytes == contract.size_bytes =>
                 {
                     ()
                 }
@@ -1893,7 +1893,7 @@ fn prepare_bundle(
         let staged_document =
             if let (Some(document), Some(leaf)) = (&held_document_input, auxiliary_leaf) {
                 Some(stage_msi_auxiliary_input(
-                    document,
+                    &document.0,
                     &workspace,
                     leaf,
                     operator_input,
@@ -2055,10 +2055,15 @@ fn prepare_bundle(
             held.revalidate()
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         }
-        if let Some(document) = &held_document_input {
+        if let Some((document, ancestry)) = &held_document_input {
             document
                 .revalidate()
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+            if let Some(ancestry) = ancestry {
+                ancestry
+                    .revalidate()
+                    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+            }
         }
         if let Some((file, observed)) = &held_staged_application {
             file.revalidate()
@@ -2927,7 +2932,13 @@ fn open_guest_agent_source(
 fn open_msi_auxiliary_input(
     source_path: &Path,
     operator: bool,
-) -> Result<aiw_windows_platform::HeldApplicationFile, WsbPreparationError> {
+) -> Result<
+    (
+        aiw_windows_platform::HeldApplicationFile,
+        Option<aiw_windows_platform::HeldExistingFixedFile>,
+    ),
+    WsbPreparationError,
+> {
     if operator {
         let held_path = aiw_windows_platform::hold_existing_fixed_file(source_path)
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
@@ -2939,7 +2950,7 @@ fn open_msi_auxiliary_input(
         held_path
             .revalidate()
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
-        return Ok(held);
+        return Ok((held, Some(held_path)));
     }
     if !source_path.is_absolute() {
         return Err(WsbPreparationError::Contract(
@@ -2982,7 +2993,7 @@ fn open_msi_auxiliary_input(
             "interactive document input hash changed while it was read".to_owned(),
         ));
     }
-    Ok(held)
+    Ok((held, None))
 }
 
 #[cfg(windows)]

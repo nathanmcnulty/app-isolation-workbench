@@ -439,7 +439,7 @@ impl WsbMsiInteractiveReport {
             )
         } else if let Some(artifact) = &self.scenario.operator_artifact {
             format!(
-                "Declared output {} matched the independently expected {} bytes (SHA-256 `{}`). The exact output is retained as a receipt-bound evidence artifact, not an exported host file. Human interaction is not independently verified.",
+                "Declared output {} matched the independently expected {} bytes (SHA-256 `{}`). The exact output is retained as a receipt-bound evidence artifact at output/operator-output.bin within the run workspace, not an exported host file. Human interaction is not independently verified.",
                 artifact.output.leaf, artifact.output.size_bytes, artifact.output.sha256
             )
         } else {

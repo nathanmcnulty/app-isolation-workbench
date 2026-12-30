@@ -149,7 +149,22 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
     };
     let dispatch = dispatch_with_gate(gate, &review, || {
         if let Some(seconds) = interactive_seconds {
-            gate.progress(&format!("Starting a fresh Sandbox install. When the application window appears, use it in the Sandbox and close it within {seconds} seconds."));
+            if let Some(artifact) = &scenario.operator_artifact {
+                let input = artifact
+                    .input
+                    .as_ref()
+                    .map(|file| {
+                        format!(
+                            " Open {}\\{}.",
+                            aiw_admin_workflow::msi_replay_package::OPERATOR_ARTIFACT_GUEST_ROOT,
+                            file.leaf
+                        )
+                    })
+                    .unwrap_or_default();
+                gate.progress(&format!("Starting a fresh Sandbox install. Once the app opens,{input} save the expected output to {}\\{} and close normally within {seconds} seconds.", aiw_admin_workflow::msi_replay_package::OPERATOR_ARTIFACT_GUEST_ROOT, artifact.output.leaf));
+            } else {
+                gate.progress(&format!("Starting a fresh Sandbox install. When the application window appears, use it in the Sandbox and close it within {seconds} seconds."));
+            }
         } else {
             gate.progress(
                 "Starting the approved fresh Sandbox install and basic open-and-close check.",

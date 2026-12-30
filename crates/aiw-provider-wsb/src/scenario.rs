@@ -1363,6 +1363,21 @@ mod tests {
         let mut altered = compiled.clone();
         altered.operator_artifact = None;
         assert!(altered.validate().is_err());
+        for leaf in [
+            "CONIN$",
+            "CONOUT$.txt",
+            "CON .txt",
+            "LPT1 .txt",
+            "out:stream",
+            "..\\output",
+        ] {
+            let mut unsafe_file = contract.output.clone();
+            unsafe_file.leaf = leaf.into();
+            assert!(
+                !unsafe_file.valid(),
+                "unsafe operator leaf accepted: {leaf}"
+            );
+        }
         let mut alias = contract.clone();
         alias.output.leaf = "INPUT.BIN".into();
         project.scenarios[0].steps[4] = ScenarioStep::VerifyOperatorArtifact { contract: alias };
