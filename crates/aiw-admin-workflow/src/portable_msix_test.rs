@@ -251,6 +251,20 @@ mod tests {
             serde_json::from_slice::<SignedMsixLifecycleRequest>(&bytes).unwrap(),
             request
         );
+        let token = json!({"PackageFullName":"Test_1.0.0.0_x64__id","IsElevated":false,"AdministratorsEnabled":false,
+            "IsAppContainer":true,"IntegritySid":"S-1-16-4096","UserSid":"S-1-5-21-1","TokenSessionId":1,
+            "TokenType":1,"AppContainerSid":"S-1-15-2-1-2-3-4-5-6-7",
+            "Capabilities":[{"Sid":"S-1-15-3-1-2-3-4-5-6-7","Attributes":4}]});
+        let capabilities = json!({"rosterObserved":true,"matches":true,"rawCapabilityCount":1,
+            "intrinsicPackageCapabilityCount":1,"additionalCapabilityCount":0,
+            "expectedPackageCapabilitySid":"S-1-15-3-1-2-3-4-5-6-7"});
+        let activation = json!({"status":"runtimeObserved","observedRootTokenMode":"appContainer",
+            "ownedProcessStopped":true,"processExitObserved":true,"method":"IApplicationActivationManager",
+            "aumid":"Test_id!App","processId":321,"exitCode":0,"deadlineExceeded":false,"forcedTermination":false,
+            "expectedAppContainerSid":"S-1-15-2-1-2-3-4-5-6-7","restrictedCapabilityEvidence":capabilities,
+            "observation":{"imageSha256":"3".repeat(64),"applicationUserModelId":"Test_id!App","token":token}});
+        let operator = json!({"UserSid":"S-1-5-21-1","TokenSessionId":1,"IsElevated":false,
+            "AdministratorsEnabled":false,"IsAppContainer":false,"IntegritySid":"S-1-16-8192"});
         let report = json!({
             "schema":RESULT_SCHEMA,"requestSha256":pin,"planSha256":request.plan_sha256,
             "signedSha256":request.signed_sha256,"workerUuid":request.worker_uuid,
@@ -258,15 +272,7 @@ mod tests {
             "isolationTested":false,"archiveVerified":true,"installationTested":true,"completed":true,
             "signature":{"status":"Valid","timestampPresent":true},
             "installation":{"status":"registered","payloadVerified":true,"packageFullName":"Test_1.0.0.0_x64__id","packageFamilyName":"Test_id"},
-            "operator":{"UserSid":"S-1-5-21-1","TokenSessionId":1,"IsElevated":false,"AdministratorsEnabled":false,"IsAppContainer":false,"IntegritySid":"S-1-16-8192"},
-            "activation":{"status":"runtimeObserved","observedRootTokenMode":"appContainer","ownedProcessStopped":true,"processExitObserved":true,
-                "method":"IApplicationActivationManager","aumid":"Test_id!App","processId":321,"exitCode":0,"deadlineExceeded":false,"forcedTermination":false,
-                "expectedAppContainerSid":"S-1-15-2-1-2-3-4-5-6-7","restrictedCapabilityEvidence":{"rosterObserved":true,"matches":true,"rawCapabilityCount":1,"intrinsicPackageCapabilityCount":1,"additionalCapabilityCount":0,"expectedPackageCapabilitySid":"S-1-15-3-1-2-3-4-5-6-7"},
-                "observation":{"imageSha256":"3".repeat(64),"applicationUserModelId":"Test_id!App",
-                "token":{"PackageFullName":"Test_1.0.0.0_x64__id","IsElevated":false,"AdministratorsEnabled":false,
-                  "IsAppContainer":true,"IntegritySid":"S-1-16-4096","UserSid":"S-1-5-21-1","TokenSessionId":1,
-                  "TokenType":1,"AppContainerSid":"S-1-15-2-1-2-3-4-5-6-7","Capabilities":[{"Sid":"S-1-15-3-1-2-3-4-5-6-7","Attributes":4}]}}},
-            "cleanup":{"status":"registrationRemoved","registrationAbsent":true}
+            "operator":operator,"activation":activation,"cleanup":{"status":"registrationRemoved","registrationAbsent":true}
         });
         validate_report(&request, &pin, &report).unwrap();
         assert!(validate_report(&request, &"0".repeat(64), &report).is_err());
