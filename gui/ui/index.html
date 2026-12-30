@@ -280,7 +280,7 @@
       <div id="assessmentPortableForm" class="hidden">
       <h3>Assess a portable application</h3>
       <div id="assessmentGuidedFields" class="hidden">
-        <p>Choose a known x64 portable app (not an EXE installer). AIW checks the source files but does not detect architecture. Select a measured executable, then choose where to save the reusable check.</p>
+        <p>Choose a portable folder or standalone EXE (not an EXE installer). AIW measures the selected executable's x86 or x64 architecture from its held bytes. x86 currently supports Use it myself in an ordinary or Classic AppContainer session; basic/unattended checks and packaging remain x64 only.</p>
         <p>The basic check starts the selected program without arguments and waits up to 30 seconds for a normal exit with code 0 and empty standard error. It does not close a GUI for you or prove isolation. Choose Advanced for a different check.</p>
       </div>
       <div class="field-grid" id="assessmentAuthoredFields">
@@ -293,6 +293,7 @@
       <div id="assessmentBasicAuthoring" class="hidden">
         <button id="inspectPortable" type="button" disabled>Find executable choices</button>
         <label class="field">Executable to check<select id="portableEntry"><option value="">Select an executable</option></select></label>
+        <p id="portableArchitectureFact" class="helper" role="status"></p>
         <label class="field">Test type<select id="portableCheckKind"><option value="basic">Basic unattended check</option><option value="operator">Use it myself</option></select></label>
         <label class="field" id="portableRunAs">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
         <div id="portableOperatorFields" class="hidden">

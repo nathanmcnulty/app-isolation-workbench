@@ -731,6 +731,24 @@ backend, generic MSIX authoring, W4/W5 or production acceptance. Preserve legacy
 receipts and readers; retire superseded execution after equivalent generic
 coverage transfers.
 
+## Assess a legacy x86 portable application interactively
+
+Choose the normal portable folder or standalone EXE assessment. AIW examines
+the selected executable's protected PE header and labels recognized x86 and
+x64 executables automatically; no architecture field is added. A measured x86
+selection uses **Use it myself** with the same explicit ordinary or Classic
+AppContainer mode, task, window, session and optional saved-file verification.
+
+Review binds the measured x86 executable and existing exact source identity.
+The disposable x64 Windows guest separately verifies the actual x86 root
+through the observed WOW64 process and native machine pair. A requested x86
+architecture alone does not establish a successful root measurement. Results
+retain the standard window, natural exit, token and cleanup facts; the same task
+can be repeated in the other mode. No x86 unattended/basic assessment,
+installer capture, portable packaging or MSIX output is supported by this
+interactive workflow. A missing or unsupported header or runtime observation is
+not an isolation verdict or proof of incompatibility.
+
 ## Review a standalone EXE
 
 Supply the absolute `.exe` path to both `application plan-assessment` and

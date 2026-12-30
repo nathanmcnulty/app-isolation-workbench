@@ -62,6 +62,10 @@
     "aiw.dev/wsb-portable-operator-session-report/v2",
     "aiw.dev/wsb-portable-operator-session-report/v3",
     "aiw.dev/wsb-portable-operator-session-report/v4",
+    "aiw.dev/wsb-portable-operator-session-report/v7",
+    "aiw.dev/wsb-portable-operator-session-report/v8",
+    "aiw.dev/wsb-portable-operator-session-report/v9",
+    "aiw.dev/wsb-portable-operator-session-report/v10",
   ]);
   const sampledJobIntegrity = new Map([
     ["untrusted", "Untrusted"], ["low", "Low"], ["medium", "Medium"],

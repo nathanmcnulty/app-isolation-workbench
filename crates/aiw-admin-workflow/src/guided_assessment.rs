@@ -6,13 +6,14 @@ use aiw_provider_wsb::assessment::{
     self, AssessmentAssertion, AssessmentAssertionTarget, AssessmentSettings,
 };
 pub use aiw_provider_wsb::assessment::{AssessmentMode, safe_assessment_relative_path};
-pub use aiw_schema::Project;
+pub use aiw_schema::{ApplicationArchitecture, Project};
 use aiw_schema::{
-    ApplicationArchitecture, Assertions, Candidate, CandidateConfiguration, CandidateType,
-    EntryPoint, FileApplicationSource, IsolationIntent, NetworkIntent,
-    PortableDirectoryApplicationSource, ProjectMetadata, RuntimeBoundary, Scenario, ScenarioStep,
+    Assertions, Candidate, CandidateConfiguration, CandidateType, EntryPoint,
+    FileApplicationSource, IsolationIntent, NetworkIntent, PortableDirectoryApplicationSource,
+    ProjectMetadata, RuntimeBoundary, Scenario, ScenarioStep,
 };
 use aiw_windows_platform::HeldPortableDirectory;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -26,28 +27,65 @@ pub enum PortableKind {
 pub struct ExecutableChoices {
     pub manifest_sha256: String,
     pub executables: Vec<String>,
+    /// Recognized architectures measured from the exact held executable bytes.
+    pub architectures: BTreeMap<String, ApplicationArchitecture>,
 }
 
-fn inspect(source: &Path, kind: PortableKind) -> Result<PortableContentManifest> {
+#[derive(Clone, Copy)]
+enum ArchitectureInspection<'a> {
+    All,
+    Selected(&'a str),
+}
+
+fn inspect(
+    source: &Path,
+    kind: PortableKind,
+    architecture: ArchitectureInspection<'_>,
+) -> Result<(
+    PortableContentManifest,
+    BTreeMap<String, ApplicationArchitecture>,
+)> {
     if !application_assessment::is_local_disk_path(source) {
         bail!("Choose an application on a local drive.");
     }
-    match kind {
+    let mut architectures = BTreeMap::new();
+    let manifest = match kind {
         PortableKind::Exe => {
             let held = application_assessment::hold_standalone_exe(source)?;
             let observation = held.observation();
             let manifest =
                 assessment::assessment_exe_manifest(&observation.sha256, observation.size_bytes);
+            if matches!(architecture, ArchitectureInspection::All)
+                || matches!(architecture, ArchitectureInspection::Selected(entry) if entry == assessment::ASSESSMENT_EXE_LEAF)
+            {
+                // An unrecognized PE is not labelled x64. The legacy basic
+                // preview is still available as a document path but cannot
+                // launch unsupported bytes; operator authoring is strict.
+                if let Ok(arch) = held.execution_architecture() {
+                    architectures.insert(assessment::ASSESSMENT_EXE_LEAF.into(), arch);
+                }
+            }
             held.revalidate()?;
-            Ok(manifest)
+            manifest
         }
         PortableKind::Folder => {
             let held = HeldPortableDirectory::open(source)?;
             let manifest = held.manifest().clone();
+            match architecture {
+                ArchitectureInspection::All => {
+                    architectures = held.execution_architectures().map_err(anyhow::Error::msg)?;
+                }
+                ArchitectureInspection::Selected(entry) => {
+                    if let Ok(arch) = held.execution_architecture(entry) {
+                        architectures.insert(entry.into(), arch);
+                    }
+                }
+            }
             held.revalidate()?;
-            Ok(manifest)
+            manifest
         }
-    }
+    };
+    Ok((manifest, architectures))
 }
 
 fn eligible(entry: &PortableContentEntry) -> bool {
@@ -58,7 +96,14 @@ fn eligible(entry: &PortableContentEntry) -> bool {
 }
 
 pub fn inspect_executables(source: &Path, kind: PortableKind) -> Result<ExecutableChoices> {
-    let manifest = inspect(source, kind)?;
+    let (manifest, mut architectures) = inspect(source, kind, ArchitectureInspection::All)?;
+    let executable_paths: std::collections::BTreeSet<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| eligible(entry))
+        .map(|entry| entry.relative_path.as_str())
+        .collect();
+    architectures.retain(|path, _| executable_paths.contains(path.as_str()));
     Ok(ExecutableChoices {
         manifest_sha256: manifest.manifest_sha256,
         executables: manifest
@@ -67,6 +112,7 @@ pub fn inspect_executables(source: &Path, kind: PortableKind) -> Result<Executab
             .filter(eligible)
             .map(|e| e.relative_path)
             .collect(),
+        architectures,
     })
 }
 
@@ -75,6 +121,7 @@ fn project_for_entry(
     manifest: &PortableContentManifest,
     entry: &str,
     mode: assessment::AssessmentMode,
+    architecture: ApplicationArchitecture,
 ) -> Result<Project> {
     let selected = manifest
         .entries
@@ -86,7 +133,6 @@ fn project_for_entry(
         path: entry.into(),
         arguments: vec![],
     }];
-    let architecture = ApplicationArchitecture::X64;
     let application = match kind {
         PortableKind::Exe => ApplicationSource::Exe(FileApplicationSource {
             path: assessment::ASSESSMENT_EXE_LEAF.into(),
@@ -184,7 +230,7 @@ fn basic_check(
     entry: &str,
     mode: AssessmentMode,
 ) -> Result<(Project, AssessmentSettings)> {
-    let project = project_for_entry(kind, manifest, entry, mode)?;
+    let project = project_for_entry(kind, manifest, entry, mode, ApplicationArchitecture::X64)?;
     let candidate_id = project.candidates[0].id.clone();
     let settings = AssessmentSettings {
         schema_version: assessment::ASSESSMENT_SETTINGS_SCHEMA.into(),
@@ -278,9 +324,14 @@ pub fn author_basic_check(
     entry: &str,
     mode: AssessmentMode,
 ) -> Result<(Project, AssessmentSettings)> {
-    let manifest = inspect(source, kind)?;
+    let (manifest, architectures) = inspect(source, kind, ArchitectureInspection::Selected(entry))?;
     if manifest.manifest_sha256 != manifest_sha256 {
         bail!("The application changed. Inspect it again before selecting an executable.");
+    }
+    if architectures.get(entry) == Some(&ApplicationArchitecture::X86) {
+        bail!(
+            "Use it myself is the supported assessment for a measured x86 portable executable; unattended/basic checks and packaging remain x64 only."
+        );
     }
     basic_check(kind, &manifest, entry, mode)
 }
@@ -316,11 +367,16 @@ pub fn author_operator_session_for_mode(
     mode: AssessmentMode,
     artifact: Option<aiw_schema::OperatorArtifactContract>,
 ) -> Result<Project> {
-    let manifest = inspect(source, kind)?;
+    let (manifest, architectures) = inspect(source, kind, ArchitectureInspection::Selected(entry))?;
     if manifest.manifest_sha256 != manifest_sha256 {
         bail!("The application changed. Inspect it again before selecting an executable.");
     }
-    let mut project = project_for_entry(kind, &manifest, entry, mode)?;
+    let architecture = architectures.get(entry).copied().ok_or_else(|| {
+        anyhow!(
+            "The selected executable is not a recognized measured x86 or x64 Windows executable."
+        )
+    })?;
+    let mut project = project_for_entry(kind, &manifest, entry, mode, architecture)?;
     if task.len() > 1024 || task.chars().any(|c| c.is_control()) {
         bail!("Keep the operator task description to one short line.");
     }

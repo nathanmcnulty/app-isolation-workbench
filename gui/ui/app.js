@@ -80,8 +80,9 @@
     ];
     let busy = false;
     const guided = () => value("assessmentIntakeMode") === "portable";
+    const selectedArchitecture = () => observed?.architectures?.[value("portableEntry")]??null;
     const operatorMode = () => guided() && value("portableCheckKind") === "operator";
-    const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry"));
+    const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry")) && ["x86","x64"].includes(selectedArchitecture());
     const artifactForm = window.AiwOperatorArtifactForm("portableArtifact", {
       get:$, clean,
       pick:(_button, apply) => withControls("assessmentPreparationStatus", async () => apply(await call("choose_input", {kind:"assessment-input"}))),
@@ -137,9 +138,14 @@
       $("inspectPortable").disabled = disabled || !guided() || !paths.source;
       $("portableEntry").disabled = disabled || !observed;
       $("portableMode").disabled = disabled;
-      $("portableCheckKind").disabled = disabled;
+      const architecture=selectedArchitecture();
+      if(architecture==="x86") $("portableCheckKind").value="operator";
+      $("portableCheckKind").disabled = disabled || architecture==="x86";
+      text("portableArchitectureFact",observed&&value("portableEntry")?
+        architecture==="x86"?"Measured x86 executable — Use it myself only. Runtime WOW64 evidence will be checked separately; basic/unattended checks and packaging are not available.":
+        architecture==="x64"?"Measured x64 executable.":"The selected file does not have a recognized x86 or x64 Windows executable header. No guided run is available.":"");
       $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
-      $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || !observed?.executables.includes(value("portableEntry"));
+      $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(value("portableEntry"));
       show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
       artifactForm.update(operatorMode(), disabled);
@@ -301,18 +307,19 @@
       if (!guided() || !paths.source) return;
       forgetDraft(); forgetInspection();
       const result = await call("inspect_portable_executables", { source: paths.source, kind: portableSource ? "folder" : "exe" });
-      if (!/^[a-f0-9]{64}$/.test(result.manifestSha256) || !Array.isArray(result.executables)) throw new Error("Incomplete source inspection.");
+      if (!/^[a-f0-9]{64}$/.test(result.manifestSha256) || !Array.isArray(result.executables) || !result.architectures || typeof result.architectures!=="object") throw new Error("Incomplete source inspection.");
       if (expected && (result.manifestSha256 !== expected.manifestSha256 || !result.executables.includes(expected.entrypointRelativePath)))
         throw new Error("The exported folder differs from the verified capture. Reopen and export it again.");
       observed = result;
       const placeholder = $("portableEntry").children[0];
       $("portableEntry").replaceChildren(placeholder, ...observed.executables.map(path => {
         const option = document.createElement("option"); option.value = path;
-        option.textContent = portableSource ? clean(path) : clean(paths.source) + " (staged as " + clean(path) + ")";
+        const architecture=result.architectures[path];
+        option.textContent = (portableSource ? clean(path) : clean(paths.source) + " (staged as " + clean(path) + ")") + (architecture==="x86"?" (x86)":architecture==="x64"?" (x64)":" (architecture unrecognized)");
         return option;
       }));
       if (expected) $("portableEntry").value = expected.entrypointRelativePath;
-      text("assessmentPreviewStatus", observed.executables.length ? "Select the executable you intend to assess." : "No supported executable was found. No check was created.");
+      text("assessmentPreviewStatus", observed.executables.some(path=>["x86","x64"].includes(observed.architectures[path])) ? "Select the measured executable you intend to assess." : "No supported x86 or x64 executable was found. No check was created.");
     };
     $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
     window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
@@ -330,7 +337,7 @@
     for (const id of ["portableOperatorSeconds","portableOperatorTask"]) $(id).addEventListener("input", updateControls);
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
-      if (!guided() || operatorMode() || !observed?.executables.includes(entry)) return;
+      if (!guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;
       const destination = await call("choose_input", { kind: "evidence" });
       if (!destination) return;
       forgetDraft();
@@ -456,16 +463,21 @@
       if (!renderedAssessment.visible || result.runId !== renderedAssessment.runId) return null;
       return result;
     };
+    const x86Run = result => {
+      try {return JSON.parse(result?.reportMarkdown??"{}").requestedArchitecture==="x86";}
+      catch(_) {return false;}
+    };
     const ready = () => inputs.every(([role, , , runId]) => workspaces[role] && value(runId));
     const updateControls = () => {
       const reusable = reusableRun();
       const mode = reusable?.portableOperatorMode;
       show("assessmentCompareHandoff", !!reusable);
       show("portableOperatorRepeat", !!mode);
-      show("portableOperatorPackaging", !!mode);
+      const packagingAvailable=!!mode&&!x86Run(reusable);
+      show("portableOperatorPackaging", packagingAvailable);
       $("repeatPortableOperator").disabled = !mode || !value("repeatPortableOperatorIdentity");
-      $("portableOperatorPackageId").disabled = !mode;
-      $("exportOperatorPackagingSource").disabled = !mode || !value("portableOperatorPackageId");
+      $("portableOperatorPackageId").disabled = !packagingAvailable;
+      $("exportOperatorPackagingSource").disabled = !packagingAvailable || !value("portableOperatorPackageId");
       text("repeatPortableOperator", mode === "ordinary" ? "Prepare AppContainer repeat" : "Prepare ordinary-user repeat");
       for (const [role, button, , runId, useButton] of inputs) {
         $(button).disabled = busy || !invoke;
@@ -546,7 +558,7 @@
     });
     $("exportOperatorPackagingSource").addEventListener("click", () => {
       const run = reusableRun(), packageId = value("portableOperatorPackageId");
-      if (!run?.portableOperatorMode || !packageId) return;
+      if (!run?.portableOperatorMode || x86Run(run) || !packageId) return;
       const sameRun = () => !state.stateReadError && !state.busy &&
         state.current?.result?.workspace === run.workspace && state.current?.result?.runId === run.runId &&
         renderedAssessment.runId === run.runId;
@@ -1255,11 +1267,13 @@
         !Number.isSafeInteger(session.windowWaitSeconds) || !Number.isSafeInteger(session.operatorSessionSeconds) ||
         typeof recipe.operatorTask!=="string") return null;
       if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
-      const artifactInstructions = reviewedArtifactInstructions(session.operatorArtifact, recipe.artifactGuestRoot);
+      const architecture=session.architecture??"x64";
+      if(!["x64","x86"].includes(architecture))return null;
+      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment, capture or packaging."]:["Reviewed executable architecture: x64."];      const artifactInstructions = reviewedArtifactInstructions(session.operatorArtifact, recipe.artifactGuestRoot);
       if (artifactInstructions == null) return null;
       return { execution:[ session.mode === "classicAppContainer" ? "Open the measured application in a fresh offline Windows Sandbox as a standard user in a Classic AppContainer (Low integrity, no capabilities). No ordinary-user fallback." : "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
         `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
-        `Operator task (requested): ${recipe.operatorTask}`, ...artifactInstructions,
+        `Operator task (requested): ${recipe.operatorTask}`, ...architectureInstructions, ...artifactInstructions,
         session.operatorArtifact ? "Selected application source files and the optional input remain available in the Sandbox. AIW measures the saved file, not the remaining task details." : "Operator task is not independently measured."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
         lifetime:"The Sandbox is temporary. Source and recorded evidence stay local; no automatic host export or isolation verdict." };
@@ -1443,7 +1457,7 @@
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
     let operatorReport = false;
-    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
+    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4","aiw.dev/wsb-portable-operator-session-report/v7","aiw.dev/wsb-portable-operator-session-report/v8","aiw.dev/wsb-portable-operator-session-report/v9","aiw.dev/wsb-portable-operator-session-report/v10"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
     text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);

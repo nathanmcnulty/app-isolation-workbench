@@ -440,7 +440,11 @@ fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value 
             fact(o.job_empty),
             if account {"verified"} else {"not fully verified"},
             if report.requested_mode == aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary {"not applicable"} else {fact(o.profile_cleanup)});
-        match &report.requested_artifact {
+        if report.requested_architecture==aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86 {
+            let measured=o.process.as_ref().and_then(|process|process.wow64_architecture.as_ref())
+                .is_some_and(|wow64|wow64.process_machine==0x014c && wow64.native_machine==0x8664);
+            detail.push_str(if measured {" Reviewed x86; actual x86 root on x64 guest (WOW64) verified."} else {" Reviewed x86; actual WOW64 root evidence unverified."});
+        }        match &report.requested_artifact {
             Some(requested) if o.operator_artifact.as_ref() == Some(requested) => detail.push_str(&format!(" Saved file {} matched the reviewed size and SHA-256.", requested.output.leaf)),
             Some(requested) => detail.push_str(&format!(" Saved file {} was not verified.", requested.output.leaf)),
             None => detail.push_str(" Operator task not independently measured."),
