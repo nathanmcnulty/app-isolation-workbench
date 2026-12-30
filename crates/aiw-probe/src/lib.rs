@@ -6,7 +6,8 @@ pub use sevenzip::{SevenZipPolicy, SevenZipProfile, seven_zip_source_sha256};
 
 mod signed_msix_lifecycle;
 pub use signed_msix_lifecycle::{
-    SIGNED_MSIX_LIFECYCLE_SCHEMA, SignedMsixLifecycleRequest, SignedMsixPayload,
+    PortableMsixV1Plan, SIGNED_MSIX_LIFECYCLE_SCHEMA, SignedMsixCertificateProof,
+    SignedMsixLifecycleRequest, SignedMsixPayload, SignedMsixProofBinding,
     normalize_msix_worker_id,
 };
 mod msix_worker;

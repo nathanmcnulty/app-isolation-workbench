@@ -15,24 +15,17 @@ pub fn save(receipts: &ReceiptPair, destination: &Path) -> Result<(), String> {
     let bytes = receipts
         .export_bytes()
         .map_err(|error| format!("{error:#}"))?;
-    let source = receipts.review["plan"]["sourcePackage"]
-        .as_str()
-        .map(Path::new)
-        .ok_or("Receipt replay location unavailable")?;
+    let source = receipts.source_package().map_err(|error| format!("{error:#}"))?;
     let parent = destination.parent().ok_or("Export parent unavailable")?;
     // The actual Workbench review records a canonical local DOS path.
     // Also reject the same lexical source spelling (e.g. a retained CLI
     // receipt or a temp-directory short alias), before opening anything.
-    if crate::results::contains_path(source, parent) {
+    if crate::results::contains_path(Path::new(source), parent) {
         return Err("Export must be outside the retained replay package.".into());
     }
-    let excluded = receipts.review["plan"]["sourcePackage"]
-        .as_str()
-        // The real review records the canonical local replay path. Do not
-        // open an externally loaded receipt's source path just to export it.
-        .map(|s| PathBuf::from(format!(r"\\?\{s}")))
-        .into_iter()
-        .collect::<Vec<_>>();
+    // The real review records the canonical local replay path. Do not
+    // open an externally loaded receipt's source path just to export it.
+    let excluded = [PathBuf::from(format!(r"\\?\{source}"))];
     crate::results::write_new(destination, &excluded, &bytes)
 }
 
