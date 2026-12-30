@@ -57,7 +57,7 @@ function Invoke-AiwPortableMsixCandidate {
         payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
         verificationEngine=$VerificationEngine; verificationEngineSha256=$VerificationEngineSha256; makeAppxSha256=$kitPin; output=$out}
     $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
-    if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; plan=$plan} }
+    if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; makeAppxVersion=$tool.version; plan=$plan} }
     if ($pin -cne $ApprovePlanSha256) { throw 'Review changed; the supplied approval does not match this plan.' }
     $kitHandle = [IO.File]::OpenRead($kit)
     $owned = $null

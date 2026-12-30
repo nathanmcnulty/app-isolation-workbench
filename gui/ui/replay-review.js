@@ -213,7 +213,7 @@
         if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
         msixPlan = {request, approval: review.planSha256};
         const p = review.plan;
-        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · Full trust; unsigned");
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + " · Full trust; unsigned");
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
         $("msixPlanField").classList.toggle("hidden", false);
         $("msixStatus").textContent = "Review ready. No package written.";

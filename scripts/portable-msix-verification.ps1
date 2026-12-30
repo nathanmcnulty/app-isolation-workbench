@@ -12,22 +12,31 @@ function Get-AiwPortableMsixSdkRoot {
 }
 function Get-AiwPortableMsixTool([string]$SdkRoot = (Get-AiwPortableMsixSdkRoot)) {
     Assert-AiwBuildLocalDirectory $SdkRoot
-    $path = Join-Path $SdkRoot 'bin\10.0.28000.0\x64\makeappx.exe'
-    $pin = '82ab8af0d40180615ec443ad7fa0b04845135e1cf326b26441803bc60686db37'
-    if (-not [IO.File]::Exists($path)) {
-        throw "Pinned MakeAppx is missing at '$path'. Install the x64 Windows SDK 10.0.28000.3231 packaging tools; see https://learn.microsoft.com/windows/apps/windows-sdk/downloads."
-    }
-    Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($path))
-    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'MakeAppx cannot be a redirect.'
-    }
-    $held = [IO.File]::OpenRead($path)
-    try {
-        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)) -ine $pin) {
-            throw "MakeAppx at '$path' is not the reviewed x64 10.0.28000.3231 binary; no plan issued. Install the matching SDK packaging tools."
+    $SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
+    # Prefer the latest independently qualified tool. The older pin is only a
+    # transition for machines where the latest executable is not installed.
+    $choices = @(
+        @{version='10.0.28000.3231'; directory='10.0.28000.0'; sha256='82ab8af0d40180615ec443ad7fa0b04845135e1cf326b26441803bc60686db37'},
+        @{version='10.0.26100.7705'; directory='10.0.26100.0'; sha256='00fff202b71c1266b8c3899701e42b5468ea153b2b33a0a47215fe27695f16d0'}
+    )
+    foreach ($choice in $choices) {
+        $path = Join-Path $SdkRoot ("bin\"+$choice.directory+"\x64\makeappx.exe")
+        Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($path))
+        try { $attributes = [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException] { continue }
+        catch [IO.DirectoryNotFoundException] { continue }
+        if ($attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
+            throw "MakeAppx at '$path' cannot be a redirect or directory."
         }
-    } finally { $held.Dispose() }
-    [pscustomobject]@{path=$path;sha256=$pin}
+        $held = [IO.File]::OpenRead($path)
+        try {
+            if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)) -ine $choice.sha256) {
+                throw "MakeAppx at '$path' is not the reviewed x64 $($choice.version) binary; no plan issued. Install Windows SDK 10.0.28000.3231 packaging tools."
+            }
+        } finally { $held.Dispose() }
+        return [pscustomobject]@{path=$path;version=$choice.version;sha256=$choice.sha256}
+    }
+    throw "Pinned MakeAppx is missing from '$SdkRoot'. Install the x64 Windows SDK 10.0.28000.3231 packaging tools; see https://learn.microsoft.com/windows/apps/windows-sdk/downloads."
 }
 function Get-AiwMsixDigest([byte[]]$Bytes) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()

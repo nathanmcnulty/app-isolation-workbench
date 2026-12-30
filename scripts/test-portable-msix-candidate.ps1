@@ -18,10 +18,32 @@ try {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     $wrongSdk=Join-Path $root 'sdk-fixture'
     Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'Pinned MakeAppx is missing'
+    $wrongOld=Join-Path $wrongSdk 'bin\10.0.26100.0\x64\makeappx.exe'
+    $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($wrongOld))
+    [IO.File]::WriteAllText($wrongOld,'not a Microsoft SDK tool')
+    Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'not the reviewed x64 10.0.26100.7705 binary'
     $wrongTool=Join-Path $wrongSdk 'bin\10.0.28000.0\x64\makeappx.exe'
     $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($wrongTool))
     [IO.File]::WriteAllText($wrongTool,'not a Microsoft SDK tool')
+    # A present invalid latest tool must refuse, even if an older path exists.
     Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'not the reviewed x64 10.0.28000.3231 binary'
+    [IO.File]::Delete($wrongTool)
+    $null=[IO.Directory]::CreateDirectory($wrongTool)
+    Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'cannot be a redirect or directory'
+    $expectedSdk=Get-AiwPortableMsixTool
+    [IO.Directory]::Delete($wrongTool)
+    if ($expectedSdk.version -eq '10.0.26100.7705') {
+        Copy-Item -LiteralPath $expectedSdk.path -Destination $wrongOld -Force
+        [IO.File]::WriteAllText($wrongTool,'not a Microsoft SDK tool')
+        Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'not the reviewed x64 10.0.28000.3231 binary'
+        [IO.File]::Delete($wrongTool)
+    } else {
+        Copy-Item -LiteralPath $expectedSdk.path -Destination $wrongTool
+    }
+    $fixtureTool=Get-AiwPortableMsixTool $wrongSdk
+    if ($fixtureTool.version -cne $expectedSdk.version -or $fixtureTool.sha256 -cne $expectedSdk.sha256) {
+        throw 'SDK precedence fixture selected a different tool.'
+    }
     $null=Copy-Item -LiteralPath $ControlExe -Destination (Join-Path $src 'control.exe')
     [IO.File]::WriteAllText((Join-Path $src 'data.txt'),'project-owned control')
     $ms=[IO.MemoryStream]::new()
@@ -53,6 +75,7 @@ try {
     $receipts=foreach ($n in 1,2) {
         $argsForCandidate.Output=Join-Path $root "candidate$n.msix"
         $review=& $entry @argsForCandidate
+        if ($review.makeAppxVersion -cne $expectedSdk.version -or $review.plan.makeAppxSha256 -cne $expectedSdk.sha256 -or ($review.plan.Count -ne 16) -or $review.plan.Contains('makeAppxVersion')) { throw 'Review did not bind selected SDK identity.' }
         if (Test-Path -LiteralPath $argsForCandidate.Output) { throw 'Review wrote a candidate.' }
         Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 ('0'*64) } 'approval'
         $result=& $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256
@@ -108,7 +131,7 @@ try {
     [IO.File]::AppendAllText((Join-Path $package 'payload/data.txt'),'drift')
     Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256 } 'verification failed'
     if (Test-Path -LiteralPath $argsForCandidate.Output) { throw 'Refusal published an output.' }
-    [pscustomobject]@{archiveHashes=@($receipts.sha256); contentSha256=$receipts[0].contentSha256; opcControlContentSha256=$opcPin; assemblyCount=2; installed=$false}
+    [pscustomobject]@{archiveHashes=@($receipts.sha256); contentSha256=$receipts[0].contentSha256; opcControlContentSha256=$opcPin; assemblyCount=2; sdkVersion=$expectedSdk.version; sdkSha256=$expectedSdk.sha256; installed=$false}
 } finally {
     if ([IO.Path]::GetDirectoryName($root).TrimEnd('\') -ceq [IO.Path]::GetTempPath().TrimEnd('\') -and
         [IO.Path]::GetFileName($root) -cmatch '^aiw-portable-msix-test-[a-f0-9]{32}$') {
