@@ -1,5 +1,49 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
+# Resolve only validated local directory handles. This expands custom short
+# names as well as ordinary aliases, and refuses a DOS drive whose root maps
+# to a different directory (for example SUBST) before checking descendants.
+function Get-AiwExistingLocalDirectoryPath([string]$Path) {
+    $location = Get-AiwLocalDirectoryParts $Path
+    if (-not ('AiwMsixDirectoryPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class AiwMsixDirectoryPath {
+ [StructLayout(LayoutKind.Sequential)] struct Tag { public uint Attributes, ReparseTag; }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern SafeFileHandle CreateFileW(string p,uint a,uint s,IntPtr sa,uint d,uint f,IntPtr t);
+ [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,out Tag tag,uint size);
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,StringBuilder path,uint size,uint flags);
+ public static SafeFileHandle Open(string p) {
+    var h=CreateFileW(p,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+    Tag tag;
+    if(h.IsInvalid || !GetFileInformationByHandleEx(h,9,out tag,8) || (tag.Attributes & 0x410)!=0x10) {
+        h.Dispose(); throw new InvalidOperationException("Could not hold ordinary local directory.");
+    }
+    return h;
+ }
+ public static string FinalName(SafeFileHandle h) {
+    var b=new StringBuilder(32768);uint n=GetFinalPathNameByHandleW(h,b,(uint)b.Capacity,0);
+    if(n==0 || n>=b.Capacity || !b.ToString().StartsWith(@"\\?\",StringComparison.Ordinal)) throw new InvalidOperationException("Could not resolve held local directory.");
+    return b.ToString().Substring(4);
+ }
+}
+'@
+    }
+    $rootHandle = [AiwMsixDirectoryPath]::Open($location.root)
+    try {
+        if ([AiwMsixDirectoryPath]::FinalName($rootHandle) -ine $location.root) { throw 'Local drive root is redirected.' }
+        Assert-AiwBuildLocalDirectory $Path -Existing
+        $directory = [AiwMsixDirectoryPath]::Open($Path)
+        try {
+            $canonical = [AiwMsixDirectoryPath]::FinalName($directory)
+            if ($canonical -cnotmatch '^[A-Za-z]:\\' -or $canonical.Substring(0,3) -ine $location.root) { throw 'Held local directory is not on the validated drive.' }
+            if ($canonical.Length -gt 3) { $canonical.TrimEnd('\') } else { $canonical }
+        } finally { $directory.Dispose() }
+    } finally { $rootHandle.Dispose() }
+}
 # The caller must authenticate and retain the replay; never accept UI-provided manifest bytes.
 function Invoke-AiwPortableMsixCandidate {
     [CmdletBinding()]
@@ -22,15 +66,19 @@ function Invoke-AiwPortableMsixCandidate {
         @($Version.Major,$Version.Minor,$Version.Build,$Version.Revision | Where-Object { $_ -gt 65535 }).Count) {
         throw 'Requires Windows and a four-part MSIX version (major >= 1, each component <= 65535).'
     }
-    $root = (Resolve-Path -LiteralPath $Package).ProviderPath
-    $out = [IO.Path]::GetFullPath($Output)
-    $parent = [IO.Path]::GetDirectoryName($out)
-    Assert-AiwPortableMsixPath ([IO.Path]::GetFileName($out))
-    if ([IO.Path]::GetExtension($out) -ine '.msix' -or -not [IO.Directory]::Exists($parent) -or
-        (Test-Path -LiteralPath $out) -or $out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
+    $root = Get-AiwExistingLocalDirectoryPath $Package
+    if ($Output -cnotmatch '^[A-Za-z]:\\' -or $Output.Contains('\\')) { throw 'Choose an ordinary absolute local DOS output file.' }
+    $separator = $Output.LastIndexOf('\')
+    if ($separator -lt 2) { throw 'Choose a new absolute local .msix file.' }
+    $leaf = $Output.Substring($separator+1)
+    Assert-AiwLocalPathComponent $leaf
+    Assert-AiwPortableMsixPath $leaf
+    if (-not $leaf -or [IO.Path]::GetExtension($leaf) -ine '.msix') { throw 'Choose a new .msix file.' }
+    $parent = Get-AiwExistingLocalDirectoryPath ($Output.Substring(0,[Math]::Max(3,$separator)))
+    $out = [IO.Path]::Combine($parent,$leaf)
+    if ($out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $out)) {
         throw 'Choose a new .msix file outside the replay package in an existing local directory.'
     }
-    Assert-AiwBuildLocalDirectory $parent
     $tool = Get-AiwPortableMsixTool
     $kit = $tool.path
     $kitPin = $tool.sha256
