@@ -2012,6 +2012,7 @@ mod tests {
                 &retained.run_id,
                 &retained.project,
                 None,
+                None,
             );
             return;
         }
@@ -2104,6 +2105,7 @@ mod tests {
             &captured.run_id,
             &locator.project,
             Some(locator),
+            None,
         );
     }
 
@@ -2152,6 +2154,7 @@ mod tests {
                 &retained.workspace,
                 &retained.run_id,
                 &retained.project,
+                None,
                 None,
             );
             return;
@@ -2207,6 +2210,7 @@ mod tests {
             &captured.run_id,
             &locator.project,
             Some(locator),
+            None,
         );
     }
 
@@ -2254,6 +2258,11 @@ mod tests {
             "Intel;1033"
         );
         drop(installer);
+        let expected_kind = if current_user {
+            "completedCurrentUserX86Capture"
+        } else {
+            "completedMachineX86Capture"
+        };
         if let Some(retained) = &fixture.retained_capture {
             native_capture_to_portable_candidate(
                 &fixture,
@@ -2261,6 +2270,7 @@ mod tests {
                 &retained.run_id,
                 &retained.project,
                 None,
+                Some(expected_kind),
             );
             return;
         }
@@ -2303,6 +2313,7 @@ mod tests {
             &captured.run_id,
             &locator.project,
             Some(locator),
+            Some(expected_kind),
         );
     }
     fn native_current_user_msi_installed_context(
@@ -2906,11 +2917,15 @@ mod tests {
         run_id: &str,
         project: &Path,
         expected: Option<&crate::MsiDiscoveryLocator>,
+        expected_report_kind: Option<&str>,
     ) {
         use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
         let report =
             crate::msi_capture::load(workspace, run_id, project, &fixture.guest_agent_sha256)
                 .unwrap();
+        if let Some(kind) = expected_report_kind {
+            assert_eq!(report["reportKind"], kind);
+        }
         let current_user = report["reportKind"] == "completedCurrentUserCapture";
         let machine_x86 = report["reportKind"] == "completedMachineX86Capture";
         let user_x86 = report["reportKind"] == "completedCurrentUserX86Capture";
