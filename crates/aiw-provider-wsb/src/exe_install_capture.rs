@@ -33,6 +33,12 @@ pub const INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
     "aiw.dev/exe-install-capture-request/v0alpha3";
 pub const INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
     "aiw.dev/exe-install-capture-observation/v0alpha3";
+pub const COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha5";
+pub const MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-request/v0alpha5";
+pub const MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha5";
 pub const MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES: u64 = 128 * 1024;
 pub const COMPILED_CURRENT_USER_EXE_INSTALL_CAPTURE_SCHEMA: &str =
@@ -48,19 +54,24 @@ pub enum ExeInstallCaptureScope {
     #[default]
     MachineProgramFiles,
     CurrentUserLocalAppDataPrograms,
+    MachineProgramFilesX86,
 }
 impl ExeInstallCaptureScope {
     fn is_machine(&self) -> bool {
-        !self.is_current_user()
+        *self == Self::MachineProgramFiles
     }
     pub fn is_current_user(self) -> bool {
         self == Self::CurrentUserLocalAppDataPrograms
+    }
+    pub fn is_machine_x86(self) -> bool {
+        self == Self::MachineProgramFilesX86
     }
     /// Presentation hint only. Guest must derive the current-user anchor
     /// from the actual measured user context, not from this string.
     pub fn root_anchor_hint(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => r"C:\Program Files",
+            Self::MachineProgramFilesX86 => r"C:\Program Files (x86)",
             Self::CurrentUserLocalAppDataPrograms => {
                 r"C:\Users\AiwStandardUser\AppData\Local\Programs"
             }
@@ -69,6 +80,7 @@ impl ExeInstallCaptureScope {
     fn compiled_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => COMPILED_EXE_INSTALL_CAPTURE_SCHEMA,
+            Self::MachineProgramFilesX86 => COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA,
             Self::CurrentUserLocalAppDataPrograms => {
                 COMPILED_CURRENT_USER_EXE_INSTALL_CAPTURE_SCHEMA
             }
@@ -77,6 +89,7 @@ impl ExeInstallCaptureScope {
     fn request_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+            Self::MachineProgramFilesX86 => MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
             Self::CurrentUserLocalAppDataPrograms => {
                 CURRENT_USER_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             }
@@ -85,6 +98,7 @@ impl ExeInstallCaptureScope {
     fn observation_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+            Self::MachineProgramFilesX86 => MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
             Self::CurrentUserLocalAppDataPrograms => {
                 CURRENT_USER_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA
             }
@@ -134,6 +148,8 @@ pub struct CompiledExeInstallCapture {
     pub scenario_id: String,
     pub installer_sha256: String,
     pub installer_size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_architecture: Option<ApplicationArchitecture>,
     pub arguments: Vec<String>,
     pub root_relative_path: String,
     pub timeout_seconds: u32,
@@ -142,6 +158,10 @@ pub struct CompiledExeInstallCapture {
 }
 
 impl CompiledExeInstallCapture {
+    pub fn installer_execution_architecture(&self) -> ApplicationArchitecture {
+        self.installer_architecture
+            .unwrap_or(ApplicationArchitecture::X64)
+    }
     pub fn is_installed_operator(&self) -> bool {
         self.operator.is_some()
     }
@@ -171,6 +191,14 @@ impl CompiledExeInstallCapture {
             || !id_ok(&self.scenario_id)
             || !hash_ok(&self.installer_sha256)
             || !(1..=MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES).contains(&self.installer_size_bytes)
+            || (if self.scope.is_machine_x86() {
+                !matches!(
+                    self.installer_architecture,
+                    Some(ApplicationArchitecture::X86 | ApplicationArchitecture::X64)
+                ) || self.operator.is_some()
+            } else {
+                self.installer_architecture.is_some()
+            })
             || !arguments_ok(&self.arguments)
             || !root_ok(&self.root_relative_path)
             || !(30..=600).contains(&self.timeout_seconds)
@@ -267,7 +295,14 @@ pub fn compile_exe_install_capture_operation(
         return Err("Choose one reviewed install scenario.".into());
     };
     if source.path != "payload.exe"
-        || source.architecture != ApplicationArchitecture::X64
+        || (if scope.is_machine_x86() {
+            !matches!(
+                source.architecture,
+                ApplicationArchitecture::X86 | ApplicationArchitecture::X64
+            ) || operator.is_some()
+        } else {
+            source.architecture != ApplicationArchitecture::X64
+        })
         || source.expected_signer.is_some()
         || source.may_reboot
         || source.update_uninstall.is_some()
@@ -305,6 +340,7 @@ pub fn compile_exe_install_capture_operation(
         semantic_sha256: String::new(),
         scenario_id: scenario_id.into(),
         installer_sha256: source.sha256.clone(),
+        installer_architecture: scope.is_machine_x86().then_some(source.architecture),
         installer_size_bytes,
         arguments: source.silent_arguments.clone(),
         root_relative_path: root_relative_path.into(),
@@ -386,6 +422,8 @@ pub struct ExeInstallerProcessObservation {
     pub agent_user_sid: String,
     pub image_sha256: String,
     pub image_size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wow64_architecture: Option<crate::operator_execution::Wow64ArchitectureObservation>,
     pub token: TokenEvidence,
 }
 impl ExeInstallerProcessObservation {
@@ -425,6 +463,13 @@ impl ExeInstallerProcessObservation {
             || self.agent_user_sid.is_empty()
             || self.image_sha256 != capture.installer_sha256
             || self.image_size_bytes != capture.installer_size_bytes
+            || (if capture.installer_execution_architecture() == ApplicationArchitecture::X86 {
+                !self.wow64_architecture.as_ref().is_some_and(
+                    crate::operator_execution::Wow64ArchitectureObservation::is_i386_on_amd64,
+                )
+            } else {
+                self.wow64_architecture.is_some()
+            })
             || token.schema_version != aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION
             || token.token_type != TokenType::Primary
             || token.impersonation_level.is_some()
@@ -480,6 +525,19 @@ pub fn validate_installed_exe_candidates(
     payload: &InstalledCapturedPayload,
     candidates: &[InstalledExeCandidate],
 ) -> Result<(), String> {
+    validate_installed_exe_candidates_for_scope(
+        payload,
+        candidates,
+        ExeInstallCaptureScope::MachineProgramFiles,
+    )
+}
+
+/// Capture scope never infers the payload architecture from the installer.
+pub fn validate_installed_exe_candidates_for_scope(
+    payload: &InstalledCapturedPayload,
+    candidates: &[InstalledExeCandidate],
+    scope: ExeInstallCaptureScope,
+) -> Result<(), String> {
     if candidates.is_empty() || candidates.len() > crate::MAX_INSTALLED_CAPTURE_ENTRIES {
         return Err("Captured executable candidate count differs.".into());
     }
@@ -493,7 +551,9 @@ pub fn validate_installed_exe_candidates(
                 .ends_with(".exe")
             || !hash_ok(&candidate.sha256)
             || candidate.size_bytes == 0
-            || candidate.architecture != ApplicationArchitecture::X64
+            || !(candidate.architecture == ApplicationArchitecture::X64
+                || (scope.is_machine_x86()
+                    && candidate.architecture == ApplicationArchitecture::X86))
             || !payload.manifest.entries.iter().any(|entry| {
                 entry.relative_path == candidate.relative_path
                     && entry.kind == PortableContentEntryKind::File
@@ -726,7 +786,7 @@ impl ExeInstallCaptureObservation {
         if let Some(operator) = &self.operator {
             return self.error.is_none()
                 && self.schema_version == INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
-                && !self.scope.is_current_user()
+                && self.scope == ExeInstallCaptureScope::MachineProgramFiles
                 && self.complete_install()
                 && operator.passed()
                 && self.captured_payload.is_none()
@@ -798,7 +858,7 @@ impl ExeInstallCaptureObservation {
             {
                 return Err("Captured root or candidate count differs.".into());
             }
-            validate_installed_exe_candidates(payload, &self.candidates)?;
+            validate_installed_exe_candidates_for_scope(payload, &self.candidates, self.scope)?;
         } else if self.error.is_none()
             || self.captured_payload.is_some()
             || !self.candidates.is_empty()
@@ -922,6 +982,18 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+        assert!(
+            compile_exe_install_capture_operation(
+                &project,
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                ExeInstallCaptureScope::MachineProgramFilesX86,
+                Some(contract.clone())
+            )
+            .is_err()
+        );
         for path in [
             "../other.exe",
             "C:/other.exe",
@@ -1036,6 +1108,7 @@ pub(crate) mod tests {
             agent_user_sid: admin.into(),
             image_sha256: request.capture.installer_sha256.clone(),
             image_size_bytes: request.capture.installer_size_bytes,
+            wow64_architecture: None,
             token: token.clone(),
         });
         result.exit_code = Some(0);
@@ -1230,6 +1303,7 @@ pub(crate) mod tests {
             agent_user_sid: "S-1-5-21-1-2-3-1000".into(),
             image_sha256: request.capture.installer_sha256.clone(),
             image_size_bytes: request.capture.installer_size_bytes,
+            wow64_architecture: None,
             token: TokenEvidence {
                 schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
                 process_id: 15,
@@ -1266,6 +1340,101 @@ pub(crate) mod tests {
         });
         assert!(result.passed());
         result.validate_for(&request).unwrap();
+        // Installer architecture is explicit and independent from the payload
+        // candidate. A 64-bit bootstrapper may install x86; both are measured.
+        assert!(
+            serde_json::to_value(&request.capture)
+                .unwrap()
+                .get("installerArchitecture")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(&result.process)
+                .unwrap()
+                .get("wow64Architecture")
+                .is_none()
+        );
+        for arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+            let mut project = fixture_project();
+            let ApplicationSource::Exe(source) = &mut project.application else {
+                unreachable!()
+            };
+            source.architecture = arch;
+            let compiled = compile_exe_install_capture_with_scope(
+                &project,
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                ExeInstallCaptureScope::MachineProgramFilesX86,
+            )
+            .unwrap();
+            assert_eq!(compiled.installer_execution_architecture(), arch);
+            assert_eq!(
+                compiled.schema_version,
+                COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA
+            );
+            assert_ne!(compiled.semantic_sha256, request.capture.semantic_sha256);
+            let wire = serde_json::to_value(&compiled).unwrap();
+            assert_eq!(wire["scope"], "machineProgramFilesX86");
+            assert_eq!(
+                wire["installerArchitecture"],
+                serde_json::to_value(arch).unwrap()
+            );
+            let mut missing = compiled.clone();
+            missing.installer_architecture = None;
+            missing.semantic_sha256 = canonical_hash(&missing, "semanticSha256").unwrap();
+            assert!(missing.validate().is_err());
+            let mut legacy = compiled.clone();
+            legacy.scope = ExeInstallCaptureScope::MachineProgramFiles;
+            legacy.schema_version = COMPILED_EXE_INSTALL_CAPTURE_SCHEMA.into();
+            legacy.semantic_sha256 = canonical_hash(&legacy, "semanticSha256").unwrap();
+            assert!(legacy.validate().is_err());
+            let new_request = ExeInstallCaptureGuestRequest::new(
+                &request.run_id,
+                &request.sandbox_id,
+                &request.config_sha256,
+                &request.agent_sha256,
+                &request.project_revision_sha256,
+                compiled,
+            )
+            .unwrap();
+            assert_eq!(
+                new_request.schema_version,
+                MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            );
+            let mut observed = result.clone();
+            observed.schema_version = MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA.into();
+            observed.scope = ExeInstallCaptureScope::MachineProgramFilesX86;
+            observed.request_sha256 = new_request.request_sha256.clone();
+            observed.semantic_sha256 = new_request.capture.semantic_sha256.clone();
+            observed.candidates[0].architecture = ApplicationArchitecture::X86;
+            let pair = crate::operator_execution::Wow64ArchitectureObservation {
+                process_machine: 0x014c,
+                native_machine: 0x8664,
+            };
+            if arch == ApplicationArchitecture::X86 {
+                assert!(observed.validate_for(&new_request).is_err());
+                observed.process.as_mut().unwrap().wow64_architecture = Some(pair.clone());
+                observed.validate_for(&new_request).unwrap();
+                let mut unsupported = observed.clone();
+                unsupported.candidates[0].architecture = ApplicationArchitecture::Arm64;
+                assert!(unsupported.validate_for(&new_request).is_err());
+                observed
+                    .process
+                    .as_mut()
+                    .unwrap()
+                    .wow64_architecture
+                    .as_mut()
+                    .unwrap()
+                    .native_machine = 0x014c;
+                assert!(observed.validate_for(&new_request).is_err());
+            } else {
+                observed.validate_for(&new_request).unwrap();
+                observed.process.as_mut().unwrap().wow64_architecture = Some(pair);
+                assert!(observed.validate_for(&new_request).is_err());
+            }
+        }
         let mut log = aiw_evidence::EvidenceLog::new();
         log.append(aiw_evidence::EvidenceEvent {
             observed_utc: "2026-08-19T00:00:00Z".into(),
@@ -1489,6 +1658,7 @@ pub(crate) mod tests {
             agent_user_sid: "S-1-5-21-1-2-3-1000".into(),
             image_sha256: request.capture.installer_sha256.clone(),
             image_size_bytes: request.capture.installer_size_bytes,
+            wow64_architecture: None,
             token: TokenEvidence {
                 schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
                 process_id: 15,

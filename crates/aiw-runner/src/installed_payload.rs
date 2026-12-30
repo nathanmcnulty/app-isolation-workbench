@@ -18,6 +18,8 @@ pub struct WsbInstalledPayloadSource {
     pub source_path: String,
     pub manifest_sha256: String,
     pub entrypoint_relative_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entrypoint_architecture: Option<aiw_schema::ApplicationArchitecture>,
     pub source_run_id: String,
     pub source_receipt_sha256: String,
     pub source_evidence_root_hash: String,
@@ -201,24 +203,107 @@ fn copy_exact<R: Read, W: Write>(
     Ok(())
 }
 
-fn verify_archive<R: Read + Seek>(
+fn verify_archive_entries<R: Read + Seek>(
     reader: R,
     payload: &InstalledCapturedPayload,
+    mut observe_entry: impl FnMut(
+        &mut zip::ZipArchive<R>,
+        usize,
+        &PortableContentEntry,
+    ) -> Result<(), RunnerError>,
 ) -> Result<(), RunnerError> {
     let (mut archive, indexed) = inspect_archive(reader, payload)?;
     for entry in &payload.manifest.entries {
-        let index = indexed
+        let index = *indexed
             .get(&entry.relative_path)
             .ok_or_else(|| rejected("entry absent"))?;
         copy_exact(
-            &mut archive.by_index(*index).map_err(rejected)?,
+            &mut archive.by_index(index).map_err(rejected)?,
             &mut std::io::sink(),
             entry,
         )?;
+        observe_entry(&mut archive, index, entry)?;
     }
     Ok(())
 }
 
+fn verify_archive<R: Read + Seek>(
+    reader: R,
+    payload: &InstalledCapturedPayload,
+) -> Result<(), RunnerError> {
+    verify_archive_entries(reader, payload, |_, _, _| Ok(()))
+}
+
+/// For the new x86-root capture, independently measure the complete eligible
+/// PE roster from the exact verified archive entries, not from suffix, scope,
+/// or the installer architecture. Read just the shared bounded header per file;
+/// all members still receive the existing full content/manifest check.
+#[cfg(windows)]
+fn verify_archive_with_candidates<R: Read + Seek>(
+    reader: R,
+    payload: &InstalledCapturedPayload,
+    candidates: &[aiw_provider_wsb::exe_install_capture::InstalledExeCandidate],
+) -> Result<(), RunnerError> {
+    let mut measured = Vec::new();
+    verify_archive_entries(reader, payload, |archive, index, fact| {
+        if fact.kind != PortableContentEntryKind::File
+            || !Path::new(&fact.relative_path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
+        {
+            return Ok(());
+        }
+        let mut header = vec![0; fact.size_bytes.min(128 * 1024) as usize];
+        archive
+            .by_index(index)
+            .map_err(rejected)?
+            .read_exact(&mut header)
+            .map_err(rejected)?;
+        if let Ok(architecture) =
+            aiw_windows_platform::execution_architecture(&header, fact.size_bytes)
+        {
+            measured.push(
+                aiw_provider_wsb::exe_install_capture::InstalledExeCandidate {
+                    relative_path: fact.relative_path.clone(),
+                    sha256: fact
+                        .sha256
+                        .clone()
+                        .ok_or_else(|| rejected("entry digest missing"))?,
+                    size_bytes: fact.size_bytes,
+                    architecture,
+                },
+            );
+        }
+        Ok(())
+    })?;
+    measured.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    if measured != candidates {
+        return Err(rejected(
+            "independently measured executable architecture roster differs",
+        ));
+    }
+    Ok(())
+}
+#[cfg(windows)]
+pub(crate) fn verify_output_with_candidates(
+    output: &Path,
+    payload: &InstalledCapturedPayload,
+    candidates: &[aiw_provider_wsb::exe_install_capture::InstalledExeCandidate],
+) -> Result<(), RunnerError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = output.join(INSTALLED_CAPTURE_ARCHIVE_LEAF);
+    ensure_ordinary_file(&path)?;
+    verify_archive_with_candidates(
+        OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(path)
+            .map_err(rejected)?,
+        payload,
+        candidates,
+    )
+}
 pub(crate) fn verify_output(
     output: &Path,
     payload: &InstalledCapturedPayload,
@@ -476,6 +561,55 @@ mod tests {
         wrong.archive_sha256 = "0".repeat(64);
         assert!(verify_archive(Cursor::new(&bytes), &wrong).is_err());
     }
+    #[test]
+    #[cfg(windows)]
+    fn x86_capture_zip_remeasures_complete_mixed_architecture_roster() {
+        use aiw_provider_wsb::exe_install_capture::InstalledExeCandidate;
+        use aiw_schema::ApplicationArchitecture;
+        fn pe(machine: u16, magic: u16, optional: u16, characteristics: u16) -> Vec<u8> {
+            let mut bytes = vec![0; 512];
+            bytes[..2].copy_from_slice(b"MZ");
+            bytes[60..64].copy_from_slice(&128u32.to_le_bytes());
+            bytes[128..132].copy_from_slice(b"PE\0\0");
+            bytes[132..134].copy_from_slice(&machine.to_le_bytes());
+            bytes[148..150].copy_from_slice(&optional.to_le_bytes());
+            bytes[150..152].copy_from_slice(&characteristics.to_le_bytes());
+            bytes[152..154].copy_from_slice(&magic.to_le_bytes());
+            bytes
+        }
+        let x86 = pe(0x014c, 0x10b, 224, 0x0102);
+        let x64 = pe(0x8664, 0x20b, 240, 0x0022);
+        let bytes = archive(
+            &[("a.exe", &x86), ("b.exe", &x64), ("other.exe", b"inert")],
+            false,
+        );
+        let facts = vec![
+            file("a.exe", &x86),
+            file("b.exe", &x64),
+            file("other.exe", b"inert"),
+        ];
+        let captured = payload(&bytes, facts.clone());
+        let mut candidates: Vec<_> = facts[..2]
+            .iter()
+            .zip([ApplicationArchitecture::X86, ApplicationArchitecture::X64])
+            .map(|(fact, architecture)| InstalledExeCandidate {
+                relative_path: fact.relative_path.clone(),
+                sha256: fact.sha256.clone().unwrap(),
+                size_bytes: fact.size_bytes,
+                architecture,
+            })
+            .collect();
+        verify_archive_with_candidates(Cursor::new(&bytes), &captured, &candidates).unwrap();
+        candidates[0].architecture = ApplicationArchitecture::X64;
+        assert!(
+            verify_archive_with_candidates(Cursor::new(&bytes), &captured, &candidates).is_err()
+        );
+        candidates.remove(0);
+        assert!(
+            verify_archive_with_candidates(Cursor::new(&bytes), &captured, &candidates).is_err()
+        );
+    }
+
     #[test]
     fn capture_zip_refuses_oversized_count_and_malformed_footer_before_indexing() {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

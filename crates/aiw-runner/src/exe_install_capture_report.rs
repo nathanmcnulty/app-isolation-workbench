@@ -12,7 +12,7 @@ use aiw_provider_wsb::{
 };
 
 fn machine_scope(scope: &ExeInstallCaptureScope) -> bool {
-    !scope.is_current_user()
+    *scope == ExeInstallCaptureScope::MachineProgramFiles
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -24,6 +24,8 @@ pub struct WsbExeInstallCaptureReport {
     pub installer_sha256: String,
     #[serde(skip_serializing_if = "machine_scope")]
     pub requested_scope: ExeInstallCaptureScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_installer_architecture: Option<aiw_schema::ApplicationArchitecture>,
     pub requested_root_relative_path: String,
     pub requested_arguments: Vec<String>,
     pub requested_timeout_seconds: u32,
@@ -117,7 +119,20 @@ pub(crate) fn verify_output(
         ));
     }
     if let Some(payload) = &observed.captured_payload {
-        installed_payload::verify_output(output, payload)?;
+        if request.capture.scope.is_machine_x86() {
+            #[cfg(windows)]
+            installed_payload::verify_output_with_candidates(
+                output,
+                payload,
+                &observed.candidates,
+            )?;
+            #[cfg(not(windows))]
+            return Err(RunnerError::Receipt(
+                "Machine x86 capture requires native PE roster verification.".into(),
+            ));
+        } else {
+            installed_payload::verify_output(output, payload)?;
+        }
     }
     Ok(Box::new(observed))
 }
@@ -183,7 +198,9 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: if request.capture.is_installed_operator() {
+        schema_version: if request.capture.scope.is_machine_x86() {
+            "aiw.dev/wsb-exe-install-capture-report/v5"
+        } else if request.capture.is_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-report/v3"
         } else if request.capture.scope.is_current_user() {
             "aiw.dev/wsb-exe-install-capture-report/v2"
@@ -195,6 +212,7 @@ fn with_bound_report<T>(
         project_revision_sha256: request.project_revision_sha256.clone(),
         installer_sha256: request.capture.installer_sha256.clone(),
         requested_scope: request.capture.scope,
+        requested_installer_architecture: request.capture.installer_architecture,
         requested_root_relative_path: request.capture.root_relative_path.clone(),
         requested_arguments: request.capture.arguments.clone(),
         requested_timeout_seconds: request.capture.timeout_seconds,
@@ -218,6 +236,8 @@ fn with_bound_report<T>(
         limitations: vec![
             if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
+            } else if request.capture.scope.is_machine_x86() {
+                "Receipt-bound installer observation for the exact selected fresh Program Files (x86) subtree. Installer and captured executable architectures are measured separately; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else if request.capture.scope.is_current_user() {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh subtree in the measured ordinary user's LocalAppData Programs directory is in capture scope; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else {
@@ -338,12 +358,26 @@ pub fn export_verified_exe_captured_payload(
                 destination_parent,
                 destination_leaf,
             )?;
+            if report.requested_scope.is_machine_x86()
+                && source
+                    .execution_architecture(&selected.relative_path)
+                    .map_err(installed_payload::rejected)?
+                    != selected.architecture
+            {
+                return Err(installed_payload::rejected(
+                    "exported selected executable architecture differs",
+                ));
+            }
             let manifest = source.manifest();
             source.revalidate().map_err(installed_payload::rejected)?;
             Ok(installed_payload::WsbInstalledPayloadSource {
                 source_path: source.authority().root_identity.final_path.clone(),
                 manifest_sha256: manifest.manifest_sha256.clone(),
                 entrypoint_relative_path: selected.relative_path.clone(),
+                entrypoint_architecture: report
+                    .requested_scope
+                    .is_machine_x86()
+                    .then_some(selected.architecture),
                 source_run_id: report.run_id,
                 source_receipt_sha256: expected_receipt_sha256.into(),
                 source_evidence_root_hash: expected_evidence_root_hash.into(),
@@ -425,7 +459,8 @@ pub fn prepare_verified_installed_exe_operator(
         input.project,
         input.expected_agent,
         |report, _, _, capture, agent| {
-            if capture.compiled.scope.is_current_user()
+            if capture.compiled.scope.is_machine_x86()
+                || capture.compiled.scope.is_current_user()
                 || capture.compiled.is_installed_operator()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
@@ -492,6 +527,7 @@ mod tests {
             project_revision_sha256: "a".repeat(64),
             installer_sha256: "b".repeat(64),
             requested_scope: ExeInstallCaptureScope::MachineProgramFiles,
+            requested_installer_architecture: None,
             requested_root_relative_path: "Vendor".into(),
             requested_arguments: vec![],
             requested_timeout_seconds: 30,
@@ -533,5 +569,12 @@ mod tests {
         assert_eq!(user["requestedScope"], "currentUserLocalAppDataPrograms");
         assert!(user["observation"].is_null());
         assert!(user["recordedCleanupVerified"].is_null());
+        assert!(user.get("requestedInstallerArchitecture").is_none());
+        report.schema_version = "aiw.dev/wsb-exe-install-capture-report/v5".into();
+        report.requested_scope = ExeInstallCaptureScope::MachineProgramFilesX86;
+        report.requested_installer_architecture = Some(aiw_schema::ApplicationArchitecture::X86);
+        let x86 = serde_json::to_value(&report).unwrap();
+        assert_eq!(x86["requestedScope"], "machineProgramFilesX86");
+        assert_eq!(x86["requestedInstallerArchitecture"], "x86");
     }
 }

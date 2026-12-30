@@ -254,6 +254,29 @@ impl HeldExeCaptureIntake {
         Ok(held)
     }
 
+    pub(crate) fn verify_execution_architecture(
+        &self,
+        expected: aiw_schema::ApplicationArchitecture,
+    ) -> Result<(), WsbPreparationError> {
+        self.revalidate()?;
+        if self
+            .original
+            .execution_architecture()
+            .map_err(WsbPreparationError::Contract)?
+            != expected
+            || self
+                .observed
+                .execution_architecture()
+                .map_err(WsbPreparationError::Contract)?
+                != expected
+        {
+            return Err(WsbPreparationError::Contract(
+                "Original or staged installer PE architecture differs from reviewed installer."
+                    .into(),
+            ));
+        }
+        self.revalidate()
+    }
     pub(crate) fn revalidate(&self) -> Result<(), WsbPreparationError> {
         self.original.revalidate().map_err(native_error)?;
         self.directory.revalidate().map_err(native_error)?;
