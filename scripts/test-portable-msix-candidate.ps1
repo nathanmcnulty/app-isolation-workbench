@@ -75,7 +75,7 @@ try {
     $argsForCandidate=@{Aiw=$Aiw;Package=$package;PackageSha256=$pin; Executable='control.exe';Name='AIW.PortableControl';Publisher='CN=AIW Control';Version='1.0.0.0'}
     $entry=Join-Path $PSScriptRoot 'New-AiwPortableMsix.ps1'
     # The custom short name deliberately contains no "~". DirectoryInfo.Name
-    # does not expand it, whereas the real Win32 long-name query must.
+    # does not expand it, whereas the real Win32 final-handle query must.
     . (Join-Path $PSScriptRoot 'portable-msix-candidate.ps1')
     Add-Type -TypeDefinition @'
 using System;
@@ -113,6 +113,30 @@ public static class AiwOwnedMsixAliasTest {
     } elseif ($aliasStatus -in @(5,50,87,1314)) {
         Write-Host "Custom NTFS short-name fixture unsupported in this host context (Win32 $aliasStatus)."
     } else { throw "Unexpected short-name fixture failure (Win32 $aliasStatus)." }
+    # A substituted drive reports DriveType.Fixed but may name the replay
+    # through another drive letter. Use only an unused letter and our owned
+    # replay, verify exact mapping before removing it, and probe no network.
+    $used=@([IO.DriveInfo]::GetDrives() | ForEach-Object {$_.Name.Substring(0,1)})
+    $letter=@('Q','R','S','T','U','V','W','X','Y','Z' | Where-Object {$_ -notin $used}) | Select-Object -First 1
+    if ($letter -and $letter -notin @([IO.DriveInfo]::GetDrives() | ForEach-Object {$_.Name.Substring(0,1)})) {
+        $drive=$letter+':'
+        $subst=Join-Path $env:SystemRoot 'System32\subst.exe'
+        & $subst $drive $package
+        if ($LASTEXITCODE -eq 0) {
+            try {
+                $argsForCandidate.Output=$drive+'\absent\inside.msix'
+                Expect-Refusal { & $entry @argsForCandidate } 'Local drive root is redirected'
+                Write-Host 'Owned substituted replay root refused before missing descendant.'
+            } finally {
+                $mapping=(& $subst) | Where-Object {$_.StartsWith($drive+'\:')}
+                if (-not $mapping -or -not $mapping.Trim().EndsWith($package,[StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'Owned drive mapping changed; not removing it.'
+                }
+                & $subst $drive '/D'
+                if ($LASTEXITCODE) { throw 'Could not remove the owned substituted-drive control.' }
+            }
+        } else { Write-Host 'Could not create a local substituted-drive control on this host.' }
+    } else { Write-Host 'No unused local drive letter for the substituted-drive control.' }
     # The controlled junction points only at an owned local directory. Refuse
     # it even when the descendant is absent, before looking below the redirect.
     $outputRedirect=Join-Path $root 'output-redirect'

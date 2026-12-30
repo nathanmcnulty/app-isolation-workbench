@@ -1,17 +1,48 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
-# Canonicalize only an already validated existing local directory. Win32
-# expands even manually assigned NTFS short names that contain no tilde.
+# Resolve only validated local directory handles. This expands custom short
+# names as well as ordinary aliases, and refuses a DOS drive whose root maps
+# to a different directory (for example SUBST) before checking descendants.
 function Get-AiwExistingLocalDirectoryPath([string]$Path) {
-    Assert-AiwBuildLocalDirectory $Path -Existing
-    if (-not ('AiwMsixLongPath' -as [type])) {
-        Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class AiwMsixLongPath { [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] public static extern uint GetLongPathNameW(string path, System.Text.StringBuilder output, uint capacity); }'
+    $location = Get-AiwLocalDirectoryParts $Path
+    if (-not ('AiwMsixDirectoryPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class AiwMsixDirectoryPath {
+ [StructLayout(LayoutKind.Sequential)] struct Tag { public uint Attributes, ReparseTag; }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern SafeFileHandle CreateFileW(string p,uint a,uint s,IntPtr sa,uint d,uint f,IntPtr t);
+ [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,out Tag tag,uint size);
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,StringBuilder path,uint size,uint flags);
+ public static SafeFileHandle Open(string p) {
+    var h=CreateFileW(p,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+    Tag tag;
+    if(h.IsInvalid || !GetFileInformationByHandleEx(h,9,out tag,8) || (tag.Attributes & 0x410)!=0x10) {
+        h.Dispose(); throw new InvalidOperationException("Could not hold ordinary local directory.");
     }
-    $long = [Text.StringBuilder]::new(32768)
-    $length = [AiwMsixLongPath]::GetLongPathNameW($Path,$long,[uint32]$long.Capacity)
-    if (-not $length -or $length -ge $long.Capacity) { throw 'Could not resolve the existing local directory name.' }
-    $canonical = $long.ToString()
-    if ($canonical.Length -gt 3) { $canonical.TrimEnd('\') } else { $canonical }
+    return h;
+ }
+ public static string FinalName(SafeFileHandle h) {
+    var b=new StringBuilder(32768);uint n=GetFinalPathNameByHandleW(h,b,(uint)b.Capacity,0);
+    if(n==0 || n>=b.Capacity || !b.ToString().StartsWith(@"\\?\",StringComparison.Ordinal)) throw new InvalidOperationException("Could not resolve held local directory.");
+    return b.ToString().Substring(4);
+ }
+}
+'@
+    }
+    $rootHandle = [AiwMsixDirectoryPath]::Open($location.root)
+    try {
+        if ([AiwMsixDirectoryPath]::FinalName($rootHandle) -ine $location.root) { throw 'Local drive root is redirected.' }
+        Assert-AiwBuildLocalDirectory $Path -Existing
+        $directory = [AiwMsixDirectoryPath]::Open($Path)
+        try {
+            $canonical = [AiwMsixDirectoryPath]::FinalName($directory)
+            if ($canonical -cnotmatch '^[A-Za-z]:\\' -or $canonical.Substring(0,3) -ine $location.root) { throw 'Held local directory is not on the validated drive.' }
+            if ($canonical.Length -gt 3) { $canonical.TrimEnd('\') } else { $canonical }
+        } finally { $directory.Dispose() }
+    } finally { $rootHandle.Dispose() }
 }
 # The caller must authenticate and retain the replay; never accept UI-provided manifest bytes.
 function Invoke-AiwPortableMsixCandidate {

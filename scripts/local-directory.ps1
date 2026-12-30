@@ -8,7 +8,7 @@ function Assert-AiwLocalPathComponent([string]$Part) {
         throw 'Invalid or ambiguous local path component'
     }
 }
-function Assert-AiwBuildLocalDirectory([string]$Path,[switch]$Existing) {
+function Get-AiwLocalDirectoryParts([string]$Path) {
     if ($Path -cnotmatch '^[A-Za-z]:\\') { throw 'Requires an ordinary absolute local DOS directory' }
     $root = $Path.Substring(0,3)
     $suffix = $Path.Substring(3)
@@ -16,8 +16,13 @@ function Assert-AiwBuildLocalDirectory([string]$Path,[switch]$Existing) {
     $parts = if ($suffix) { $suffix.Split('\') } else { @() }
     foreach ($part in $parts) { Assert-AiwLocalPathComponent $part }
     if ([IO.DriveInfo]::new($root).DriveType -ne [IO.DriveType]::Fixed) { throw 'Requires a local fixed volume' }
-    $current = $root
-    foreach ($part in @('') + @($parts)) {
+    @{root=$root;parts=@($parts)}
+}
+function Assert-AiwBuildLocalDirectory([string]$Path,[switch]$Existing) {
+    $location = Get-AiwLocalDirectoryParts $Path
+    $current = $location.root
+
+    foreach ($part in @('') + @($location.parts)) {
         if ($part) { $current = [IO.Path]::Combine($current,$part) }
         try { $attributes = [IO.File]::GetAttributes($current) }
         catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException] {
