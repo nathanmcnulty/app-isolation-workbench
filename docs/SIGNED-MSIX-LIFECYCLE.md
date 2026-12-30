@@ -80,7 +80,12 @@ button.
 - The requested full-trust mode requires an actual matching medium-integrity,
   non-AppContainer token; restricted mode requires an actual primary
   AppContainer token, Low integrity, an AppContainer SID matching the
-  Windows-derived package-family SID, and an observed empty capability roster.
+  Windows-derived package-family SID, and no observed additional capabilities.
+  Windows may include its intrinsic package capability: only the exact enabled
+  SID derived from the same package-family SID is accepted. The raw capability
+  entries and attributes remain in the retained token observation; the result
+  separately classifies the intrinsic and additional counts. An observed empty
+  roster also qualifies; a missing roster, duplicate, or any other entry does not.
   Both require the same user, package, installed image and interactive
   session, without elevation or enabled administrators. Hidden, incomplete or
   contradictory token observations do not pass. The receipt labels requested

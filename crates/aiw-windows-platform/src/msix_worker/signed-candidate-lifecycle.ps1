@@ -16,7 +16,7 @@ $result=[ordered]@{
  workerUuid=$request.workerUuid
  status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
  installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
- activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;expectedAppContainerSid=$null;observedRootTokenMode=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
+ activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;expectedAppContainerSid=$null;restrictedCapabilityEvidence=$null;observedRootTokenMode=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
  cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
  isolationTested=$false; expectedRuntime=if($request.fullTrust){'mediumIntegrityFullTrust'}else{'lowIntegrityAppContainer'}; installationTested=$false
 }
@@ -93,6 +93,7 @@ try {
    $image=[AiwMsixNative]::ImagePath($activation.Handle);$observation.imagePath=$image
    $observed=if($request.fullTrust){[AiwMsixNative]::Observe($activation.Handle)}else{[AiwMsixNative]::ObserveRuntime($activation.Handle)}
    $observation.token=$observed
+   if(!$request.fullTrust){$result.activation.restrictedCapabilityEvidence=Get-AiwRestrictedCapabilityEvidence $observed $result.activation.expectedAppContainerSid}
    $result.activation.observedRootTokenMode=if($observed.IsAppContainer){'appContainer'}else{'nonAppContainer'}
    try{$observation.applicationUserModelId=[AiwMsixNative]::ApplicationId($activation.Handle)}catch{$observation.applicationIdError=$_.Exception.Message}
    $imageHash=Hash $image;$observation.imageSha256=$imageHash

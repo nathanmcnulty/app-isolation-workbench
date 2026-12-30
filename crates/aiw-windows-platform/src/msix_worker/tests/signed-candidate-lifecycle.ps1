@@ -84,9 +84,37 @@ Assert-Fails {Assert-AiwLifecycleManifest $restricted $request}
 # mode/SID/IL/capability/primary-token observation can pass.
 $request.fullTrust=$false
 $operator=[pscustomobject]@{UserSid='S-1-5-21-1-2-3-1001'}
-$expectedSid='S-1-15-2-12-34-56'
+$expectedSid='S-1-15-2-12-34-56-78-90-12-34'
 $token=[pscustomobject]@{UserSid=$operator.UserSid;TokenSessionId=3;IsElevated=$false;AdministratorsEnabled=$false;IsAppContainer=$true;IntegritySid='S-1-16-4096';TokenType=1;AppContainerSid=$expectedSid;Capabilities=@()}
 if(!(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid)){throw 'Exact restricted token refused'}
+$capability=[pscustomobject]@{Sid='S-1-15-3-12-34-56-78-90-12-34';Attributes=[uint32]4}
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if(!$evidence.matches -or !$evidence.rosterObserved -or $evidence.rawCapabilityCount -ne 0 -or $evidence.additionalCapabilityCount -ne 0){throw 'Observed empty roster was not classified'}
+$token.Capabilities=@($capability)
+if(!(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid)){throw 'Exact intrinsic package capability refused'}
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if(!$evidence.matches -or $evidence.rawCapabilityCount -ne 1 -or $evidence.intrinsicPackageCapabilityCount -ne 1 -or $evidence.additionalCapabilityCount -ne 0 -or $evidence.expectedPackageCapabilitySid -cne $capability.Sid -or $token.Capabilities[0].Attributes -ne 4){throw 'Intrinsic package capability evidence incorrect or raw observation changed'}
+$token.Capabilities=@($capability,$capability)
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if($evidence.matches -or $evidence.rawCapabilityCount -ne 2 -or $evidence.intrinsicPackageCapabilityCount -ne 1 -or $evidence.additionalCapabilityCount -ne 1){throw 'Duplicate intrinsic capability was not refused'}
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Duplicate intrinsic package capability passed'}
+$token.Capabilities=@($capability,[pscustomobject]@{Sid='S-1-15-3-1';Attributes=[uint32]4})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Additional capability beside intrinsic passed'}
+$token.Capabilities=@([pscustomobject]@{Sid='S-1-15-3-12-34-56-78-90-12-35';Attributes=[uint32]4})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Other package capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$capability.Sid;Attributes=[uint32]0})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Disabled intrinsic package capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$capability.Sid;Attributes='4'})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Malformed capability attributes passed'}
+$token.Capabilities=@($null)
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Malformed capability entry passed'}
+$token.Capabilities=$null
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Unobserved capability roster passed'}
+$token.Capabilities=@()
+$badSid='S-1-15-2-12-34-56'
+$token.AppContainerSid=$badSid
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $badSid){throw 'Malformed package SID passed'}
+$token.AppContainerSid=$expectedSid
 if(Test-AiwLifecycleRootToken $request $null $operator 3 $expectedSid){throw 'Unobserved root token passed'}
 $token.AppContainerSid='S-1-15-2-9';if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Wrong AppContainer SID passed'};$token.AppContainerSid=$expectedSid
 $token.Capabilities=@([pscustomobject]@{Sid='S-1-15-3-1';Attributes=4});if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Unexpected capability passed'};$token.Capabilities=@()
