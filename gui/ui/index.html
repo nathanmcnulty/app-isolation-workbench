@@ -293,7 +293,7 @@
       <p id="newMsiDescription">Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
       <div class="field-grid">
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
-        <label class="field" id="newMsiScopeField">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation)</option></select></label>
+        <label class="field" id="newMsiScopeField">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation)</option><option value="machineX86Capture">Machine (Program Files (x86), MSI capture)</option></select></label>
         <div class="field"><label for="newMsiAgent">Enrolled guest agent</label><div class="input-action"><input id="newMsiAgent" readonly><button type="button" id="pickNewMsiAgent">Choose EXE</button></div></div>
         <div id="msiCurrentUserCaptureFields" class="hidden">
           <label class="field">Current-user task<select id="msiCurrentUserTask"><option value="installOnly">Assess installation and registration</option><option value="capture">Capture installed files for packaging</option></select></label>
@@ -301,6 +301,10 @@
             <label class="field">New directory relative to the fresh user's LocalAppData\Programs<input id="msiCurrentUserRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
             <p class="helper">Enter only one known relative folder the installer creates. AIW does not independently launch an installed application; choose a measured executable after capture. Registry, services and dependencies outside that folder are not captured.</p>
           </div>
+        </div>
+        <div id="msiMachineX86RootField" class="hidden">
+          <label class="field">New directory relative to C:\Program Files (x86)<input id="msiMachineX86Root" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+          <p class="helper">Select one new relative folder the x86 MSI creates. AIW reads its declared package platform from the held file before Review and measures installed executable architectures separately. No installed-app test, registry/services capture, or executable replay is implied.</p>
         </div>
         <div id="exeInstallerCaptureFields" class="hidden">
           <label class="field">Install scope<select id="exeInstallerScope"><option value="machineProgramFiles">For everyone (Program Files)</option><option value="machineProgramFilesX86">For everyone (Program Files (x86))</option><option value="currentUserLocalAppDataPrograms">For this user (LocalAppData\Programs)</option></select></label>
