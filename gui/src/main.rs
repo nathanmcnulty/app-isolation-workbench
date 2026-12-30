@@ -1902,7 +1902,7 @@ mod desktop {
                 return Ok((Phase::Completed, ResultView {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
-                    msi_discovery: None, msi_capture: None, exe_install_capture: None,
+                    msi_discovery: None, msi_capture: None, exe_install_capture: None, exe_installed_operator: None,
                     assessment_report_run: None,
                     outcome: bambu_report_outcome(&report),
                     run_id,
@@ -1919,7 +1919,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, msi_capture: None, exe_install_capture: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, msi_capture: None, exe_install_capture: None, exe_installed_operator: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
