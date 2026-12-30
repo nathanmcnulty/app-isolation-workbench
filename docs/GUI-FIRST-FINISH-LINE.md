@@ -32,8 +32,7 @@ generic installer converter or a new isolation-provider implementation.
 The desktop also exposes the existing fixed Bambu Studio export
 assessment as an explicit EXE mode. It preserves the same approval and Start
 controller, uses package-bound retained report verification, and cannot export
-a document. Package contract `v0alpha2` binds all three products; historical
-`v0alpha1` remains the exact two-product contract. Its fresh disposable-worker
+a document. The historical package contract `v0alpha2` binds all three products; `v0alpha1` remains the exact two-product contract. The current application-neutral `v0alpha4` does not ship these fixed product assets. Use the original matching verified historical package for legacy fixed reports, exports, or workflows that depend on those assets. Its fresh disposable-worker
 GUI trial and corrected retained-result verification are recorded in
 [Bambu desktop acceptance](BAMBU-ADMIN-ENTRY.md#completed-desktop-acceptance-2026-10-03).
 
@@ -223,10 +222,7 @@ and revocation of eligibility. This retry is transfer proof, not export proof.
 Fresh package assembly for `9e88181` failed with Rust E0463 while loading
 `tauri_macros`. The full log is retained as `aiw-desktop-package-9e88181.log`
 under host TEMP. This is an unresolved build failure, not application evidence.
-The builder supports opt-in `-KeepFailedBuild` for diagnostic retention of failed
-temporary staging trees; default cleanup and all package identity gates remain.
-Successful builds clean staging even with that switch. Retained failed staging
-is never a verified package and requires deliberate cleanup after investigation.
+At that time the legacy builder supported `-KeepFailedBuild` to retain failed temporary staging trees. The current application-neutral builder no longer creates the three preview staging trees or takes this option. A failed output without a verified receipt is not a verified package.
 
 ## Completed packaged GUI acceptance (2026-10-03)
 

@@ -112,19 +112,17 @@ an Actions candidate without publishing a GitHub release. Compilation creates
 an unsigned closed package and a fixed signing-input record. The signer consumes
 only six named files, checks their source/receipt/hash inventory before login,
 and has no checkout or build step. A third job verifies the publisher signatures,
-assembles into a fresh directory, binds all three manifests to the final signed
-guest hash, writes a new receipt last, and exports/expands the signed ZIP.
+assembles the neutral desktop, CLI, guest agent and MSIX worker into a fresh directory, binds the final signed guest hash, writes a new receipt last, and exports/expands the signed ZIP.
 The original unsigned package remains intact; neither assembly nor verification
-runs an application or starts Sandbox. Historical guest-bound launch profiles
-are refused rather than reclassified after signing.
+runs an application or starts Sandbox. The current assembly does not re-sign or relabel historical product packages.
 
 `desktop-package-archive.ps1 -RequirePublisherSignature` makes signature checking
 an explicit requirement for export and extraction; it authenticates and holds the
 handoff scripts before executing the verifier, then checks the fixed packaged
 executables/verifier and exported handoff scripts. Its distribution record lists
 only the signed files; complete-package authenticity remains `notEstablished`
-because project assets, receipt, and archive are not publisher-signed. Independently
-supplied archive/receipt hashes bind their exact contents. The current `aiw.dev/desktop-package/v0alpha3` receipt requires `aiw-msix-worker.exe` and binds its exact digest in the closed file roster. Historical v0alpha1/v0alpha2 receipts keep their original inventories and hashes. Use the matching archive/verifier pair; a newer signed archive script paired with an older verifier that cannot report its verified package schema refuses rather than skipping a signature. Default unsigned/historical handoffs retain their existing claim boundary. The existing publication pause is unchanged. CI runs unsigned-signature and
+because documentation, receipt, and archive are not publisher-signed. Independently
+supplied archive/receipt hashes bind their exact contents. The current `aiw.dev/desktop-package/v0alpha4` package is flat, app-neutral, and includes `aiw.exe`, `aiw-desktop.exe`, `aiw-guest-agent.exe`, `aiw-msix-worker.exe`, `verify-desktop-package.ps1`, `README.txt`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`, and `receipt.json`. Its empty `productIds` list is explicit, and the exact executable digests are bound in the closed file roster. The ordinary builder no longer calls the three named product preview builds. Existing v0alpha1–3 receipts retain their original inventories, hashes and signature requirements. Fixed application execution assets are intentionally absent in the new package; historical results and retained recovery continue to use their existing evidence. Dependency notice completeness remains a publication follow-up. Use the matching archive/verifier pair; a newer signed archive script paired with an older verifier that cannot report its verified package schema refuses rather than skipping a signature. Default unsigned/historical handoffs retain their existing claim boundary. The existing publication pause is unchanged. CI runs unsigned-signature and
 build-record-drift refusal controls alongside the existing receipt/archive tests.
 Full signed candidate execution remains unproven until this workflow is merged,
 run, downloaded, and tested on the supported disposable VM.

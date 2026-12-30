@@ -20,7 +20,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $verifier = Join-Path $PSScriptRoot 'verify-desktop-package.ps1'
-$allowedPaths = @('receipt.json', 'aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
+$allowedPaths = @('receipt.json', 'aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'THIRD-PARTY-NOTICES.txt', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
     'product/notepad-plus-plus/manifest.json', 'product/notepad-plus-plus/project.yaml', 'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
     'product/notepad-plus-plus-interactive/manifest.json', 'product/notepad-plus-plus-interactive/project.yaml', 'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe',
     'product/bambu-studio/manifest.json', 'product/bambu-studio/project.json', 'product/bambu-studio/tools/aiw-guest-agent.exe')
@@ -96,8 +96,11 @@ function Verify-Package([string]$Root) {
             $reader = [IO.StreamReader]::new($receiptFile)
             try { $schema = ($reader.ReadToEnd() | ConvertFrom-Json).schemaVersion } finally { $reader.Dispose() }
         } finally { $receiptFile.Dispose() }
-        if ($schema -cnotin @('aiw.dev/desktop-package/v0alpha1','aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3') -or
+        if ($schema -cnotin @('aiw.dev/desktop-package/v0alpha1','aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3','aiw.dev/desktop-package/v0alpha4') -or
             $result.packageSchemaVersion -cne $schema) { throw 'Signed handoff requires a matching verifier that reports the package schema' }
+        if ($schema -ceq 'aiw.dev/desktop-package/v0alpha4') {
+            $script:signedPackagePaths = @('aiw.exe','aiw-desktop.exe','aiw-guest-agent.exe','aiw-msix-worker.exe','verify-desktop-package.ps1')
+        } else {
         $script:signedPackagePaths = @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1',
             'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
             'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe')
@@ -106,6 +109,7 @@ function Verify-Package([string]$Root) {
         }
         if ($result.packageSchemaVersion -ceq 'aiw.dev/desktop-package/v0alpha3') {
             $script:signedPackagePaths += 'aiw-msix-worker.exe'
+        }
         }
         foreach ($relative in $signedPackagePaths) { Assert-Publisher (Join-Path $Root $relative) }
     }

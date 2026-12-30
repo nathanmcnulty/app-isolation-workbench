@@ -40,6 +40,101 @@ function Write-Receipt([string]$Schema, [string[]]$Products, [string]$GuestHash)
 }
 
 try {
+    # The current package contains only root-level AIW files and no product assets.
+    $neutralPaths=@('aiw.exe','aiw-desktop.exe','aiw-guest-agent.exe','aiw-msix-worker.exe','README.txt','LICENSE','THIRD-PARTY-NOTICES.txt','verify-desktop-package.ps1')
+    New-Item -ItemType Directory -Path $root | Out-Null
+    foreach($name in $neutralPaths){ Write-Utf8NoBom (Join-Path $root $name) "fixture:$name" }
+    $workerPath=Join-Path $root 'aiw-msix-worker.exe'
+    if ($WorkerFixture) { Copy-Item -LiteralPath $WorkerFixture -Destination $workerPath -Force }
+    $guestPath=Join-Path $root 'aiw-guest-agent.exe'
+    $guestHash=(Get-FileHash -LiteralPath $guestPath).Hash.ToLowerInvariant()
+    $neutral=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+    $receiptHash=$neutral.hash
+    $valid=& $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | ConvertFrom-Json
+    if (!$valid.exactInventory -or $valid.packageSchemaVersion -cne 'aiw.dev/desktop-package/v0alpha4' -or $valid.filesVerified -ne $neutralPaths.Count) { throw 'Flat AIW package did not verify' }
+    & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision
+    $wrongGuest=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() ('0'*64)
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongGuest.hash -SourceRevision $sourceRevision } 'divergent standalone guest identity'
+    foreach ($name in 'aiw-guest-agent.exe','aiw-msix-worker.exe','THIRD-PARTY-NOTICES.txt') {
+        $p=Join-Path $root $name;$saved=[IO.File]::ReadAllBytes($p);[IO.File]::Delete($p)
+        try {
+            $missing=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+            Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $missing.hash -SourceRevision $sourceRevision } "neutral package missing $name"
+        } finally { [IO.File]::WriteAllBytes($p,$saved) }
+    }
+    $wrongProduct=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @('legacy-product') $guestHash
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongProduct.hash -SourceRevision $sourceRevision } 'neutral package declaring a fixed product'
+    $extraDirectory=Join-Path $root 'product'
+    New-Item -ItemType Directory -Path $extraDirectory | Out-Null
+    Write-Utf8NoBom (Join-Path $extraDirectory 'unexpected.json') '{}'
+    $extra=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $extra.hash -SourceRevision $sourceRevision } 'neutral package with product payload'
+    [IO.File]::Delete((Join-Path $extraDirectory 'unexpected.json'))
+    $emptyDirReceipt=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $emptyDirReceipt.hash -SourceRevision $sourceRevision } 'neutral package containing a directory'
+    [IO.Directory]::Delete($extraDirectory)
+    $neutral=Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+    if ($neutral.hash -cne $receiptHash){throw 'Restored candidate receipt changed'}
+    & {
+        # Synthetic signing-policy control: former named guest paths are never
+        # consulted, and each standalone tool must have a valid signature.
+        foreach ($refusedName in 'aiw-guest-agent.exe','aiw-msix-worker.exe') {
+            $probe=[Collections.Generic.List[string]]::new()
+            function Get-AuthenticodeSignature {
+                param([string]$LiteralPath)
+                $probe.Add($LiteralPath)
+                $certificate=[pscustomobject]@{}
+                $certificate|Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value {param($type,$issuer) 'Nathan McNulty'}
+                [pscustomobject]@{Status=$(if([IO.Path]::GetFileName($LiteralPath) -ceq $refusedName){'NotSigned'}else{'Valid'});SignatureType='Authenticode';SignerCertificate=$certificate;TimeStamperCertificate=$certificate}
+            }
+            $refusal=$root+'-neutral-refusal'
+            $reject=$null
+            try { & (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $refusal -RequirePublisherSignature | Out-Null } catch {$reject=$_.Exception.Message}
+            if ($reject -notlike '*requires valid timestamped Authenticode*' -or @($probe|Where-Object {[IO.Path]::GetFileName($_) -ceq $refusedName}).Count -ne 1 -or @($probe|Where-Object {$_ -match '[\\/]product[\\/]'}).Count -or (Test-Path -LiteralPath $refusal)) {throw 'Neutral signature roster did not refuse an invalid standalone tool'}
+        }
+    }
+    if ($CheckSignedAssembly) {
+        # Kept outside the unsigned package's closed inventory.
+        $signedInputs = $root + '-signed-inputs'
+        New-Item -ItemType Directory -Path $signedInputs | Out-Null
+        try {
+            foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $signedInputs $name) }
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -Destination (Join-Path $signedInputs 'desktop-package-archive.ps1')
+            $buildFiles = @(Get-ChildItem -LiteralPath $signedInputs -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
+            $buildPath = $root + '-build.json'
+            @{ sourceRevision = $sourceRevision; receiptSha256 = $receiptHash; files = $buildFiles } | ConvertTo-Json -Depth 5 | Set-Content $buildPath
+            $parameters = @{ UnsignedPackageRoot = $root; UnsignedReceiptSha256 = $receiptHash; SourceRevision = $sourceRevision; SignedArtifactsDirectory = $signedInputs; BuildRecord = $buildPath; OutputDirectory = $root + '-assembled'; EvidenceDirectory = $root + '-evidence' }
+            [IO.File]::Delete((Join-Path $signedInputs 'aiw-msix-worker.exe'))
+            $rejection = $null
+            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
+            if ($rejection -notlike '*exactly the six fixed ordinary files*' -or (Test-Path -LiteralPath $parameters.EvidenceDirectory)) { throw 'Missing worker accepted before signature verification' }
+            Copy-Item -LiteralPath $workerPath -Destination (Join-Path $signedInputs 'aiw-msix-worker.exe')
+            $rejection = $null
+            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
+            if ($rejection -notlike '*requires valid timestamped Authenticode*') { throw "Expected real unsigned-signature refusal, got: $rejection" }
+            if (Test-Path -LiteralPath $parameters.OutputDirectory) { throw 'Unsigned assembly published a package' }
+            $negative = Get-Content (Join-Path $parameters.EvidenceDirectory 'aiw.exe.signature.json') -Raw | ConvertFrom-Json
+            if ($negative.verified -or $negative.signatureStatus -eq 'Valid') { throw 'Unsigned fixture assembly did not retain a truthful signature refusal' }
+            $parameters.EvidenceDirectory = $root + '-bad-record-evidence'
+            $badBuild = Get-Content $buildPath -Raw | ConvertFrom-Json
+            ($badBuild.files | Where-Object name -CEQ 'aiw-msix-worker.exe').sha256 = '0' * 64
+            $badBuild | ConvertTo-Json -Depth 5 | Set-Content $buildPath
+            $rejection = $null
+            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
+            if ($rejection -notlike '*Unsigned signing input differs*' -or (Test-Path -LiteralPath $parameters.EvidenceDirectory)) { throw 'Assembly failed to reject build input drift before signature processing' }
+        } finally {
+            foreach ($owned in @($signedInputs, ($root + '-evidence'))) {
+                if (Test-Path -LiteralPath $owned) {
+                    if ((Split-Path -Parent $owned) -ine ([IO.Path]::GetTempPath()).TrimEnd('\') -or -not $owned.StartsWith($root + '-', [StringComparison]::OrdinalIgnoreCase) -or (Get-ChildItem -LiteralPath $owned -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) { throw 'Unexpected signed fixture cleanup target' }
+                    Remove-Item -LiteralPath $owned -Recurse -Force
+                }
+            }
+            if (Test-Path -LiteralPath ($root + '-build.json')) { Remove-Item -LiteralPath ($root + '-build.json') -Force }
+        }
+    }
+
+    [IO.File]::Delete((Join-Path $root 'aiw-guest-agent.exe'))
+    [IO.File]::Delete((Join-Path $root 'THIRD-PARTY-NOTICES.txt'))
     $paths = @(
         'aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
         'product/notepad-plus-plus/manifest.json', 'product/notepad-plus-plus/project.yaml', 'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
@@ -189,47 +284,6 @@ try {
         if ((Split-Path -Parent $sidecarRoot) -ine ([IO.Path]::GetTempPath()).TrimEnd('\') -or -not $sidecarRoot.StartsWith($root + '-', [StringComparison]::OrdinalIgnoreCase) -or (Get-ChildItem -LiteralPath $sidecarRoot -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) { throw 'Unexpected sidecar fixture cleanup target' }
         Remove-Item -LiteralPath $sidecarRoot -Recurse -Force
     }
-    if ($CheckSignedAssembly) {
-        # Kept outside the unsigned package's closed inventory.
-        $signedInputs = $root + '-signed-inputs'
-        New-Item -ItemType Directory -Path $signedInputs | Out-Null
-        try {
-            foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $signedInputs $name) }
-            Copy-Item -LiteralPath (Join-Path $root 'product\notepad-plus-plus\tools\aiw-guest-agent.exe') -Destination (Join-Path $signedInputs 'aiw-guest-agent.exe')
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -Destination (Join-Path $signedInputs 'desktop-package-archive.ps1')
-            $buildFiles = @(Get-ChildItem -LiteralPath $signedInputs -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-            $buildPath = $root + '-build.json'
-            @{ sourceRevision = $sourceRevision; receiptSha256 = $receiptHash; files = $buildFiles } | ConvertTo-Json -Depth 5 | Set-Content $buildPath
-            $parameters = @{ UnsignedPackageRoot = $root; UnsignedReceiptSha256 = $receiptHash; SourceRevision = $sourceRevision; SignedArtifactsDirectory = $signedInputs; BuildRecord = $buildPath; OutputDirectory = $root + '-assembled'; EvidenceDirectory = $root + '-evidence' }
-            [IO.File]::Delete((Join-Path $signedInputs 'aiw-msix-worker.exe'))
-            $rejection = $null
-            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
-            if ($rejection -notlike '*exactly the six fixed ordinary files*' -or (Test-Path -LiteralPath $parameters.EvidenceDirectory)) { throw 'Missing worker accepted before signature verification' }
-            Copy-Item -LiteralPath $workerPath -Destination (Join-Path $signedInputs 'aiw-msix-worker.exe')
-            $rejection = $null
-            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
-            if ($rejection -notlike '*requires valid timestamped Authenticode*') { throw "Expected real unsigned-signature refusal, got: $rejection" }
-            if (Test-Path -LiteralPath $parameters.OutputDirectory) { throw 'Unsigned assembly published a package' }
-            $negative = Get-Content (Join-Path $parameters.EvidenceDirectory 'aiw.exe.signature.json') -Raw | ConvertFrom-Json
-            if ($negative.verified -or $negative.signatureStatus -eq 'Valid') { throw 'Unsigned fixture assembly did not retain a truthful signature refusal' }
-            $parameters.EvidenceDirectory = $root + '-bad-record-evidence'
-            $badBuild = Get-Content $buildPath -Raw | ConvertFrom-Json
-            ($badBuild.files | Where-Object name -CEQ 'aiw-msix-worker.exe').sha256 = '0' * 64
-            $badBuild | ConvertTo-Json -Depth 5 | Set-Content $buildPath
-            $rejection = $null
-            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
-            if ($rejection -notlike '*Unsigned signing input differs*' -or (Test-Path -LiteralPath $parameters.EvidenceDirectory)) { throw 'Assembly failed to reject build input drift before signature processing' }
-        } finally {
-            foreach ($owned in @($signedInputs, ($root + '-evidence'))) {
-                if (Test-Path -LiteralPath $owned) {
-                    if ((Split-Path -Parent $owned) -ine ([IO.Path]::GetTempPath()).TrimEnd('\') -or -not $owned.StartsWith($root + '-', [StringComparison]::OrdinalIgnoreCase) -or (Get-ChildItem -LiteralPath $owned -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) { throw 'Unexpected signed fixture cleanup target' }
-                    Remove-Item -LiteralPath $owned -Recurse -Force
-                }
-            }
-            if (Test-Path -LiteralPath ($root + '-build.json')) { Remove-Item -LiteralPath ($root + '-build.json') -Force }
-        }
-    }
-
     # Legacy releases remain byte-verified with their original roster and pin.
     [IO.File]::Delete($workerPath)
     $historical2=Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
@@ -271,7 +325,7 @@ try {
 
     $wrongProducts = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'wrong-product') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongProducts.hash -SourceRevision $sourceRevision } 'wrong product set'
-    $unknownSchema = Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
+    $unknownSchema = Write-Receipt 'aiw.dev/desktop-package/v0alpha5' @() $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $unknownSchema.hash -SourceRevision $sourceRevision } 'an unknown desktop package schema'
     $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash; $records = $written.records; $core = $written.core

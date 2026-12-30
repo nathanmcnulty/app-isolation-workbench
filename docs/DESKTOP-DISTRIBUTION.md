@@ -1,9 +1,6 @@
 # Verified desktop archive handoff
 
-Historical fixed-application workflow: the [repository scope](REPOSITORY-SCOPE.md)
-takes precedence. This document is retained as a record of testing, not current
-publishing guidance. Hosted app-specific publication is retired or paused;
-remaining local fixed-app builders are part of the unfinished migration.
+The current desktop distribution is application-neutral. The older fixed-application VM acceptance below is historical only. The [repository scope](REPOSITORY-SCOPE.md) takes precedence; publication remains paused.
 
 Build and helper scripts require stable x64 PowerShell Core 7.6 or later.
 Production MSIX execution selects `C:\Program Files\PowerShell\7\pwsh.exe` and
@@ -13,9 +10,7 @@ applies to the exact qualified package and workflow recorded in the
 
 The desktop handoff now exports an already verified package and extracts it on
 another supported Windows host without rebuilding or running an application.
-This closes the manual ZIP preparation gap. It remains an **unsigned development
-preview**: hashes establish exact bytes, not publisher identity. Public release
-still needs an authenticated publication channel and a signing decision.
+This closes the manual ZIP preparation gap. The unsigned development preview verifies exact bytes, not publisher identity. The separate existing signed handoff mode authenticates required executables and helper scripts, but does not imply runtime acceptance or publication.
 
 ## Contract
 
@@ -37,8 +32,7 @@ Verify both scripts against independently delivered hashes **before executing
 them**. The helper always uses its adjacent trusted verifier, never a verifier
 extracted from the ZIP. The companion manifest alone is not a source of trust.
 
-Both historical two-product v0alpha1 and current three-product v0alpha2 packages
-are supported. Only their fixed file paths are accepted. Limits are 15 files,
+Current `aiw.dev/desktop-package/v0alpha4` contains just the CLI, desktop, generic guest agent, generic MSIX worker, verifier, README, LICENSE, development notices and receipt. All are root-level; no fixed product assets are shipped. Historical v0alpha1 (two products), v0alpha2 (three) and v0alpha3 (three plus root worker) remain exactly verifiable. The archive accepts only the closed version-specific paths (at most 16 entries per valid package),
 128 MiB per file, 1 MiB for the receipt, and 512 MiB for archive/expanded content.
 ZIP directory entries, alternate separators, unsupported paths, existing output
 directories, and reparse ancestors are rejected. The local operator's filesystem
@@ -47,7 +41,7 @@ is trusted; this is not the protected execution-intake boundary.
 All errors terminate. Success is structured JSON with `exactInventory: true`.
 Do not inspect stale `$LASTEXITCODE` after these in-process PowerShell scripts.
 Failed verification publishes no destination and removes only its owned stage.
-An extracted package does not authorize execution or recover a retained run.
+An extracted package does not authorize execution or recover a retained run. Generic retained reports use recorded evidence and do not require named product manifests. Some legacy fixed Notepad/Bambu report, document export and execution routes authenticate their original product manifest/project/guest files in the package; use the matching verified historical desktop package to revisit those fixed runs. Do not transplant the assets into the neutral package.
 
 ## Dedicated-VM acceptance — 2026-10-03
 
