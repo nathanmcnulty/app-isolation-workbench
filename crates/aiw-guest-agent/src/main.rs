@@ -1098,32 +1098,18 @@ fn publish_msi_capture_result(
     ensure_output_root(&root)?;
     let leaf = aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF;
     let path = output_path(&root, leaf)?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    let mut output = open_new_capture_output(&path)?;
     archive.copy_to(&mut output)?;
-    drop(output);
-    let copied = aiw_windows_platform::HeldApplicationFile::open_bounded(
-        &path,
-        aiw_provider_wsb::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+    // Windows Sandbox's mapped output filesystem does not implement NTFS
+    // FileIdInfo. Local source custody remains strict; for the mapped output
+    // measure the bytes through the same create-new, held handle, then keep
+    // it held through receipt-last publication. The host independently
+    // reopens the output with native custody and verifies the closed ZIP.
+    let artifact = measure_capture_output(
+        &mut output,
+        captured.archive_size_bytes,
+        &captured.archive_sha256,
     )?;
-    let observed = copied.observation();
-    if observed.sha256 != captured.archive_sha256
-        || observed.size_bytes != captured.archive_size_bytes
-    {
-        bail!("published capture archive differs from held source");
-    }
-    // Keep the exact copied bytes held through receipt-last publication. The
-    // host separately verifies the closed ZIP structure before extraction.
-    let artifact = CompletionArtifact {
-        path: leaf.into(),
-        role: ArtifactRole::ScenarioResults,
-        media_type: "application/zip".into(),
-        size_bytes: observed.size_bytes,
-        sha256: observed.sha256.clone(),
-    };
-    copied.revalidate()?;
     archive.revalidate()?;
     publish_msi_result_with_output(
         request,
@@ -1134,6 +1120,64 @@ fn publish_msi_capture_result(
     )
 }
 
+#[cfg(windows)]
+fn open_new_capture_output(path: &Path) -> Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .context("create fresh held capture output")
+}
+
+#[cfg(windows)]
+fn measure_capture_output(
+    file: &mut File,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<CompletionArtifact> {
+    if expected_size == 0 || expected_size > aiw_provider_wsb::MAX_MSI_CAPTURE_ARCHIVE_BYTES {
+        bail!("capture output exceeds its fixed size bound");
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || has_reparse_point(&metadata) || metadata.len() != expected_size {
+        bail!("capture output is not the expected ordinary file extent");
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut size_bytes = 0_u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        size_bytes = size_bytes
+            .checked_add(count as u64)
+            .context("capture output size overflow")?;
+        if size_bytes > expected_size {
+            bail!("capture output exceeds the held source");
+        }
+        digest.update(&buffer[..count]);
+    }
+    let sha256 = hex::encode(digest.finalize());
+    if size_bytes != expected_size
+        || sha256 != expected_sha256
+        || file.metadata()?.len() != size_bytes
+    {
+        bail!("published capture archive differs from held source");
+    }
+    Ok(CompletionArtifact {
+        path: aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF.into(),
+        role: ArtifactRole::ScenarioResults,
+        media_type: "application/zip".into(),
+        size_bytes,
+        sha256,
+    })
+}
 fn publish_msi_result_with_output(
     request: &ImportedMsiGuestRequest,
     result: &impl Serialize,
@@ -1645,6 +1689,30 @@ mod tests {
         root
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn capture_mapped_output_uses_create_new_held_handle_and_exact_bytes() {
+        let root = test_root("capture-mapped-output");
+        let path = root.join(aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF);
+        let mut file = open_new_capture_output(&path).unwrap();
+        let expected = b"bounded archive bytes";
+        let digest = hex::encode(Sha256::digest(expected));
+        file.write_all(expected).unwrap();
+        file.sync_all().unwrap();
+        let measured = measure_capture_output(&mut file, expected.len() as u64, &digest).unwrap();
+        assert_eq!(measured.size_bytes, expected.len() as u64);
+        assert_eq!(measured.sha256, digest);
+        assert_eq!(measured.path, aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF);
+        assert!(open_new_capture_output(&path).is_err());
+        assert!(measure_capture_output(&mut file, 0, &digest).is_err());
+        assert!(measure_capture_output(&mut file, expected.len() as u64 + 1, &digest).is_err());
+        assert!(measure_capture_output(&mut file, expected.len() as u64 - 1, &digest).is_err());
+        assert!(measure_capture_output(&mut file, expected.len() as u64, &"0".repeat(64)).is_err());
+        assert!(OpenOptions::new().write(true).open(&path).is_err());
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        fs::remove_dir_all(root).unwrap();
+    }
     fn paired_request() -> (
         aiw_provider_wsb::PairedControlsRequest,
         aiw_provider_wsb::PairedControlResult,
