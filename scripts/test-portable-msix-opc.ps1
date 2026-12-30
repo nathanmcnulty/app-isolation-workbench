@@ -40,6 +40,7 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     . (Join-Path $PSScriptRoot 'local-directory.ps1')
+    . (Join-Path $PSScriptRoot 'machine-sdk.ps1')
     $before=(Get-FileHash -LiteralPath $ControlArchive).Hash
     Expect-Refusal { Assert-AiwPublishedMsixDigest $ControlArchive ('0'*64) } 'Published file differs'
     if ((Get-FileHash -LiteralPath $ControlArchive).Hash -cne $before) { throw 'Publication refusal modified an unknown file.' }

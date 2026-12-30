@@ -20,6 +20,7 @@ Set-StrictMode -Version Latest
 $null = Assert-AiwPowerShellRuntime
 . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
 . (Join-Path $PSScriptRoot 'local-directory.ps1')
+. (Join-Path $PSScriptRoot 'machine-sdk.ps1')
 . (Join-Path $PSScriptRoot 'portable-msix-candidate.ps1')
 $root = (Resolve-Path -LiteralPath $Package).ProviderPath
 $cli = (Resolve-Path -LiteralPath $Aiw).ProviderPath
