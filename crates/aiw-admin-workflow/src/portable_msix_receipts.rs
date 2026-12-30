@@ -176,10 +176,11 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
 
 fn verify_bound(request: &SignedCopyRequest) -> Result<VerifiedSignedReceipt> {
     let binding = request.receipts.binding()?;
-    if request.receipts.review["plan"]["architecture"] == "x86" {
-        bail!(
-            "Signed copy verification and package runtime testing currently support x64 only; x86 is unsigned packaging only."
-        );
+    if !matches!(
+        request.receipts.review["plan"]["architecture"].as_str(),
+        Some("x64" | "x86")
+    ) {
+        bail!("Signed copy verification requires the reviewed x64 or x86 package architecture.");
     }
     if !is_local_dos(&request.unsigned) || !is_local_dos(&request.signed_copy) {
         bail!("Choose the unchanged original unsigned file and a separately signed copy.");
@@ -224,6 +225,11 @@ pub fn prepare_lifecycle_for_worker(
     request: SignedCopyRequest,
     worker_id: &str,
 ) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    // The verifier supports the x86 archive; the existing installed-package
+    // lifecycle still requires the separately qualified x64 worker.
+    if request.receipts.review["plan"]["architecture"] == "x86" {
+        bail!("Signed x86 copies can be verified, but Test Package currently supports x64 only.");
+    }
     let worker_uuid = aiw_probe::normalize_msix_worker_id(worker_id).map_err(anyhow::Error::msg)?;
     let controller = aiw_windows_platform::observe_msix_worker_id()
         .map_err(|error| anyhow::anyhow!("Cannot identify this PC: {error}"))?;
@@ -313,19 +319,49 @@ mod tests {
     }
 
     #[test]
-    fn x86_unsigned_receipts_roundtrip_but_signed_verification_refuses_before_opening() {
+    fn x86_receipts_roundtrip_and_signed_verification_keeps_local_file_boundary() {
         let mut original = pair();
         original.review["plan"]["architecture"] = json!("x86");
         let bytes = original.export_bytes().unwrap();
         let restored: ReceiptPair = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(original, restored);
         let request = SignedCopyRequest {
-            receipts: restored,
-            unsigned: PathBuf::from(r"C:\Fixture\not-needed.msix"),
-            signed_copy: PathBuf::from(r"C:\Fixture\not-needed-signed.msix"),
+            receipts: restored.clone(),
+            unsigned: PathBuf::from("not-needed.msix"),
+            signed_copy: PathBuf::from("not-needed-signed.msix"),
         };
         let error = verify(request).unwrap_err();
-        assert!(error.to_string().contains("unsigned packaging only"));
+        assert!(
+            error
+                .to_string()
+                .contains("Choose the unchanged original unsigned file")
+        );
+        let mut unsupported = original;
+        unsupported.review["plan"]["architecture"] = json!("arm64");
+        let error = verify(SignedCopyRequest {
+            receipts: unsupported,
+            unsigned: PathBuf::from("not-needed.msix"),
+            signed_copy: PathBuf::from("not-needed-signed.msix"),
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("reviewed x64 or x86"));
+
+        // This intentionally invalid worker ID and relative path show that
+        // x86 lifecycle is refused before PC observation or signed verification.
+        let error = prepare_lifecycle_for_worker(
+            SignedCopyRequest {
+                receipts: restored,
+                unsigned: PathBuf::from("not-needed.msix"),
+                signed_copy: PathBuf::from("not-needed-signed.msix"),
+            },
+            "not-a-worker-id",
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Test Package currently supports x64 only")
+        );
     }
 
     #[test]

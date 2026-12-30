@@ -642,7 +642,7 @@ test("the desktop registers pinned replay preparation for the administrator wind
   }
 });
 
-test("x86 packaging-only source verifies, builds unsigned and retains receipts without a replay or signed runtime route", async()=>{
+test("x86 packaging-only source builds unsigned and verifies a signed copy without replay or packaged runtime", async()=>{
   const elements=new Map();
   const element=id=>{
     if(!elements.has(id)) elements.set(id,{value:"",textContent:"",hidden:false,disabled:false,open:false,handlers:{},
@@ -670,7 +670,12 @@ test("x86 packaging-only source verifies, builds unsigned and retains receipts w
         if(name==="build_portable_msix")return {status:"pre-sign candidate",planSha256:args.approval,signed:false,path:output,sha256:"c".repeat(64),contentSha256:"d".repeat(64)};
         if(name==="save_portable_msix_receipts"){savedPair=JSON.parse(JSON.stringify(args.receipts));return "C:\\trusted\\x86.json";}
         if(name==="load_portable_msix_receipts")return savedPair;
-        throw new Error("Unexpected execution or signing route "+name);
+        if(name==="verify_signed_portable_msix"){
+          assert.equal(args.request.receipts.review.plan.architecture,"x86");
+          assert.equal(args.request.signedCopy,"C:\\trusted\\signed.msix");
+          return {status:"verified signed candidate",verified:true,planSha256:"b".repeat(64),unsignedSha256:"c".repeat(64),contentSha256:"d".repeat(64),signedSha256:"e".repeat(64),packageName:"Example.Legacy",publisher:"CN=Lab Admin",version:"1.0.0.0"};
+        }
+        throw new Error("Unexpected executable replay or worker route "+name);
       }}}}};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"),"utf8"),context);
   await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin,openMsix:true});
@@ -692,19 +697,29 @@ test("x86 packaging-only source verifies, builds unsigned and retains receipts w
   assert.match(element("msixPlanSummary").textContent,/x86 packaging only/);
   assert.equal(element("buildMsix").disabled,false);
   await click("buildMsix");
-  assert.match(element("msixStatus").textContent,/x86 packaging only/);
+  assert.match(element("msixStatus").textContent,/x86 unsigned candidate/);
   assert.equal(element("saveBuiltMsixReceipts").disabled,false);
-  assert.equal(element("signedMsixVerificationFields").hidden,true);
+  assert.equal(element("signedMsixVerificationFields").hidden,false);
   assert.equal(element("verifySignedMsix").disabled,true);
   assert.equal(element("prepareMsixTestPackage").disabled,true);
   await click("saveBuiltMsixReceipts");
   assert.equal(savedPair.review.plan.architecture,"x86");
   selection="C:\\trusted\\x86.json";await click("loadMsixReceipts");
-  assert.match(element("signedMsixStatus").textContent,/Unsigned x86 packaging receipts ready/);
+  assert.match(element("signedMsixStatus").textContent,/x86 receipts ready/);
   assert.equal(element("saveRetainedMsixReceipts").disabled,false);
-  await click("chooseSignedMsixCopy");await click("verifySignedMsix");await click("prepareMsixTestPackage");
+  selection="C:\\trusted\\signed.msix";await click("chooseSignedMsixCopy");
+  assert.equal(element("verifySignedMsix").disabled,false);
+  await click("verifySignedMsix");
+  assert.match(element("signedMsixProofSummary").textContent,/Reviewed architecture: x86/);
+  assert.match(element("signedMsixStatus").textContent,/Installation and isolation are not tested/);
+  assert.equal(element("signedMsixRuntimeLimitation").hidden,false);
+  assert.equal(element("signedMsixTestControls").hidden,true);
+  element("msixTestWorkerId").value="12345678-1234-4321-8765-012345abcdef";element("msixTestWorkerId").handlers.input();
+  assert.equal(element("prepareMsixTestPackage").disabled,true);
+  await click("prepareMsixTestPackage");
   assert.equal(calls.filter(c=>c.name==="build_portable_msix").length,1);
-  assert.ok(!calls.some(c=>["prepare_portable_replay","verify_signed_portable_msix","export_signed_msix_test"].includes(c.name)));
+  assert.equal(calls.filter(c=>c.name==="verify_signed_portable_msix").length,1);
+  assert.ok(!calls.some(c=>["prepare_portable_replay","export_signed_msix_test"].includes(c.name)));
   // Unknown purpose must not silently turn x86 into a replay. A normal
   // x64 source remains eligible for the previously filled replay controls.
   packagingOnly=false;
