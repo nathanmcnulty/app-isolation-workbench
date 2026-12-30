@@ -52,3 +52,13 @@ $alreadyExited|Add-Member ScriptMethod Wait {param($ms) $true}
 Stop-AiwBoundActivation $alreadyExited $result
 if($result.activation.forcedTermination -or !$result.activation.ownedProcessStopped -or $result.activation.terminationOutcome -ne 'alreadyExited'){throw 'Already-exited process misreported as forced termination'}
 'Archive mismatch, late exit, incomplete runtime and wait/dispose negative controls passed'
+
+
+# An inaccessible/invalid optional install-location check must not undo
+# independently verified registration absence.
+$cleanupResult=[ordered]@{status='passed';cleanup=[ordered]@{status='attempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null}}
+function Test-Path {throw 'synthetic install location query error'}
+Complete-AiwRegistrationReadback $cleanupResult 0 'C:\Synthetic'
+if(!$cleanupResult.cleanup.registrationAbsent -or $cleanupResult.cleanup.status -ne 'registrationRemoved' -or $cleanupResult.status -ne 'passed' -or $null -ne $cleanupResult.cleanup.installLocationPresent -or !$cleanupResult.cleanup.installLocationProbeError){throw 'Optional path probe overrode verified registration removal'}
+Assert-Fails {Complete-AiwRegistrationReadback $cleanupResult 1 'C:\Synthetic'}
+Remove-Item Function:\Test-Path

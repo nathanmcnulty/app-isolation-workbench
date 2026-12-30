@@ -242,6 +242,6 @@ mod tests {
         assert!(script.contains("AiwMsixNative]::Observe"));
         assert!(!script.contains("AiwSuspendedNotepad"));
         assert!(!script.contains("AIWResearch.NotepadPP"));
-        assert!(script.contains("Remove-AppxPackage -Package $ownedRegistration.PackageFullName"));
+        assert!(script.contains("Remove-AppxPackage -Package $fullName"));
     }
 }

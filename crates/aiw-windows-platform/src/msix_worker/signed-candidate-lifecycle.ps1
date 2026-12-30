@@ -15,7 +15,7 @@ $result=[ordered]@{
  status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
  installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
  activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
- cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
+ cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
  isolationTested=$false; expectedRuntime='mediumIntegrityFullTrust'; installationTested=$false
 }
 function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
@@ -55,9 +55,9 @@ try {
  $installed=@(Get-Registration)
  if($installed.Count -ne 1 -or !(Test-InstalledIdentity $installed[0])){throw 'Exact new package registration was not observed; do not remove an unbound registration.'}
  $ownedRegistration=$installed[0]
- $result.installation.packageFullName=$ownedRegistration.PackageFullName
- $result.installation.packageFamilyName=$ownedRegistration.PackageFamilyName
- $result.installation.installLocation=$ownedRegistration.InstallLocation
+ $result.installation.packageFullName=[string]$ownedRegistration.PackageFullName
+ $result.installation.packageFamilyName=[string]$ownedRegistration.PackageFamilyName
+ $result.installation.installLocation=[string]$ownedRegistration.InstallLocation
  $result.installation.status='registered'
  $result.installationTested=$true
  $location=$ownedRegistration.InstallLocation
@@ -133,13 +133,14 @@ try {
   $result.cleanup.status='attempted'
   try {
    $remainingBefore=@(Get-Registration)
-   if($remainingBefore.Count -ne 1 -or $remainingBefore[0].PackageFullName -cne $ownedRegistration.PackageFullName -or !(Test-InstalledIdentity $remainingBefore[0])){throw 'Registration changed before uninstall; no unrelated package was removed.'}
-   Remove-AppxPackage -Package $ownedRegistration.PackageFullName -ErrorAction Stop
+   # The AppX object is live; freeze identity/location into the receipt before
+   # removal, since Windows can clear those properties after unregistering.
+   $fullName=$result.installation.packageFullName
+   $installedPath=$result.installation.installLocation
+   if($remainingBefore.Count -ne 1 -or $remainingBefore[0].PackageFullName -cne $fullName -or !(Test-InstalledIdentity $remainingBefore[0])){throw 'Registration changed before uninstall; no unrelated package was removed.'}
+   Remove-AppxPackage -Package $fullName -ErrorAction Stop
    $remaining=@(Get-Registration)
-   $result.cleanup.registrationAbsent=$remaining.Count -eq 0
-   $result.cleanup.installLocationPresent=Test-Path -LiteralPath $ownedRegistration.InstallLocation
-   if(!$result.cleanup.registrationAbsent){throw 'Exact registration still present after uninstall.'}
-   $result.cleanup.status='registrationRemoved'
+   Complete-AiwRegistrationReadback $result $remaining.Count $installedPath
   }catch {$result.cleanup.status='unverified';$result.cleanup.error=$_.Exception.Message;$result.status='failed'}
  }elseif($result.installation.status -eq 'attempted'){
   $result.cleanup.status='unverified'

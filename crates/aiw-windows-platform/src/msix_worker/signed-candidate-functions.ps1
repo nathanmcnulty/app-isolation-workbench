@@ -24,3 +24,14 @@ function Complete-AiwBoundActivation($Activation,$Result,[bool]$RuntimeMatched) 
   try{$Activation.Dispose()}catch{$Result.activation.error=$_.Exception.Message;$Result.status='failed'}
  }
 }
+
+
+function Complete-AiwRegistrationReadback($Result,[int]$RemainingCount,[string]$InstalledPath){
+ $Result.cleanup.registrationAbsent=$RemainingCount -eq 0
+ if(!$Result.cleanup.registrationAbsent){throw 'Exact registration still present after uninstall.'}
+ $Result.cleanup.status='registrationRemoved'
+ # Optional path probe is not registration ownership or full residue proof.
+ try {
+  if($InstalledPath){$Result.cleanup.installLocationPresent=Test-Path -LiteralPath $InstalledPath -ErrorAction Stop}
+ }catch{$Result.cleanup.installLocationProbeError=$_.Exception.Message}
+}
