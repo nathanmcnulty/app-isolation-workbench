@@ -947,6 +947,18 @@ fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
         artifacts.run_plan.schema,
         aiw_orchestrator::PORTABLE_OPERATOR_RUN_PLAN_SCHEMA
     );
+    assert!(
+        serde_json::to_value(&artifacts.run_plan.actions[2])
+            .unwrap()
+            .get("classicAppContainer")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&session.compiled)
+            .unwrap()
+            .get("mode")
+            .is_none()
+    );
     assert_eq!(artifacts.wsb_plan.mappings.len(), 3);
     assert_eq!(
         artifacts.wsb_plan.mappings[1].sandbox_folder,
@@ -976,4 +988,129 @@ fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
     let mut wrong = artifacts.clone();
     wrong.run_plan.trust_deltas[0] = aiw_orchestrator::APPLICATION_ASSESSMENT_TRUST_DELTA.into();
     assert!(wrong.run_plan.ensure_current().is_err());
+
+    // Repeat the exact measured source/task in the other requested boundary.
+    // No application name, recipe, user-entered path or prior approval is used.
+    use crate::portable_operator_report::{
+        opposite_operator_project, same_operator_comparison_contract,
+    };
+    let opposite = opposite_operator_project(&project, session.compiled.mode).unwrap();
+    assert_eq!(opposite.application, project.application);
+    assert_eq!(opposite.scenarios, project.scenarios);
+    assert_eq!(
+        opposite_operator_project(&opposite, AssessmentMode::ClassicAppContainer).unwrap(),
+        project
+    );
+    let AssessmentIntakeReceipt::Portable(portable) = &session.intake_receipt else {
+        panic!("portable fixture");
+    };
+    let mut restricted_session = session.clone();
+    restricted_session.compiled = aiw_provider_wsb::operator_session::compile_operator_session(
+        &opposite,
+        &session.scenario_id,
+        &portable.source_manifest,
+    )
+    .unwrap();
+    assert!(restricted_session.compiled.is_restricted());
+    assert_ne!(
+        restricted_session.compiled.semantic_sha256,
+        session.compiled.semantic_sha256
+    );
+    assert_eq!(
+        restricted_session.compiled.arguments,
+        session.compiled.arguments
+    );
+    assert_eq!(restricted_session.compiled.path, session.compiled.path);
+    assert_eq!(
+        restricted_session.compiled.portable_manifest_sha256,
+        session.compiled.portable_manifest_sha256
+    );
+    let other = &restricted_session.compiled;
+    assert!(same_operator_comparison_contract(
+        other, other, "task", "task", "agent", "agent"
+    ));
+    assert!(!same_operator_comparison_contract(
+        other,
+        &session.compiled,
+        "task",
+        "task",
+        "agent",
+        "agent"
+    ));
+    assert!(!same_operator_comparison_contract(
+        other,
+        other,
+        "task",
+        "changed task",
+        "agent",
+        "agent"
+    ));
+    assert!(!same_operator_comparison_contract(
+        other, other, "task", "task", "agent", "other"
+    ));
+    for changed in [
+        {
+            let mut v = other.clone();
+            v.arguments.push("different".into());
+            v
+        },
+        {
+            let mut v = other.clone();
+            v.window_wait_seconds += 1;
+            v
+        },
+        {
+            let mut v = other.clone();
+            v.operator_session_seconds += 1;
+            v
+        },
+        {
+            let mut v = other.clone();
+            v.path = "other.exe".into();
+            v
+        },
+        {
+            let mut v = other.clone();
+            v.portable_manifest_sha256 = "f".repeat(64);
+            v
+        },
+    ] {
+        assert!(!same_operator_comparison_contract(
+            other, &changed, "task", "task", "agent", "agent"
+        ));
+    }
+    let mut restricted = artifacts.clone();
+    restricted.receipt.portable_operator_session = Some(restricted_session.clone());
+    restricted.receipt.project_revision_sha256 = project_revision_hash(&opposite).unwrap();
+    restricted.run_plan = expected_operator_run_plan(&restricted.receipt).unwrap();
+    restricted.receipt.run_plan_sha256 = restricted.run_plan.hash().unwrap();
+    restricted.validate().unwrap();
+    restricted_session.validate_project(&opposite).unwrap();
+    assert_eq!(
+        serde_json::to_value(&restricted.run_plan.actions[2]).unwrap()["classicAppContainer"],
+        true
+    );
+    assert_eq!(
+        restricted.run_plan.trust_deltas[0],
+        aiw_orchestrator::RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA
+    );
+    let mut old_scope = restricted.run_plan.clone();
+    old_scope.trust_deltas[0] = aiw_orchestrator::PORTABLE_OPERATOR_TRUST_DELTA.into();
+    assert!(old_scope.ensure_current().is_err());
+    let mut both_modes = restricted.run_plan.clone();
+    both_modes
+        .trust_deltas
+        .push(aiw_orchestrator::PORTABLE_OPERATOR_TRUST_DELTA.into());
+    assert!(both_modes.ensure_current().is_err());
+    let mut wrong_mode = restricted.clone();
+    if let PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+        classic_app_container,
+        ..
+    } = &mut wrong_mode.run_plan.actions[2]
+    {
+        *classic_app_container = false;
+    } else {
+        panic!("operator plan")
+    }
+    assert!(wrong_mode.validate().is_err());
 }

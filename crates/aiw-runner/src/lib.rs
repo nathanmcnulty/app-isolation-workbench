@@ -11,9 +11,15 @@
 
 mod application_report;
 mod portable_operator_report;
-pub use portable_operator_report::WsbPortableOperatorSessionReport;
+pub use portable_operator_report::{
+    WsbPortableOperatorComparison, WsbPortableOperatorSessionReport,
+};
 #[cfg(windows)]
-pub use portable_operator_report::report_windows_sandbox_portable_operator_session;
+pub use portable_operator_report::{
+    WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
+    compare_windows_sandbox_portable_operator_sessions,
+    report_windows_sandbox_portable_operator_session, with_verified_portable_operator_repeat,
+};
 pub use preparation::WsbPortableOperatorSession;
 #[cfg(windows)]
 pub use preparation::{
@@ -3313,6 +3319,7 @@ fn ensure_approval(
     if let Some(operator) = &request.portable_operator_session {
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+            classic_app_container,
             intake_receipt_sha256,
             source_manifest_sha256,
             session_sha256,
@@ -3324,12 +3331,16 @@ fn ensure_approval(
         operator
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
-        if plan
-            .trust_deltas
-            .iter()
-            .filter(|v| v.as_str() == aiw_orchestrator::PORTABLE_OPERATOR_TRUST_DELTA)
-            .count()
-            != 1
+        if *classic_app_container != operator.compiled.is_restricted()
+            || plan
+                .trust_deltas
+                .iter()
+                .filter(|v| {
+                    v.as_str()
+                        == aiw_orchestrator::portable_operator_trust_delta(*classic_app_container)
+                })
+                .count()
+                != 1
             || intake_receipt_sha256 != &operator.intake_receipt_sha256
             || source_manifest_sha256 != &operator.compiled.portable_manifest_sha256
             || session_sha256
