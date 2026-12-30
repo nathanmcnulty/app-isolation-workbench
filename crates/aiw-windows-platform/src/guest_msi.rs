@@ -1673,6 +1673,11 @@ impl GuestProcess {
         self.job.diagnostic_processes()
     }
 
+    /// Retained root identity; never reopen a process by a reusable PID.
+    pub(crate) fn held_process(&self) -> &OwnedHandle {
+        &self.process
+    }
+
     pub(crate) fn collect_token(&self) -> Result<TokenEvidence, GuestMsiExecutionError> {
         collect_process_token(self.process.as_handle()).map_err(|error| {
             GuestMsiExecutionError::Process(format!(

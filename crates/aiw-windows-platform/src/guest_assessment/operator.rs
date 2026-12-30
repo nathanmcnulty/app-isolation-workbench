@@ -61,7 +61,7 @@ fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
     }
     Ok((process_session, token_session))
 }
-fn observe_suspended(
+fn observe_held_process(
     handle: &OwnedHandle,
     image: &HeldApplicationFile,
     agent_session: u32,
@@ -221,7 +221,7 @@ pub fn execute_portable_operator_session(
                     ));
                 }
                 guard_no_impersonation().map_err(GuestMsiExecutionError::Process)?;
-                let observed = observe_suspended(
+                let observed = observe_held_process(
                     handle,
                     &image,
                     agent_session,
@@ -279,7 +279,27 @@ pub fn execute_portable_operator_session(
                     "reviewed portable application window",
                 )
                 .map_err(|e| e.to_string())?;
-                if application.collect_token().map_err(|e| e.to_string())? != token {
+                if request.session.is_restricted() {
+                    // Re-observe the same held root after the owned window appears:
+                    // lifetime, image hash/size, token, actual administrator group,
+                    // physical and token session all match pre-resume evidence.
+                    let at_window = observe_held_process(
+                        application.held_process(),
+                        &image,
+                        agent_session,
+                        true,
+                    )?;
+                    validate_operator_token(
+                        &request.session,
+                        user.context(),
+                        &at_window.token,
+                        report.profile_sid.as_deref(),
+                        at_window.administrator_group_present,
+                    )?;
+                    if report.process.as_ref() != Some(&at_window) {
+                        return Err("restricted root process identity or token changed at its visible window".into());
+                    }
+                } else if application.collect_token().map_err(|e| e.to_string())? != token {
                     return Err("application token changed after launch".into());
                 }
                 report.window_observed = true;
