@@ -18,6 +18,10 @@ pub use application_assessment::{
     AssessmentIntakeReceipt, WsbApplicationAssessment, WsbAssessmentInput,
     build_wsb_application_assessment_preparation,
 };
+pub(crate) mod exe_capture_intake;
+pub use exe_capture_intake::WsbExeCaptureStagedPayload;
+#[cfg(windows)]
+pub use exe_capture_intake::hold_exe_install_capture_source;
 pub(crate) mod exe_install_capture;
 pub use exe_install_capture::WsbExeInstallCapture;
 #[cfg(windows)]
@@ -2249,6 +2253,7 @@ pub(crate) struct HeldVerifiedWsbPreparation {
     )>,
     held_assessment: Option<application_assessment::HeldApplicationAssessmentFiles>,
     held_mapped_intake: Option<application_assessment::HeldAssessmentIntake>,
+    held_exe_capture_intake: Option<exe_capture_intake::HeldExeCaptureIntake>,
     workspace: aiw_windows_platform::HeldRunWorkspace,
 }
 
@@ -2265,6 +2270,9 @@ impl HeldVerifiedWsbPreparation {
         ensure_empty_directory(&self.workspace.output_path())?;
         paired::require_receipt_tools(&self.workspace.tools_path(), &self.artifacts.receipt)?;
         if let Some(intake) = &self.held_mapped_intake {
+            intake.revalidate()?;
+        }
+        if let Some(intake) = &self.held_exe_capture_intake {
             intake.revalidate()?;
         }
         if let Some(assessment) = &self.held_assessment {
@@ -2668,14 +2676,13 @@ fn open_verified_preparation_with_inspector(
         .portable_operator_session
         .as_ref()
         .map(|v| &v.intake_receipt)
-        .or_else(|| {
-            observed
-                .receipt
-                .exe_install_capture
-                .as_ref()
-                .map(|v| &v.intake_receipt)
-        })
         .map(application_assessment::HeldAssessmentIntake::open)
+        .transpose()?;
+    let held_exe_capture_intake = observed
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .map(|capture| capture.open_intake(&workspace))
         .transpose()?;
     let mut held = HeldVerifiedWsbPreparation {
         artifacts: observed,
@@ -2688,6 +2695,7 @@ fn open_verified_preparation_with_inspector(
         held_document,
         held_assessment,
         held_mapped_intake,
+        held_exe_capture_intake,
         workspace,
     };
     held.revalidate(state)?;
@@ -3590,8 +3598,14 @@ fn require_workspace_for_receipt(
     state: PreparationWorkspaceState,
     receipt: &WsbPreparationReceipt,
 ) -> Result<(), WsbPreparationError> {
-    if receipt.exe_install_capture.is_some() || receipt.portable_operator_session.is_some() {
-        portable_operator::require_operator_workspace(root, state)
+    if receipt.exe_install_capture.is_some() {
+        portable_operator::require_operator_workspace(
+            root,
+            state,
+            &[exe_capture_intake::EXE_CAPTURE_STAGED_DIRECTORY],
+        )
+    } else if receipt.portable_operator_session.is_some() {
+        portable_operator::require_operator_workspace(root, state, &[])
     } else if receipt.application_assessment.is_some() {
         application_assessment::require_application_workspace(root, state)
     } else {

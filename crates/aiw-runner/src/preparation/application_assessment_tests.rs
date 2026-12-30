@@ -932,11 +932,17 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         )
         .is_err()
     );
+    let root = &artifacts.receipt.workspace.root.final_path;
+    let staged = super::exe_capture_intake::WsbExeCaptureStagedPayload {
+        directory: super::tests::identity(&format!(r"{root}\installer-app"), 'd'),
+        file: super::tests::identity(&format!(r"{root}\installer-app\payload.exe"), 'e'),
+    };
     let capture = WsbExeInstallCapture {
         scenario_id: "capture".into(),
         compiled,
         intake_receipt: intake.intake_receipt,
         intake_receipt_sha256: intake.intake_receipt_sha256,
+        staged,
     };
     artifacts.receipt.schema_version = EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA.into();
     artifacts.receipt.project_id = project.metadata.name.clone();
@@ -965,6 +971,20 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
             .validate_project(&serde_json::from_value(changed).unwrap())
             .is_err()
     );
+    let mut wrong_mapped = artifacts.clone();
+    wrong_mapped.wsb_plan.mappings[1].host_folder =
+        provider_path(&capture.intake_receipt.mapped_directory().final_path);
+    assert!(wrong_mapped.validate().is_err());
+    let mut staged_drift = artifacts.clone();
+    staged_drift
+        .receipt
+        .exe_install_capture
+        .as_mut()
+        .unwrap()
+        .staged
+        .file
+        .file_id = "f".repeat(32);
+    assert!(staged_drift.validate().is_err());
     let mut wrong_source = artifacts.clone();
     let changed = wrong_source.receipt.exe_install_capture.as_mut().unwrap();
     let AssessmentIntakeReceipt::Exe(receipt) = &mut changed.intake_receipt else {

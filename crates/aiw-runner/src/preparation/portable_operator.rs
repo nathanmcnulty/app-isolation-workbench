@@ -388,6 +388,7 @@ pub(crate) fn validate_operator_artifacts(
 pub(super) fn require_operator_workspace(
     root: &Path,
     state: PreparationWorkspaceState,
+    additional_roots: &[&str],
 ) -> Result<(), WsbPreparationError> {
     let mut names = vec![
         "output",
@@ -396,6 +397,7 @@ pub(super) fn require_operator_workspace(
         "wsb-plan.json",
         APPLICATION_INTAKE_LEAF,
     ];
+    names.extend_from_slice(additional_roots);
     if matches!(
         state,
         PreparationWorkspaceState::Prepared

@@ -1,4 +1,7 @@
-use super::application_assessment::{AssessmentIntakeReceipt, validate_intake};
+use super::application_assessment::{
+    AssessmentIntakeReceipt, validate_intake_with_download_policy,
+};
+use super::exe_capture_intake::WsbExeCaptureStagedPayload;
 use super::*;
 use aiw_provider_wsb::exe_install_capture::{
     CompiledExeInstallCapture, EXE_INSTALL_CAPTURE_REQUEST_PATH, EXE_INSTALL_CAPTURE_RESULT_PATH,
@@ -15,6 +18,7 @@ pub struct WsbExeInstallCapture {
     pub compiled: CompiledExeInstallCapture,
     pub intake_receipt: AssessmentIntakeReceipt,
     pub intake_receipt_sha256: String,
+    pub staged: WsbExeCaptureStagedPayload,
 }
 
 impl WsbExeInstallCapture {
@@ -42,7 +46,7 @@ impl WsbExeInstallCapture {
             &self.compiled.installer_sha256,
             self.compiled.installer_size_bytes,
         );
-        validate_intake(
+        validate_intake_with_download_policy(
             &self.intake_receipt,
             &self.intake_receipt_sha256,
             workspace,
@@ -50,7 +54,9 @@ impl WsbExeInstallCapture {
             &manifest.manifest_sha256,
             &manifest.entries,
             manifest.total_size_bytes,
-        )
+            true,
+        )?;
+        self.staged.validate(workspace, intake)
     }
 
     pub(crate) fn validate_project(&self, project: &Project) -> Result<(), WsbPreparationError> {
@@ -70,8 +76,22 @@ impl WsbExeInstallCapture {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn open_intake(
+        &self,
+        workspace: &aiw_windows_platform::HeldRunWorkspace,
+    ) -> Result<exe_capture_intake::HeldExeCaptureIntake, WsbPreparationError> {
+        self.validate(workspace.evidence())?;
+        let AssessmentIntakeReceipt::Exe(receipt) = &self.intake_receipt else {
+            return Err(WsbPreparationError::Contract(
+                "installer capture intake missing".into(),
+            ));
+        };
+        exe_capture_intake::HeldExeCaptureIntake::open(workspace, receipt, &self.staged)
+    }
+
     pub(crate) fn capture_sha256(&self) -> Result<String, WsbPreparationError> {
-        canonical_hash(&self.compiled)
+        canonical_hash(&(&self.compiled, &self.staged))
     }
 }
 
@@ -96,23 +116,18 @@ pub fn prepare_windows_sandbox_exe_install_capture(
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     use aiw_windows_platform::HeldRunWorkspace;
     validate_request_contract(run_id, project, created_at)?;
-    let source = application_assessment::open_assessment_source(
-        project,
-        ApplicationAssessmentPreparationSource::Path(input.source),
-    )?;
+    let source = exe_capture_intake::hold_exe_install_capture_source(input.source)?;
+    let observed = source.observation();
     let compiled = compile_exe_install_capture(
         project,
         input.scenario_id,
-        source.manifest().total_size_bytes,
+        observed.size_bytes,
         input.root_relative_path,
         input.timeout_seconds,
     )
     .map_err(WsbPreparationError::Contract)?;
-    if source.manifest()
-        != aiw_provider_wsb::assessment::assessment_exe_manifest(
-            &compiled.installer_sha256,
-            compiled.installer_size_bytes,
-        )
+    if observed.sha256 != compiled.installer_sha256
+        || observed.size_bytes != compiled.installer_size_bytes
     {
         return Err(WsbPreparationError::Contract(
             "Selected installer differs from reviewed EXE.".into(),
@@ -132,7 +147,9 @@ pub fn prepare_windows_sandbox_exe_install_capture(
     let result = (|| {
         let (writer, agent_identity) = stage_guest_agent(&mut agent, &workspace)?;
         drop(writer);
-        let intake_receipt = source.import(workspace.root_path())?;
+        let imported = exe_capture_intake::import_installer(&workspace, &source)?;
+        let (staged, custody) = exe_capture_intake::stage_installer(&workspace, &imported)?;
+        let intake_receipt = AssessmentIntakeReceipt::Exe(Box::new(imported));
         let capture = WsbExeInstallCapture {
             scenario_id: input.scenario_id.into(),
             intake_receipt_sha256: hex::encode(Sha256::digest(
@@ -141,6 +158,7 @@ pub fn prepare_windows_sandbox_exe_install_capture(
             )),
             intake_receipt,
             compiled,
+            staged,
         };
         capture.validate(workspace.evidence())?;
         capture.validate_project(project)?;
@@ -159,7 +177,6 @@ pub fn prepare_windows_sandbox_exe_install_capture(
         artifacts.receipt.schema_version = EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA.into();
         artifacts.wsb_plan = fixed_exe_install_capture_wsb_plan(workspace.evidence(), &capture);
         artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan)?;
-        let custody = application_assessment::HeldAssessmentIntake::open(&capture.intake_receipt)?;
         artifacts.receipt.exe_install_capture = Some(capture);
         artifacts.run_plan = expected_exe_install_capture_run_plan(&artifacts.receipt)?;
         artifacts.receipt.run_plan_sha256 = artifacts
@@ -168,7 +185,9 @@ pub fn prepare_windows_sandbox_exe_install_capture(
             .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
         artifacts.validate()?;
         let staged = stage_bundle(&workspace, &artifacts)?;
-        source.revalidate()?;
+        source
+            .revalidate()
+            .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
         custody.revalidate()?;
         application_assessment::require_application_tools(&workspace.tools_path())?;
         complete_bundle(&workspace, &artifacts, staged)?;
@@ -197,7 +216,7 @@ pub(crate) fn fixed_exe_install_capture_wsb_plan(
             },
             MappedFolder {
                 purpose: MappingPurpose::Input,
-                host_folder: provider_path(&capture.intake_receipt.mapped_directory().final_path),
+                host_folder: provider_path(&capture.staged.directory.final_path),
                 sandbox_folder: r"C:\AIW\Input\App".into(),
             },
             MappedFolder {

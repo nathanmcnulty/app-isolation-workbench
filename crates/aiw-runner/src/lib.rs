@@ -21,10 +21,13 @@ pub use portable_operator_report::{
     report_windows_sandbox_portable_operator_session,
     with_verified_portable_operator_package_source, with_verified_portable_operator_repeat,
 };
-pub use preparation::{WsbExeInstallCapture, WsbPortableOperatorSession};
+pub use preparation::{
+    WsbExeCaptureStagedPayload, WsbExeInstallCapture, WsbPortableOperatorSession,
+};
 #[cfg(windows)]
 pub use preparation::{
-    WsbExeInstallCapturePreparationInput, prepare_windows_sandbox_exe_install_capture,
+    WsbExeInstallCapturePreparationInput, hold_exe_install_capture_source,
+    prepare_windows_sandbox_exe_install_capture,
 };
 #[cfg(windows)]
 pub use preparation::{
