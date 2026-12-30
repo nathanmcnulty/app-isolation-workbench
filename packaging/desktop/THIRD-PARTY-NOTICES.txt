@@ -1,0 +1,17 @@
+AIW development distribution: third-party licensing notices
+
+The Unlicense in LICENSE covers original AIW project-owned code and assets only.
+The four AIW executables incorporate dependencies under their own licenses;
+those dependencies are not relicensed by AIW. Windows, Windows SDK, PowerShell,
+WebView2, external runtime installers and tested third-party applications are
+not distributed as separate products in this ZIP. Obtain required external
+components separately on their applicable terms.
+
+AIW's exact Rust dependency versions and source identities are in the
+Cargo.lock and gui/Cargo.lock at the source revision recorded in receipt.json:
+https://github.com/nathanmcnulty/app-isolation-workbench
+The upstream projects and their license terms remain applicable.
+
+This development candidate is not the complete dependency-specific license
+and attribution bundle for public distribution. Complete and review the
+applicable dependency notices and source obligations before public publication.

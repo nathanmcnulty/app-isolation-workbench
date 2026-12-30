@@ -1,32 +1,32 @@
 Assess a third-party application
 
-Use a Windows host with Windows Sandbox enabled. Supply a portable app folder
-or standalone x64 EXE, a project file that describes the application and its
-workflow, and the matching assessment settings JSON. Supply the exact files for
-any declared Work inputs. This workflow runs reviewed application entry points
-and records the declared observations. Use the fixed workflows below for their
-supported installers.
+This AIW-only package includes the Workbench, CLI, generic guest agent and MSIX
+worker. Bring your own installer or portable application; no fixed application
+assets or installers are included.
 
-1. In Workflow, open Prepare an application assessment. Use Choose project,
-   Choose settings, and Choose folder or Choose EXE. Select Preview assessment.
-   Review the planned steps and resolve any Changes needed.
-2. In Stage a plan for review, select each requested Work input. Under
-   Enrolled guest agent, choose this file relative to the extracted package:
-     .\product\notepad-plus-plus\tools\aiw-guest-agent.exe
-   Enter the independently recorded SHA-256 for that guest agent. Choose an
-   existing local Evidence parent outside the application source folder and
-   enter your Operator identity. Select Prepare for review.
-3. Review the steps, run conditions, plan hash and trust changes. Type the
-   displayed confirmation and select Approve plan. When Approval recorded
-   appears, select Start approved workflow to run in a disposable Sandbox.
-4. Inspect the workflow result, historical cleanup and coverage gaps. Save the
-   Workspace and Run shown with the result. To reopen it, use
-   Open a retained report (read-only). Choose Generic application assessment,
-   enter the saved Workspace and Run ID, and select Load report. Select
-   Export assessment report JSON… and choose a new file outside the retained
-   evidence folder. The report covers only recorded observations.
+1. On a supported Windows host with Windows Sandbox enabled, open Workflow.
+   Use the generic application intake to choose a reviewed x64 portable folder,
+   standalone executable, or MSI. Review the selected mode, requested operation
+   and scope. More detailed assessment projects/settings are optional where
+   supported; provide any declared work inputs.
+2. When prompted for the enrolled guest agent, choose .\aiw-guest-agent.exe from
+   this extracted package. The receipt and this guide provide the exact
+   guest-agent SHA-256; compare against an independently verified package.
+   Choose a local evidence folder outside the application source and enter your
+   operator identity.
+3. Review the plan and trust changes. Approve the exact displayed plan,
+   then choose Start separately. Sandbox data is temporary; export needed results.
+4. Inspect recorded outcomes, cleanup and coverage gaps. Retain the workspace
+   and run ID. Reopen and export retained reports in Results without rerunning.
 
-Assessment settings schema from the package folder:
-  .\aiw.exe schema assessment-settings
-Project and workflow guidance for this build:
-  https://github.com/nathanmcnulty/app-isolation-workbench/blob/{SOURCE_REVISION}/docs/APPLICATION-ASSESSMENT.md#first-capability
+For a verified portable replay, use Review a replay package to build an unsigned
+MSIX candidate, choose the requested execution mode, and preserve the review
+and build receipts. After signing a separate copy with your organization's
+signing process, verify it against those receipts. Test Package prepares a test
+handoff for an enrolled lab worker with the included aiw-msix-worker.exe.
+Package assembly or signature verification alone does not prove runtime isolation.
+
+Guidance for this build:
+https://github.com/nathanmcnulty/app-isolation-workbench/blob/{SOURCE_REVISION}/docs/APPLICATION-ASSESSMENT.md
+https://github.com/nathanmcnulty/app-isolation-workbench/blob/{SOURCE_REVISION}/docs/PORTABLE-MSIX-CANDIDATE.md
+https://github.com/nathanmcnulty/app-isolation-workbench/blob/{SOURCE_REVISION}/docs/SIGNED-MSIX-LIFECYCLE.md

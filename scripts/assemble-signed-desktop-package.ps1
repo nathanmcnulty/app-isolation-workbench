@@ -18,7 +18,7 @@ if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw
 $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$products = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio')
+$products = @()
 $signedNames = @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1', 'desktop-package-archive.ps1')
 $handles = [Collections.Generic.Dictionary[string, IO.FileStream]]::new([StringComparer]::OrdinalIgnoreCase)
 
@@ -80,7 +80,7 @@ try {
     }
     & (Join-Path $PSScriptRoot 'verify-desktop-package.ps1') -PackageRoot $unsigned -ReceiptSha256 $UnsignedReceiptSha256 -SourceRevision $SourceRevision | Out-Null
     $receipt = Get-Content -LiteralPath (Join-Path $unsigned 'receipt.json') -Raw | ConvertFrom-Json
-    if ($receipt.schemaVersion -cne 'aiw.dev/desktop-package/v0alpha3') { throw 'Only the current worker-inclusive desktop package can be signed' }
+    if ($receipt.schemaVersion -cne 'aiw.dev/desktop-package/v0alpha4') { throw 'Only the current application-neutral desktop package can be signed' }
     $buildPath = Hold-File $BuildRecord
     if ((Get-Item -LiteralPath $buildPath).Length -gt 16384) { throw 'Signing build record exceeds its bound' }
     $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
@@ -90,7 +90,7 @@ try {
     foreach ($name in $signedNames) {
         Hold-File (Join-Path $signed $name) | Out-Null
         $records = @($build.files | Where-Object name -CEQ $name)
-        $original = if ($name -ceq 'aiw-guest-agent.exe') { Join-Path $unsigned 'product\notepad-plus-plus\tools\aiw-guest-agent.exe' } elseif ($name -ceq 'desktop-package-archive.ps1') { Join-Path $PSScriptRoot $name } else { Join-Path $unsigned $name }
+        $original = if ($name -ceq 'desktop-package-archive.ps1') { Join-Path $PSScriptRoot $name } else { Join-Path $unsigned $name }
         Hold-File $original | Out-Null
         if ($records.Count -ne 1 -or $records[0].sha256 -cne (Hash-File $original) -or $records[0].sizeBytes -ne (Get-Item -LiteralPath $original).Length) { throw "Unsigned signing input differs from the build record: $name" }
     }
@@ -114,23 +114,17 @@ then press Start. Sandbox data is temporary. Export required results.
 
 $genericAssessmentGuide
 
-Fixed application workflows
+No installer, vendor package or fixed application workflow is included.
+A passing workflow does not establish broader isolation.
 
-Fixed Notepad++ assessment, interactive document transfer, and Bambu Studio
-STL-to-3MF export are also available. A passing workflow does not establish
-broader isolation. This candidate requires testing of these exact signed bytes.
+Guest agent SHA-256: $guestHash
 
 Source revision: $SourceRevision
 Publisher: Nathan McNulty
 "@
             [IO.File]::WriteAllText($destination, $text + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-        } elseif ($relative -match '^product/[^/]+/manifest\.json$') {
-            $manifest = Get-Content -LiteralPath (Join-Path $unsigned $relative) -Raw | ConvertFrom-Json
-            if ($manifest.PSObject.Properties.Name -ccontains 'launchProfilePath' -or $manifest.PSObject.Properties.Name -ccontains 'launchProfileSha256') { throw 'Historical guest-bound launch profiles cannot be relabeled after signing' }
-            $manifest.guestAgentSha256 = $guestHash
-            Write-FreshJson $destination $manifest
         } else {
-            $source = if ($relative -match '/tools/aiw-guest-agent\.exe$') { Join-Path $signed 'aiw-guest-agent.exe' } elseif ($relative -cin @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Join-Path $signed $relative } else { Join-Path $unsigned $relative }
+            $source = if ($relative -cin @('aiw.exe', 'aiw-desktop.exe', 'aiw-guest-agent.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Join-Path $signed $relative } else { Join-Path $unsigned $relative }
             Copy-Held $source $destination
         }
     }
@@ -144,7 +138,7 @@ Publisher: Nathan McNulty
     Write-FreshJson (Join-Path $output 'receipt.json') $core
     & (Join-Path $PSScriptRoot 'verify-desktop-package.ps1') -PackageRoot $output -ReceiptSha256 $coreHash -SourceRevision $SourceRevision | Out-Null
     # Verify final copied bytes as well as the held inputs. No executable runs here.
-    foreach ($relative in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1') + @($products | ForEach-Object { "product/$_/tools/aiw-guest-agent.exe" })) {
+    foreach ($relative in @('aiw.exe', 'aiw-desktop.exe', 'aiw-guest-agent.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) {
         & (Join-Path $PSScriptRoot 'verify-signing-control.ps1') -Path (Join-Path $output $relative) -SourceRevision $SourceRevision -OutputFile (Join-Path $evidence ($relative.Replace('/', '_') + '.copied-signature.json')) | Out-Null
     }
     $result = [ordered]@{ sourceRevision = $SourceRevision; receiptSha256 = $coreHash; unsignedReceiptSha256 = $UnsignedReceiptSha256; packageRoot = $output; signingVerified = $true; runtimeAcceptance = 'pending'; publisher = 'Nathan McNulty' }
