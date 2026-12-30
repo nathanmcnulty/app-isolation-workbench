@@ -1744,16 +1744,17 @@ fn validate_ordinary_component(leaf: &str) -> Result<(), WorkspaceError> {
 /// drive itself before opening any pathname; walk children relative to their
 /// held local directory handles, never through a junction or mapped drive.
 pub struct HeldExistingFixedFile {
-    path: PathBuf,
-    chain: Vec<File>,
+    location: HeldLocalLocation,
 }
 
 impl HeldExistingFixedFile {
     fn sibling_parent(&self) -> Result<&File, WorkspaceError> {
         self.revalidate()?;
-        self.chain
+        self.location
+            .chain
             .get(
-                self.chain
+                self.location
+                    .chain
                     .len()
                     .checked_sub(2)
                     .ok_or(WorkspaceError::InvalidParent)?,
@@ -1784,7 +1785,12 @@ impl HeldExistingFixedFile {
 
     pub(crate) fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
         self.revalidate()?;
-        file_identity(self.chain.last().ok_or(WorkspaceError::InvalidParent)?)
+        file_identity(
+            self.location
+                .chain
+                .last()
+                .ok_or(WorkspaceError::InvalidParent)?,
+        )
     }
 
     /// Delete only the exact file this run created, even if the leaf has been
@@ -1822,16 +1828,189 @@ impl HeldExistingFixedFile {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.location.path
     }
 
     pub fn revalidate(&self) -> Result<(), WorkspaceError> {
+        self.location.revalidate()
+    }
+}
+
+pub fn hold_existing_fixed_file(path: &Path) -> Result<HeldExistingFixedFile, WorkspaceError> {
+    let parts = FixedLocalPath::parse(path)?;
+    if parts.components.is_empty() {
+        return Err(WorkspaceError::InvalidLeaf);
+    }
+    Ok(HeldExistingFixedFile {
+        location: HeldLocalLocation::open(parts, LocalLocationPurpose::FixedCustodyFile)?,
+    })
+}
+
+/// Existing local output parent and a validated new leaf. The full ancestry
+/// stays held without delete sharing; directory writes remain possible.
+/// Resolve short aliases only after the root-to-leaf non-reparse walk.
+pub struct HeldFixedOutputParent {
+    location: HeldLocalLocation,
+    output: PathBuf,
+}
+
+impl HeldFixedOutputParent {
+    pub fn output(&self) -> &Path {
+        &self.output
+    }
+
+    pub fn parent(&self) -> &Path {
+        &self.location.path
+    }
+
+    pub fn revalidate(&self) -> Result<(), WorkspaceError> {
+        self.location.revalidate()
+    }
+}
+
+pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldFixedOutputParent, WorkspaceError> {
+    let mut parts = FixedLocalPath::parse(output)?;
+    let leaf = parts.components.pop().ok_or(WorkspaceError::InvalidLeaf)?;
+    let location = HeldLocalLocation::open(parts, LocalLocationPurpose::FixedOutputParent)?;
+    let output = location.path.join(leaf);
+    Ok(HeldFixedOutputParent { location, output })
+}
+
+// Closed purposes: existing fixed custody keeps exact spelling and denies
+// writes; an output directory permits directory write sharing, not deletion.
+// Results read-only/export use separate profiles (including removable media)
+// and deliberately do not inherit fixed-volume custody restrictions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalLocationPurpose {
+    FixedCustodyFile,
+    FixedOutputParent,
+}
+
+struct FixedLocalPath {
+    root: PathBuf,
+    components: Vec<String>,
+}
+
+impl FixedLocalPath {
+    fn parse(path: &Path) -> Result<Self, WorkspaceError> {
+        // Inspect the raw spelling: Path::components normalizes some dot and
+        // separator components, which must be refused before any drive probe.
+        let text = path.to_str().ok_or(WorkspaceError::InvalidParent)?;
+        let bytes = text.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || bytes[2] != b'\\'
+        {
+            return Err(WorkspaceError::InvalidParent);
+        }
+        let components = if text.len() == 3 {
+            Vec::new()
+        } else {
+            text[3..]
+                .split('\\')
+                .map(|name| {
+                    validate_ordinary_component(name)?;
+                    Ok(name.to_owned())
+                })
+                .collect::<Result<Vec<_>, WorkspaceError>>()?
+        };
+        Ok(Self {
+            root: PathBuf::from(&text[..3]),
+            components,
+        })
+    }
+
+    fn require_fixed(&self, drive_type: impl FnOnce(&Path) -> u32) -> Result<(), WorkspaceError> {
+        if drive_type(&self.root) != DRIVE_FIXED {
+            return Err(WorkspaceError::InvalidParent);
+        }
+        Ok(())
+    }
+}
+
+struct HeldLocalLocation {
+    path: PathBuf,
+    chain: Vec<File>,
+    purpose: LocalLocationPurpose,
+}
+
+impl HeldLocalLocation {
+    fn open(parts: FixedLocalPath, purpose: LocalLocationPurpose) -> Result<Self, WorkspaceError> {
+        let wide = wide_path(&parts.root)?;
+        // SAFETY: NUL-terminated ordinary DOS drive root, before any file open.
+        parts.require_fixed(|_| unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) })?;
+        let custody = purpose == LocalLocationPurpose::FixedCustodyFile;
+        let root_handle = if custody {
+            open_held_parent_readonly(&parts.root)?
+        } else {
+            open_held_directory(&parts.root)?
+        };
+        verify_local_acl_volume(&root_handle)?;
+        if !same_path(final_path(&root_handle)?, &parts.root) {
+            return Err(WorkspaceError::IdentityRejected);
+        }
+        let mut spelling = parts.root;
+        let mut chain = vec![root_handle];
+        for (index, component) in parts.components.iter().enumerate() {
+            let file_leaf = custody && index + 1 == parts.components.len();
+            let (access, kind) = if file_leaf {
+                (
+                    FILE_READ_DATA.0 | FILE_READ_EA.0,
+                    FILE_NON_DIRECTORY_CREATE_OPTION,
+                )
+            } else {
+                (FILE_LIST_DIRECTORY.0, FILE_DIRECTORY_CREATE_OPTION)
+            };
+            let share = if custody {
+                FILE_SHARE_READ.0
+            } else {
+                FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0
+            };
+            let file = open_child_handle(
+                chain.last().ok_or(WorkspaceError::InvalidParent)?,
+                component,
+                None,
+                access | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0,
+                share,
+                FILE_OPEN_DISPOSITION,
+                kind | FILE_SYNCHRONOUS_IO_NONALERT_OPTION | FILE_FLAG_OPEN_REPARSE_POINT.0,
+            )?;
+            if file_leaf {
+                if basic_attributes(&file)?
+                    & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
+                    != 0
+                {
+                    return Err(WorkspaceError::IdentityRejected);
+                }
+            } else {
+                ensure_directory_handle(&file)?;
+            }
+            verify_local_acl_volume(&file)?;
+            chain.push(file);
+            spelling.push(component);
+        }
+        let path = final_path(chain.last().ok_or(WorkspaceError::InvalidParent)?)?;
+        if custody && !same_path(&path, spelling) {
+            return Err(WorkspaceError::IdentityRejected);
+        }
+        let held = Self {
+            path,
+            chain,
+            purpose,
+        };
+        held.revalidate()?;
+        Ok(held)
+    }
+
+    fn revalidate(&self) -> Result<(), WorkspaceError> {
         for (index, file) in self.chain.iter().enumerate() {
-            if index + 1 == self.chain.len() {
+            if self.purpose == LocalLocationPurpose::FixedCustodyFile
+                && index + 1 == self.chain.len()
+            {
                 if basic_attributes(file)?
                     & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
                     != 0
-                    || !same_path(final_path(file)?, &self.path)
                 {
                     return Err(WorkspaceError::IdentityRejected);
                 }
@@ -1839,83 +2018,15 @@ impl HeldExistingFixedFile {
                 ensure_directory_handle(file)?;
             }
         }
+        if !same_path(
+            final_path(self.chain.last().ok_or(WorkspaceError::InvalidParent)?)?,
+            &self.path,
+        ) {
+            return Err(WorkspaceError::IdentityRejected);
+        }
         Ok(())
     }
 }
-
-pub fn hold_existing_fixed_file(path: &Path) -> Result<HeldExistingFixedFile, WorkspaceError> {
-    use std::path::{Component, Prefix};
-    let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return Err(WorkspaceError::InvalidParent);
-    };
-    if !matches!(prefix.kind(), Prefix::Disk(_)) || parts.next() != Some(Component::RootDir) {
-        return Err(WorkspaceError::InvalidParent);
-    }
-    let components = parts
-        .map(|part| match part {
-            Component::Normal(name) => {
-                let name = name.to_str().ok_or(WorkspaceError::InvalidLeaf)?;
-                validate_ordinary_component(name)?;
-                Ok(name)
-            }
-            _ => Err(WorkspaceError::InvalidLeaf),
-        })
-        .collect::<Result<Vec<_>, WorkspaceError>>()?;
-    if components.is_empty() {
-        return Err(WorkspaceError::InvalidLeaf);
-    }
-    let root = PathBuf::from(format!("{}\\", prefix.as_os_str().to_string_lossy()));
-    let wide = wide_path(&root)?;
-    // SAFETY: this is a NUL-terminated DOS drive root, before any file open.
-    if unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } != DRIVE_FIXED {
-        return Err(WorkspaceError::InvalidParent);
-    }
-    let root_handle = open_held_parent_readonly(&root)?;
-    verify_local_acl_volume(&root_handle)?;
-    if !same_path(final_path(&root_handle)?, &root) {
-        return Err(WorkspaceError::IdentityRejected);
-    }
-    let mut chain = vec![root_handle];
-    for (index, component) in components.iter().enumerate() {
-        let leaf = index + 1 == components.len();
-        let access = if leaf {
-            FILE_READ_DATA.0 | FILE_READ_EA.0
-        } else {
-            FILE_LIST_DIRECTORY.0
-        };
-        let kind = if leaf {
-            FILE_NON_DIRECTORY_CREATE_OPTION
-        } else {
-            FILE_DIRECTORY_CREATE_OPTION
-        };
-        let file = open_child_handle(
-            chain.last().ok_or(WorkspaceError::InvalidParent)?,
-            component,
-            None,
-            access | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0,
-            FILE_SHARE_READ.0,
-            FILE_OPEN_DISPOSITION,
-            kind | FILE_SYNCHRONOUS_IO_NONALERT_OPTION | FILE_FLAG_OPEN_REPARSE_POINT.0,
-        )?;
-        if basic_attributes(&file)? & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(WorkspaceError::IdentityRejected);
-        }
-        verify_local_acl_volume(&file)?;
-        chain.push(file);
-    }
-    let held_path = final_path(chain.last().ok_or(WorkspaceError::InvalidParent)?)?;
-    if !same_path(&held_path, path) {
-        return Err(WorkspaceError::IdentityRejected);
-    }
-    let held = HeldExistingFixedFile {
-        path: held_path,
-        chain,
-    };
-    held.revalidate()?;
-    Ok(held)
-}
-
 /// Create a new regular file under a caller-held ordinary directory. The
 /// file inherits the directory's permissions and is held against replacement
 /// or competing writers. Only one ordinary Unicode filename is accepted.
@@ -3327,6 +3438,76 @@ mod tests {
     use super::*;
     use std::io::{Read, Seek, SeekFrom, Write};
 
+    #[test]
+    fn fixed_location_rejects_ambiguous_spelling_before_drive_probe() {
+        for path in [
+            r"\\server\share\file.msix",
+            r"\\?\UNC\server\share\file.msix",
+            r"\\.\C:\file.msix",
+            r"\\?\C:\file.msix",
+            r"C:relative.msix",
+            r"C:\before\..\file.msix",
+            r"C:\before\.\file.msix",
+            r"C:\before\\file.msix",
+            r"C:\before/after\file.msix",
+            r"C:\before\file.msix:stream",
+            r"C:\before\NUL.txt",
+        ] {
+            assert!(FixedLocalPath::parse(Path::new(path)).is_err(), "{path}");
+        }
+        let remote = FixedLocalPath::parse(Path::new(r"Z:\folder\file.msix")).unwrap();
+        assert!(matches!(
+            remote.require_fixed(|root| {
+                assert_eq!(root, Path::new(r"Z:\"));
+                4 // DRIVE_REMOTE; no SMB mapping or file probe.
+            }),
+            Err(WorkspaceError::InvalidParent)
+        ));
+    }
+
+    #[test]
+    fn fixed_location_output_retains_ancestors_without_blocking_child_creation() {
+        let owned = std::env::temp_dir().join(leaf("held-output-parent"));
+        let dir = owned.join("child");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("candidate.msix");
+        let held = hold_fixed_output_parent(&file).unwrap();
+        assert!(same_path(held.parent(), &dir));
+        assert!(same_path(held.output(), &file));
+        assert!(std::fs::rename(&owned, owned.with_extension("moved")).is_err());
+        assert!(std::fs::rename(&dir, owned.join("moved")).is_err());
+        std::fs::create_dir(dir.join("scratch")).unwrap();
+        std::fs::write(dir.join("scratch").join("data"), b"inert").unwrap();
+        held.revalidate().unwrap();
+        assert!(!file.exists());
+        assert!(hold_fixed_output_parent(&dir.join("missing").join("file.msix")).is_err());
+        drop(held);
+        std::fs::remove_dir_all(owned).unwrap();
+    }
+
+    #[test]
+    fn fixed_location_resolves_existing_short_directory_alias_when_available() {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let folder = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap();
+        let wide = wide_path(&folder).unwrap();
+        let mut short = vec![0_u16; MAX_FINAL_PATH];
+        // SAFETY: valid NUL-terminated input and writable output buffer; this
+        // probes only the known local installed Program Files directory.
+        let size = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut short)) };
+        if size == 0 || size as usize >= short.len() {
+            return;
+        }
+        let alias = PathBuf::from(std::ffi::OsString::from_wide(&short[..size as usize]));
+        if same_path(&alias, &folder) {
+            return; // The volume need not enable short names.
+        }
+        let held = hold_fixed_output_parent(&alias.join("aiw-inert-never-written.msix")).unwrap();
+        assert!(same_path(held.parent(), &folder));
+        assert!(same_path(
+            held.output(),
+            folder.join("aiw-inert-never-written.msix")
+        ));
+    }
     fn with_channel_fixture(test: impl FnOnce(&HeldRunWorkspace)) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let owned = std::env::temp_dir().canonicalize().unwrap().join(format!(

@@ -22,15 +22,19 @@ function Invoke-AiwPortableMsixCandidate {
         @($Version.Major,$Version.Minor,$Version.Build,$Version.Revision | Where-Object { $_ -gt 65535 }).Count) {
         throw 'Requires Windows and a four-part MSIX version (major >= 1, each component <= 65535).'
     }
-    $root = (Resolve-Path -LiteralPath $Package).ProviderPath
-    $out = [IO.Path]::GetFullPath($Output)
-    $parent = [IO.Path]::GetDirectoryName($out)
-    Assert-AiwPortableMsixPath ([IO.Path]::GetFileName($out))
-    if ([IO.Path]::GetExtension($out) -ine '.msix' -or -not [IO.Directory]::Exists($parent) -or
-        (Test-Path -LiteralPath $out) -or $out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
+    $root = Get-AiwLocalDirectoryPath $Package -Existing
+    if ($Output -cnotmatch '^[A-Za-z]:\\' -or $Output.Contains('\\')) { throw 'Choose an ordinary absolute local DOS output file.' }
+    $separator = $Output.LastIndexOf('\')
+    if ($separator -lt 2) { throw 'Choose a new absolute local .msix file.' }
+    $leaf = $Output.Substring($separator+1)
+    Assert-AiwLocalPathComponent $leaf
+    Assert-AiwPortableMsixPath $leaf
+    if (-not $leaf -or [IO.Path]::GetExtension($leaf) -ine '.msix') { throw 'Choose a new .msix file.' }
+    $parent = Get-AiwLocalDirectoryPath ($Output.Substring(0,[Math]::Max(3,$separator))) -Existing
+    $out = [IO.Path]::Combine($parent,$leaf)
+    if ($out.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $out)) {
         throw 'Choose a new .msix file outside the replay package in an existing local directory.'
     }
-    Assert-AiwBuildLocalDirectory $parent
     $tool = Get-AiwPortableMsixTool
     $kit = $tool.path
     $kitPin = $tool.sha256

@@ -74,6 +74,18 @@ try {
     $pin=(Get-FileHash -LiteralPath (Join-Path $package 'package.json')).Hash.ToLowerInvariant()
     $argsForCandidate=@{Aiw=$Aiw;Package=$package;PackageSha256=$pin; Executable='control.exe';Name='AIW.PortableControl';Publisher='CN=AIW Control';Version='1.0.0.0'}
     $entry=Join-Path $PSScriptRoot 'New-AiwPortableMsix.ps1'
+    # The controlled junction points only at an owned local directory. Refuse
+    # it even when the descendant is absent, before looking below the redirect.
+    $outputRedirect=Join-Path $root 'output-redirect'
+    $null=New-Item -ItemType Junction -Path $outputRedirect -Target $src
+    try {
+        $argsForCandidate.Output=Join-Path $outputRedirect 'absent\new.msix'
+        Expect-Refusal { & $entry @argsForCandidate } 'redirect or non-directory'
+    } finally { Remove-Item -LiteralPath $outputRedirect -Force }
+    foreach ($badOutput in @('\\server\share\no-probe.msix','\\?\UNC\server\share\no-probe.msix',(Join-Path $root 'absent\..\new.msix'),(Join-Path $root 'missing\new.msix'),(Join-Path $package 'inside.msix'))) {
+        $argsForCandidate.Output=$badOutput
+        Expect-Refusal { & $entry @argsForCandidate } 'ordinary absolute local DOS|ambiguous local path|existing local directory|outside the replay package'
+    }
     $receipts=foreach ($n in 1,2) {
         $argsForCandidate.Output=Join-Path $root "candidate$n.msix"
         $review=& $entry @argsForCandidate
@@ -82,6 +94,8 @@ try {
         Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 ('0'*64) } 'approval'
         $result=& $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256
         if ((Get-FileHash -LiteralPath $result.path).Hash -ine $result.sha256 -or $result.payloadFiles -ne 2) { throw 'Bad output receipt.' }
+        Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256 } 'outside the replay package'
+        if ((Get-FileHash -LiteralPath $result.path).Hash -ine $result.sha256) { throw 'Existing candidate changed.' }
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }

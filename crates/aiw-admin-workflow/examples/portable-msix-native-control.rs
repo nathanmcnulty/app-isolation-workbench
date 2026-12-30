@@ -81,6 +81,36 @@ fn main() -> anyhow::Result<()> {
         publisher: "CN=AIW Control".into(),
         version: "1.0.0.0".into(),
     };
+    // Reject missing and redirected output parents before the package program
+    // starts. The junction's missing descendant demonstrates root-first
+    // rejection rather than a failed deep-path canonicalization.
+    for output in [
+        request
+            .output
+            .with_file_name("missing-parent")
+            .join("new.msix"),
+        request.package.join("not-outside.msix"),
+        PathBuf::from(r"\\server\share\no-probe.msix"),
+        PathBuf::from(r"\\?\UNC\server\share\no-probe.msix"),
+        request
+            .output
+            .with_file_name("subdir")
+            .join("..")
+            .join("no-probe.msix"),
+    ] {
+        let mut invalid = request.clone();
+        invalid.output = output;
+        ensure!(review(invalid).is_err(), "Unsafe output accepted");
+    }
+    if let Some(redirect) = &redirect {
+        let mut invalid = request.clone();
+        invalid.output = redirect.join("absent-descendant").join("new.msix");
+        let error = review(invalid).expect_err("Redirected parent must refuse");
+        ensure!(
+            format!("{error:#}").contains("link, reparse point"),
+            "Did not refuse the redirect itself: {error:#}"
+        );
+    }
     let cancelled = review(request.clone())?;
     ensure!(
         cancelled["status"] == "review" && !request.output.exists(),
@@ -153,6 +183,19 @@ fn main() -> anyhow::Result<()> {
             && result["planSha256"] == pin
             && request.output.exists(),
         "Expected unsigned candidate"
+    );
+    let original_candidate = fs::read(&request.output)?;
+    ensure!(
+        review(request.clone()).is_err(),
+        "Existing candidate was reviewable"
+    );
+    ensure!(
+        build(request.clone(), pin.clone()).is_err(),
+        "Existing candidate was overwritten"
+    );
+    ensure!(
+        fs::read(&request.output)? == original_candidate,
+        "Existing candidate changed"
     );
     let parent = request
         .output

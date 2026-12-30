@@ -103,6 +103,10 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     if !request.package.is_absolute() || !request.output.is_absolute() {
         bail!("Choose a local replay folder and new output file.");
     }
+    // Validate the entire output spelling and fixed drive before resolving any
+    // output ancestor. Hold the canonical parent through the package subprocess.
+    let output = aiw_windows_platform::hold_fixed_output_parent(&request.output)
+        .context("Choose an existing local output folder without redirects")?;
     let source = crate::application_package::verify_package_with_manifest_sha256(
         &request.package,
         Some(&request.manifest_sha256),
@@ -111,29 +115,22 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     let package_root = source
         .source
         .parent()
-        .context("Verified replay root unavailable")?
-        .canonicalize()?;
-    let output_parent = request
-        .output
+        .context("Verified replay root unavailable")?;
+    let package_spelling = package_root
+        .to_str()
+        .context("Replay root must be valid Unicode")?;
+    // The replay verifier already holds its canonical source root. Do not
+    // resolve the original caller-supplied path again.
+    let package = package_spelling
+        .strip_prefix(r"\\?\")
+        .unwrap_or(package_spelling);
+    let package_compare = package.trim_end_matches('\\').to_lowercase();
+    let output_parent = output
         .parent()
-        .context("Output parent required")?
-        .canonicalize()
-        .context("Choose an existing output folder")?;
-    let output_parent = output_parent
         .to_str()
         .context("Output parent must be valid Unicode")?
         .trim_end_matches('\\')
         .to_lowercase();
-    let package_spelling = package_root
-        .to_str()
-        .context("Replay root must be valid Unicode")?;
-    let package_compare = package_spelling.trim_end_matches('\\').to_lowercase();
-    // Use the held verified replay's canonical local DOS spelling, not a
-    // second resolution of the originally supplied UI path in PowerShell.
-    let package = package_spelling
-        .strip_prefix(r"\\?\")
-        .unwrap_or(package_spelling);
-    // Compare canonical parents as well as the shared assembler's ordinary DOS path test.
     if output_parent == package_compare || output_parent.starts_with(&(package_compare + "\\")) {
         bail!("Choose a new output file outside the replay package.");
     }
@@ -143,15 +140,17 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     let input = serde_json::to_vec(&json!({
         "package": package, "manifestSha256": request.manifest_sha256,
         "executable": request.executable, "name": request.name, "publisher": request.publisher,
-        "packageMode": request.package_mode, "version": request.version, "output": request.output, "approval": approval,
+        "packageMode": request.package_mode, "version": request.version, "output": output.output(), "approval": approval,
         "verifiedSource": source.package, "logo": LOGO,
         "verifierSha256": verifier.observation().sha256,
     }))?;
     let result = run_fixed_package_program(&fixed_program(), input, "Package assembly", || {
+        output.revalidate()?;
         source.revalidate()?;
         verifier.revalidate()?;
         Ok(())
     })?;
+    output.revalidate()?;
     source.revalidate()?;
     verifier.revalidate()?;
     Ok(result)
