@@ -734,6 +734,7 @@ pub(crate) mod comparison_tests {
             profile_sid: restricted.then(|| sid.into()),
             profile_cleanup: restricted.then_some(true),
             operator_artifact: None,
+            sampled_job_members: None,
             error: None,
         };
         WsbPortableOperatorSessionReport {

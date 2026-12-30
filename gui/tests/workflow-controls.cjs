@@ -1833,3 +1833,58 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
   assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,2);
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
+
+test("sampled operator Results and paired comparison show separate latest process samples without gating or stale reuse", async () => {
+  const sample=(image,lifetime,restricted) => ({
+    schemaVersion:"aiw.dev/sampled-job-members/v0alpha1", attemptedSamples:2,completedSamples:1,truncatedSamples:0,
+    memberAttempts:2,unavailableMemberSamples:1,disappearedMemberSamples:0,omittedMemberSamples:0,
+    skippedKnownMemberSlots:0,elapsedMs:500,samplingBudgetExhausted:false,
+    members:[{processId:42,creationTime100ns:lifetime,imageName:image,processSessionId:2,tokenSessionId:2,
+      token:{userSid:"S-1-5-21-123456789",tokenType:"primary",integrity:{level:restricted?"low":"medium",rid:restricted?4096:8192,sid:restricted?"S-1-16-4096":"S-1-16-8192"},
+        isAppContainer:restricted,appContainerSid:restricted?"S-1-15-2-777":null,isElevated:false,capabilityCount:0},
+      firstSampleMs:100,lastSampleMs:100,sampleCount:1,observationsChanged:false}],
+  });
+  const baseline={runId:"ordinary-sample",workspace:"C:\\evidence\\ordinary-sample",mode:"ordinary",workflowStatus:"passed",cleanupVerified:true,
+    sampledJobMembers:sample("helper<literal>.exe‮","133700000000000001",false),
+    sampledJobRootContext:{userSid:"S-1-5-21-123456789",isAppContainer:false,appContainerSid:null,profileSid:null}};
+  const candidate={runId:"restricted-sample",workspace:"C:\\evidence\\restricted-sample",mode:"classicAppContainer",workflowStatus:"passed",cleanupVerified:true,
+    sampledJobMembers:null,sampledJobRootContext:{userSid:"S-1-5-21-123456789",isAppContainer:true,appContainerSid:"S-1-15-2-777",profileSid:"S-1-15-2-777"}};
+  const result=run=>({phase:"completed",workflowId:run.runId,result:{outcome:"verified",runId:run.runId,workspace:run.workspace,
+    liveGenericAssessment:true,portableOperatorMode:run.mode,reportMarkdown:JSON.stringify({
+      schemaVersion:"aiw.dev/wsb-portable-operator-session-report/v4",runId:run.runId,observation:{sampledJobMembers:run.sampledJobMembers,process:{token:run.sampledJobRootContext},profileSid:run.sampledJobRootContext.profileSid},
+    })}});
+  let snapshot={phase:"idle"};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    assert.equal(name,"compare_retained_assessments");
+    assert.deepEqual({...args},{baselineWorkspace:baseline.workspace,baselineRunId:baseline.runId,candidateWorkspace:candidate.workspace,candidateRunId:candidate.runId});
+    return {comparable:true,comparisonKind:"portableOperator",measuredFileCheck:false,baseline,candidate,gaps:[]};
+  });
+  const words=node=>[node.textContent??"",...(node.children??[]).map(words)].join(" ");
+  snapshot=result(baseline);await poll();
+  assert.equal(element("portableOperatorJobSamples").hidden,false);
+  assert.match(words(element("portableOperatorJobSampleContent")),/1 of 2 sampling ticks.*helper<literal>.exe\\u202e.*Non-AppContainer.*Medium integrity.*Same measured root account/);
+  assert.doesNotMatch(words(element("portableOperatorJobSampleContent")),/S-1-5-21-123456789/);
+  await element("useAssessmentAsBaseline").handlers.click();
+  snapshot=result(candidate);await poll();
+  assert.match(words(element("portableOperatorJobSampleContent")),/Not recorded/);
+  assert.doesNotMatch(words(element("portableOperatorJobSampleContent")),/helper/);
+  await element("useAssessmentAsCandidate").handlers.click();
+  await element("compareAssessments").handlers.click();
+  assert.equal(element("assessmentComparisonJobSamples").hidden,false);
+  assert.match(words(element("comparisonBaselineJobSamples")),/Ordinary baseline.*helper<literal>.exe/);
+  assert.match(words(element("comparisonCandidateJobSamples")),/AppContainer candidate.*Not recorded/);
+  assert.match(element("assessmentComparisonStatus").textContent,/Comparable/);
+  candidate.sampledJobMembers=sample("renderer.exe","133700000000000002",true);
+  await element("compareAssessments").handlers.click();
+  assert.match(words(element("comparisonCandidateJobSamples")),/renderer.exe.*133700000000000002.*AppContainer.*Low integrity.*Same measured root account.*Same measured root AppContainer profile/);
+  assert.doesNotMatch(words(element("comparisonCandidateJobSamples")),/helper<literal>/);
+  assert.match(words(element("comparisonBaselineJobSamples")),/133700000000000001/);
+  assert.match(element("assessmentComparisonStatus").textContent,/Comparable/);
+  element("comparisonCandidateRunId").value="new-selection";element("comparisonCandidateRunId").handlers.input();
+  assert.equal(element("assessmentComparisonJobSamples").hidden,true);
+  assert.equal(element("comparisonBaselineJobSamples").children.length,0);
+  assert.equal(element("comparisonCandidateJobSamples").children.length,0);
+  assert.equal(calls.filter(call=>call.name==="compare_retained_assessments").length,2);
+  assert.equal(calls.some(call=>/prepare|start|approve/i.test(call.name)),false);
+});

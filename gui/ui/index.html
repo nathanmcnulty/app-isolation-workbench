@@ -56,6 +56,11 @@
           <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
           <p id="retainedAssessmentNextStep"></p>
         </section>
+        <section id="portableOperatorJobSamples" class="hidden" aria-labelledby="portableOperatorJobSamplesTitle">
+          <h3 id="portableOperatorJobSamplesTitle">Sampled application processes</h3>
+          <p class="helper">These are sampled members of the owned application job other than the measured root. Short-lived processes and changes between samples may be missed; this is not complete descendant coverage or an isolation verdict.</p>
+          <div id="portableOperatorJobSampleContent" class="sampled-job-panel"></div>
+        </section>
         <div id="assessmentCompareHandoff" class="hidden">
           <button id="useAssessmentAsBaseline" class="secondary" type="button" disabled>Use as baseline</button>
           <button id="useAssessmentAsCandidate" class="secondary" type="button" disabled>Use as candidate</button>
@@ -202,6 +207,14 @@
             <thead><tr><th scope="col">Run</th><th scope="col">Run ID</th><th scope="col">Mode</th><th scope="col">Declared workflow</th><th scope="col">Historical cleanup</th></tr></thead>
             <tbody id="assessmentComparisonRuns"></tbody>
           </table></div>
+          <section id="assessmentComparisonJobSamples" class="hidden" aria-labelledby="assessmentComparisonJobSamplesTitle">
+            <h4 id="assessmentComparisonJobSamplesTitle">Sampled application processes</h4>
+            <p class="helper">Compare each run's recorded samples separately. Process IDs and lifetimes are not matched across runs. Sampling is not complete descendant coverage or an isolation verdict.</p>
+            <div class="field-grid">
+              <div id="comparisonBaselineJobSamples" class="sampled-job-panel"></div>
+              <div id="comparisonCandidateJobSamples" class="sampled-job-panel"></div>
+            </div>
+          </section>
           <h4>Scope and comparison gaps</h4><ul id="assessmentComparisonGaps"></ul>
         </div>
       </section>

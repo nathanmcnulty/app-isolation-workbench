@@ -1498,6 +1498,205 @@ mod tests {
         artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
         #[serde(default)]
         task: Option<String>,
+        #[serde(default)]
+        expected_sampled_workers: Option<NativeSampledWorkersExpectation>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeSampledWorkersExpectation {
+        image_name: String,
+        count: usize,
+    }
+
+    // Test-only expectation for the separately prepared inert multiprocess GUI
+    // control. Product reports never impose the root token on sampled members.
+    fn assert_sampled_workers(
+        report: &Value,
+        expected: &NativeSampledWorkersExpectation,
+        restricted: bool,
+    ) -> usize {
+        let observation = &report["observation"];
+        let root = &observation["process"];
+        let sample = &observation["sampledJobMembers"];
+        assert_eq!(
+            sample["schemaVersion"],
+            "aiw.dev/sampled-job-members/v0alpha1"
+        );
+        assert!(sample["completedSamples"].as_u64().unwrap() > 1);
+        let workers = sample["members"].as_array().unwrap();
+        assert_eq!(
+            workers.len(),
+            expected.count,
+            "actual sampled members: {sample}"
+        );
+        let mut lifetimes = std::collections::BTreeSet::new();
+        let mut named = 0usize;
+        let mut unknown = 0usize;
+        for member in workers {
+            // The held lifetime and token can remain observable even when a
+            // later image-name query is unavailable. Retain that honest gap;
+            // never infer that an unknown name was the expected executable.
+            match member.get("imageName") {
+                Some(Value::String(name)) => {
+                    assert!(name.eq_ignore_ascii_case(&expected.image_name));
+                    named += 1;
+                }
+                Some(Value::Null) => unknown += 1,
+                _ => panic!("sampled member image observation missing or malformed"),
+            }
+            assert_ne!(member["processId"], root["processId"]);
+            let pid = member["processId"].as_u64().unwrap();
+            let birth = member["creationTime100ns"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            assert!(birth > 0 && lifetimes.insert((pid, birth)));
+            assert!(member["sampleCount"].as_u64().unwrap() > 1);
+            assert_eq!(member["processSessionId"], root["processSessionId"]);
+            assert_eq!(member["tokenSessionId"], root["tokenSessionId"]);
+            let token = &member["token"];
+            assert_eq!(token["userSid"], root["token"]["userSid"]);
+            assert_eq!(token["isAppContainer"], restricted);
+            assert_eq!(token["isElevated"], false);
+            assert_eq!(
+                token["capabilityCount"].as_u64().unwrap(),
+                root["token"]["capabilities"].as_array().unwrap().len() as u64
+            );
+            assert_eq!(
+                token["integrity"]["level"],
+                if restricted { "low" } else { "medium" }
+            );
+            if restricted {
+                assert_eq!(token["appContainerSid"], observation["profileSid"]);
+            } else {
+                assert!(token["appContainerSid"].is_null());
+            }
+        }
+        assert!(named > 0, "no reported images matched the fixture");
+        unknown
+    }
+
+    #[test]
+    fn sampled_worker_expectation_accepts_only_explicit_partial_image_observation() {
+        let profile = "S-1-15-2-1-2-3-4-5-6-7";
+        let user = "S-1-5-21-1-2-3-1000";
+        let member = |pid, birth, image: Value| {
+            json!({
+                "processId": pid,"creationTime100ns":birth,"imageName":image,"sampleCount":12,
+                "processSessionId":1,"tokenSessionId":1,"token":{"userSid":user,"isAppContainer":true,
+                "isElevated":false,"capabilityCount":0,"integrity":{"level":"low"},"appContainerSid":profile}
+            })
+        };
+        let report = json!({"observation":{"profileSid":profile,"process":{"processId":42,
+            "processSessionId":1,"tokenSessionId":1,"token":{"userSid":user,"capabilities":[]}},
+            "sampledJobMembers":{"schemaVersion":"aiw.dev/sampled-job-members/v0alpha1",
+            "completedSamples":24,"members":[member(51,"100",json!("worker.exe")),member(52,"200",Value::Null)]}}});
+        let expected = NativeSampledWorkersExpectation {
+            image_name: "worker.exe".into(),
+            count: 2,
+        };
+        assert_eq!(assert_sampled_workers(&report, &expected, true), 1);
+        // No missing field, contradictory reported name, all-unknown roster,
+        // duplicate lifetime, or unknown token may masquerade as the control.
+        for defect in 0..5 {
+            let mut altered = report.clone();
+            let members = altered["observation"]["sampledJobMembers"]["members"]
+                .as_array_mut()
+                .unwrap();
+            match defect {
+                0 => {
+                    members[1].as_object_mut().unwrap().remove("imageName");
+                }
+                1 => members[1]["imageName"] = json!("unexpected.exe"),
+                2 => members[0]["imageName"] = Value::Null,
+                3 => members[1] = members[0].clone(),
+                _ => members[1]["token"] = Value::Null,
+            }
+            assert!(
+                std::panic::catch_unwind(|| assert_sampled_workers(&altered, &expected, true))
+                    .is_err()
+            );
+        }
+    }
+
+    fn assert_sampled_pair(
+        ordinary: &ResultView,
+        restricted: &ResultView,
+        comparison: &Value,
+        expected: &NativeSampledWorkersExpectation,
+    ) -> (usize, usize) {
+        let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
+        let restricted: Value = serde_json::from_str(&restricted.report_markdown).unwrap();
+        let unknown = (
+            assert_sampled_workers(&ordinary, expected, false),
+            assert_sampled_workers(&restricted, expected, true),
+        );
+        assert_eq!(
+            comparison["baseline"]["sampledJobMembers"],
+            ordinary["observation"]["sampledJobMembers"]
+        );
+        assert_eq!(
+            comparison["candidate"]["sampledJobMembers"],
+            restricted["observation"]["sampledJobMembers"]
+        );
+        unknown
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeRetainedSampledPairFixture {
+        ordinary_workspace: PathBuf,
+        ordinary_run_id: String,
+        restricted_workspace: PathBuf,
+        restricted_run_id: String,
+        expected_sampled_workers: NativeSampledWorkersExpectation,
+    }
+
+    #[test]
+    #[ignore = "requires two exact retained portable operator control results; reopens and compares read-only, never starts a provider"]
+    fn native_retained_sampled_job_pair_control() {
+        let path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_RETAINED_SAMPLED_PAIR_FIXTURE")
+                .expect("set retained pair fixture JSON path"),
+        );
+        let fixture: NativeRetainedSampledPairFixture =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let (ordinary_phase, ordinary) =
+            load_portable_operator_result(&fixture.ordinary_workspace, &fixture.ordinary_run_id)
+                .unwrap()
+                .unwrap();
+        let (restricted_phase, restricted) = load_portable_operator_result(
+            &fixture.restricted_workspace,
+            &fixture.restricted_run_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ordinary_phase, Phase::Completed);
+        assert_eq!(restricted_phase, Phase::Completed);
+        assert_eq!(ordinary.outcome, ResultOutcome::Verified);
+        assert_eq!(restricted.outcome, ResultOutcome::Verified);
+        let comparison = crate::retained_assessments::compare(
+            &fixture.ordinary_workspace,
+            &fixture.ordinary_run_id,
+            &fixture.restricted_workspace,
+            &fixture.restricted_run_id,
+        )
+        .unwrap();
+        assert_eq!(comparison["comparisonKind"], "portableOperator");
+        assert_eq!(comparison["comparable"], true);
+        assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
+        assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
+        let (ordinary_unknown, restricted_unknown) = assert_sampled_pair(
+            &ordinary,
+            &restricted,
+            &comparison,
+            &fixture.expected_sampled_workers,
+        );
+        println!(
+            "Retained ordinary/Classic root and sampled member observations reverified; comparable=true; unknown image names ordinary={ordinary_unknown}, Classic={restricted_unknown}. No provider started."
+        );
     }
 
     #[test]
@@ -2216,8 +2415,11 @@ mod tests {
             start: true,
             offered_start: Cell::new(false),
         };
+        let task = fixture.task.as_deref().unwrap_or(
+            "Type AIW portable operator control into the visible field and close normally.",
+        );
         println!(
-            "Preparing ordinary reviewed session. When its window appears, type AIW portable operator control and close normally."
+            "Preparing ordinary reviewed session. When its window appears, perform the reviewed task: {task}"
         );
         let measured_file_check = fixture.artifact.is_some();
         let (phase, ordinary) = run_guided_portable_operator(
@@ -2226,9 +2428,7 @@ mod tests {
             &choices.manifest_sha256,
             &fixture.entry,
             240,
-            fixture.task.as_deref().unwrap_or(
-                "Type AIW portable operator control into the visible field and close normally.",
-            ),
+            task,
             aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
             &fixture.guest_agent,
             &fixture.guest_agent_sha256,
@@ -2293,6 +2493,13 @@ mod tests {
         assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
         assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
         assert_eq!(comparison["measuredFileCheck"], measured_file_check);
+        if let Some(expected) = &fixture.expected_sampled_workers {
+            let (ordinary_unknown, restricted_unknown) =
+                assert_sampled_pair(&ordinary, &restricted, &comparison, expected);
+            println!(
+                "Sampled member observations: unknown image names ordinary={ordinary_unknown}, Classic={restricted_unknown}."
+            );
+        }
         if measured_file_check {
             let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
             let restricted: Value = serde_json::from_str(&restricted.report_markdown).unwrap();

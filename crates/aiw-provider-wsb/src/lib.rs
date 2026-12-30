@@ -7,8 +7,14 @@ pub mod assessment_channel;
 pub mod assessment_evidence;
 pub mod assessment_observation;
 pub mod exe_install_capture;
+pub mod job_observation;
 pub mod operator_execution;
 pub use exe_install_capture::*;
+pub use job_observation::{
+    MAX_JOB_MEMBER_ENUMERATED_SLOTS_PER_SAMPLE, MAX_JOB_MEMBER_SAMPLE_ATTEMPTS,
+    MAX_JOB_MEMBER_SLOTS_PER_SAMPLE, MAX_SAMPLED_JOB_MEMBERS, SAMPLED_JOB_MEMBERS_SCHEMA,
+    SampledJobMember, SampledJobMembers, SampledJobToken,
+};
 pub mod operator_session;
 
 pub mod sevenzip;
