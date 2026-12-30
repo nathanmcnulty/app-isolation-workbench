@@ -220,6 +220,7 @@
             <button id="cancelMsix" class="secondary" type="button">Cancel review</button>
           </div>
           <pre id="msixReceipt" class="hidden"></pre>
+          <button id="saveBuiltMsixReceipts" class="secondary hidden" type="button">Save review and build receipts</button>
           <details class="advanced">
             <summary>Use the development PowerShell command instead</summary>
             <div class="field"><label for="msixCheckout">Trusted AIW source checkout</label><div class="input-action"><input id="msixCheckout" readonly><button id="chooseMsixCheckout" class="secondary" type="button">Choose folder</button></div></div>
@@ -244,6 +245,29 @@
           <p id="replayHandoffStatus" role="status"></p>
           <label id="replayHandoffOutput" class="field hidden"><span>Pinned preparation command</span><textarea id="replayHandoffCommand" class="mono" rows="12" readonly spellcheck="false"></textarea></label>
         </details>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="signed-msix-title">
+      <h2 id="signed-msix-title">Verify a separately signed MSIX</h2>
+      <p class="section-intro">Keep the original unsigned file and save the matching Review and Build receipts. Sign a separate copy using your organization’s signing process, then verify it here. Workbench checks the unchanged content, trusted publisher, signature and timestamp. This does not install, run or establish isolation.</p>
+      <button id="loadMsixReceipts" class="secondary" type="button">Open trusted receipt pair</button>
+      <p>Use only receipts you retained from the original build, not files provided with the signed copy.</p>
+      <p id="signedMsixStatus" role="status">Build an unsigned candidate or open its saved receipts to begin.</p>
+      <div id="signedMsixInputs" class="hidden">
+        <p id="signedMsixPairSummary"></p>
+        <button id="saveRetainedMsixReceipts" class="secondary" type="button">Save receipts</button>
+        <p id="savedMsixReceiptsPath"></p>
+        <details class="advanced"><summary>Review and build receipts</summary><pre id="signedMsixPairDetails"></pre></details>
+        <div class="field-grid">
+          <div class="field"><label for="originalUnsignedMsix">Original unsigned file</label><div class="input-action"><input id="originalUnsignedMsix" readonly><button id="chooseOriginalUnsignedMsix" class="secondary" type="button">Choose moved original</button></div></div>
+          <div class="field"><label for="signedMsixCopy">Externally signed copy</label><div class="input-action"><input id="signedMsixCopy" readonly><button id="chooseSignedMsixCopy" class="secondary" type="button">Choose signed .msix</button></div></div>
+        </div>
+        <button id="verifySignedMsix" class="primary" type="button" disabled>Verify signed copy</button>
+        <div id="signedMsixProof" class="notice hidden">
+          <strong>Verified signed candidate</strong><p id="signedMsixProofSummary"></p>
+          <details><summary>Exact verification receipt</summary><pre id="signedMsixProofDetails"></pre></details>
+        </div>
       </div>
     </section>
 

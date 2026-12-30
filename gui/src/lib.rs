@@ -1260,6 +1260,8 @@ pub mod application_assessment;
 pub mod retained_assessments;
 
 #[cfg(windows)]
+pub mod portable_msix_receipts;
+#[cfg(windows)]
 pub mod results;
 
 #[cfg(all(test, windows))]

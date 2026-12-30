@@ -165,7 +165,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   };
   const calls = [];
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
-  let selected = candidate, finish, finishPreparation;
+  let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
@@ -175,9 +175,20 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       if (["prepare_portable_replay", "prepare_msi_replay"].includes(name)) {
         return new Promise((resolve) => { finishPreparation = resolve; });
       }
-      if (name === "review_portable_msix") return {status:"review",planSha256:"c".repeat(64),
-        makeAppxVersion:"10.0.28000.3231", plan:{...args.request,payload:[{}],fullTrust:true}};
-      if (name === "build_portable_msix") return {status:"pre-sign candidate",planSha256:args.approval,signed:false,sha256:"d".repeat(64)};
+      if (name === "review_portable_msix") return {status:"review",planSha256:"c".repeat(64),makeAppxVersion:"10.0.28000.3231",
+        plan:{...args.request,payload:[{}],fullTrust:true}};
+      if (name === "build_portable_msix") return {status:"pre-sign candidate",planSha256:args.approval,signed:false,sha256:"d".repeat(64),contentSha256:"e".repeat(64),path:args.request.output};
+      if (name === "save_portable_msix_receipts") {savedPair = JSON.parse(JSON.stringify(args.receipts)); return "C:\\trusted\\receipt.json";}
+      if (name === "load_portable_msix_receipts") {
+        if (args.path.endsWith("bad.json")) throw new Error("receipt pair mismatch");
+        return savedPair;
+      }
+      if (name === "verify_signed_portable_msix") {
+        if (signedRefusal) throw new Error("signature not valid");
+        return {status:"verified signed candidate",verified:true,planSha256:"c".repeat(64),
+          unsignedSha256:"d".repeat(64),contentSha256:"e".repeat(64),signedSha256:"f".repeat(64),
+          packageName:"Example.Tool",version:"2.0.0.0",publisher:"CN=AIW Test"};
+      }
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
       return pending;
     } } } },
@@ -245,6 +256,37 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).args.approval, "c".repeat(64));
   assert.equal(calls.at(-1).args.request.version, "2.0.0.0");
   assert.equal(element("msixReceipt").hidden, false);
+  assert.equal(element("signedMsixInputs").hidden, false);
+  assert.equal(element("originalUnsignedMsix").value, "C:\\out\\test.msix");
+  assert.equal(element("verifySignedMsix").disabled, true);
+  assert.equal(calls.some(c => c.name === "save_portable_msix_receipts"), false);
+  await click("saveBuiltMsixReceipts");
+  assert.equal(savedPair.review.makeAppxVersion, "10.0.28000.3231");
+  assert.equal(savedPair.review.plan.version, "2.0.0.0");
+  assert.equal(savedPair.buildReceipt.planSha256, savedPair.review.planSha256);
+  selected = "C:\\out\\signed.msix"; await click("chooseSignedMsixCopy");
+  await click("verifySignedMsix");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.request)), {
+    receipts:savedPair,unsigned:"C:\\out\\test.msix",signedCopy:"C:\\out\\signed.msix",
+  });
+  assert.equal(element("signedMsixProof").hidden, false);
+  selected = "D:\\retained\\original.msix"; await click("chooseOriginalUnsignedMsix");
+  assert.equal(element("signedMsixProof").hidden, true);
+  await click("verifySignedMsix");
+  assert.equal(calls.at(-1).args.request.unsigned, selected);
+  signedRefusal = true;
+  await click("verifySignedMsix");
+  assert.equal(element("signedMsixProof").hidden, true);
+  assert.match(element("signedMsixStatus").textContent, /signature not valid/);
+  signedRefusal = false;
+  selected = "C:\\trusted\\receipt.json"; await click("loadMsixReceipts");
+  assert.equal(element("originalUnsignedMsix").value, savedPair.buildReceipt.path);
+  assert.equal(element("signedMsixCopy").value, "");
+  assert.equal(element("verifySignedMsix").disabled, true);
+  selected = "C:\\trusted\\bad.json"; await click("loadMsixReceipts");
+  assert.equal(element("signedMsixInputs").hidden, true);
+  assert.equal(element("signedMsixProof").hidden, true);
+  assert.equal(element("verifySignedMsix").disabled, true);
   assert.match(element("msixStatus").textContent, /unsigned full-trust candidate created/i);
   await click("buildMsix");
   assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 1);
@@ -325,7 +367,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   await click("clearReplayBaseline");
   assert.equal(element("replayBaseline").value, "");
   assert.equal(element("clearReplayBaseline").disabled, true);
-  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages", "prepare_portable_replay", "review_portable_msix", "build_portable_msix"].includes(name)), true);
+  assert.equal(calls.every(({name}) => ["choose_input", "review_replay_packages", "prepare_portable_replay", "review_portable_msix", "build_portable_msix", "save_portable_msix_receipts", "load_portable_msix_receipts", "verify_signed_portable_msix"].includes(name)), true);
 
   const type = element("replayType");
   const hash = element("replayExpectedHash");
@@ -414,7 +456,7 @@ test("the desktop registers pinned replay preparation for the administrator wind
   assert.deepEqual(capability.windows, ["main"]);
   assert.ok(capability.permissions.includes("allow-prepare-portable-replay"));
   assert.ok(capability.permissions.includes("allow-prepare-msi-replay"));
-  for (const action of ["review_portable_msix", "build_portable_msix"]) {
+  for (const action of ["review_portable_msix", "build_portable_msix", "save_portable_msix_receipts", "load_portable_msix_receipts", "verify_signed_portable_msix"]) {
     assert.ok(build.includes(action));
     assert.ok(command.includes(action));
     assert.ok(capability.permissions.includes("allow-" + action.replaceAll("_", "-")));

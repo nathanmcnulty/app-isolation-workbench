@@ -47,6 +47,45 @@
   let reviewedCandidate = null;
   let msixReview = null;
   let msixPlan = null;
+  let receiptPair = null;
+  const receiptSchema = "aiw.dev/portable-msix-receipts/v1";
+  const originalUnsigned = $("originalUnsignedMsix");
+  const signedCopy = $("signedMsixCopy");
+  const signedStatus = $("signedMsixStatus");
+  function clearSignedProof() {
+    $("signedMsixProof").classList.toggle("hidden", true);
+    $("signedMsixProofSummary").textContent = "";
+    $("signedMsixProofDetails").textContent = "";
+  }
+  function setReceiptPair(pair, source = "") {
+    receiptPair = pair;
+    clearSignedProof();
+    $("signedMsixInputs").classList.toggle("hidden", !pair);
+    $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
+    $("signedMsixPairDetails").textContent = pair ? clean(JSON.stringify(pair, null, 2)) : "";
+    $("savedMsixReceiptsPath").textContent = source ? clean("Receipts: " + source) : "";
+    originalUnsigned.value = pair?.buildReceipt.path || "";
+    signedCopy.value = "";
+    signedStatus.textContent = pair ? "Receipts ready. Choose a separately signed copy. No signature has been verified." : "Build an unsigned candidate or open its saved receipts to begin.";
+    $("saveBuiltMsixReceipts").classList.toggle("hidden", true);
+    updateControls();
+  }
+  function saveReceipts(fromBuild = false) {
+    if (!receiptPair || busy || !invoke) return;
+    const pair = receiptPair;
+    return withBusy(async () => {
+      try {
+        const saved = await invoke("save_portable_msix_receipts", {receipts: pair});
+        if (saved) {
+          $("savedMsixReceiptsPath").textContent = clean("Receipts saved: " + saved);
+          if (fromBuild) $("msixStatus").textContent = clean("Review and Build receipts saved: " + saved + ". Keep the original unsigned file.");
+        }
+      } catch (error) {
+        signedStatus.textContent = clean(error?.message || error);
+        if (fromBuild) $("msixStatus").textContent = signedStatus.textContent;
+      }
+    });
+  }
   const msixInputs = { executable: $("msixExecutable"), name: $("msixName"), publisher: $("msixPublisher"),
     version: $("msixVersion"), checkout: $("msixCheckout"), cli: $("msixCli"), output: $("msixOutput") };
   function clearMsixCommand() {
@@ -61,6 +100,7 @@
     $("msixPlanSummary").textContent = "";
     $("msixReceipt").textContent = "";
     $("msixReceipt").classList.toggle("hidden", true);
+    $("saveBuiltMsixReceipts").classList.toggle("hidden", true);
     updateControls();
   }
   function updateMsixFields() {
@@ -116,6 +156,9 @@
     $("reviewMsix").disabled = !msixReview || busy || !invoke ||
       ["executable", "name", "publisher", "version", "output"].some(key => !msixInputs[key].value.trim());
     $("buildMsix").disabled = $("cancelMsix").disabled = !msixPlan || busy || !invoke;
+    $("loadMsixReceipts").disabled = busy || !invoke;
+    for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts", "chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || busy || !invoke;
+    $("verifySignedMsix").disabled = !receiptPair || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
@@ -211,7 +254,7 @@
         $("msixStatus").textContent = "Verifying the replay and package tools…";
         const review = await invoke("review_portable_msix", {request});
         if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
-        msixPlan = {request, approval: review.planSha256};
+        msixPlan = {request, approval: review.planSha256, review};
         const p = review.plan;
         $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + " · Full trust; unsigned");
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
@@ -233,12 +276,66 @@
       clearMsixPlan();
       try {
         $("msixStatus").textContent = "Building and verifying unsigned candidate…";
-        const receipt = await invoke("build_portable_msix", approved);
-        if (receipt.status !== "pre-sign candidate" || receipt.planSha256 !== approved.approval || receipt.signed !== false) throw new Error("No matching unsigned package receipt was returned. Inspect the output.");
+        const receipt = await invoke("build_portable_msix", {request: approved.request, approval: approved.approval});
+        if (receipt.status !== "pre-sign candidate" || receipt.planSha256 !== approved.approval || receipt.signed !== false ||
+            receipt.path !== approved.review.plan.output || !/^[a-f0-9]{64}$/.test(receipt.sha256) || !/^[a-f0-9]{64}$/.test(receipt.contentSha256)) throw new Error("No matching unsigned package receipt was returned. Inspect the output.");
+        setReceiptPair({schema: receiptSchema, review: approved.review, buildReceipt: receipt});
         $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
         $("msixReceipt").classList.toggle("hidden", false);
-        $("msixStatus").textContent = "Unsigned full-trust candidate created. Installation and isolation are not tested.";
+        $("saveBuiltMsixReceipts").classList.toggle("hidden", false);
+        $("msixStatus").textContent = "Unsigned full-trust candidate created. Save both receipts and keep the original unsigned file. Installation and isolation are not tested.";
       } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
+    });
+  });
+  $("saveBuiltMsixReceipts").addEventListener("click", () => saveReceipts(true));
+  $("saveRetainedMsixReceipts").addEventListener("click", () => saveReceipts());
+  $("loadMsixReceipts").addEventListener("click", () => {
+    if (busy || !invoke) return;
+    return withBusy(async () => {
+      try {
+        const path = await invoke("choose_input", {kind: "msix-receipts"});
+        if (!path) return;
+        setReceiptPair(null);
+        const pair = await invoke("load_portable_msix_receipts", {path});
+        if (pair.schema !== receiptSchema) throw new Error("No valid receipt pair was returned.");
+        setReceiptPair(pair, path);
+      } catch (error) { signedStatus.textContent = clean(error?.message || error); }
+    });
+  });
+  for (const [id, field] of [["chooseOriginalUnsignedMsix", originalUnsigned], ["chooseSignedMsixCopy", signedCopy]]) {
+    $(id).addEventListener("click", () => {
+      if (!receiptPair || busy || !invoke) return;
+      return withBusy(async () => {
+        try {
+          const path = await invoke("choose_input", {kind: "msix-file"});
+          if (!path) return;
+          clearSignedProof();
+          field.value = path;
+          signedStatus.textContent = "File selected. Verify the signed copy to check the retained receipts and both files.";
+        } catch (error) { signedStatus.textContent = clean(error?.message || error); }
+      });
+    });
+  }
+  $("verifySignedMsix").addEventListener("click", () => {
+    if ($("verifySignedMsix").disabled || !receiptPair || busy || !invoke) return;
+    const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
+    return withBusy(async () => {
+      clearSignedProof();
+      try {
+        signedStatus.textContent = "Verifying the original and signed copy on this machine…";
+        const proof = await invoke("verify_signed_portable_msix", {request});
+        if (proof.status !== "verified signed candidate" || proof.verified !== true || proof.planSha256 !== receiptPair.buildReceipt.planSha256 ||
+            proof.unsignedSha256 !== receiptPair.buildReceipt.sha256 || proof.contentSha256 !== receiptPair.buildReceipt.contentSha256 || !/^[a-f0-9]{64}$/.test(proof.signedSha256)) {
+          throw new Error("No matching signed package proof was returned.");
+        }
+        $("signedMsixProofSummary").textContent = clean(proof.packageName + " · " + proof.version + " · Publisher: " + proof.publisher + " · Signed SHA-256 " + proof.signedSha256);
+        $("signedMsixProofDetails").textContent = clean(JSON.stringify(proof, null, 2));
+        $("signedMsixProof").classList.toggle("hidden", false);
+        signedStatus.textContent = "Signed candidate verified on this machine. Approved content unchanged; signature and timestamp validated. Installation and isolation are not tested.";
+      } catch (error) {
+        clearSignedProof();
+        signedStatus.textContent = clean(error?.message || error);
+      }
     });
   });
   $("generateMsixHandoff").addEventListener("click", () => {

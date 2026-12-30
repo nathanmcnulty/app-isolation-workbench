@@ -5,8 +5,11 @@ fn main() {}
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     use aiw_admin_workflow::portable_msix::{CandidateRequest, build, review};
+    use aiw_admin_workflow::portable_msix_receipts::{
+        RECEIPT_SCHEMA, ReceiptPair, SignedCopyRequest, load, verify,
+    };
     use anyhow::{Context, ensure};
-    use std::{fs, path::PathBuf};
+    use std::{fs, io::Write, path::PathBuf};
 
     let mut args = std::env::args_os().skip(1);
     let package = PathBuf::from(args.next().context("Replay package required")?);
@@ -65,6 +68,77 @@ fn main() -> anyhow::Result<()> {
             && result["planSha256"] == pin
             && request.output.exists(),
         "Expected unsigned candidate"
+    );
+    let parent = request
+        .output
+        .parent()
+        .context("Missing scratch output parent")?;
+    let receipts = ReceiptPair {
+        schema: RECEIPT_SCHEMA.into(),
+        review: approved,
+        build_receipt: result.clone(),
+    };
+    let saved = parent.join("native-receipts.json");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&saved)?
+        .write_all(&receipts.export_bytes()?)?;
+    let restored = load(&saved)?;
+    ensure!(
+        receipts == restored,
+        "Saved pair differs from the actual review and build"
+    );
+    let moved = parent.join("native-moved-original.msix");
+    let copy = parent.join("native-unsigned-copy.msix");
+    fs::copy(&request.output, &moved)?;
+    fs::copy(&request.output, &copy)?;
+    let refusal = |pair: ReceiptPair,
+                   unsigned: PathBuf,
+                   signed_copy: PathBuf,
+                   reason: &str|
+     -> anyhow::Result<()> {
+        let error = verify(SignedCopyRequest {
+            receipts: pair,
+            unsigned,
+            signed_copy,
+        })
+        .expect_err("Unsigned or altered input must never verify");
+        ensure!(
+            format!("{error:#}").contains(reason),
+            "Unexpected verification refusal: {error:#}"
+        );
+        Ok(())
+    };
+    refusal(
+        restored.clone(),
+        moved.clone(),
+        copy.clone(),
+        "does not contain an embedded MSIX signature",
+    )?;
+    refusal(
+        restored.clone(),
+        moved.clone(),
+        moved.clone(),
+        "separately signed copy",
+    )?;
+    let mut altered = restored.clone();
+    altered.review["plan"]["name"] = serde_json::json!("AIW.AlteredControl");
+    refusal(
+        altered,
+        moved.clone(),
+        copy.clone(),
+        "Review plan no longer matches",
+    )?;
+    let bad_original = parent.join("native-bad-original.msix");
+    fs::copy(&moved, &bad_original)?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&bad_original)?
+        .write_all(b"drift")?;
+    refusal(restored, bad_original, copy, "Unsigned file differs")?;
+    eprintln!(
+        "Native receipt controls: exact pair saved/reopened; moved identical original reached signature check; unsigned copy, same file, altered canonical plan and altered original refused."
     );
     // Test downstream drift using another output, so collision refusal can't
     // accidentally mask a broken package-verification boundary.
