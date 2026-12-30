@@ -907,7 +907,9 @@ fn generic_request_cannot_expand_legacy_names_or_pending_file_limits() {
 #[test]
 fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     use super::exe_install_capture::*;
-    use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture;
+    use aiw_provider_wsb::exe_install_capture::{
+        ExeInstallCaptureScope, compile_exe_install_capture, compile_exe_install_capture_with_scope,
+    };
     let mut artifacts = exe_artifacts();
     let intake = artifacts.receipt.application_assessment.take().unwrap();
     let AssessmentIntakeReceipt::Exe(receipt) = &intake.intake_receipt else {
@@ -958,6 +960,48 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         artifacts.run_plan.schema,
         aiw_orchestrator::EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
     );
+    let machine_capture_hash = capture.capture_sha256().unwrap();
+    let machine_plan_hash = artifacts.run_plan.hash().unwrap();
+    let mut user = artifacts.clone();
+    let current = user.receipt.exe_install_capture.as_mut().unwrap();
+    current.compiled = compile_exe_install_capture_with_scope(
+        &project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+    )
+    .unwrap();
+    assert_ne!(current.capture_sha256().unwrap(), machine_capture_hash);
+    assert_ne!(
+        current.compiled.semantic_sha256,
+        capture.compiled.semantic_sha256
+    );
+    assert!(
+        user.validate().is_err(),
+        "scope change cannot reuse machine receipt or approval"
+    );
+    let current = user.receipt.exe_install_capture.as_ref().unwrap();
+    user.receipt.schema_version = current.preparation_schema().into();
+    user.run_plan = expected_exe_install_capture_run_plan(&user.receipt).unwrap();
+    user.receipt.run_plan_sha256 = user.run_plan.hash().unwrap();
+    user.validate().unwrap();
+    user.receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .validate_project(&project)
+        .unwrap();
+    assert_eq!(
+        user.run_plan.schema,
+        aiw_orchestrator::CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+    );
+    assert_eq!(
+        user.wsb_plan, artifacts.wsb_plan,
+        "same protected guest mapping; scope is the reviewed runtime contract"
+    );
+    assert_ne!(user.run_plan.hash().unwrap(), machine_plan_hash);
     for (root, timeout) in [(r"Vendor\Other", 300), (r"Vendor\Product", 301)] {
         let mut drift = artifacts.clone();
         drift.receipt.exe_install_capture.as_mut().unwrap().compiled =

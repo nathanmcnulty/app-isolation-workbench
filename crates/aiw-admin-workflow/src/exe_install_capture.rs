@@ -1,7 +1,8 @@
 //! Guided authoring for a reviewed EXE installer. Use the existing protected
 //! EXE intake and prepared Sandbox plan, rather than a special runner.
 use super::*;
-use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture;
+pub use aiw_provider_wsb::exe_install_capture::ExeInstallCaptureScope;
+use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture_with_scope;
 use aiw_windows_platform::CreatedWorkspaceDirectory;
 
 pub struct PreparedExeInstallCapture {
@@ -15,6 +16,7 @@ pub fn prepare_new_exe_install_capture(
     arguments: &[String],
     root_relative_path: &str,
     timeout_seconds: u32,
+    scope: ExeInstallCaptureScope,
     agent: &Path,
     agent_sha256: &str,
     evidence_parent: &Path,
@@ -27,6 +29,11 @@ pub fn prepare_new_exe_install_capture(
     let observed = source_held.observation();
     let identity =
         aiw_windows_platform::inspect_windows_sandbox_static().map_err(anyhow::Error::msg)?;
+    let description = if scope.is_current_user() {
+        "Install as a fresh ordinary user in an offline Sandbox and capture one new LocalAppData\\Programs directory; no separate AIW application launch."
+    } else {
+        "Install in a fresh Sandbox and capture one new Program Files directory; no separate AIW application launch."
+    };
     let project: Project = serde_json::from_value(serde_json::json!({
         "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
         "metadata":{"name":"exe-install-capture","displayName":"EXE installed-file capture","owner":"workbench"},
@@ -34,14 +41,15 @@ pub fn prepare_new_exe_install_capture(
         "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","requireDescendantCoverage":false},
         "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":identity.package.version,"executableSha256":identity.provider.sha256}],
         "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
-        "scenarios":[{"id":"capture","description":"Install in a fresh Sandbox and capture one new Program Files directory; no separate AIW application launch.","required":true,"steps":[{"type":"install"}]}]
+        "scenarios":[{"id":"capture","description":description,"required":true,"steps":[{"type":"install"}]}]
     }))?;
-    compile_exe_install_capture(
+    compile_exe_install_capture_with_scope(
         &project,
         "capture",
         observed.size_bytes,
         root_relative_path,
         timeout_seconds,
+        scope,
     )
     .map_err(anyhow::Error::msg)?;
     aiw_runner::preflight_windows_sandbox_guest_agent(agent, agent_sha256)?;
@@ -68,6 +76,7 @@ pub fn prepare_new_exe_install_capture(
             scenario_id: "capture",
             root_relative_path,
             timeout_seconds,
+            scope,
         },
     )?;
     source_held.revalidate()?;

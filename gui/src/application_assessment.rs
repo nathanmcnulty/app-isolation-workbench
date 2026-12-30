@@ -1926,6 +1926,8 @@ mod tests {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct NativeExeInstallCaptureFixture {
+        #[serde(default)]
+        scope: aiw_admin_workflow::exe_install_capture::ExeInstallCaptureScope,
         installer: PathBuf,
         installer_sha256: String,
         arguments: Vec<String>,
@@ -1961,7 +1963,7 @@ mod tests {
         drop(installer);
         let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
             "source":fixture.installer,"arguments":fixture.arguments,"rootRelativePath":fixture.root_relative_path,
-            "timeoutSeconds":fixture.timeout_seconds,"guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,
+            "timeoutSeconds":fixture.timeout_seconds,"scope":fixture.scope,"guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,
             "evidenceParent":fixture.evidence_parent,"operator":fixture.operator
         })).unwrap();
         let gate = TestGate {
@@ -2000,6 +2002,31 @@ mod tests {
         assert_eq!(report["receiptSha256"], locator.receipt_sha256);
         assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
         let observed = &report["observation"];
+        if fixture.scope.is_current_user() {
+            assert_eq!(report["requestedScope"], json!(fixture.scope));
+            assert_eq!(observed["scope"], json!(fixture.scope));
+            assert_eq!(observed["process"]["token"]["isElevated"], false);
+            assert_eq!(observed["process"]["token"]["isAppContainer"], false);
+            assert_eq!(observed["process"]["token"]["integrity"]["rid"], 8192);
+            assert_eq!(observed["standardContext"]["administratorsEnabled"], false);
+            assert_eq!(
+                observed["standardContext"]["userSid"],
+                observed["process"]["token"]["userSid"]
+            );
+            assert!(
+                observed["standardContext"]["localAppData"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(r"AppData\Local")
+            );
+            for key in ["environmentDestroyed", "profileUnloaded", "accountDeleted"] {
+                assert_eq!(observed["accountCleanup"][key], true);
+            }
+            assert_eq!(observed["accountCleanup"]["errors"], json!([]));
+        } else {
+            assert!(report["requestedScope"].is_null());
+            assert_eq!(observed["process"]["token"]["isElevated"], true);
+        }
         assert_eq!(observed["rootAbsentBefore"], true);
         assert_eq!(observed["exitCode"], 0);
         assert_eq!(observed["jobEmpty"], true);

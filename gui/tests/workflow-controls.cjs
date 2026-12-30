@@ -1231,6 +1231,20 @@ test("review overview stays inert, preserves expanded details, and resets on a n
     assert.equal(element("exactConfirmation").textContent, "approve exact-hash");
     assert.equal(element("confirmation").value, "");
   }
+  for(const [scope,expected] of [[undefined,/as administrator.*fresh offline disposable Sandbox/],["currentUserLocalAppDataPrograms",/fresh ordinary user \(no elevation\)/]]){
+    snapshot.review={...snapshot.review,challengeId:"exe-"+scope,recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-install-capture-review/v0alpha1",
+      capture:{scope,installerSha256:"a".repeat(64),installerSizeBytes:1024,rootRelativePath:"Vendor\\Application",arguments:["/literal with spaces"],timeoutSeconds:300},
+      maxEntries:2048,maxBytes:268435456,downloadMetadataArchived:true}),approvalJson:JSON.stringify({trustDeltas:["Approved mapping"]})};
+    await poll();
+    assert.equal(element("reviewSummary").hidden,false);
+    assert.match(element("reviewExecution").textContent,expected);
+    assert.match(element("reviewExecution").textContent,/Exact arguments: \["\/literal with spaces"\]/);
+    if(scope){assert.match(element("reviewExecution").textContent,/LocalAppData\\Programs\\Vendor\\Application/);assert.match(element("reviewExecution").textContent,/no elevation fallback.*account deletion must be verified/);}
+    else assert.match(element("reviewExecution").textContent,/Program Files\\Vendor\\Application/);
+    assert.match(element("reviewExecution").textContent,/metadata is archived on this computer/);
+  }
+  snapshot.review={...snapshot.review,challengeId:"unknown-exe-scope",recipeJson:JSON.stringify({...JSON.parse(snapshot.review.recipeJson),capture:{...JSON.parse(snapshot.review.recipeJson).capture,scope:"invalid"}})};
+  await poll();assert.equal(element("reviewSummary").hidden,true);
   snapshot.review = {...snapshot.review,challengeId:"interactive-msi",recipeJson:JSON.stringify({
     schemaVersion:"aiw.dev/msi-launch-review/v0alpha1",entryPoint:"Vendor\\app.exe",launchMode:"useItMyself",
     installTimeoutSeconds:300,processWaitTimeoutSeconds:30,interactiveSessionSeconds:120,operatorTask:"Try <literal> task"}),
@@ -1759,7 +1773,9 @@ test("MSI capture chooses a reviewed ancestor, verifies retained output, exports
 test("EXE installer uses the existing Assess card and exact argv, then reopens, selects and exports a measured candidate",async()=>{
   const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
   const source="C:\\setup.exe",agent="C:\\agent.exe",parent="C:\\evidence",output="C:\\export";
-  let snapshot={phase:"idle"},drift=false;
+  let snapshot={phase:"idle"},drift=false,reportMode="machine";
+  const userScope="currentUserLocalAppDataPrograms";
+  const profile="C:\\Users\\AiwStandardUser",localAppData=profile+"\\AppData\\Local";
   const exported={sourcePath:output+"\\candidate",manifestSha256:manifest,entrypointRelativePath:"bin/tool.exe"};
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
@@ -1767,7 +1783,10 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
     if(name==="prepare_exe_install_capture")return null;
     if(name==="load_exe_install_capture")return {runId:"exe-capture",recordedOutcome:"insufficientEvidence",evidenceStatus:"receiptBound",
       recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:drift?"e".repeat(64):evidence,
-      observation:{sourceStaged:true,rootAbsentBefore:true,process:{processId:1},exitCode:0,jobEmpty:true,candidateScanComplete:true,error:null,
+      ...(reportMode==="machine"?{}:{requestedScope:userScope}),
+      observation:{sourceStaged:true,rootAbsentBefore:true,process:{processId:1,token:reportMode==="machine"?{isElevated:true,integrity:{level:"high",rid:12288}}:{isElevated:false,isAppContainer:false,userSid:"S-1-5-21-1-2-3-1001",integrity:{level:"medium",rid:8192}}},exitCode:0,jobEmpty:true,candidateScanComplete:true,error:null,
+        ...(reportMode==="machine"?{}:{scope:reportMode==="scopeMismatch"?"machineProgramFiles":userScope,standardContext:{localAppData,profilePath:profile,userSid:"S-1-5-21-1-2-3-1001",administratorsEnabled:false},
+          accountCleanup:{environmentDestroyed:true,profileUnloaded:true,accountDeleted:reportMode!=="failedCleanup",errors:[]}}),
         capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{},{}]}},
         candidates:[{relativePath:"app.exe"},{relativePath:"bin/tool.exe"}]}};
     if(name==="export_exe_install_capture")return exported;
@@ -1784,13 +1803,25 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
   set("exeInstallerArguments",JSON.stringify(["/argument","literal with spaces"]));assert.equal(element("prepareNewMsi").disabled,false);
   await click("prepareNewMsi");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_exe_install_capture").args.inputs)),{
-    source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"labadmin",rootRelativePath:"Vendor",timeoutSeconds:300,
+    source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"labadmin",rootRelativePath:"Vendor",timeoutSeconds:300,scope:"machineProgramFiles",
     arguments:["/argument","literal with spaces"]});
+  set("exeInstallerScope","invalid","change");assert.equal(element("prepareNewMsi").disabled,true);
+  set("exeInstallerScope",userScope,"change");
+  assert.match(element("exeInstallerRootLabel").textContent,/fresh user.*LocalAppData\\Programs/);
+  assert.match(element("exeInstallerRootHint").textContent,/do not enter your own profile path or elevate/);
+  assert.equal(element("prepareNewMsi").disabled,false);
+  await click("prepareNewMsi");assert.equal(calls.filter(c=>c.name==="prepare_exe_install_capture").at(-1).args.inputs.scope,userScope);
   snapshot={phase:"completed",workflowId:"exe-capture-id",result:{outcome:"verified",runId:"exe-capture",workspace:"C:\\capture",
     exeInstallCapture:{project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
   assert.equal(element("viewExeCaptureResults").hidden,false);
   drift=true;await click("viewExeCaptureResults");assert.equal(element("msiCaptureResult").hidden,true);
   drift=false;await click("viewExeCaptureResults");assert.equal(element("msiCaptureResult").hidden,false);assert.equal(element("exeCaptureEntryField").hidden,false);
+  assert.match(element("msiCaptureSummary").textContent,/Program Files\\Vendor.*Requested scope: for everyone.*elevated: yes/);
+  reportMode="scopeMismatch";await click("viewExeCaptureResults");assert.match(element("msiCaptureSummary").textContent,/No exportable EXE capture/);assert.equal(element("msiCaptureExportPanel").hidden,true);
+  reportMode="failedCleanup";await click("viewExeCaptureResults");assert.match(element("msiCaptureSummary").textContent,/account deleted not verified/);assert.equal(element("msiCaptureExportPanel").hidden,true);
+  reportMode="currentUser";await click("viewExeCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,false);
+  assert.match(element("msiCaptureSummary").textContent,/LocalAppData\\Programs\\Vendor.*Requested scope: for this user.*elevated: no/);
+  assert.match(element("msiCaptureSummary").textContent,/account deleted verified/);
   await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");
   assert.equal(element("exportMsiCapture").disabled,true);
   set("exeCaptureEntry","bin/tool.exe");assert.equal(element("exportMsiCapture").disabled,false);
@@ -1799,7 +1830,7 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
     workspace:"C:\\capture",runId:"exe-capture",project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,
     entryPoint:"bin/tool.exe",destinationParent:output,destinationLeaf:"candidate"});
   await click("assessMsiCapture");assert.equal(element("assessmentSource").value,exported.sourcePath);assert.equal(element("portableEntry").value,"bin/tool.exe");
-  assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,1);
+  assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,2);
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 

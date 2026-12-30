@@ -5,11 +5,13 @@ use super::exe_capture_intake::WsbExeCaptureStagedPayload;
 use super::*;
 use aiw_provider_wsb::exe_install_capture::{
     CompiledExeInstallCapture, EXE_INSTALL_CAPTURE_REQUEST_PATH, EXE_INSTALL_CAPTURE_RESULT_PATH,
-    compile_exe_install_capture,
+    ExeInstallCaptureScope, compile_exe_install_capture_with_scope,
 };
 
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
+pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -22,6 +24,27 @@ pub struct WsbExeInstallCapture {
 }
 
 impl WsbExeInstallCapture {
+    pub(crate) fn preparation_schema(&self) -> &'static str {
+        if self.compiled.scope.is_current_user() {
+            CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        } else {
+            EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        }
+    }
+    pub(crate) fn start_schema(&self) -> &'static str {
+        if self.compiled.scope.is_current_user() {
+            "aiw.dev/wsb-exe-install-capture-start/v2"
+        } else {
+            "aiw.dev/wsb-exe-install-capture-start/v1"
+        }
+    }
+    pub(crate) fn import_schema(&self) -> &'static str {
+        if self.compiled.scope.is_current_user() {
+            aiw_orchestrator::WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        } else {
+            aiw_orchestrator::WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        }
+    }
     pub(crate) fn validate(
         &self,
         workspace: &WorkspaceBindingEvidence,
@@ -60,12 +83,13 @@ impl WsbExeInstallCapture {
     }
 
     pub(crate) fn validate_project(&self, project: &Project) -> Result<(), WsbPreparationError> {
-        let expected = compile_exe_install_capture(
+        let expected = compile_exe_install_capture_with_scope(
             project,
             &self.scenario_id,
             self.compiled.installer_size_bytes,
             &self.compiled.root_relative_path,
             self.compiled.timeout_seconds,
+            self.compiled.scope,
         )
         .map_err(WsbPreparationError::Contract)?;
         if self.compiled != expected {
@@ -101,6 +125,7 @@ pub struct WsbExeInstallCapturePreparationInput<'a> {
     pub scenario_id: &'a str,
     pub root_relative_path: &'a str,
     pub timeout_seconds: u32,
+    pub scope: ExeInstallCaptureScope,
 }
 
 #[cfg(windows)]
@@ -118,12 +143,13 @@ pub fn prepare_windows_sandbox_exe_install_capture(
     validate_request_contract(run_id, project, created_at)?;
     let source = exe_capture_intake::hold_exe_install_capture_source(input.source)?;
     let observed = source.observation();
-    let compiled = compile_exe_install_capture(
+    let compiled = compile_exe_install_capture_with_scope(
         project,
         input.scenario_id,
         observed.size_bytes,
         input.root_relative_path,
         input.timeout_seconds,
+        input.scope,
     )
     .map_err(WsbPreparationError::Contract)?;
     if observed.sha256 != compiled.installer_sha256
@@ -173,7 +199,7 @@ pub fn prepare_windows_sandbox_exe_install_capture(
             &protocol,
             true,
         )?;
-        artifacts.receipt.schema_version = EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA.into();
+        artifacts.receipt.schema_version = capture.preparation_schema().into();
         artifacts.wsb_plan = fixed_exe_install_capture_wsb_plan(workspace.evidence(), &capture);
         artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan)?;
         artifacts.receipt.exe_install_capture = Some(capture);
@@ -249,6 +275,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::AssessHost,
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                current_user: capture.compiled.scope.is_current_user(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
                 provider_sha256: receipt.provider.sha256.clone(),
@@ -261,7 +288,10 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::CollectEvidence,
         ],
         vec![
-            aiw_orchestrator::EXE_INSTALL_CAPTURE_TRUST_DELTA.into(),
+            aiw_orchestrator::exe_install_capture_trust_delta(
+                capture.compiled.scope.is_current_user(),
+            )
+            .into(),
             TRUST_DELTA_MAPPINGS.into(),
         ],
     )

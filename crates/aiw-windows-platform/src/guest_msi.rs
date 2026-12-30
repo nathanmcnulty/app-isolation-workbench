@@ -2510,7 +2510,8 @@ fn wide(value: &str) -> Result<Vec<u16>, GuestMsiExecutionError> {
 // CreateProcessWithLogonW has a smaller limit than CreateProcessW. Include the
 // terminator conservatively and check before consuming credentials or granting
 // desktop access. Count the actual UTF-16 buffer, not UTF-8 bytes or Rust chars.
-pub(crate) const MAX_STANDARD_USER_COMMAND_LINE_UNITS: usize = 1024;
+pub(crate) const MAX_STANDARD_USER_COMMAND_LINE_UNITS: usize =
+    aiw_windows_command_line::MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS;
 
 fn validate_standard_user_command_line(value: &[u16]) -> Result<(), GuestMsiExecutionError> {
     if value.len() > MAX_STANDARD_USER_COMMAND_LINE_UNITS {

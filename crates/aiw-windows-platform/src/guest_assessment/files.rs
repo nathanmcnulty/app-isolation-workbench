@@ -88,6 +88,23 @@ fn apply_acl(path: &Path, sddl: &str, label: bool) -> Result<()> {
     unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
     result.map_err(|e| e.to_string())
 }
+
+/// The current-user EXE installer is one separately staged guest-local image.
+/// Give only the measured fresh ordinary user read/execute on the exact
+/// directory and executable. Archive children inherit only the agent/admin
+/// authority; never make the image directory or the broader AIW root writable
+/// by the installer account.
+pub(crate) fn grant_exe_capture_installer_resources(
+    context: &aiw_provider_wsb::StandardUserRuntimeContext,
+) -> Result<()> {
+    context.validate()?;
+    use crate::guest_exe_install_capture::{INSTALLER, STAGING};
+    let sid = &context.user_sid;
+    let read = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GRGX;;;{sid})");
+    apply_acl(Path::new(STAGING), &read, false)?;
+    let read_file = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{sid})");
+    apply_acl(Path::new(INSTALLER), &read_file, false)
+}
 /// SetFileSecurityW does NOT propagate to preexisting children. Apply only the
 /// finite already-staged plan roster, not a recursive walk of mutable state.
 fn grant_app_resources(

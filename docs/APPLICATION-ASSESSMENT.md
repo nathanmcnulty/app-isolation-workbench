@@ -56,8 +56,13 @@ packaging handoff.
 Select the **EXE installer** operation instead of the standalone executable
 option in Assess. This is a separate reviewed installation operation, not a
 portable launch. Supply a locally acquired x64 EXE, explicit arguments (empty
-is fine for an interactive installer), a known new non-root directory relative
-to `C:\Program Files` and a bounded installation timeout. AIW never guesses
+is fine for an interactive installer), the installer scope, a known new non-root
+relative directory and a bounded installation timeout. Choose **For everyone
+(Program Files)** for the existing elevated machine install in the Sandbox, or
+**For this user (LocalAppData\Programs)** for a fresh ordinary user without
+elevation. Enter only the relative folder (for example `Vendor\Application`);
+the current-user scope derives its actual LocalAppData from the measured fresh
+user, not from your own profile or an installer-supplied path. AIW never guesses
 silent switches. It does not support installer reboot or online bootstrapper
 acquisition in this operation. When the original EXE carries allowlisted
 download-metadata streams, AIW retains their exact bytes in the protected
@@ -66,16 +71,22 @@ reverified ordinary installer file is mapped into the guest; archived metadata
 is not exposed there and does not establish publisher trust.
 
 Review the exact pinned source, argument vector, expected directory, disposable
-guest elevation and deadline. Approval and Start remain separate. The installer
+guest scope and deadline. A current-user installer that requests elevation is
+not retried as administrator. Approval and Start remain separate. The installer
 is staged and launched in the existing offline, interactive Sandbox, not on the
 host. Complete the installer normally, choosing the reviewed directory where
 applicable. AIW does not use keyboard automation to click through a particular
 installer. The selected directory must have been absent before launch; the
 exact root process must exit successfully and its owned job be empty before
-capture. A missing or changed source, occupied directory, unexpected exit,
+capture. Current-user capture also records the ordinary installer root token,
+measured standard-user profile context, and destruction of its temporary
+environment, profile unload and account deletion; unsuccessful user cleanup
+is not an exportable capture. This measures the installer root, not all child
+tokens. A missing or changed source, occupied directory, unexpected exit,
 timeout, incomplete scan or cleanup failure does not yield an exportable payload.
 
-Results reopen the receipt-bound observed installation, candidate executable
+Results reopen the requested scope, the observed installer root token and
+current-user context/cleanup when available, candidate executable
 hashes and bounded archive, or the retained unsuccessful observations. The
 administrator chooses a measured candidate from the completed result and
 exports the verified closed subtree to a fresh protected directory. From there

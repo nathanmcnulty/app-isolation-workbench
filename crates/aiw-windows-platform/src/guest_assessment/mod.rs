@@ -5,7 +5,9 @@ mod authenticated;
 mod files;
 mod operator;
 mod operator_broker;
-pub(crate) use files::{Directories, hold_agent, hold_exe_installer};
+pub(crate) use files::{
+    Directories, grant_exe_capture_installer_resources, hold_agent, hold_exe_installer,
+};
 pub use operator::execute_portable_operator_session;
 pub(crate) use operator::{observe_held_process, session_ids};
 pub use operator_broker::execute_fixed_restricted_operator_launcher;
