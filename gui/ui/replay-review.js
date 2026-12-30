@@ -43,7 +43,8 @@
     evidenceParent: $("replayHandoffEvidence"),
     operator: $("replayHandoffOperator"),
   };
-  let busy = false;
+  let busy = false, sessionFields;
+  let lastGuestAgent = handoffFields.guestAgent.value.trim();
   let reviewedCandidate = null;
   let msixReview = null;
   let msixPlan = null;
@@ -231,6 +232,7 @@
     clearBaseline.classList.toggle("hidden", msi);
     chooseCandidate.disabled = chooseBaseline.disabled = busy || !invoke;
     chooseAgent.disabled = chooseEvidence.disabled = busy || !invoke || packagingOnly();
+    sessionFields?.update();
     chooseBaseline.disabled ||= msi;
     clearBaseline.disabled = busy || msi || !baseline.value;
     reviewButton.disabled = busy || !invoke || !candidate.value ||
@@ -536,8 +538,13 @@
       $("msixCommandField").classList.toggle("hidden", false);
     } catch (error) { $("msixStatus").textContent = clean(error.message); }
   });
-  chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", clearCommand));
-  chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", clearCommand));
+  function editReplayAgentPath(){
+    const path=handoffFields.guestAgent.value.trim();
+    if(path!==lastGuestAgent){handoffFields.guestAgentSha256.value="";lastGuestAgent=path;sessionFields?.edited("agent");}
+    clearCommand();
+  }
+  chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", editReplayAgentPath));
+  chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", ()=>{sessionFields?.edited("evidence");clearCommand();}));
   packageType.addEventListener("change", () => {
     expectedHash.value = "";
     selectionChanged();
@@ -549,7 +556,11 @@
     baseline.value = "";
     selectionChanged();
   });
-  Object.values(handoffFields).forEach((field) => field.addEventListener("input", () => {
+  Object.entries(handoffFields).forEach(([key,field]) => field.addEventListener("input", () => {
+    if(key==="guestAgent")editReplayAgentPath();
+    else if(key==="guestAgentSha256")sessionFields?.edited("agent");
+    else if(key==="evidenceParent")sessionFields?.edited("evidence");
+    else if(key==="operator")sessionFields?.edited("operator");
     clearCommand();
     updateControls();
   }));
@@ -631,6 +642,13 @@
     });
   }
   reviewButton.addEventListener("click", () => verifySelection());
+  sessionFields=window.AiwAssessmentSessionSetup?.register(
+    portableInputs,
+    next=>{
+      for(const key of ["guestAgent","guestAgentSha256","evidenceParent","operator"])handoffFields[key].value=next[key];
+      lastGuestAgent=next.guestAgent;clearCommand();updateControls();
+    },()=>!busy
+  );
   if (!invoke) status.textContent = "Open the Workbench desktop app to verify a package.";
   updateControls();
 }());
