@@ -2451,6 +2451,7 @@ mod template_tests {
 
     #[test]
     fn intel_current_user_msi_cleanup_requires_exact_held_root_signal() {
+        use super::{GuestMsiExecutionError, settle_current_user_msi_cleanup};
         use std::cell::Cell;
         let probed = Cell::new(false);
         let probe_failure = || {
