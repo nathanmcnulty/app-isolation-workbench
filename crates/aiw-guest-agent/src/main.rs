@@ -2524,7 +2524,7 @@ mod tests {
         };
         let root = test_root("current-user-msi-capture-request");
         let path = root.join("request.json");
-        let mut project: aiw_schema::Project = serde_json::from_value(serde_json::json!({
+        let mut project_json = serde_json::json!({
             "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
             "metadata":{"name":"aiw-current-user-control","displayName":"Current-user capture control","owner":"test"},
             "application":{"type":"msi","path":"inputs/control.msi","sha256":"a".repeat(64),"silentArguments":[],"entryPoints":[],"architecture":"x64","mayReboot":false},
@@ -2532,7 +2532,8 @@ mod tests {
             "candidates":[{"id":"baseline","type":"unpackagedBaseline","config":{"type":"baseline"}}],
             "scenarios":[{"id":"first-run","description":"Install once in the ordinary user's Programs directory.","required":true,"steps":[{"type":"installMsiForCurrentUser","timeoutSeconds":300}]}],
             "assertions":{"requireEffectiveBackendMatch":false,"requireTargetTokenEvidence":false,"requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":false}
-        })).unwrap();
+        });
+        let project = serde_json::from_value(project_json.clone()).unwrap();
         let bind = |scenario| {
             ImportedMsiGuestRequest::new(
                 "run-1",
@@ -2571,7 +2572,7 @@ mod tests {
                     relative_path: "control.exe".into(),
                     sha256: "5".repeat(64),
                     size_bytes: 512,
-                    architecture: aiw_schema::ApplicationArchitecture::X64,
+                    architecture: serde_json::from_value(serde_json::json!("x64")).unwrap(),
                 },
                 task: "Use and close normally".into(),
                 arguments: vec![],
@@ -2579,11 +2580,13 @@ mod tests {
                 operator_session_seconds: 120,
             },
         };
-        project.scenarios[0]
-            .steps
-            .push(aiw_schema::ScenarioStep::OperatorCheckpoint {
-                prompt: contract.operator.task.clone(),
-            });
+        project_json["scenarios"][0]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "type":"operatorCheckpoint", "prompt":contract.operator.task
+            }));
+        let project = serde_json::from_value(project_json).unwrap();
         let installed = bind(
             compile_current_user_msi_installed_operator(&project, "first-run", "run-1", &contract)
                 .unwrap(),
@@ -2600,6 +2603,12 @@ mod tests {
                 matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_ok() && *decoded == *request)
             );
         }
+        let mut wrong_installed = serde_json::to_value(&installed).unwrap();
+        wrong_installed["schemaVersion"] = serde_json::json!(capture.schema_version);
+        fs::write(&path, serde_json::to_vec(&wrong_installed).unwrap()).unwrap();
+        assert!(
+            matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_err())
+        );
         let mut wrong = serde_json::to_value(&capture).unwrap();
         wrong["schemaVersion"] = serde_json::json!(install_only.schema_version);
         fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
