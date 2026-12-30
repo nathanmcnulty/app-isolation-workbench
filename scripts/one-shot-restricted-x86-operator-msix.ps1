@@ -19,8 +19,9 @@ $sourceBytes=[Text.UTF8Encoding]::new($false).GetBytes($sourceText)
 $sourceHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sourceBytes)).ToLowerInvariant()
 if($sourceHash -cne 'b6d27c566a5a3d063b777bd1f4abd0de9147233f263894901c9b3ffbf661d668'){throw 'Fixed x86 fixture source differs.'}
 $vswhere=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-if($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($vs)){throw 'Existing installed MSVC x86 toolchain required.'}
+$vsPaths=@(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+if($LASTEXITCODE -ne 0 -or $vsPaths.Count -ne 1 -or [string]::IsNullOrEmpty($vsPaths[0])){throw 'Existing installed MSVC x86 toolchain required.'}
+$vs=$vsPaths[0]
 $version=(Get-Content -LiteralPath (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
 if($version -cnotmatch '^\d+\.\d+\.\d+$'){throw 'Unexpected MSVC version directory.'}
 $msvc=Join-Path $vs ('VC\Tools\MSVC\'+$version)
