@@ -163,6 +163,41 @@ pub fn run_guided_portable_operator(
     artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
     gate: &dyn ApprovalGate,
 ) -> Result<(Phase, ResultView)> {
+    run_guided_portable_operator_with_state(
+        source,
+        kind,
+        pin,
+        entry,
+        seconds,
+        task,
+        mode,
+        guest_agent,
+        guest_agent_sha256,
+        evidence_parent,
+        operator,
+        artifact,
+        None,
+        gate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_guided_portable_operator_with_state(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+    pin: &str,
+    entry: &str,
+    seconds: u32,
+    task: &str,
+    mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
+    guest_agent: &Path,
+    guest_agent_sha256: &str,
+    evidence_parent: &Path,
+    operator: &str,
+    artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
+    state_scope: Option<aiw_admin_workflow::guided_assessment::OperatorStateScope>,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
     use LocalLocationKind::{Directory, File};
     let source = hold_guided_source(source, kind)?;
     let agent = hold_location("enrolled guest agent file", guest_agent, File)?;
@@ -179,7 +214,7 @@ pub fn run_guided_portable_operator(
         .as_ref()
         .map(aiw_admin_workflow::operator_artifact::measure_operator_selection)
         .transpose()?;
-    let project = aiw_admin_workflow::guided_assessment::author_operator_session_for_mode(
+    let project = aiw_admin_workflow::guided_assessment::author_operator_session_with_state(
         source.resolved_path(),
         kind,
         pin,
@@ -188,6 +223,7 @@ pub fn run_guided_portable_operator(
         task,
         mode,
         contract,
+        state_scope,
     )?;
     let prepared = aiw_admin_workflow::guided_assessment::prepare_operator_session(
         project,
@@ -375,6 +411,19 @@ fn render_operator_result(
         )
     } else {
         summary.into()
+    };
+    let summary = if report.requested_state_scope.is_some() {
+        if report.state_changes.is_some() {
+            format!(
+                "{summary} Reviewed metadata snapshots are retained; consult Observed settings changes. Incomplete roots or views remain unknown."
+            )
+        } else {
+            format!(
+                "{summary} The reviewed settings comparison was not fully measured; no unchanged-state claim."
+            )
+        }
+    } else {
+        summary
     };
     let summary = format!(
         "{summary} Requested: {mode_label}, {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
@@ -1420,6 +1469,8 @@ mod tests {
                 requested_window_wait_seconds: 30,
                 requested_mode: aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
                 requested_artifact: None,
+                requested_state_scope: None,
+                state_changes: None,
                 evidence_status: status.into(),
                 recorded_cleanup_verified: None,
                 recorded_outcome: None,
@@ -1467,6 +1518,8 @@ mod tests {
                 }))
                 .unwrap(),
             ),
+            requested_state_scope: None,
+            state_changes: None,
             evidence_status: "incompletePublication".into(),
             recorded_cleanup_verified: Some(true),
             recorded_outcome: None,
@@ -1500,6 +1553,10 @@ mod tests {
         task: Option<String>,
         #[serde(default)]
         expected_sampled_workers: Option<NativeSampledWorkersExpectation>,
+        #[serde(default)]
+        state_scope: Option<aiw_admin_workflow::guided_assessment::OperatorStateScope>,
+        #[serde(default)]
+        expected_state_control: bool,
     }
 
     #[derive(serde::Deserialize)]
@@ -2422,7 +2479,7 @@ mod tests {
             "Preparing ordinary reviewed session. When its window appears, perform the reviewed task: {task}"
         );
         let measured_file_check = fixture.artifact.is_some();
-        let (phase, ordinary) = run_guided_portable_operator(
+        let (phase, ordinary) = run_guided_portable_operator_with_state(
             &fixture.source,
             fixture.kind,
             &choices.manifest_sha256,
@@ -2435,6 +2492,7 @@ mod tests {
             &fixture.evidence_parent,
             &fixture.operator,
             fixture.artifact,
+            fixture.state_scope.clone(),
             &ordinary_gate,
         )
         .unwrap();
@@ -2499,6 +2557,93 @@ mod tests {
             println!(
                 "Sampled member observations: unknown image names ordinary={ordinary_unknown}, Classic={restricted_unknown}."
             );
+        }
+        if let Some(scope) = &fixture.state_scope {
+            let ordinary_report: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
+            let restricted_report: Value =
+                serde_json::from_str(&restricted.report_markdown).unwrap();
+            let requested = serde_json::to_value(scope).unwrap();
+            for (role, report) in [
+                ("baseline", &ordinary_report),
+                ("candidate", &restricted_report),
+            ] {
+                assert_eq!(report["requestedStateScope"], requested);
+                assert_eq!(report["observation"]["state"]["scope"], requested);
+                assert!(report["observation"]["state"]["before"].is_object());
+                assert!(report["observation"]["state"]["after"].is_object());
+                assert!(report["stateChanges"].is_object());
+                assert_eq!(comparison[role]["requestedStateScope"], requested);
+                assert_eq!(
+                    comparison[role]["stateObservation"],
+                    report["observation"]["state"]
+                );
+                assert_eq!(comparison[role]["stateChanges"], report["stateChanges"]);
+            }
+            if fixture.expected_state_control {
+                assert_eq!(
+                    requested,
+                    json!({"filesystem":{"root":"localAppData","relativePath":"AIW-State-Control"},"registrySoftwareSubtree":"AIW-State-Control"})
+                );
+                let observed = &ordinary_report["observation"]["state"];
+                assert_eq!(observed["before"]["filesystem"]["rootPresent"], false);
+                assert_eq!(
+                    observed["before"]["filesystem"]["snapshot"]["entries"],
+                    json!([])
+                );
+                assert_eq!(
+                    observed["before"]["filesystem"]["snapshot"]["issues"],
+                    json!([])
+                );
+                assert_eq!(observed["after"]["filesystem"]["rootPresent"], true);
+                assert_eq!(
+                    observed["after"]["filesystem"]["snapshot"]["issues"],
+                    json!([])
+                );
+                let files = observed["after"]["filesystem"]["snapshot"]["entries"]
+                    .as_array()
+                    .unwrap();
+                assert!(files.iter().any(|f| f["path"] == "settings.txt"
+                    && f["sizeBytes"] == 24
+                    && f["sha256"]
+                        == "52287c2fa482fcfe0eade90228a4715e681bae3f05fb13eae970766a3fd94909"));
+                assert_eq!(observed["before"]["registry"]["issues"], json!([]));
+                assert_eq!(
+                    observed["before"]["registry"]["absentRoots"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert_eq!(observed["after"]["registry"]["issues"], json!([]));
+                let values = observed["after"]["registry"]["values"].as_array().unwrap();
+                assert!(values.iter().any(|v| v["name"] == "Setting"
+                    && v["valueType"] == 1
+                    && v["sizeBytes"] == 44
+                    && v["sha256"]
+                        == "997e51906163b88467023481b0cdb24eb866f1ddd238e3884475c9e1716ca31a"));
+                assert!(
+                    ordinary_report["stateChanges"]["filesystem"]["diffs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|d| d["kind"] == "added" && d["after"]["path"] == "settings.txt")
+                );
+                assert!(
+                    ordinary_report["stateChanges"]["registry"]["valueChanges"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|d| d["kind"] == "added" && d["after"]["name"] == "Setting")
+                );
+                // Restricted behavior is an independent real observation, not
+                // an expectation of denied writes or an isolation verdict.
+                println!(
+                    "Restricted reviewed-state observations: {}",
+                    restricted_report["stateChanges"]
+                );
+            }
+        } else {
+            assert!(!fixture.expected_state_control);
         }
         if measured_file_check {
             let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();

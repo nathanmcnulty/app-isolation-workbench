@@ -79,6 +79,8 @@ pub const PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable applic
 pub const RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable in a Classic AppContainer under a fresh standard user in the interactive Sandbox session for a bounded operator task; grants only owned guest application/work paths, records measured process token, AppContainer profile, window, exit and cleanup separately; no fallback, host installation, automatic export or general compatibility or isolation claim";
 pub const PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA: &str = "optionally stages one reviewed bounded binary input by exact hash and size into the owned guest scenario directory; measures one initially absent reviewed output by exact expected hash and size, retains only matching bytes, and does not map the original or reference path, automatically export files, or infer unmeasured task completion";
 
+pub const PORTABLE_OPERATOR_STATE_TRUST_DELTA: &str = "optionally observes bounded names, sizes, types and hashes within reviewed relative subtrees of the dedicated guest user's Local or Roaming AppData and HKCU Software (both registry views) before launch and after natural exit and an empty job; retains no file or registry value bytes, grants no additional access, and never treats incomplete observations as a runtime verdict";
+
 pub fn portable_operator_trust_delta(classic_app_container: bool) -> &'static str {
     if classic_app_container {
         RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA

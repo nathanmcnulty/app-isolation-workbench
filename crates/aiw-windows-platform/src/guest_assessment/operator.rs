@@ -134,6 +134,40 @@ fn note(report: &mut OperatorSessionObservation, error: impl std::fmt::Display) 
     });
 }
 
+/// Take a bounded metadata-only snapshot as the exact established ordinary
+/// user, never with the privileged setup agent's access. This observes the
+/// reviewed ordinary-user stores even in Classic mode; it neither follows
+/// redirected AppContainer state nor reads arbitrary failed access targets.
+/// A collector read/impersonation failure is evidence incompleteness, not an
+/// additional functional acceptance criterion. The existing impersonation
+/// guard aborts on failed restoration before privileged work could resume.
+fn snapshot_operator_state(
+    scope: &aiw_schema::OperatorStateScope,
+    user: &StandardUserSession,
+) -> aiw_provider_wsb::OperatorStatePhase {
+    user.impersonate(|| {
+        Ok(aiw_provider_wsb::OperatorStatePhase {
+            filesystem: scope
+                .filesystem
+                .as_ref()
+                .map(|root| crate::guest_filesystem::snapshot_operator_files(root, user.context())),
+            registry: scope.registry_software_subtree.as_deref().map(|subtree| {
+                crate::guest_registry::snapshot_operator_registry(user.context(), subtree)
+            }),
+        })
+    })
+    .unwrap_or_else(|_| aiw_provider_wsb::OperatorStatePhase {
+        filesystem: scope
+            .filesystem
+            .as_ref()
+            .map(crate::guest_filesystem::unavailable_operator_files),
+        registry: scope
+            .registry_software_subtree
+            .as_ref()
+            .map(|_| crate::guest_registry::unavailable_operator_registry()),
+    })
+}
+
 /// Never accepts an arbitrary path, elevated target or caller-selected session.
 /// Returns the measured prefix on failure; only a visible owned window, its
 /// natural exit and confirmed cleanup can qualify the scoped session.
@@ -229,6 +263,10 @@ pub fn execute_portable_operator_session(
             image.revalidate().map_err(|e| e.to_string())?;
             if let Some(artifact) = &artifact {
                 artifact.verify_initial()?;
+            }
+            if let Some(state) = report.state.as_mut() {
+                state.before = Some(snapshot_operator_state(&state.scope, &user));
+                guard_no_impersonation()?;
             }
             let deadline = Instant::now()
                 .checked_add(Duration::from_secs(
@@ -364,6 +402,13 @@ pub fn execute_portable_operator_session(
             outcome?;
             if report.job_empty != Some(true) {
                 return Err("owned application job cleanup is unresolved".into());
+            }
+            if let Some(state) = report.state.as_mut() {
+                // Both the ordinary profile and restricted profile still
+                // exist. A natural owned root close and empty job precede the
+                // second observation; account/profile removal follows it.
+                state.after = Some(snapshot_operator_state(&state.scope, &user));
+                guard_no_impersonation()?;
             }
             // Only the exact declared output is observed, after the held root
             // exited naturally and every process in the owned job is gone.

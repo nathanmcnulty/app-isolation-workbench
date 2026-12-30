@@ -18,6 +18,10 @@ pub const COMPILED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha3";
 pub const COMPILED_RESTRICTED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha4";
+pub const COMPILED_OPERATOR_STATE_SESSION_SCHEMA: &str =
+    "aiw.dev/compiled-operator-session/v0alpha5";
+pub const COMPILED_RESTRICTED_OPERATOR_STATE_SESSION_SCHEMA: &str =
+    "aiw.dev/compiled-operator-session/v0alpha6";
 pub const PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT: &str = r"C:\AIW\Assessment\Work\AIW\Scenario";
 pub const OPERATOR_SESSION_SCOPE: &str = "Ordinary standard-user visible application operator session; bounded window observation, natural close, and cleanup. Operator tasks, effective isolation and general compatibility are not independently measured.";
 pub const RESTRICTED_OPERATOR_SESSION_SCOPE: &str = "Classic AppContainer visible application operator session; matching Low-integrity root token, bounded window observation, natural close, and cleanup. Operator tasks, descendants, resource denials, effective isolation and general compatibility are not independently measured.";
@@ -28,7 +32,15 @@ fn ordinary_mode() -> AssessmentMode {
 fn is_ordinary(mode: &AssessmentMode) -> bool {
     *mode == AssessmentMode::Ordinary
 }
-fn schema_for_mode(mode: AssessmentMode, artifact: bool) -> &'static str {
+fn schema_for_mode(mode: AssessmentMode, artifact: bool, state: bool) -> &'static str {
+    if state {
+        return match mode {
+            AssessmentMode::Ordinary => COMPILED_OPERATOR_STATE_SESSION_SCHEMA,
+            AssessmentMode::ClassicAppContainer => {
+                COMPILED_RESTRICTED_OPERATOR_STATE_SESSION_SCHEMA
+            }
+        };
+    }
     match (mode, artifact) {
         (AssessmentMode::Ordinary, false) => COMPILED_OPERATOR_SESSION_SCHEMA,
         (AssessmentMode::ClassicAppContainer, false) => COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA,
@@ -61,6 +73,8 @@ pub struct CompiledOperatorSession {
     pub expected_exit_code: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_scope: Option<aiw_schema::OperatorStateScope>,
 }
 
 fn refused(code: B, field: &str, message: &str) -> AssessmentBlocker {
@@ -149,6 +163,12 @@ fn compile(
             "Operator session requires exactly one reviewed launch, bounded window readiness, natural user close, and exit code 0.",
         ));
     };
+    let (state_scope, tail) = match tail {
+        [ScenarioStep::ObserveOperatorState { scope }, rest @ ..] if scope.valid() => {
+            (Some(scope.clone()), rest)
+        }
+        _ => (None, tail),
+    };
     let (artifact, exit) = match tail {
         [exit @ ScenarioStep::ExpectExitCode { value: 0 }] => (None, exit),
         [
@@ -193,7 +213,8 @@ fn compile(
         ));
     }
     let mut compiled = CompiledOperatorSession {
-        schema_version: schema_for_mode(intake.mode, artifact.is_some()).into(),
+        schema_version: schema_for_mode(intake.mode, artifact.is_some(), state_scope.is_some())
+            .into(),
         mode: intake.mode,
         semantic_sha256: String::new(),
         portable_manifest_sha256: manifest.manifest_sha256.clone(),
@@ -209,6 +230,7 @@ fn compile(
         operator_session_seconds: *operator_session_seconds,
         expected_exit_code: 0,
         operator_artifact: artifact,
+        state_scope,
     };
     let mut semantic = serde_json::json!({
         "schemaVersion":compiled.schema_version,"manifestSha256":compiled.portable_manifest_sha256,
@@ -224,6 +246,15 @@ fn compile(
                 B::InvalidSettings,
                 "operatorArtifact",
                 "Cannot encode the reviewed artifact.",
+            )
+        })?;
+    }
+    if let Some(scope) = &compiled.state_scope {
+        semantic["stateScope"] = serde_json::to_value(scope).map_err(|_| {
+            refused(
+                B::InvalidSettings,
+                "stateScope",
+                "Cannot encode the reviewed state scope.",
             )
         })?;
     }
@@ -263,7 +294,12 @@ impl CompiledOperatorSession {
     /// Worker-side wire validation reuses compiler rules. It does not establish
     /// custody or approval; the host must compare independently protected source.
     pub fn validate(&self) -> Result<(), AssessmentBlocker> {
-        if self.schema_version != schema_for_mode(self.mode, self.operator_artifact.is_some())
+        if self.schema_version
+            != schema_for_mode(
+                self.mode,
+                self.operator_artifact.is_some(),
+                self.state_scope.is_some(),
+            )
             || self.expected_exit_code != 0
         {
             return Err(refused(
@@ -299,6 +335,11 @@ impl CompiledOperatorSession {
                 timeout_seconds: self.operator_session_seconds,
             },
         ]);
+        if let Some(scope) = &self.state_scope {
+            steps.push(ScenarioStep::ObserveOperatorState {
+                scope: scope.clone(),
+            });
+        }
         if let Some(contract) = &self.operator_artifact {
             steps.push(ScenarioStep::VerifyOperatorArtifact {
                 contract: contract.clone(),
@@ -461,7 +502,7 @@ mod tests {
                 assert_eq!(compiled.mode, mode);
                 assert_eq!(compiled.operator_artifact, Some(contract.clone()));
                 assert_ne!(old.semantic_sha256, compiled.semantic_sha256);
-                assert_eq!(compiled.schema_version, schema_for_mode(mode, true));
+                assert_eq!(compiled.schema_version, schema_for_mode(mode, true, false));
                 let reread: CompiledOperatorSession =
                     serde_json::from_slice(&serde_json::to_vec(&compiled).unwrap()).unwrap();
                 reread.validate().unwrap();
@@ -481,6 +522,126 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reviewed_state_scope_binds_both_modes_and_saved_file_without_changing_legacy_bytes() {
+        use crate::operator_execution::{
+            OperatorSessionGuestRequest, OperatorSessionObservation, operator_result_max_bytes,
+        };
+        use aiw_schema::{OperatorStateFileRoot, OperatorStateFileScope, OperatorStateScope};
+        for (mut project, _, manifest) in [fixture(), exe_fixture()] {
+            let image = if matches!(project.application, ApplicationSource::Exe(_)) {
+                crate::assessment::ASSESSMENT_EXE_LEAF
+            } else {
+                "tool.exe"
+            };
+            operator(&mut project, image);
+            for restricted in [false, true] {
+                let mut project = project.clone();
+                if restricted {
+                    project.candidates = fixture().0.candidates.into_iter().skip(1).collect();
+                }
+                let artifact = ScenarioStep::VerifyOperatorArtifact {
+                    contract: aiw_schema::OperatorArtifactContract {
+                        input: None,
+                        output: aiw_schema::OperatorArtifactFile {
+                            leaf: "result.txt".into(),
+                            sha256: "a".repeat(64),
+                            size_bytes: 5,
+                        },
+                    },
+                };
+                for with_artifact in [false, true] {
+                    let mut project = project.clone();
+                    let steps = &mut project.scenarios[0].steps;
+                    if with_artifact {
+                        steps.insert(steps.len() - 1, artifact.clone());
+                    }
+                    let old = compile_operator_session(&project, "workflow", &manifest).unwrap();
+                    let make_request = |session| {
+                        OperatorSessionGuestRequest::new(
+                            "fresh-operator",
+                            "00112233-4455-6677-8899-aabbccddeeff",
+                            &"a".repeat(64),
+                            &"b".repeat(64),
+                            &"c".repeat(64),
+                            session,
+                        )
+                        .unwrap()
+                    };
+                    let old_request = make_request(old.clone());
+                    let old_bytes = serde_json::to_vec(&old_request).unwrap();
+                    assert!(
+                        serde_json::to_value(&old_request.session)
+                            .unwrap()
+                            .get("stateScope")
+                            .is_none()
+                    );
+                    assert!(
+                        serde_json::to_value(OperatorSessionObservation::empty(&old_request))
+                            .unwrap()
+                            .get("state")
+                            .is_none()
+                    );
+                    assert_eq!(operator_result_max_bytes(&old), 64 * 1024);
+                    let scope = OperatorStateScope {
+                        filesystem: Some(OperatorStateFileScope {
+                            root: OperatorStateFileRoot::LocalAppData,
+                            relative_path: r"Vendor\State".into(),
+                        }),
+                        registry_software_subtree: Some(r"Vendor\Settings".into()),
+                    };
+                    let steps = &mut project.scenarios[0].steps;
+                    let at = steps.len() - if with_artifact { 2 } else { 1 };
+                    steps.insert(
+                        at,
+                        ScenarioStep::ObserveOperatorState {
+                            scope: scope.clone(),
+                        },
+                    );
+                    let compiled =
+                        compile_operator_session(&project, "workflow", &manifest).unwrap();
+                    assert_eq!(compiled.state_scope.as_ref(), Some(&scope));
+                    assert_eq!(compiled.operator_artifact, old.operator_artifact);
+                    assert_ne!(compiled.semantic_sha256, old.semantic_sha256);
+                    assert_eq!(operator_result_max_bytes(&compiled), 1024 * 1024);
+                    compiled.validate().unwrap();
+                    let request = make_request(compiled.clone());
+                    assert_eq!(
+                        serde_json::from_slice::<OperatorSessionGuestRequest>(
+                            &serde_json::to_vec(&request).unwrap()
+                        )
+                        .unwrap(),
+                        request
+                    );
+                    assert_ne!(request.request_sha256, old_request.request_sha256);
+                    let mut observation = OperatorSessionObservation::empty(&request);
+                    assert_eq!(observation.state.as_ref().unwrap().scope, scope);
+                    observation.error = Some("launch not reached".into());
+                    observation.validate_for(&request).unwrap();
+                    observation.state = None;
+                    assert!(observation.validate_for(&request).is_err());
+                    let mut drift = compiled.clone();
+                    drift
+                        .state_scope
+                        .as_mut()
+                        .unwrap()
+                        .registry_software_subtree = Some("Different".into());
+                    assert!(drift.validate().is_err());
+                    let mut drift = compiled.clone();
+                    drift.state_scope = None;
+                    assert!(drift.validate().is_err());
+                    let steps = &mut project.scenarios[0].steps;
+                    steps.remove(at);
+                    let restored =
+                        compile_operator_session(&project, "workflow", &manifest).unwrap();
+                    assert_eq!(
+                        serde_json::to_vec(&make_request(restored)).unwrap(),
+                        old_bytes
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn restricted_operator_receipt_requires_actual_profile_token_session_and_cleanup() {
         use crate::operator_execution::{
@@ -658,6 +819,86 @@ mod tests {
         assert!(changed.validate_for(&measured_request).is_err());
         changed.operator_artifact = None;
         changed.validate_for(&measured_request).unwrap();
+
+        let scope = aiw_schema::OperatorStateScope {
+            filesystem: None,
+            registry_software_subtree: Some("Vendor".into()),
+        };
+        let steps = &mut project.scenarios[0].steps;
+        steps.insert(
+            steps.len() - 2,
+            ScenarioStep::ObserveOperatorState {
+                scope: scope.clone(),
+            },
+        );
+        let session = compile_operator_session(&project, "workflow", &manifest).unwrap();
+        let request = OperatorSessionGuestRequest::new(
+            "fresh-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            session,
+        )
+        .unwrap();
+        let mut observed = report.clone();
+        observed.schema_version =
+            crate::operator_execution::RESTRICTED_OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA.into();
+        observed.request_sha256 = request.request_sha256.clone();
+        observed.semantic_sha256 = request.session.semantic_sha256.clone();
+        observed.state = Some(crate::OperatorStateObservation::new(scope));
+        // Successful executions always attempt both phases, but incomplete
+        // diagnostic observations never erase a measured root/file verdict.
+        assert!(observed.passed());
+        assert!(observed.validate_for(&request).is_err());
+        let phase = crate::OperatorStatePhase {
+            filesystem: None,
+            registry: Some(crate::ApplicationRegistrySnapshot {
+                keys: vec![],
+                values: vec![],
+                absent_roots: vec![],
+                issues: crate::operator_state::OPERATOR_USER_REGISTRY_SCOPES
+                    .iter()
+                    .map(|scope| crate::RegistryCaptureIssue {
+                        root: scope.root,
+                        view: scope.view,
+                        reason: crate::RegistryCaptureIssueReason::Unreadable,
+                    })
+                    .collect(),
+            }),
+        };
+        observed.state.as_mut().unwrap().before = Some(phase.clone());
+        assert!(observed.validate_for(&request).is_err());
+        observed.state.as_mut().unwrap().after = Some(phase);
+        assert!(observed.passed());
+        observed.validate_for(&request).unwrap();
+        let mut contradictory = observed.clone();
+        contradictory.operator_artifact = None;
+        assert!(contradictory.validate_for(&request).is_err());
+        let mut contradictory = observed.clone();
+        contradictory
+            .state
+            .as_mut()
+            .unwrap()
+            .scope
+            .registry_software_subtree = Some("Other".into());
+        assert!(contradictory.validate_for(&request).is_err());
+        let mut contradictory = observed;
+        contradictory.state.as_mut().unwrap().before = Some(crate::OperatorStatePhase {
+            filesystem: None,
+            registry: Some(crate::ApplicationRegistrySnapshot {
+                keys: vec![],
+                values: vec![],
+                absent_roots: crate::operator_state::OPERATOR_USER_REGISTRY_SCOPES.to_vec(),
+                issues: vec![],
+            }),
+        });
+        contradictory.state.as_mut().unwrap().after =
+            contradictory.state.as_ref().unwrap().before.clone();
+        contradictory.exit_code = None;
+        contradictory.operator_artifact = None;
+        contradictory.error = Some("did not exit".into());
+        assert!(contradictory.validate_for(&request).is_err());
     }
 
     #[test]
