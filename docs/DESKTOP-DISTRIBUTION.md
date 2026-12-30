@@ -43,6 +43,33 @@ Do not inspect stale `$LASTEXITCODE` after these in-process PowerShell scripts.
 Failed verification publishes no destination and removes only its owned stage.
 An extracted package does not authorize execution or recover a retained run. Generic retained reports use recorded evidence and do not require named product manifests. Some legacy fixed Notepad/Bambu report, document export and execution routes authenticate their original product manifest/project/guest files in the package; use the matching verified historical desktop package to revisit those fixed runs. Do not transplant the assets into the neutral package.
 
+## Hosted unsigned development qualification
+
+[Run 52703929052](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/52703929052)
+at source `f85d0e39c3b80bba37bc027b7d90c3d1b91b0c0a` completed the actual
+same-revision Windows release-profile builds and ordinary app-neutral
+`v0alpha4` desktop package assembly in 12 minutes 10 seconds. The runner
+verified the full closed eight-file payload, compared the packaged executable
+hashes with the actual build outputs, exported and expanded the ZIP, and compared every extracted
+file and receipt to the originals. No legacy product previews were built or
+packaged. Sign, signed assembly, and release jobs were skipped.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Canonical package receipt | `83d8540802f9e8ec64bf9c246c695fb438ffc42e3d714303ce83dd70247c4fcc` |
+| Runner-local ZIP (20,904,870 bytes) | `0442c43059dde86089d928b212c238b238c2d08acf89596d9bf136a71a1f078c` |
+| CLI | `71b9032638f98a4b324ef74f6900e44f1134b1852d737922e597aa44557b5906` |
+| Desktop | `02e2b34ccf18dbb833c11a7b5eb9ead6bebfc4b9930de76b2dcfd96c833405e3` |
+| Generic guest agent | `6cf97f696a44b52fb3f796e213ede314c424a44beacf1df305f6e25c9ce2f018` |
+| Generic MSIX worker | `18031fb752bc38718d51d3db7f97ae758af48bb699a9c6188adbf3fd2c8991d7` |
+
+Artifact 18221812268 retained only three JSON records (2,513 bytes in GitHub
+artifact storage), independently downloaded and recomputed against the
+receipt and recorded source/run identities. The ZIP and binaries never
+left the runner. This establishes actual unsigned assembly and transport
+verification, not signature or dependency-license completeness, download
+acceptance, installation, execution, isolation, or a public release.
+
 ## Dedicated-VM acceptance — 2026-10-03
 
 The archive helper at implementation commit `09c6b75` exported and extracted the
