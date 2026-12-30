@@ -1,10 +1,10 @@
-name: Signed desktop candidate (paused for scope cleanup)
+name: Unsigned desktop development candidate (signing and publication paused)
 
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Paused until an app-neutral distribution is implemented and reviewed
+        description: Keep false for unsigned development qualification; signing and publication remain disabled
         type: boolean
         default: false
 
@@ -20,8 +20,9 @@ concurrency:
 
 jobs:
   build:
-    # Publication paused; preserve original owner/main gates for later review.
-    if: false && github.repository == 'nathanmcnulty/app-isolation-workbench' && github.ref == 'refs/heads/main' && github.actor == 'nathanmcnulty' && github.triggering_actor == 'nathanmcnulty'
+    # Only the reviewed unsigned AIW-only development build is enabled.
+    # The separate sign, signed assembly, and release jobs stay hard-disabled.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == false && github.repository == 'nathanmcnulty/app-isolation-workbench' && github.ref == 'refs/heads/main' && github.actor == 'nathanmcnulty' && github.triggering_actor == 'nathanmcnulty'
     runs-on: windows-2025
     timeout-minutes: 40
     outputs:
@@ -68,13 +69,12 @@ jobs:
           'C:\Program Files\PowerShell\7' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           'AIW_TEST_PWSH=C:\Program Files\PowerShell\7\pwsh.exe' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Build unsigned desktop inputs without signing authority
+      - name: Build and verify the unsigned AIW-only desktop without signing authority
         id: build
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         env:
           SOURCE_REVISION: ${{ github.sha }}
           PUBLISH_REQUESTED: ${{ inputs.publish }}
-          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: |
           $ErrorActionPreference = 'Stop'
           # AIW inline runtime assertion: independent of repository checkout.
@@ -84,7 +84,8 @@ jobs:
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
           $ErrorActionPreference = 'Stop'
-          if ($env:PUBLISH_REQUESTED -ceq 'true' -and $env:REPOSITORY_PRIVATE -cne 'false') { throw 'Public publication requires the reviewed repository to be public first' }
+          if ($env:PUBLISH_REQUESTED -cne 'false') { throw 'Only unsigned development qualification is enabled' }
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_REVISION -or $LASTEXITCODE -ne 0) { throw 'Unexpected source revision' }
           if ($env:ACTIONS_ID_TOKEN_REQUEST_URL -or $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) { throw 'Build unexpectedly has OIDC authority' }
           rustup toolchain install stable --profile minimal --no-self-update
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
@@ -93,28 +94,56 @@ jobs:
           $guest = .\scripts\build-guest-agent.ps1 -Profile release | ConvertFrom-Json
           $root = Join-Path $env:RUNNER_TEMP 'aiw-unsigned-desktop'
           $package = .\scripts\build-desktop-package.ps1 -OutputDirectory $root -SourceRevision $env:SOURCE_REVISION -GuestAgent $guest.artifact -GuestAgentSha256 $guest.sha256 | ConvertFrom-Json
-          $signing = Join-Path $env:RUNNER_TEMP 'aiw-signing-inputs'
-          $binaries = Join-Path $signing 'binaries'
-          New-Item -ItemType Directory -Path $binaries | Out-Null
-          foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $binaries $name) }
-          Copy-Item -LiteralPath scripts\desktop-package-archive.ps1 -Destination (Join-Path $binaries 'desktop-package-archive.ps1')
-          $files = @(Get-ChildItem -LiteralPath $binaries -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-          @{ sourceRevision = $env:SOURCE_REVISION; receiptSha256 = $package.receiptSha256; files = $files } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $signing 'unsigned-build.json')
+          # Independently read the closed current receipt and compare all four
+          # executable hashes to the just-built source-revision artifacts.
+          $verification = .\scripts\verify-desktop-package.ps1 -PackageRoot $root -ReceiptSha256 $package.receiptSha256 -SourceRevision $env:SOURCE_REVISION | ConvertFrom-Json
+          $receiptPath = Join-Path $root 'receipt.json'
+          $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+          if ($package.unsigned -ne $true -or $verification.exactInventory -ne $true -or
+              $receipt.schemaVersion -cne 'aiw.dev/desktop-package/v0alpha4' -or
+              $verification.packageSchemaVersion -cne $receipt.schemaVersion -or
+              $receipt.productIds -isnot [array] -or $receipt.productIds.Count -ne 0) {
+            throw 'Expected a verified unsigned, app-neutral alpha4 package'
+          }
+          $expected = @('LICENSE','README.txt','THIRD-PARTY-NOTICES.txt','aiw-desktop.exe','aiw-guest-agent.exe','aiw-msix-worker.exe','aiw.exe','verify-desktop-package.ps1')
+          if ($verification.filesVerified -ne $expected.Count -or @($receipt.files).Count -ne $expected.Count) { throw 'Unexpected neutral payload count' }
+          foreach ($name in $expected) {
+            $record = @($receipt.files | Where-Object path -CEQ $name)
+            $file = Get-Item -LiteralPath (Join-Path $root $name)
+            if ($record.Count -ne 1 -or $file.PSIsContainer -or $file.Length -ne $record[0].sizeBytes -or
+                (Get-FileHash -LiteralPath $file.FullName).Hash -ine $record[0].sha256) { throw "Packaged bytes differ: $name" }
+          }
+          $release = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\release'
+          foreach ($name in @('aiw.exe','aiw-desktop.exe','aiw-guest-agent.exe','aiw-msix-worker.exe')) {
+            $built = if ($name -ceq 'aiw-guest-agent.exe') { $guest.artifact } else { Join-Path $release $name }
+            if ((Get-FileHash -LiteralPath $built).Hash -ine (Get-FileHash -LiteralPath (Join-Path $root $name)).Hash) { throw "Built and packaged binaries differ: $name" }
+          }
+          if ($receipt.guestAgentSha256 -cne $guest.sha256) { throw 'Guest agent independent build pin differs' }
+          # Reuse the ordinary archive/export and extraction verifier; never
+          # execute the packaged applications, request signing or publish a release.
+          $handoff = Join-Path $env:RUNNER_TEMP 'aiw-unsigned-development-handoff'
+          $archive = .\scripts\desktop-package-archive.ps1 -PackageRoot $root -OutputDirectory $handoff -ReceiptSha256 $package.receiptSha256 -SourceRevision $env:SOURCE_REVISION | ConvertFrom-Json
+          $expanded = Join-Path $env:RUNNER_TEMP 'aiw-unsigned-development-extracted'
+          $roundtrip = .\scripts\desktop-package-archive.ps1 -ArchivePath (Join-Path $handoff 'aiw-desktop.zip') -ArchiveSha256 $archive.archiveSha256 -OutputDirectory $expanded -ReceiptSha256 $package.receiptSha256 -SourceRevision $env:SOURCE_REVISION | ConvertFrom-Json
+          if (!$archive.exactInventory -or !$roundtrip.exactInventory -or $archive.publisherSignaturesVerified -or $roundtrip.publisherSignaturesVerified) { throw 'Unsigned archive qualification differs' }
+          foreach ($name in $expected + 'receipt.json') {
+            if ((Get-FileHash -LiteralPath (Join-Path $root $name)).Hash -ine (Get-FileHash -LiteralPath (Join-Path $expanded $name)).Hash) { throw "Extracted bytes differ: $name" }
+          }
+          Copy-Item -LiteralPath $receiptPath -Destination (Join-Path $handoff 'receipt.json')
+          [ordered]@{
+            sourceRevision=$env:SOURCE_REVISION;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT
+            packageSchemaVersion=$receipt.schemaVersion;receiptSha256=$package.receiptSha256
+            archiveSha256=$archive.archiveSha256;files=$receipt.files;exactInventory=$true
+            unsigned=$true;publisherSignaturesVerified=$false;installationTested=$false;isolationTested=$false
+          } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $handoff 'development-qualification.json')
           "receipt=$($package.receiptSha256)" >> $env:GITHUB_OUTPUT
-      - name: Preserve unsigned assembly input
+      - name: Retain only the verified unsigned development handoff
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: aiw-desktop-unsigned-${{ github.sha }}
-          path: ${{ runner.temp }}\aiw-unsigned-desktop/
+          name: aiw-desktop-unsigned-development-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}\aiw-unsigned-development-handoff/
           if-no-files-found: error
-          retention-days: 7
-      - name: Transfer only fixed signing inputs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: aiw-desktop-signing-inputs-${{ github.sha }}
-          path: ${{ runner.temp }}\aiw-signing-inputs/
-          if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   sign:
     # Publication paused; preserve original owner/main gates for later review.
