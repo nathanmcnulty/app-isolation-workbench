@@ -33,6 +33,12 @@ pub const INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
     "aiw.dev/exe-install-capture-request/v0alpha3";
 pub const INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
     "aiw.dev/exe-install-capture-observation/v0alpha3";
+pub const COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha4";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-request/v0alpha4";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha4";
 pub const MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES: u64 = 128 * 1024;
 pub const COMPILED_CURRENT_USER_EXE_INSTALL_CAPTURE_SCHEMA: &str =
@@ -113,6 +119,19 @@ fn arguments_ok(arguments: &[String]) -> bool {
             .sum::<usize>()
             <= 16000
 }
+fn authentication_id_ok(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && value != "0000000000000000"
+}
+fn account_cleanup_passed(cleanup: &AssessmentAccountCleanup) -> bool {
+    cleanup.environment_destroyed == Some(true)
+        && cleanup.profile_unloaded == Some(true)
+        && cleanup.account_deleted == Some(true)
+        && cleanup.errors.is_empty()
+}
 fn root_ok(root: &str) -> bool {
     !root.contains('/')
         && crate::assessment::safe_assessment_relative_path(&root.replace('\\', "/"))
@@ -145,22 +164,31 @@ impl CompiledExeInstallCapture {
     pub fn is_installed_operator(&self) -> bool {
         self.operator.is_some()
     }
+    pub fn is_current_user_installed_operator(&self) -> bool {
+        self.is_installed_operator() && self.scope.is_current_user()
+    }
     pub fn compiled_schema(&self) -> &'static str {
-        if self.is_installed_operator() {
+        if self.is_current_user_installed_operator() {
+            COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if self.is_installed_operator() {
             COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA
         } else {
             self.scope.compiled_schema()
         }
     }
     fn request_schema(&self) -> &'static str {
-        if self.is_installed_operator() {
+        if self.is_current_user_installed_operator() {
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        } else if self.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
         } else {
             self.scope.request_schema()
         }
     }
     fn observation_schema(&self) -> &'static str {
-        if self.is_installed_operator() {
+        if self.is_current_user_installed_operator() {
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+        } else if self.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
         } else {
             self.scope.observation_schema()
@@ -176,7 +204,7 @@ impl CompiledExeInstallCapture {
             || !(30..=600).contains(&self.timeout_seconds)
             || !hash_ok(&self.semantic_sha256)
             || self.operator.as_ref().is_some_and(|contract| {
-                self.scope.is_current_user() || !contract.valid_for_root(&self.root_relative_path)
+                !contract.valid_for_scope(&self.root_relative_path, self.scope)
             })
             || canonical_hash(self, "semanticSha256")? != self.semantic_sha256
         {
@@ -295,7 +323,9 @@ pub fn compile_exe_install_capture_operation(
         return Err("EXE installer preparation requires one reviewed offline Sandbox installation, explicit arguments and only the requested installed-operator checkpoint, with no reboot, installer entry point or extra authority.".into());
     }
     let mut result = CompiledExeInstallCapture {
-        schema_version: if operator.is_some() {
+        schema_version: if operator.is_some() && scope.is_current_user() {
+            COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if operator.is_some() {
             COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA
         } else {
             scope.compiled_schema()
@@ -529,6 +559,12 @@ pub struct InstalledExeOperatorContract {
 
 impl InstalledExeOperatorContract {
     pub fn valid_for_root(&self, root_relative_path: &str) -> bool {
+        self.valid_for_scope(
+            root_relative_path,
+            ExeInstallCaptureScope::MachineProgramFiles,
+        )
+    }
+    pub fn valid_for_scope(&self, root_relative_path: &str, scope: ExeInstallCaptureScope) -> bool {
         let selected = &self.selected;
         if !root_ok(root_relative_path)
             || !id_ok(&self.source_run_id)
@@ -555,7 +591,8 @@ impl InstalledExeOperatorContract {
             return false;
         }
         let path = format!(
-            r"C:\Program Files\{}\{}",
+            r"{}\{}\{}",
+            scope.root_anchor_hint(),
             root_relative_path,
             selected.relative_path.replace('/', "\\")
         );
@@ -574,6 +611,8 @@ impl InstalledExeOperatorContract {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InstalledExeOperatorObservation {
     pub selected: Option<InstalledExeCandidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_id: Option<String>,
     pub standard_context: Option<StandardUserRuntimeContext>,
     pub process: Option<crate::operator_execution::OperatorProcessObservation>,
     pub window_observed: bool,
@@ -587,16 +626,16 @@ impl InstalledExeOperatorObservation {
         Self::default()
     }
     fn passed(&self) -> bool {
-        self.selected.is_some()
+        self.complete_app()
             && self.standard_context.is_some()
+            && account_cleanup_passed(&self.account_cleanup)
+    }
+    fn complete_app(&self) -> bool {
+        self.selected.is_some()
             && self.process.is_some()
             && self.window_observed
             && self.exit_code == Some(0)
             && self.job_empty == Some(true)
-            && self.account_cleanup.environment_destroyed == Some(true)
-            && self.account_cleanup.profile_unloaded == Some(true)
-            && self.account_cleanup.account_deleted == Some(true)
-            && self.account_cleanup.errors.is_empty()
     }
 
     fn validate_for(
@@ -615,7 +654,29 @@ impl InstalledExeOperatorObservation {
         {
             return Err("installed operator stage or selected executable differs from fresh verified installation".into());
         }
-        if let Some(context) = &self.standard_context {
+        let shared_user = install.scope.is_current_user();
+        if shared_user {
+            if self.standard_context.is_some()
+                || self.account_cleanup != AssessmentAccountCleanup::default()
+                || self.authentication_id.is_some() != self.process.is_some()
+                || self.authentication_id.as_ref().is_some_and(|value| {
+                    !authentication_id_ok(value)
+                        || Some(value) != install.installer_authentication_id.as_ref()
+                })
+            {
+                return Err("Current-user installed application must reuse the measured installer logon and one final shared cleanup.".into());
+            }
+        } else if self.authentication_id.is_some() {
+            return Err(
+                "Machine installed operator observation does not declare a shared logon.".into(),
+            );
+        }
+        let app_context = if shared_user {
+            install.standard_context.as_ref()
+        } else {
+            self.standard_context.as_ref()
+        };
+        if let Some(context) = app_context.filter(|_| !shared_user || self.selected.is_some()) {
             context.validate()?;
             if install
                 .process
@@ -628,10 +689,7 @@ impl InstalledExeOperatorObservation {
             }
         }
         if let Some(process) = &self.process {
-            let context = self
-                .standard_context
-                .as_ref()
-                .ok_or("installed app process lacks measured user context")?;
+            let context = app_context.ok_or("installed app process lacks measured user context")?;
             let installer = install
                 .process
                 .as_ref()
@@ -675,6 +733,8 @@ pub struct ExeInstallCaptureObservation {
     pub semantic_sha256: String,
     pub source_staged: bool,
     pub root_absent_before: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_authentication_id: Option<String>,
     pub process: Option<ExeInstallerProcessObservation>,
     pub exit_code: Option<i32>,
     pub job_empty: Option<bool>,
@@ -698,6 +758,7 @@ impl ExeInstallCaptureObservation {
             semantic_sha256: request.capture.semantic_sha256.clone(),
             source_staged: false,
             root_absent_before: false,
+            installer_authentication_id: None,
             process: None,
             exit_code: None,
             job_empty: None,
@@ -722,13 +783,52 @@ impl ExeInstallCaptureObservation {
             && self.job_empty == Some(true)
             && self.candidate_scan_complete
     }
+    /// Shared measured standard-user account and logon facts, independent of
+    /// successful exit or cleanup. Callers still verify receipt and request.
+    pub fn current_user_same_logon_verified(&self) -> bool {
+        if self.schema_version != CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+            || !self.scope.is_current_user()
+        {
+            return false;
+        }
+        let (Some(context), Some(installer), Some(operator)) =
+            (&self.standard_context, &self.process, &self.operator)
+        else {
+            return false;
+        };
+        let Some(app) = &operator.process else {
+            return false;
+        };
+        self.installer_authentication_id.as_ref().is_some_and(|id| {
+            authentication_id_ok(id) && operator.authentication_id.as_ref() == Some(id)
+        }) && context.validate_token(&installer.token).is_ok()
+            && context.validate_token(&app.token).is_ok()
+            && installer.agent_user_sid != context.user_sid
+            && installer.agent_session_id != 0
+            && installer.process_session_id == installer.agent_session_id
+            && installer.token_session_id == installer.agent_session_id
+            && app.process_session_id == installer.agent_session_id
+            && app.token_session_id == installer.agent_session_id
+    }
     pub fn passed(&self) -> bool {
         if let Some(operator) = &self.operator {
             return self.error.is_none()
-                && self.schema_version == INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
-                && !self.scope.is_current_user()
                 && self.complete_install()
-                && operator.passed()
+                && (if self.scope.is_current_user() {
+                    self.schema_version == CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+                        && self.standard_context.is_some()
+                        && self
+                            .account_cleanup
+                            .as_ref()
+                            .is_some_and(account_cleanup_passed)
+                        && self.current_user_same_logon_verified()
+                        && operator.standard_context.is_none()
+                        && operator.account_cleanup == AssessmentAccountCleanup::default()
+                        && operator.complete_app()
+                } else {
+                    self.schema_version == INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+                        && operator.passed()
+                })
                 && self.captured_payload.is_none()
                 && self.candidates.is_empty();
         }
@@ -738,12 +838,10 @@ impl ExeInstallCaptureObservation {
             && !self.candidates.is_empty()
             && (!self.scope.is_current_user()
                 || (self.standard_context.is_some()
-                    && self.account_cleanup.as_ref().is_some_and(|cleanup| {
-                        cleanup.environment_destroyed == Some(true)
-                            && cleanup.profile_unloaded == Some(true)
-                            && cleanup.account_deleted == Some(true)
-                            && cleanup.errors.is_empty()
-                    })))
+                    && self
+                        .account_cleanup
+                        .as_ref()
+                        .is_some_and(account_cleanup_passed)))
     }
     pub fn validate_for(&self, request: &ExeInstallCaptureGuestRequest) -> Result<(), String> {
         request.validate()?;
@@ -751,6 +849,15 @@ impl ExeInstallCaptureObservation {
             || self.scope != request.capture.scope
             || (!self.scope.is_current_user()
                 && (self.standard_context.is_some() || self.account_cleanup.is_some()))
+            || (if request.capture.is_current_user_installed_operator() {
+                self.installer_authentication_id.is_some() != self.process.is_some()
+                    || self
+                        .installer_authentication_id
+                        .as_deref()
+                        .is_some_and(|id| !authentication_id_ok(id))
+            } else {
+                self.installer_authentication_id.is_some()
+            })
             || self.request_sha256 != request.request_sha256
             || self.semantic_sha256 != request.capture.semantic_sha256
             || self
@@ -910,18 +1017,26 @@ pub(crate) mod tests {
         assert!(
             compile_exe_install_capture(&project, "capture", 1024, r"Vendor\Product", 300).is_err()
         );
-        assert!(
-            compile_exe_install_capture_operation(
-                &project,
-                "capture",
-                1024,
-                r"Vendor\Product",
-                300,
-                ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
-                Some(contract.clone())
-            )
-            .is_err()
+        let current_user = compile_exe_install_capture_operation(
+            &project,
+            "capture",
+            1024,
+            r"Vendor\Product",
+            300,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+            Some(contract.clone()),
+        )
+        .unwrap();
+        assert!(current_user.is_current_user_installed_operator());
+        assert_eq!(
+            current_user.schema_version,
+            COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
         );
+        assert_ne!(current_user.semantic_sha256, capture.semantic_sha256);
+        let mut wrong = current_user.clone();
+        wrong.schema_version = COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA.into();
+        wrong.semantic_sha256 = canonical_hash(&wrong, "semanticSha256").unwrap();
+        assert!(wrong.validate().is_err());
         for path in [
             "../other.exe",
             "C:/other.exe",
@@ -1053,6 +1168,7 @@ pub(crate) mod tests {
         token.elevation_type = ElevationType::Default;
         token.is_elevated = false;
         result.operator = Some(InstalledExeOperatorObservation {
+            authentication_id: None,
             selected: Some(selected.clone()),
             standard_context: Some(StandardUserRuntimeContext {
                 user_sid: user.into(),
@@ -1105,6 +1221,134 @@ pub(crate) mod tests {
             }
             assert!(wrong.validate_for(&request).is_err(), "variant {variant}");
         }
+        // V4 repeats the reviewed fresh current-user install, then uses the
+        // same actual ordinary account and logon; one final cleanup on the
+        // outer observation, not an independent app-account teardown.
+        let contract = request.capture.operator.clone().unwrap();
+        let mut project = fixture_project();
+        project.scenarios[0]
+            .steps
+            .push(ScenarioStep::OperatorCheckpoint {
+                prompt: contract.task.clone(),
+            });
+        let user_capture = compile_exe_install_capture_operation(
+            &project,
+            "capture",
+            1024,
+            r"Vendor\Product",
+            300,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+            Some(contract),
+        )
+        .unwrap();
+        let user_request = ExeInstallCaptureGuestRequest::new(
+            "fresh-user-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            user_capture,
+        )
+        .unwrap();
+        assert_eq!(
+            user_request.schema_version,
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        );
+        let mut user_result = result.clone();
+        let user_empty = ExeInstallCaptureObservation::empty(&user_request);
+        user_result.schema_version = user_empty.schema_version;
+        user_result.scope = user_empty.scope;
+        user_result.request_sha256 = user_empty.request_sha256;
+        user_result.semantic_sha256 = user_empty.semantic_sha256;
+        let application = user_result.operator.as_mut().unwrap();
+        user_result.standard_context = application.standard_context.take();
+        user_result.account_cleanup = Some(std::mem::take(&mut application.account_cleanup));
+        let install_token = &mut user_result.process.as_mut().unwrap().token;
+        *install_token = application.process.as_ref().unwrap().token.clone();
+        install_token.process_id = 15;
+        user_result.installer_authentication_id = Some("0000000000000001".into());
+        application.authentication_id = user_result.installer_authentication_id.clone();
+        assert!(user_result.current_user_same_logon_verified());
+        assert!(user_result.passed());
+        user_result.validate_for(&user_request).unwrap();
+        for invalid in 0..9 {
+            let mut drift = user_result.clone();
+            match invalid {
+                0 => drift.installer_authentication_id = None,
+                1 => {
+                    drift.operator.as_mut().unwrap().authentication_id =
+                        Some("0000000000000002".into())
+                }
+                2 => drift.operator.as_mut().unwrap().authentication_id = None,
+                3 => {
+                    drift
+                        .operator
+                        .as_mut()
+                        .unwrap()
+                        .process
+                        .as_mut()
+                        .unwrap()
+                        .token
+                        .user_sid = "S-1-5-21-1-2-3-1002".into()
+                }
+                4 => {
+                    drift.operator.as_mut().unwrap().standard_context =
+                        drift.standard_context.clone()
+                }
+                5 => {
+                    drift.operator.as_mut().unwrap().account_cleanup =
+                        drift.account_cleanup.clone().unwrap()
+                }
+                6 => drift.account_cleanup.as_mut().unwrap().account_deleted = None,
+                7 => {
+                    drift
+                        .operator
+                        .as_mut()
+                        .unwrap()
+                        .process
+                        .as_mut()
+                        .unwrap()
+                        .wow64_architecture =
+                        Some(crate::operator_execution::Wow64ArchitectureObservation {
+                            process_machine: 0x014c,
+                            native_machine: 0x8664,
+                        })
+                }
+                _ => drift.process.as_mut().unwrap().token.is_elevated = true,
+            }
+            assert!(
+                !drift.passed() || drift.validate_for(&user_request).is_err(),
+                "v4 accepted invalid {invalid}"
+            );
+            assert!(
+                drift.validate_for(&user_request).is_err(),
+                "v4 accepted invalid {invalid}"
+            );
+        }
+        let mut user_failed = user_result.clone();
+        let app = user_failed.operator.as_mut().unwrap();
+        app.authentication_id = None;
+        app.process = None;
+        app.selected = None;
+        app.exit_code = None;
+        app.job_empty = None;
+        app.window_observed = false;
+        user_failed.error = Some("Selected application not available".into());
+        assert!(!user_failed.passed());
+        user_failed.validate_for(&user_request).unwrap();
+        // A known pre-creation platform refusal may still retain the exact
+        // selected candidate and verified sole installer-account cleanup;
+        // no app process, LUID, window, natural exit or job fact is invented.
+        let mut refused = user_failed.clone();
+        refused.operator.as_mut().unwrap().selected =
+            user_result.operator.as_ref().unwrap().selected.clone();
+        refused.error = Some("Primary process creation refused before a child existed".into());
+        assert!(!refused.passed());
+        assert!(!refused.current_user_same_logon_verified());
+        refused.validate_for(&user_request).unwrap();
+        let legacy_wire = serde_json::to_value(&result).unwrap();
+        assert!(legacy_wire.get("installerAuthenticationId").is_none());
+        assert!(legacy_wire["operator"].get("authenticationId").is_none());
         let mut failed = result.clone();
         failed.operator.as_mut().unwrap().exit_code = None;
         failed.operator.as_mut().unwrap().window_observed = false;

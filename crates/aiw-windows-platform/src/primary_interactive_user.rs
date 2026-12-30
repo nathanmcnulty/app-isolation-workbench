@@ -94,6 +94,34 @@ pub(crate) fn token_logon(token: HANDLE) -> Result<(u32, String), GuestMsiExecut
         ),
     ))
 }
+/// Measure an actual retained ordinary process token's logon, not the separate
+/// setup token. The same-account broker and both suspended children must each
+/// independently match this full, nonzero LUID and physical/token session.
+/// No token duplication, alternate logon or process creation authority.
+pub(crate) fn ordinary_held_process_logon(
+    process: &OwnedHandle,
+    context: &StandardUserRuntimeContext,
+    session: u32,
+) -> Result<String, GuestMsiExecutionError> {
+    use windows::Win32::{Security::TOKEN_QUERY, System::Threading::OpenProcessToken};
+    let mut raw = HANDLE::default();
+    // SAFETY: exact already-held process handle; query only, never a PID lookup.
+    unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut raw) }
+        .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
+    let _token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+    let (observed_session, authentication_id) = token_logon(raw)?;
+    if session == 0
+        || observed_session != session
+        || validate_standard_token(raw)? != context.user_sid
+        || authentication_id == "0000000000000000"
+    {
+        return Err(error(
+            "Held ordinary user account, interactive session or logon differs",
+        ));
+    }
+    Ok(authentication_id)
+}
+
 fn active_session(session: u32) -> Result<(), GuestMsiExecutionError> {
     let mut pointer = std::ptr::null_mut();
     let mut bytes = 0;

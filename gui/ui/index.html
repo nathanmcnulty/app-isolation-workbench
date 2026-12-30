@@ -170,7 +170,7 @@
           <label id="exeCaptureEntryField" class="field hidden">Measured x64 executable<select id="exeCaptureEntry"></select></label>
           <details id="exeInstalledOperatorPanel" class="advanced hidden">
             <summary>Test installed app</summary>
-            <p>Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.</p>
+            <p id="exeInstalledScopeHint">Reinstall the exact reviewed installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.</p>
             <label class="field">Task (requested)<input id="exeInstalledTask" maxlength="512" value="Use the installed app and close it normally." autocomplete="off"></label>
             <label class="field">Launch arguments (JSON list, optional)<textarea id="exeInstalledArgs" rows="2" spellcheck="false">[]</textarea></label>
             <label class="field">Wait for window (seconds)<input id="exeInstalledWait" type="number" min="1" max="60" step="1" value="30"></label>

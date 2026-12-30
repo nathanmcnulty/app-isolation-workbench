@@ -60,6 +60,11 @@ pub const EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-inst
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
     "aiw.dev/run-plan/exe-install-capture/v2";
 pub const INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-install-capture/v3";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA: &str =
+    "aiw.dev/run-plan/exe-install-capture/v4";
+pub const WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import/exe-install-capture/v4";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA: &str = "repeats the exact reviewed current-user EXE installer and arguments as one fresh ordinary user in a disposable offline Windows Sandbox, requires the initially absent reviewed user LocalAppData Programs subtree and exact measured selected executable after successful natural installer exit and empty owned job; launches that newly installed executable with the same actual ordinary account and logon AuthenticationId, explicit arguments, bounded visible use, natural exit, empty owned app job and one final verified account/profile cleanup; no elevation, machine-scope fallback, host install, additional app ACL, archive or automatic export; operator task completion, outside-job behavior and general compatibility/isolation are unmeasured";
 pub const WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import/exe-install-capture/v3";
 pub const INSTALLED_EXE_OPERATOR_TRUST_DELTA: &str = "repeats the exact reviewed machine EXE installer and arguments elevated in a fresh offline disposable Sandbox, requires the new reviewed Program Files subtree and exact measured selected application bytes after successful natural installer exit and empty owned job; separately launches only that installed executable as a fresh ordinary user with explicit arguments and bounded visible operator use, natural exit, empty owned job and verified account cleanup; no elevated app fallback, host installation, extra app ACL, archive or automatic export; task completion, outside-job behavior and general compatibility/isolation are unmeasured";
@@ -73,7 +78,9 @@ pub fn exe_install_capture_operation_trust_delta(
     current_user: bool,
     installed_operator: bool,
 ) -> &'static str {
-    if installed_operator {
+    if installed_operator && current_user {
+        CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA
+    } else if installed_operator {
         INSTALLED_EXE_OPERATOR_TRUST_DELTA
     } else {
         exe_install_capture_trust_delta(current_user)
@@ -463,6 +470,17 @@ impl RunPlan {
                 matches!(
                     action,
                     PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                        current_user: true,
+                        installed_operator: true,
+                        ..
+                    }
+                )
+            }) {
+                CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                         installed_operator: true,
                         ..
                     }
@@ -643,6 +661,7 @@ impl RunPlan {
                 | Some(EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
+                | Some(CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
                 | Some(IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION)
@@ -4330,7 +4349,9 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
-    let expected_schema = if has_installed_exe_operator {
+    let expected_schema = if has_installed_exe_operator && has_current_user_exe_capture {
+        CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+    } else if has_installed_exe_operator {
         INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
     } else if has_current_user_exe_capture {
         CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
@@ -4536,6 +4557,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                             EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             CURRENT_USER_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             INSTALLED_EXE_OPERATOR_TRUST_DELTA,
+                            CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                         ]
                         .contains(&v.as_str())
                             && v != exe_install_capture_operation_trust_delta(
@@ -4543,7 +4565,6 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                 *installed_operator,
                             )
                     })
-                    || (*installed_operator && *current_user)
                 {
                     return Err(run_error(
                         "AIW_EXE_INSTALL_CAPTURE_BINDING_INVALID",
@@ -4916,7 +4937,9 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
             ..
         } => (
-            if *installed_operator {
+            if *installed_operator && *current_user {
+                WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+            } else if *installed_operator {
                 WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
             } else if *current_user {
                 WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
@@ -7275,6 +7298,30 @@ mod tests {
             unreachable!()
         };
         *current_user = true;
+        let current_installed_plan = make(
+            RunLifecycleKind::Assessment,
+            vec![installed_action.clone()],
+            vec![CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA.into()],
+        )
+        .unwrap();
+        assert_eq!(
+            current_installed_plan.schema,
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+        );
+        assert_ne!(
+            current_installed_plan.hash().unwrap(),
+            installed_plan.hash().unwrap()
+        );
+        let current_installed_import = wsb_import(&current_installed_plan);
+        assert_eq!(
+            current_installed_import.schema_version,
+            WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+        );
+        validate_wsb_import(&current_installed_import, &current_installed_plan).unwrap();
+        let mut wrong_current_import = current_installed_import;
+        wrong_current_import.schema_version = WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA.into();
+        assert!(validate_wsb_import(&wrong_current_import, &current_installed_plan).is_err());
+        assert!(RunPlan::from_value(serde_json::to_value(current_installed_plan).unwrap()).is_ok());
         assert!(
             make(
                 RunLifecycleKind::Assessment,
@@ -7419,7 +7466,9 @@ mod tests {
                 workspace_identity_sha256,
                 ..
             } => (
-                if *installed_operator {
+                if *installed_operator && *current_user {
+                    WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+                } else if *installed_operator {
                     WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
                 } else if *current_user {
                     WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA

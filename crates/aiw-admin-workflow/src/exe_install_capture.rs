@@ -8,6 +8,7 @@ use aiw_windows_platform::CreatedWorkspaceDirectory;
 pub struct PreparedExeInstallCapture {
     pub review: ApprovalReview,
     pub project: PathBuf,
+    pub scope: ExeInstallCaptureScope,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -116,11 +117,12 @@ pub fn prepare_new_exe_install_capture(
     Ok(PreparedExeInstallCapture {
         review,
         project: project_path,
+        scope,
     })
 }
 
 /// A new reviewed installed-context test derived only from a receipt-bound
-/// eligible machine capture. The prior source and enrolled agent are reused
+/// eligible installation capture. The prior source and enrolled agent are reused
 /// under held custody rather than asking the operator to find them again.
 pub struct InstalledExeOperatorPrepareInput<'a> {
     pub workspace: &'a Path,
@@ -155,7 +157,27 @@ pub fn prepare_installed_exe_operator(
     };
     let fresh_agent_pin = current_agent.map_or(input.guest_agent_sha256, |(_, pin)| pin);
     let task = input.task.trim();
-    let project = aiw_runner::installed_exe_operator_project(input.project, task)?;
+    let prior = aiw_runner::report_windows_sandbox_exe_install_capture(
+        input.workspace,
+        input.run_id,
+        input.project,
+        input.guest_agent_sha256,
+    )?;
+    if prior.requested_operator.is_some()
+        || prior.recorded_cleanup_verified != Some(true)
+        || prior.evidence_status != "receiptBound"
+        || prior.receipt_sha256.as_deref() != Some(input.receipt_sha256)
+        || prior.evidence_root_hash.as_deref() != Some(input.evidence_root_hash)
+        || !prior
+            .observation
+            .as_ref()
+            .is_some_and(|observation| observation.passed())
+    {
+        bail!("Choose a settled receipt-bound installer capture with matching evidence.");
+    }
+    let scope = prior.requested_scope;
+    let project =
+        aiw_runner::installed_exe_operator_project_with_scope(input.project, task, scope)?;
     let run_id = format!("exe-installed-operator-{}", nonce());
     let root = CreatedWorkspaceDirectory::create_protected(input.evidence_parent, &run_id)?;
     let evidence_root = root.final_path().to_path_buf();
@@ -226,5 +248,6 @@ pub fn prepare_installed_exe_operator(
     Ok(PreparedExeInstallCapture {
         review,
         project: project_path,
+        scope,
     })
 }
