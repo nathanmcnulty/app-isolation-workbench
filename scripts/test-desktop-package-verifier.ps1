@@ -11,6 +11,7 @@ if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw
 $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = 'Stop'
 $verifier = Join-Path $PSScriptRoot 'verify-desktop-package.ps1'
+& (Join-Path $PSScriptRoot 'build-third-party-notices.ps1') -SelfTest | Out-Null
 $root = Join-Path ([IO.Path]::GetTempPath()) "aiw-desktop-verifier-$([guid]::NewGuid().ToString('N'))"
 $sourceRevision = if ($CheckSignedAssembly) { (git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD).Trim() } else { '0123456789abcdef0123456789abcdef01234567' }
 $hadInheritedLastExitCode = Test-Path -LiteralPath Variable:LASTEXITCODE
