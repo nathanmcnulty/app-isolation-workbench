@@ -1967,6 +1967,7 @@ mod tests {
                 interactive_session_seconds: None,
                 document_exercise: None,
                 interactive_document: None,
+                operator_artifact: None,
                 reviewed_entry_point: None,
             },
             "a".repeat(64),
