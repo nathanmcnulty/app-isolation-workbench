@@ -311,7 +311,8 @@ impl WsbMsiApplication {
         if self.scenario.is_reviewed_launch()
             && (self.launch_profile.is_some()
                 || self.required_observations.is_some()
-                || self.staged_document.is_some())
+                || (self.staged_document.is_some()
+                    && !self.scenario.is_reviewed_operator_artifact()))
         {
             return Err(WsbPreparationError::Contract(
                 "reviewed MSI launch cannot request a legacy profile, document, or observation override".into(),
@@ -4874,6 +4875,83 @@ pub(crate) mod tests {
             .unwrap()
             .source_receipt_sha256 = "e".repeat(64);
         assert!(changed.validate().is_err());
+
+        // A reviewed generic operator artifact may stage exactly its typed
+        // input. It is not the legacy document-transfer mode.
+        let mut artifact_project = project.clone();
+        artifact_project.scenarios[0].steps[3] = aiw_schema::ScenarioStep::WaitForUserClose {
+            timeout_seconds: 60,
+        };
+        let contract = aiw_schema::OperatorArtifactContract {
+            input: Some(aiw_schema::OperatorArtifactFile {
+                leaf: "source.bin".into(),
+                sha256: "e".repeat(64),
+                size_bytes: 7,
+            }),
+            output: aiw_schema::OperatorArtifactFile {
+                leaf: "result.bin".into(),
+                sha256: "f".repeat(64),
+                size_bytes: 8,
+            },
+        };
+        artifact_project.scenarios[0].steps.insert(
+            4,
+            aiw_schema::ScenarioStep::VerifyOperatorArtifact { contract },
+        );
+        let mut artifact_binding = fake_msi_application();
+        artifact_binding.scenario = aiw_provider_wsb::compile_reviewed_msi_launch(
+            &artifact_project,
+            "install-launch-close",
+            "run-one",
+            &reviewed,
+        )
+        .unwrap();
+        artifact_binding.scenario_sha256 = canonical_hash(&artifact_binding.scenario).unwrap();
+        let path = r"C:\AIW\run-one\tools\operator-input.bin";
+        artifact_binding.staged_document = Some(WsbMsiDocument {
+            staged_payload: BinaryIdentity {
+                canonical_path: path.into(),
+                sha256: "e".repeat(64),
+                size_bytes: 7,
+                version: None,
+                signature_status: ReadinessState::Unknown,
+            },
+            staged_identity: identity(path, 'a'),
+        });
+        let prepared = build_wsb_msi_preparation(
+            "run-one",
+            &artifact_project,
+            &ready,
+            &workspace(),
+            &guest(),
+            "now",
+            artifact_binding.clone(),
+        )
+        .unwrap();
+        assert!(prepared.receipt.approval_required);
+        assert!(!prepared.receipt.provider_acquired);
+        assert!(prepared.validate().is_ok());
+        assert!(
+            prepared
+                .run_plan
+                .trust_deltas
+                .join("\n")
+                .contains(&"e".repeat(64))
+        );
+        let mut missing = artifact_binding.clone();
+        missing.staged_document = None;
+        assert!(missing.validate(&workspace()).is_err());
+        let mut wrong = artifact_binding.clone();
+        wrong
+            .staged_document
+            .as_mut()
+            .unwrap()
+            .staged_payload
+            .sha256 = "a".repeat(64);
+        assert!(wrong.validate(&workspace()).is_err());
+        let mut unexpected = artifacts.receipt.msi.as_ref().unwrap().clone();
+        unexpected.staged_document = artifact_binding.staged_document;
+        assert!(unexpected.validate(&workspace()).is_err());
 
         let aiw_schema::ScenarioStep::Launch { arguments, .. } = &mut project.scenarios[0].steps[1]
         else {
