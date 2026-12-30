@@ -93,6 +93,13 @@ pub fn inspect_executables(
     aiw_admin_workflow::guided_assessment::inspect_executables(source.resolved_path(), kind)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCheck {
+    pub project: PathBuf,
+    pub settings: PathBuf,
+}
+
 /// Author a check only inside an operator-selected folder outside the input tree.
 pub fn save_basic_check(
     source: &Path,
@@ -101,7 +108,7 @@ pub fn save_basic_check(
     entry: &str,
     mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
     destination: &Path,
-) -> Result<aiw_admin_workflow::guided_assessment::SavedCheck> {
+) -> Result<SavedCheck> {
     let source = hold_guided_source(source, kind)?;
     let parent = hold_location(
         "assessment evidence folder",
@@ -111,14 +118,31 @@ pub fn save_basic_check(
     if contains_path(source.resolved_path(), parent.resolved_path()) {
         bail!("Choose an evidence folder outside the application source.");
     }
-    aiw_admin_workflow::guided_assessment::save_basic_check(
+    use std::io::Write;
+    let (project, settings) = aiw_admin_workflow::guided_assessment::author_basic_check(
         source.resolved_path(),
         kind,
         pin,
         entry,
         mode,
+    )?;
+    let root = aiw_windows_platform::CreatedWorkspaceDirectory::create_protected(
         parent.resolved_path(),
-    )
+        &format!("portable-check-{}", uuid::Uuid::new_v4()),
+    )?;
+    for (name, bytes) in [
+        ("project.json", serde_json::to_vec_pretty(&project)?),
+        ("settings.json", serde_json::to_vec_pretty(&settings)?),
+    ] {
+        let mut file = root.create_file_new(name)?;
+        file.as_file_mut().write_all(&bytes)?;
+        file.as_file_mut().sync_all()?;
+    }
+    root.revalidate()?;
+    Ok(SavedCheck {
+        project: root.final_path().join("project.json"),
+        settings: root.final_path().join("settings.json"),
+    })
 }
 
 /// Export selected portable inputs, not an assessment result or approval.
@@ -660,6 +684,82 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn guided_documents_reopen_via_existing_preview_and_refuse_stale_selection() {
+        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        let scratch =
+            std::env::temp_dir().join(format!("aiw-guided-check-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&scratch).unwrap();
+        let tmp = OwnedFixture(scratch);
+        let source = tmp.0.join("source");
+        let output = tmp.0.join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        let exe = source.join("tool.exe");
+        fs::write(&exe, b"test input not a program").unwrap();
+        fs::write(source.join("note.txt"), b"not eligible").unwrap();
+        fs::write(source.join("also.exe"), b"other executable").unwrap();
+        let listing = inspect_executables(&source, PortableKind::Folder).unwrap();
+        assert_eq!(listing.executables, ["also.exe", "tool.exe"]);
+        assert!(
+            save_basic_check(
+                &source,
+                PortableKind::Folder,
+                &listing.manifest_sha256,
+                "note.txt",
+                AssessmentMode::Ordinary,
+                &output
+            )
+            .is_err()
+        );
+        fs::write(source.join("note.txt"), b"changed").unwrap();
+        assert!(
+            save_basic_check(
+                &source,
+                PortableKind::Folder,
+                &listing.manifest_sha256,
+                "tool.exe",
+                AssessmentMode::Ordinary,
+                &output
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        for (kind, app, entry) in [
+            (PortableKind::Folder, source.as_path(), "tool.exe"),
+            (PortableKind::Exe, exe.as_path(), "payload.exe"),
+        ] {
+            let observed = inspect_executables(app, kind).unwrap();
+            for mode in [
+                AssessmentMode::Ordinary,
+                AssessmentMode::ClassicAppContainer,
+            ] {
+                let files =
+                    save_basic_check(app, kind, &observed.manifest_sha256, entry, mode, &output)
+                        .unwrap();
+                let preview = application_assessment::preview_from_files(
+                    &files.project,
+                    &files.settings,
+                    app,
+                )
+                .unwrap();
+                assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
+                assert_eq!(
+                    (preview.application_executions, preview.provider_calls),
+                    (0, 0)
+                );
+                let plan = preview.compiled.unwrap();
+                assert_eq!(plan.mode, mode);
+                assert_eq!(plan.settings.assertions[0].expected_size_bytes, Some(0));
+                assert!({
+                    let launch = serde_json::to_value(&plan.steps[1]).unwrap();
+                    launch["path"] == entry && launch["arguments"] == serde_json::json!([])
+                });
+            }
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 4);
     }
 
     #[test]

@@ -286,7 +286,9 @@
       text("assessmentPreviewStatus", observed.executables.length ? "Select the executable you intend to assess." : "No supported executable was found. No check was created.");
     }));
     for (const id of ["portableEntry", "portableMode"]) $(id).addEventListener("change", () => {
-      forgetDraft(); updateControls();
+      forgetDraft();
+      text("assessmentPreviewStatus", "Save and preview the selected check before preparing it.");
+      updateControls();
     });
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");

@@ -363,7 +363,7 @@ mod desktop {
         entry: String,
         mode: service::guided_assessment::AssessmentMode,
         destination: PathBuf,
-    ) -> std::result::Result<service::guided_assessment::SavedCheck, String> {
+    ) -> std::result::Result<aiw_desktop::application_assessment::SavedCheck, String> {
         tauri::async_runtime::spawn_blocking(move || {
             aiw_desktop::application_assessment::save_basic_check(
                 &source,
