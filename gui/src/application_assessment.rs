@@ -198,6 +198,7 @@ fn run_prepared_portable_operator(
     prepared: aiw_admin_workflow::guided_assessment::PreparedPortableOperatorSession,
     gate: &dyn ApprovalGate,
 ) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
     let seconds = prepared.seconds;
     let review = &prepared.review;
     let root = hold_location("operator session workspace", &review.workspace, Directory)?;
