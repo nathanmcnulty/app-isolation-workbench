@@ -50,7 +50,16 @@ try {
     $review | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $Output 'review.json')
     $built | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $Output 'build.json')
     if ($built.payloadFiles -ne 2 -or $built.signed -or (Get-FileHash -LiteralPath $built.path).Hash -ine $built.sha256) { throw 'Unsigned control handoff differs.' }
-    if ($env:GITHUB_OUTPUT) { "package_sha256=$($built.sha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8 }
+    if ($env:GITHUB_OUTPUT) {
+        if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'Expected the exact workflow source revision.' }
+        $record=[ordered]@{sourceRevision=$env:GITHUB_SHA; unsignedSha256=$built.sha256
+            reviewSha256=(Get-FileHash -LiteralPath (Join-Path $Output 'review.json')).Hash.ToLowerInvariant()
+            buildSha256=(Get-FileHash -LiteralPath (Join-Path $Output 'build.json')).Hash.ToLowerInvariant()}
+        $transfer=Join-Path $Output 'transfer.json'
+        $record | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $transfer
+        "transfer_sha256=$((Get-FileHash -LiteralPath $transfer).Hash.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "package_sha256=$($built.sha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    }
 } finally {
     if ([IO.Directory]::Exists($root)) {
         $expected=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       package_sha256: ${{ steps.assemble.outputs.package_sha256 }}
+      transfer_sha256: ${{ steps.assemble.outputs.transfer_sha256 }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\build-signing-control
@@ -185,6 +186,7 @@ jobs:
           SOURCE_REVISION: ${{ github.sha }}
           CLIENT_ID: ${{ vars.AIW_SIGNING_CLIENT_ID }}
           EXPECTED_HASH: ${{ needs.build-control.outputs.package_sha256 }}
+          TRANSFER_HASH: ${{ needs.build-control.outputs.transfer_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           # AIW inline runtime assertion: independent of repository checkout.
@@ -195,9 +197,12 @@ jobs:
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
           if ($env:CLIENT_ID -notmatch '^[0-9a-f-]{36}$') { throw 'Missing dedicated signing OIDC client ID' }
           $files=@(Get-ChildItem -LiteralPath out -Recurse -Force)
-          if ($files.Count -ne 3 -or @($files | Where-Object { $_.PSIsContainer -or $_.Attributes -band [IO.FileAttributes]::ReparsePoint -or $_.Name -cnotin @('approved.msix','build.json','review.json') }).Count) { throw 'Unexpected fixed control inventory' }
+          if ($files.Count -ne 4 -or @($files | Where-Object { $_.PSIsContainer -or $_.Attributes -band [IO.FileAttributes]::ReparsePoint -or $_.Name -cnotin @('approved.msix','build.json','review.json','transfer.json') }).Count) { throw 'Unexpected fixed control inventory' }
           if ($env:EXPECTED_HASH -cnotmatch '^[a-f0-9]{64}$' -or (Get-Item out\approved.msix).Length -gt 128KB -or (Get-FileHash out\approved.msix).Hash -ine $env:EXPECTED_HASH) { throw 'Transferred unsigned bytes differ from the build job' }
           if ((Get-Item out\build.json).Length -gt 16KB -or (Get-Item out\review.json).Length -gt 16KB) { throw 'Unexpected fixture receipts' }
+          if ((Get-Item out\transfer.json).Length -gt 1024 -or $env:TRANSFER_HASH -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash out\transfer.json).Hash -ine $env:TRANSFER_HASH) { throw 'Transfer record differs from the build job' }
+          $transfer=Get-Content -Raw out\transfer.json | ConvertFrom-Json
+          if ($transfer.sourceRevision -cne $env:SOURCE_REVISION -or $transfer.unsignedSha256 -cne $env:EXPECTED_HASH -or $transfer.reviewSha256 -ine (Get-FileHash out\review.json).Hash -or $transfer.buildSha256 -ine (Get-FileHash out\build.json).Hash) { throw 'Source revision or original receipts differ' }
           $b=Get-Content -Raw out\build.json | ConvertFrom-Json; $r=Get-Content -Raw out\review.json | ConvertFrom-Json
           if ($b.sha256 -cne $env:EXPECTED_HASH -or $b.signed -or $b.payloadFiles -ne 2 -or $r.plan.name -cne 'AIW.SignedCopyControl' -or $r.plan.publisher -cne 'CN=Nathan McNulty, O=Nathan McNulty, L=Soldotna, S=Alaska, C=US' -or $r.plan.executable -cne 'control.exe' -or $r.planSha256 -cne $b.planSha256) { throw 'Unexpected package identity or plan' }
           $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path out\approved.msix))
@@ -205,6 +210,26 @@ jobs:
             $names=@('App/control.exe','App/data.txt','Logo.png','AppxManifest.xml','AppxBlockMap.xml','[Content_Types].xml')
             if ($zip.Entries.Count -ne $names.Count -or @($zip.Entries | Where-Object { $_.FullName -cnotin $names -or $_.Length -gt 32KB }).Count) { throw 'Unexpected package member' }
             foreach ($name in $names) { if (-not $zip.GetEntry($name)) { throw 'Missing required member' } }
+            $expected=@{'Logo.png'=$r.plan.logoSha256; 'AppxManifest.xml'=$r.plan.manifestSha256}
+            if ($r.plan.payload.Count -ne 2) { throw 'Unexpected payload inventory' }
+            foreach ($file in $r.plan.payload) {
+              if ($file.destination -cnotin @('App/control.exe','App/data.txt') -or $expected.ContainsKey($file.destination)) { throw 'Invalid reviewed payload entry' }
+              $expected.Add($file.destination,$file.sha256)
+            }
+            foreach ($name in $expected.Keys) {
+              $stream=$zip.GetEntry($name).Open()
+              try { $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+              if ($expected[$name] -cnotmatch '^[a-f0-9]{64}$' -or $hash -ine $expected[$name]) { throw 'Archived bytes differ from reviewed manifest or payload' }
+            }
+            $stream=$zip.GetEntry('AppxManifest.xml').Open()
+            try {
+              $cfg=[Xml.XmlReaderSettings]::new(); $cfg.DtdProcessing='Prohibit'; $cfg.XmlResolver=$null; $cfg.MaxCharactersInDocument=32768
+              $reader=[Xml.XmlReader]::Create($stream,$cfg)
+              try { $xml=[xml]::new(); $xml.XmlResolver=$null; $xml.Load($reader) } finally { $reader.Dispose() }
+            } finally { $stream.Dispose() }
+            $ns=[Xml.XmlNamespaceManager]::new($xml.NameTable); $ns.AddNamespace('m','http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+            $ids=@($xml.SelectNodes('/m:Package/m:Identity',$ns)); $apps=@($xml.SelectNodes('/m:Package/m:Applications/m:Application',$ns))
+            if ($ids.Count -ne 1 -or $ids[0].Name -cne 'AIW.SignedCopyControl' -or $ids[0].Publisher -cne $r.plan.publisher -or $ids[0].Version -cne '1.0.0.0' -or $ids[0].ProcessorArchitecture -cne 'x64' -or $apps.Count -ne 1 -or $apps[0].Executable -cne 'App\control.exe') { throw 'Actual manifest identity or entry point differs' }
           } finally { $zip.Dispose() }
           $null=New-Item -ItemType Directory signed
           Copy-Item -LiteralPath out\approved.msix -Destination signed\control.msix
@@ -308,6 +333,7 @@ jobs:
         shell: 'C:\Windows\System32\cmd.exe /d /v:off /s /c "if exist "{0}.ps1" (exit /b 91) else (copy /b "{0}" "{0}.ps1" >nul && "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File "{0}.ps1")"'
         env:
           SOURCE_REVISION: ${{ github.sha }}
+          TRANSFER_HASH: ${{ needs.build-control.outputs.transfer_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           # AIW inline runtime assertion: independent of repository checkout.
@@ -317,6 +343,8 @@ jobs:
           if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count) { throw 'Compatibility session is prohibited' }
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
           if ($env:ACTIONS_ID_TOKEN_REQUEST_URL -or $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) { throw 'Verification job unexpectedly has OIDC authority' }
+          $transfer=Get-Content -Raw out\transfer.json | ConvertFrom-Json
+          if ($transfer.sourceRevision -cne $env:SOURCE_REVISION -or (Get-FileHash out\transfer.json).Hash -ine $env:TRANSFER_HASH -or $transfer.reviewSha256 -ine (Get-FileHash out\review.json).Hash -or $transfer.buildSha256 -ine (Get-FileHash out\build.json).Hash -or $transfer.unsignedSha256 -ine (Get-FileHash out\approved.msix).Hash) { throw 'Verification source or original inputs differ' }
           $r=Get-Content -Raw out\review.json | ConvertFrom-Json
           $b=Get-Content -Raw out\build.json | ConvertFrom-Json
           $result=.\scripts\Test-AiwSignedPortableMsix.ps1 -Review $r -BuildReceipt $b -Unsigned out\approved.msix -SignedCopy signed\control.msix
