@@ -72,7 +72,7 @@
           <label class="field">Independently supplied guest-agent SHA-256<input id="reviewedMsiGuestHash" class="mono" type="text" spellcheck="false" autocomplete="off" maxlength="64"></label>
         </div>
         <button id="openMsiDiscovery" class="primary" type="button" disabled>Open install discovery</button>
-        <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open operator session</button>
+        <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open application test</button>
         <p id="reviewedMsiStatus" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
@@ -89,10 +89,24 @@
             <tbody id="msiDiscoveryCandidates"></tbody>
           </table></div>
           <section id="msiExportPanel" class="hidden" aria-labelledby="msiExportHeading">
-            <h4 id="msiExportHeading">Export a replay package</h4>
-            <p>Choose a measured executable and what the replay package should check. Export copies the MSI and projects; it does not run or approve them.</p>
+            <h4 id="msiExportHeading">Test installed application</h4>
+            <p>The installation Sandbox has already been removed. AIW will prepare a fresh Sandbox to reinstall the same measured MSI and launch the selected executable. Review and Start remain separate.</p>
             <div class="field-grid">
               <label class="field">Measured executable<select id="msiExportEntry"></select></label>
+              <label class="field">Test type<select id="msiTestMode"><option value="openAndClose">Open and close (basic check)</option><option value="useItMyself">Use it myself</option></select></label>
+              <label class="field">Operator identity<input id="msiTestOperator" autocomplete="off" spellcheck="false"></label>
+              <div id="msiTestInteractive" class="hidden">
+                <label class="field">Minutes to use the app<input id="msiTestMinutes" type="number" min="0.5" max="10" step="0.5" value="2"></label>
+                <label class="field">What will you try?<input id="msiTestTask" maxlength="256" autocomplete="off" placeholder="For example, open a document and try editing it"></label>
+                <p class="helper">Use the app in the Sandbox and close it before the time limit. AIW observes the window, process exit and cleanup, not whether the intended task succeeded.</p>
+              </div>
+            </div>
+            <button id="prepareMsiTest" class="primary" type="button" disabled>Prepare test for review</button>
+            <p id="msiTestStatus" role="status"></p>
+            <details class="advanced">
+              <summary>Export a replay package instead</summary>
+              <p>Export copies the measured MSI and projects; it does not run or approve them.</p>
+              <div class="field-grid">
               <label class="field">Original MSI<div class="input-action"><input id="msiExportInstaller" readonly><button type="button" id="chooseExportInstaller" class="secondary">Choose MSI</button></div></label>
               <label class="field">Launch check<select id="msiExportMode"><option value="openAndClose">Open and close (basic check)</option><option value="custom">Use my own project</option></select></label>
               <p id="msiExportBasicDetails" class="helper">Open the selected executable without arguments. Wait for its window, request a normal close, and check for exit code 0. This does not test what the app does.</p>
@@ -104,6 +118,7 @@
             <button id="msiExportButton" class="primary" type="button" disabled>Export replay package</button>
             <p id="msiExportStatus" role="status"></p>
             <button id="msiExportReview" class="secondary hidden" type="button">Open in package review</button>
+            </details>
           </section>
           <p class="helper">The scan covers registered executable file key paths under Program Files. Shortcuts and other installed files fall outside its scope.</p>
         </div>
@@ -111,7 +126,9 @@
           <div class="result-grid">
             <div class="result-fact"><span>Session outcome</span><strong id="reviewedMsiOutcome"></strong></div>
             <div class="result-fact"><span>Historical cleanup</span><strong id="reviewedMsiCleanup"></strong></div>
-            <div class="result-fact"><span>Guest-local document edit</span><strong id="reviewedMsiEditStatus"></strong></div>
+            <div class="result-fact" id="reviewedMsiDocumentFact"><span>Guest-local document edit</span><strong id="reviewedMsiEditStatus"></strong></div>
+            <div class="result-fact hidden" id="reviewedMsiTaskFact"><span>Requested task (not measured)</span><strong id="reviewedMsiTask"></strong></div>
+            <div class="result-fact hidden" id="reviewedMsiLimitFact"><span>Operator session limit</span><strong id="reviewedMsiLimit"></strong></div>
           </div>
           <div id="reviewedMsiEdit" class="result-grid hidden">
             <div class="result-fact"><span>Observed initial SHA-256</span><strong id="reviewedMsiInitialHash" class="mono"></strong></div>
@@ -360,7 +377,7 @@
     <section class="card advanced-card" aria-labelledby="legacy-workflows-title">
       <details>
         <summary id="legacy-workflows-title">Legacy lab workflows</summary>
-        <p class="notice">These older lab controls are not the general assessment or packaging path. Use the application assessment or replay controls above for your own app.</p>
+        <p class="notice">These older lab controls are not the general assessment or packaging path. Named fixed application execution requires its matching historical bundle; current neutral bundles do not include those named assets. Historical results and recovery remain available for matching retained workflows. Use the application assessment or replay controls for your own app.</p>
         <section aria-labelledby="package-title">
           <div class="card-heading"><div><p class="eyebrow">Legacy lab</p><h2 id="package-title">Build a fixed Sandbox bundle</h2></div><span class="step-mark">No execution</span></div>
           <p class="section-intro">These bundles are tied to the old lab fixtures. Creating one does not install the application or prove compatibility.</p>

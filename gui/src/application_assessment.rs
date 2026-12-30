@@ -551,13 +551,13 @@ pub fn run_with_gate(
 }
 
 #[derive(Debug)]
-enum AssessmentDispatch {
+pub(crate) enum AssessmentDispatch {
     ApprovalDeclined,
     StartDeclined,
     Attempted(Result<()>),
 }
 
-fn dispatch_with_gate(
+pub(crate) fn dispatch_with_gate(
     gate: &dyn ApprovalGate,
     review: &ApprovalReview,
     start: impl FnOnce() -> Result<()>,

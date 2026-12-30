@@ -846,10 +846,29 @@ pub fn report_windows_sandbox_reviewed_msi_operator_session(
     )
 }
 
+/// Read-only verification of any reviewed generic MSI launch, including basic
+/// open-and-close, operator sessions and settled unsuccessful attempts.
+#[cfg(windows)]
+pub fn report_windows_sandbox_reviewed_msi_launch(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_guest_agent_sha256: &str,
+) -> Result<WsbMsiRunReport, RunnerError> {
+    report_windows_sandbox_msi_run_bound(
+        root,
+        run_id,
+        project,
+        expected_guest_agent_sha256,
+        MsiRunReportScope::ReviewedLaunch,
+    )
+}
+
 #[cfg(windows)]
 pub(crate) enum MsiRunReportScope<'a> {
     Any,
     ReviewedOperatorSession,
+    ReviewedLaunch,
     Bundle(
         &'a aiw_probe::ApplicationFileImportReceipt,
         &'a aiw_provider_wsb::CompiledMsiScenario,
@@ -954,6 +973,11 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         {
             return Err(RunnerError::Receipt(
                 "run does not use a reviewed MSI operator session".into(),
+            ));
+        }
+        MsiRunReportScope::ReviewedLaunch if !msi.scenario.is_reviewed_launch() => {
+            return Err(RunnerError::Receipt(
+                "run does not use a reviewed MSI launch".into(),
             ));
         }
         MsiRunReportScope::Bundle(receipt, scenario) => {

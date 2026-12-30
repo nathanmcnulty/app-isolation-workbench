@@ -23,6 +23,10 @@ pub fn load_report(
 pub struct ReviewedMsiSession {
     run_id: String,
     cleanup_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_limit_seconds: Option<u32>,
     #[serde(flatten)]
     observation: ReviewedMsiObservation,
 }
@@ -34,6 +38,9 @@ pub struct ReviewedMsiSession {
     rename_all_fields = "camelCase"
 )]
 enum ReviewedMsiObservation {
+    BasicClose {
+        launch_exit_code: i32,
+    },
     InteractiveSession {
         launch_exit_code: i32,
         document_edit: Option<ObservedDocumentEdit>,
@@ -203,7 +210,10 @@ pub fn load_reviewed_msi_session(
     let (workspace, project) = hold_msi_inputs(workspace, run_id, project, guest_agent_sha256)?;
     let project_document = application_assessment::read_assessment_project(project.resolved_path())
         .map_err(|error| format!("{error:#}"))?;
-    let report = aiw_runner::report_windows_sandbox_reviewed_msi_operator_session(
+    let requested_task =
+        aiw_admin_workflow::msi_replay_package::requested_operator_task(&project_document)
+            .map(str::to_owned);
+    let report = aiw_runner::report_windows_sandbox_reviewed_msi_launch(
         workspace.resolved_path(),
         run_id,
         &project_document,
@@ -214,6 +224,11 @@ pub fn load_reviewed_msi_session(
         WsbMsiRunReport::InteractiveSession(report) => Ok(ReviewedMsiSession {
             run_id: report.run_id,
             cleanup_verified: report.recorded_cleanup_verified,
+            requested_task: requested_task.filter(|_| {
+                report.scenario.scenario_id
+                    == aiw_admin_workflow::msi_replay_package::GUIDED_MSI_LAUNCH_SCENARIO
+            }),
+            session_limit_seconds: Some(report.session_limit_seconds),
             observation: ReviewedMsiObservation::InteractiveSession {
                 launch_exit_code: report.scenario.launch_exit_code,
                 document_edit: report
@@ -242,14 +257,34 @@ pub fn load_reviewed_msi_session(
             Ok(ReviewedMsiSession {
                 run_id: report.run_id,
                 cleanup_verified: report.recorded_cleanup_verified,
+                requested_task: requested_task
+                    .filter(|_| report.interactive_session_seconds.is_some()),
+                session_limit_seconds: report.interactive_session_seconds,
                 observation: ReviewedMsiObservation::UnsuccessfulAttempt {
                     outcome_recorded: report.outcome,
                     diagnostic,
                 },
             })
         }
+        WsbMsiRunReport::CompletedAssessment(report)
+            if report.scenario.process_observed
+                && report.scenario.process_closed
+                && report.scenario.graceful_close_requested
+                && report.scenario.install_exit_code == 0
+                && report.scenario.launch_exit_code == 0 =>
+        {
+            Ok(ReviewedMsiSession {
+                run_id: report.run_id,
+                cleanup_verified: report.recorded_cleanup_verified,
+                requested_task: None,
+                session_limit_seconds: None,
+                observation: ReviewedMsiObservation::BasicClose {
+                    launch_exit_code: report.scenario.launch_exit_code,
+                },
+            })
+        }
         WsbMsiRunReport::CompletedAssessment(_) => {
-            Err("The retained run has no reviewed MSI operator session.".into())
+            Err("The retained run has no completed reviewed MSI open-and-close evidence.".into())
         }
     }
 }

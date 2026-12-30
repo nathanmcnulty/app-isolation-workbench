@@ -578,6 +578,25 @@ mod desktop {
     }
 
     #[tauri::command]
+    fn prepare_reviewed_msi_launch(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        inputs: aiw_desktop::msi_launch::MsiLaunchInputs,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Reviewed MSI application test".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::msi_launch::run(inputs, &gate)
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn compare_retained_assessments(
         baseline_workspace: PathBuf,
         baseline_run_id: String,
@@ -1654,6 +1673,7 @@ mod desktop {
                 prepare_portable_replay,
                 prepare_msi_replay,
                 prepare_new_msi,
+                prepare_reviewed_msi_launch,
                 review_replay_packages,
                 review_portable_msix,
                 build_portable_msix,

@@ -14,6 +14,8 @@ Payloads and generated packages remain outside the repository and AIW distributi
 
 Select **Assess a Windows installer**, choose a known x64 MSI (architecture is declared, not detected) and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Current-user scope tests registration only. Machine scope can also report eligible executable key paths. Neither launches the installed app. After a verified install-only run, select **View install results** to reopen that run's evidence without re-entering its location. This checks the evidence again; it does not repeat the installation. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
 
+From the verified machine install Results, select **Test installed application** and choose one measured executable. Choose **Open and close (basic check)** or **Use it myself** (30–600 seconds), including a short description of the task you intend to try. Preparation reopens the original verified install result, checks the measured executable and original staged MSI and guest agent, and creates a fresh Sandbox launch plan. The original Sandbox is not reused. An older run without its original staged inputs must be replaced by a fresh install assessment. Review the actual plan and approve it; only separate **Start** installs and launches the application. In manual-use mode, perform your intended task in the Sandbox and close the application normally before the displayed limit. The result distinguishes observed window/exit and verified cleanup from the requested task, which is an operator instruction, not an independently measured result. General compatibility and effective isolation are not established. Keep the generated `launch.jsn`, workspace and agent pin to reopen application-test evidence. Advanced replay export remains available for a separately authored project.
+
 ## Review a machine MSI install
 
 On Windows, use the existing `application import --kind msi` command to create
@@ -239,7 +241,7 @@ and retained reports under `C:\aiw\reviewed-msi-document-bbb0d4a-tools-r1`.
 On the original Windows host, go to **Results** and choose **Open a retained
 MSI report**. Select the workspace from preparation and the
 original JSON or YAML project. Enter the run ID and the independently enrolled
-guest-agent SHA-256. Choose **Open operator session** to verify the protected
+guest-agent SHA-256. Choose **Open application test** to verify the protected
 records through the same verifier as `run report-wsb-msi-run`.
 
 A completed operator session shows window readiness, natural exit and

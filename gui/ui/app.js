@@ -512,6 +512,8 @@
     const paths = new Map();
     const entry = $("msiExportEntry"), scenario = $("msiExportScenario"), folder = $("msiExportName");
     const mode = $("msiExportMode"), exportButton = $("msiExportButton");
+    const testMode = $("msiTestMode"), testMinutes = $("msiTestMinutes"), testTask = $("msiTestTask"), testOperator = $("msiTestOperator");
+    const testButton = $("prepareMsiTest");
     function clearExport() {
       revision++;
       exported = null;
@@ -537,6 +539,16 @@
       exportButton.disabled = !invoke || busy || !source || !entry.value ||
         !(basic || (custom && paths.get("msiExportProject") && scenario.value.trim())) ||
         !folder.value.trim() || !paths.get("msiExportInstaller") || !paths.get("msiExportParent");
+      const interactive = testMode.value === "useItMyself";
+      show("msiTestInteractive", interactive);
+      const locked = !invoke || busy || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
+        !["idle","completed","cancelled","failed"].includes(state.current?.phase);
+      for (const field of [testMode, testMinutes, testTask, testOperator]) field.disabled = !!locked || !source;
+      const seconds = Number(testMinutes.value) * 60;
+      testButton.disabled = !!locked || !source || !entry.value || !testOperator.value.trim() ||
+        !["openAndClose","useItMyself"].includes(testMode.value) ||
+        (interactive && (!Number.isSafeInteger(seconds) || seconds < 30 || seconds > 600 ||
+          !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256));
       run.disabled = hash.disabled = !invoke || busy;
       discovery.disabled = open.disabled = !invoke || busy || !ready();
     }
@@ -551,13 +563,20 @@
       entry.replaceChildren();
       entry.value = scenario.value = folder.value = "";
       mode.value = "openAndClose";
+      testMode.value = "openAndClose";
+      testMinutes.value = "2";
+      testTask.value = "";
+      text("msiTestStatus", "");
       show("msiExportPanel", false);
       $("msiDiscoveryCandidates").replaceChildren();
       for (const id of ["Product", "Installer", "Registration", "CurrentUserRegistration", "Cleanup", "Scan"]) text("msiDiscovery" + id, "");
       show("reviewedMsiResult", false);
       show("reviewedMsiEdit", false);
       show("reviewedMsiDiagnostic", false);
-      for (const id of ["Outcome", "Cleanup", "EditStatus", "InitialHash", "SavedHash", "Diagnostic"]) {
+      show("reviewedMsiTaskFact", false);
+      show("reviewedMsiLimitFact", false);
+      show("reviewedMsiDocumentFact", true);
+      for (const id of ["Outcome", "Cleanup", "EditStatus", "InitialHash", "SavedHash", "Diagnostic", "Task", "Limit"]) {
         text("reviewedMsi" + id, "");
       }
       text(status, "");
@@ -598,6 +617,17 @@
     for (const field of [entry, mode, scenario, folder]) {
       field.addEventListener("input", () => { clearExport(); controls(); });
     }
+    for (const field of [entry, testMode, testMinutes, testTask, testOperator]) {
+      field.addEventListener("input", () => { text("msiTestStatus", ""); controls(); });
+    }
+    testButton.addEventListener("click", () => withControls(testButton, async () => {
+      const check = testMode.value === "useItMyself"
+        ? {type:"useItMyself", timeoutSeconds: Number(testMinutes.value) * 60, task:testTask.value.trim()}
+        : {type:"openAndClose"};
+      const inputs = {...source, entryPoint:entry.value, check, operator:testOperator.value.trim()};
+      text("msiTestStatus", "Preparing a fresh Sandbox test for review. Nothing has started.");
+      await action("prepare_reviewed_msi_launch", { inputs }, "msiTestStatus");
+    }));
     exportButton.addEventListener("click", () => withControls(exportButton, async () => {
       clearExport();
       const launch = mode.value === "custom"
@@ -703,6 +733,7 @@
           return option;
         }));
         if (count > 1) entry.selectedIndex = -1;
+        if (!testOperator.value.trim()) testOperator.value = value("newMsiOperator") || value("replayHandoffOperator") || value("assessmentOperator");
         show("msiExportPanel", true);
       }
       show("msiDiscoveryResult", true);
@@ -723,23 +754,30 @@
       discovery.focus();
       return verifyDiscovery({ workflowId: state.current.workflowId, workspace: result.workspace, locator });
     });
-    openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI operator session…", result => {
-      if (result.outcome !== "interactiveSession" && result.outcome !== "unsuccessfulAttempt") {
+    openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI application test…", result => {
+      if (!["interactiveSession","basicClose","unsuccessfulAttempt"].includes(result.outcome)) {
         throw new Error("The returned report has an unrecognized session outcome.");
       }
       const interactive = result.outcome === "interactiveSession";
       const edit = interactive ? result.documentEdit : null;
+      const basic = result.outcome === "basicClose";
       text("reviewedMsiOutcome", interactive
         ? "Window observed. Natural exit code " + result.launchExitCode + "."
+        : basic ? "Process observed. Normal close and exit code " + result.launchExitCode + ". Application functionality not measured."
         : result.outcomeRecorded === "cancelled" ? "Cancelled attempt" : "Failed attempt");
       text("reviewedMsiCleanup", result.cleanupVerified ? "Verified" : "Unverified");
+      show("reviewedMsiDocumentFact", !!edit || (!basic && !result.requestedTask));
+      show("reviewedMsiTaskFact", !!result.requestedTask);
+      text("reviewedMsiTask", result.requestedTask || "");
+      show("reviewedMsiLimitFact", Number.isSafeInteger(result.sessionLimitSeconds) && result.sessionLimitSeconds > 0);
+      text("reviewedMsiLimit", result.sessionLimitSeconds ? String(result.sessionLimitSeconds) + " seconds" : "");
       text("reviewedMsiEditStatus", edit ? "Saved bytes matched the approved edit" : "No accepted edit measurement");
       if (edit) {
         text("reviewedMsiInitialHash", edit.initialSha256);
         text("reviewedMsiSavedHash", edit.savedSha256);
         show("reviewedMsiEdit", true);
       }
-      if (!interactive && result.diagnostic) {
+      if (!interactive && !basic && result.diagnostic) {
         const label = result.diagnostic.receiptBound ? "Receipt-bound guest diagnostic" : "Unverified guest diagnostic";
         text("reviewedMsiDiagnostic", label + "\n" + result.diagnostic.summary);
         show("reviewedMsiDiagnostic", true);
@@ -749,6 +787,7 @@
     });
     if (!invoke) text(status, "Open the desktop application to verify retained MSI reports.");
     controls();
+    return controls;
   }
 
   async function choose(target, inputId) {
@@ -811,6 +850,7 @@
     updateNewMsiControls();
     updateAssessmentControls();
     updateAssessmentComparisonControls();
+    updateRetainedMsiControls();
     const phase = snapshot ? snapshot.phase : "idle";
     const editable = ["idle", "cancelled", "failed", "completed"].includes(phase);
     const pending = ["preparing", "review", "approved"].includes(phase);
@@ -940,6 +980,31 @@
         ].join("\n"),
         changes: approval.trustDeltas.join("\n\n"),
         lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
+      };
+    }
+    if (recipe?.schemaVersion === "aiw.dev/msi-launch-review/v0alpha1") {
+      const {entryPoint, launchMode, installTimeoutSeconds, processWaitTimeoutSeconds, interactiveSessionSeconds, operatorTask} = recipe;
+      if (!approval.trustDeltas.length || typeof entryPoint !== "string" || !entryPoint ||
+          !["openAndClose","useItMyself"].includes(launchMode) ||
+          !Number.isSafeInteger(installTimeoutSeconds) || installTimeoutSeconds <= 0 ||
+          !Number.isSafeInteger(processWaitTimeoutSeconds) || processWaitTimeoutSeconds <= 0) return null;
+      const interactive = launchMode === "useItMyself";
+      if (interactive ? (!Number.isSafeInteger(interactiveSessionSeconds) ||
+          interactiveSessionSeconds < 30 || interactiveSessionSeconds > 600 ||
+          typeof operatorTask !== "string" || !operatorTask.trim()) :
+          (interactiveSessionSeconds != null || operatorTask != null)) return null;
+      return {
+        execution: [
+          "Install the same reviewed MSI in a fresh disposable Windows Sandbox with networking blocked. The earlier Sandbox is not reused.",
+          "Install as an administrator inside the Sandbox; the installer has up to " + installTimeoutSeconds + " seconds.",
+          "Launch the measured executable as an ordinary user, with no arguments: " + entryPoint,
+          "Wait up to " + processWaitTimeoutSeconds + " seconds for the application process.",
+          interactive
+            ? "Use the application yourself and close it within " + interactiveSessionSeconds + " seconds. Requested task (not independently measured): " + operatorTask
+            : "Request a normal close and check natural exit code 0. Application functionality is not measured.",
+        ].join("\n"),
+        changes: approval.trustDeltas.join("\n\n"),
+        lifetime: "The Sandbox and installation are temporary. Retained evidence stays on this computer. This does not export a package or establish effective isolation.",
       };
     }
     const plan = recipe?.assessment;
@@ -1196,6 +1261,6 @@
   const updateNewMsiControls = setupNewMsi();
   const updateAssessmentControls = setupAssessmentPreview();
   const updateAssessmentComparisonControls = setupAssessmentComparison();
-  setupRetainedMsiResults();
+  const updateRetainedMsiControls = setupRetainedMsiResults();
   setInterval(poll, 1000); setInterval(elapsed, 1000); poll();
 }());
