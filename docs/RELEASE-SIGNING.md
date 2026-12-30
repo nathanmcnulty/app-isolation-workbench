@@ -124,7 +124,7 @@ handoff scripts before executing the verifier, then checks the fixed packaged
 executables/verifier and exported handoff scripts. Its distribution record lists
 only the signed files; complete-package authenticity remains `notEstablished`
 because project assets, receipt, and archive are not publisher-signed. Independently
-supplied archive/receipt hashes bind their exact contents. The current `aiw.dev/desktop-package/v0alpha3` receipt requires `aiw-msix-worker.exe` and binds its exact digest in the closed file roster. Historical v0alpha1/v0alpha2 receipts keep their original inventories and hashes. Default unsigned/historical handoffs retain their existing claim boundary. The existing publication pause is unchanged. CI runs unsigned-signature and
+supplied archive/receipt hashes bind their exact contents. The current `aiw.dev/desktop-package/v0alpha3` receipt requires `aiw-msix-worker.exe` and binds its exact digest in the closed file roster. Historical v0alpha1/v0alpha2 receipts keep their original inventories and hashes. Use the matching archive/verifier pair; a newer signed archive script paired with an older verifier that cannot report its verified package schema refuses rather than skipping a signature. Default unsigned/historical handoffs retain their existing claim boundary. The existing publication pause is unchanged. CI runs unsigned-signature and
 build-record-drift refusal controls alongside the existing receipt/archive tests.
 Full signed candidate execution remains unproven until this workflow is merged,
 run, downloaded, and tested on the supported disposable VM.

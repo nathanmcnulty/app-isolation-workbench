@@ -133,6 +133,7 @@ try {
             $null = Assert-AiwBuildStoragePolicy -RepositoryRoot $repoRoot
             & cargo +stable build --manifest-path ([IO.Path]::GetFullPath($guiManifest)) --locked --release --target $targetTriple | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'release aiw-desktop build failed' }
+            $null = Assert-AiwBuildStoragePolicy -RepositoryRoot $repoRoot
             & cargo +stable build --locked --release --target $targetTriple -p aiw-msix-worker | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'release aiw-msix-worker build failed' }
         }

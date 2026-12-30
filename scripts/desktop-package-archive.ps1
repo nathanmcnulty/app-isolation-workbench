@@ -88,6 +88,16 @@ function Verify-Package([string]$Root) {
     $result = & $verifier -PackageRoot $Root -ReceiptSha256 $ReceiptSha256 -SourceRevision $SourceRevision | ConvertFrom-Json
     if ($result.exactInventory -ne $true) { throw 'Desktop package inventory did not verify' }
     if ($RequirePublisherSignature) {
+        # Match the verifier's reported schema to the actual receipt. An older
+        # signed sidecar without this field must not downgrade the signed roster.
+        $receiptFile = Open-PackageFile $Root 'receipt.json'
+        try {
+            if ($receiptFile.Length -gt 1MB) { throw 'Package receipt exceeds the bounded contract' }
+            $reader = [IO.StreamReader]::new($receiptFile)
+            try { $schema = ($reader.ReadToEnd() | ConvertFrom-Json).schemaVersion } finally { $reader.Dispose() }
+        } finally { $receiptFile.Dispose() }
+        if ($schema -cnotin @('aiw.dev/desktop-package/v0alpha1','aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3') -or
+            $result.packageSchemaVersion -cne $schema) { throw 'Signed handoff requires a matching verifier that reports the package schema' }
         $script:signedPackagePaths = @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1',
             'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
             'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe')

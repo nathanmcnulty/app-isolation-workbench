@@ -172,6 +172,18 @@ try {
         $reject=$null
         try { & $testTool -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $workerRefusal -RequirePublisherSignature | Out-Null } catch { $reject=$_.Exception.Message }
         if ($reject -notlike '*requires valid timestamped Authenticode*' -or $probePaths -cnotcontains 'aiw-msix-worker.exe' -or (Test-Path -LiteralPath $workerRefusal)) { throw 'Signed handoff omitted worker signature enforcement' }
+        # Model a signed verifier of the previous result shape, an unknown
+        # schema, and a verifier/receipt disagreement. None can downgrade the checks.
+        foreach ($version in @($null,'aiw.dev/desktop-package/v0alpha4','aiw.dev/desktop-package/v0alpha2')) {
+            $legacyResult=@{exactInventory=$true}
+            if ($null -ne $version) { $legacyResult.packageSchemaVersion=$version }
+            $json=$legacyResult|ConvertTo-Json -Compress
+            [IO.File]::WriteAllText((Join-Path $sidecarRoot 'verify-desktop-package.ps1'),("'"+$json+"'"))
+            $probePaths.Clear()
+            $reject=$null
+            try { & $testTool -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $workerRefusal -RequirePublisherSignature | Out-Null } catch { $reject=$_.Exception.Message }
+            if ($reject -notlike '*matching verifier that reports the package schema*' -or $probePaths -ccontains 'aiw.exe' -or (Test-Path -LiteralPath $workerRefusal)) { throw 'Schema ambiguity accepted by signature policy' }
+        }
     } finally {
         Remove-Item -LiteralPath Function:Get-AuthenticodeSignature -ErrorAction SilentlyContinue
         if ((Split-Path -Parent $sidecarRoot) -ine ([IO.Path]::GetTempPath()).TrimEnd('\') -or -not $sidecarRoot.StartsWith($root + '-', [StringComparison]::OrdinalIgnoreCase) -or (Get-ChildItem -LiteralPath $sidecarRoot -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) { throw 'Unexpected sidecar fixture cleanup target' }
@@ -224,6 +236,22 @@ try {
     $v2=& $verifier -PackageRoot $root -ReceiptSha256 $historical2.hash -SourceRevision $sourceRevision | ConvertFrom-Json
     if (!$v2.exactInventory -or $v2.packageSchemaVersion -cne 'aiw.dev/desktop-package/v0alpha2') { throw 'Historical v0alpha2 desktop package did not verify' }
     & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $historical2.hash -SourceRevision $sourceRevision
+    & {
+        # A legacy v0alpha2 signed package still needs all three historical
+        # guest signatures; an invalid Bambu guest must prevent export.
+        $paths=[Collections.Generic.List[string]]::new()
+        function Get-AuthenticodeSignature {
+            param([string]$LiteralPath)
+            $paths.Add($LiteralPath)
+            $certificate=[pscustomobject]@{}
+            $certificate | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value { param($type,$issuer) 'Nathan McNulty' }
+            [pscustomobject]@{ Status=$(if($LiteralPath -match 'bambu-studio.*aiw-guest-agent\.exe$'){'NotSigned'}else{'Valid'}); SignatureType='Authenticode';SignerCertificate=$certificate;TimeStamperCertificate=$certificate }
+        }
+        $legacyRefusal=$root+'-legacy-bambu-refusal'
+        $reject=$null
+        try { & (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $historical2.hash -SourceRevision $sourceRevision -OutputDirectory $legacyRefusal -RequirePublisherSignature | Out-Null } catch { $reject=$_.Exception.Message }
+        if ($reject -notlike '*requires valid timestamped Authenticode*' -or @($paths|Where-Object {$_ -match 'bambu-studio.*aiw-guest-agent\.exe$'}).Count -ne 1 -or @($paths|Where-Object {$_ -match 'aiw-msix-worker\.exe$'}).Count -ne 0 -or (Test-Path -LiteralPath $legacyRefusal)) { throw 'Historical v0alpha2 signed roster was not preserved' }
+    }
     [IO.File]::WriteAllBytes($workerPath,$workerBytes)
     $extraWorker=Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $extraWorker.hash -SourceRevision $sourceRevision } 'historical receipt relabeled with extra worker'
