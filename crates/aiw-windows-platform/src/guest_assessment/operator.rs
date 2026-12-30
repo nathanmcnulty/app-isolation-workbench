@@ -32,7 +32,7 @@ use windows::{
     core::PWSTR,
 };
 
-fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
+pub(super) fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
     let mut process_session = 0;
     if pid == 0 {
         return Err("operator process identity absent".into());
@@ -61,7 +61,7 @@ fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
     }
     Ok((process_session, token_session))
 }
-fn observe_held_process(
+pub(super) fn observe_held_process(
     handle: &OwnedHandle,
     image: &HeldApplicationFile,
     agent_session: u32,
@@ -240,14 +240,24 @@ pub fn execute_portable_operator_session(
                 Ok(())
             };
             let (application, token) = if let Some(owned) = profile.as_ref() {
-                GuestProcess::start_restricted_operator_checked(
-                    &fact.canonical_path,
-                    &request.session.arguments,
+                super::operator_broker::launch(
                     &user,
-                    owned.sid.0,
+                    request,
+                    owned,
+                    agent_session,
+                    &mut agent_hold,
                     deadline,
                     check,
                 )
+                .map_err(|error| {
+                    if error.cleanup_proven {
+                        // No running target or helper remains. It is now safe
+                        // to tear down the exact user/profile, without claiming
+                        // a target job observation for an uncreated process.
+                        started = false;
+                    }
+                    error.message
+                })?
             } else {
                 GuestProcess::start_standard_user_checked(
                     &fact.canonical_path,
@@ -255,8 +265,8 @@ pub fn execute_portable_operator_session(
                     &user,
                     check,
                 )
-            }
-            .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+            };
             let outcome = (|| -> Result<()> {
                 let initial = initial.ok_or("missing measured target before resume")?;
                 if initial.token != token || initial.process_id != application.process_id() {

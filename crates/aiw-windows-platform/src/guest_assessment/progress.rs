@@ -26,7 +26,7 @@ use windows::{
 };
 const DIRECTORY_MASKS: [u32; 8] = [2, 4, 0x40, 0x10000, 0x10, 0x100, 0x40000, 0x80000];
 const FILE_MASKS: [u32; 7] = [2, 4, 0x10, 0x100, 0x10000, 0x40000, 0x80000];
-pub(crate) fn effective_sid() -> Result<String> {
+pub(super) fn effective_sid() -> Result<String> {
     let mut token = HANDLE::default();
     unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token) }
         .map_err(|e| e.to_string())?;

@@ -115,8 +115,12 @@ enum ControlRole {
     Rejected,
     Fixture(String),
     Launcher,
+    RestrictedOperatorLauncher,
 }
 fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
+    if args == [std::ffi::OsString::from("--restricted-operator-launcher")] {
+        return ControlRole::RestrictedOperatorLauncher;
+    }
     if args == [std::ffi::OsString::from("--paired-control-launcher")] {
         return ControlRole::Launcher;
     }
@@ -128,10 +132,9 @@ fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
             _ => ControlRole::Rejected,
         };
     }
-    if args
-        .iter()
-        .any(|s| s == "--mode" || s == "--paired-control-launcher")
-    {
+    if args.iter().any(|s| {
+        s == "--mode" || s == "--paired-control-launcher" || s == "--restricted-operator-launcher"
+    }) {
         ControlRole::Rejected
     } else {
         ControlRole::None
@@ -150,6 +153,9 @@ fn restrict_role_executable(path: Option<&Path>, role: ControlRole) -> ControlRo
         ControlRole::None => r"C:\AIW\Tools\aiw-guest-agent.exe",
         ControlRole::Fixture(_) => r"C:\AIW\Control\aiw-control-fixture.exe",
         ControlRole::Launcher => r"C:\AIW\Control\aiw-control-appcontainer.exe",
+        ControlRole::RestrictedOperatorLauncher => {
+            r"C:\AIW\Assessment\OperatorLauncher\launcher.exe"
+        }
         ControlRole::Rejected => return ControlRole::Rejected,
     };
     if path.eq_ignore_ascii_case(expected) {
@@ -164,6 +170,11 @@ fn run_fixed_control_role(role: ControlRole) -> Result<ExitCode> {
         ControlRole::Fixture(mode) => {
             aiw_windows_platform::validate_fixed_paired_fixture_role(&mode)?;
             Ok(aiw_control_fixture::control_main())
+        }
+        ControlRole::RestrictedOperatorLauncher => {
+            aiw_windows_platform::execute_fixed_restricted_operator_launcher()
+                .map_err(anyhow::Error::msg)?;
+            Ok(ExitCode::SUCCESS)
         }
         ControlRole::Launcher => {
             let result = aiw_windows_platform::execute_fixed_paired_control_launcher()?;
@@ -1602,6 +1613,39 @@ mod tests {
         ] {
             assert_eq!(classify_control_role(&os(&args)), ControlRole::Rejected);
         }
+        assert_eq!(
+            classify_control_role(&os(&["--restricted-operator-launcher"])),
+            ControlRole::RestrictedOperatorLauncher
+        );
+        assert_eq!(
+            classify_control_role(&os(&["--restricted-operator-launcher", "extra"])),
+            ControlRole::Rejected
+        );
+        assert_eq!(
+            restrict_role_executable(
+                Some(Path::new(
+                    r"C:\AIW\Assessment\OperatorLauncher\launcher.exe"
+                )),
+                ControlRole::RestrictedOperatorLauncher
+            ),
+            ControlRole::RestrictedOperatorLauncher,
+        );
+        assert_eq!(
+            restrict_role_executable(
+                Some(Path::new(r"C:\AIW\Tools\aiw-guest-agent.exe")),
+                ControlRole::RestrictedOperatorLauncher
+            ),
+            ControlRole::Rejected
+        );
+        assert_eq!(
+            restrict_role_executable(
+                Some(Path::new(
+                    r"C:\AIW\Assessment\OperatorLauncher\launcher.exe"
+                )),
+                ControlRole::None
+            ),
+            ControlRole::Rejected
+        );
         assert_eq!(
             classify_control_role(&os(&["--paired-control-launcher"])),
             ControlRole::Launcher

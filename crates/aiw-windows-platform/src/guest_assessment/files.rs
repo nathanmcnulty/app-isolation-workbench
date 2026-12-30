@@ -282,6 +282,11 @@ pub(super) struct AgentHold {
     _mapped: MappedFile,
 }
 impl AgentHold {
+    pub(super) fn copy_to(&mut self, output: &mut File) -> Result<()> {
+        self._mapped.copy(output)?;
+        output.sync_all().map_err(|error| error.to_string())?;
+        self.revalidate()
+    }
     pub(super) fn revalidate(&mut self) -> Result<()> {
         self._mapped.verify()
     }
