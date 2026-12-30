@@ -15,7 +15,10 @@ fn build_fixed_x86_signed_candidate() -> Result<()> {
     let manifest = held.manifest().clone();
     if manifest.entries.len() != 1
         || manifest.entries[0].relative_path != "control.exe"
-        || held.execution_architecture("control.exe")? != ApplicationArchitecture::X86
+        || held
+            .execution_architecture("control.exe")
+            .map_err(anyhow::Error::msg)?
+            != ApplicationArchitecture::X86
     {
         bail!("Fixed x86 test-only application inventory differs");
     }
