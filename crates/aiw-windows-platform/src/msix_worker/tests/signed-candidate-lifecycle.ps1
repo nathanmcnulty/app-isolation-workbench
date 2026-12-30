@@ -1,3 +1,5 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 function Assert-Fails([scriptblock]$Action) {

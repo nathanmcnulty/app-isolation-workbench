@@ -15,6 +15,15 @@ const REQUEST_LIMIT: u64 = 4 * 1024 * 1024;
 const RECEIPT_LIMIT: u64 = 256 * 1024;
 const POWERSHELL: &str = aiw_probe::powershell::POWERSHELL_EXECUTABLE;
 
+fn worker_fragment(source: &str) -> &str {
+    // Standalone files declare the repository's exact Core baseline. The
+    // combined command asserts that runtime once, preserving fragment bodies.
+    source
+        .strip_prefix("#Requires -Version 7.6\n#Requires -PSEdition Core\n")
+        .or_else(|| source.strip_prefix("#Requires -Version 7.6\r\n#Requires -PSEdition Core\r\n"))
+        .expect("stable Core fragment header")
+}
+
 fn program() -> String {
     // Reuse the existing native observation helpers, not their historical
     // fixed direct-executable launch class.
@@ -50,9 +59,9 @@ if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count -ne 0) {
         "$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n{}\n{}\n",
         native,
         activation,
-        include_str!("msix_worker/signed-candidate-archive.ps1"),
-        include_str!("msix_worker/signed-candidate-functions.ps1"),
-        include_str!("msix_worker/signed-candidate-lifecycle.ps1"),
+        worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
+        worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
+        worker_fragment(include_str!("msix_worker/signed-candidate-lifecycle.ps1")),
     )
 }
 
@@ -213,9 +222,11 @@ mod tests {
     fn archive_intent_and_owned_exit_regressions() {
         let script = format!(
             "{}\n{}\n{}",
-            include_str!("msix_worker/signed-candidate-archive.ps1"),
-            include_str!("msix_worker/signed-candidate-functions.ps1"),
-            include_str!("msix_worker/tests/signed-candidate-lifecycle.ps1")
+            worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
+            worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
+            worker_fragment(include_str!(
+                "msix_worker/tests/signed-candidate-lifecycle.ps1"
+            ))
         );
         let mut command = std::process::Command::new(crate::powershell::test_executable());
         command.args([

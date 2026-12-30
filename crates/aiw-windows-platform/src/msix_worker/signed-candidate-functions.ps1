@@ -1,3 +1,5 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
 # Pure acceptance and owned-handle cleanup, also exercised by inert tests.
 function Test-AiwBasicActivationPassed($Result,[bool]$RuntimeMatched){
  $RuntimeMatched -and $Result.activation.status -ceq 'runtimeObserved' -and

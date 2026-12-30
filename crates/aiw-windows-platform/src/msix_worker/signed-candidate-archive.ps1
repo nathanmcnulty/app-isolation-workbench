@@ -1,3 +1,5 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
 # Read only verified logical parts. Never extract or execute archive members.
 function Assert-AiwReviewedSignedArchive([string]$Path,$Request) {
  $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
