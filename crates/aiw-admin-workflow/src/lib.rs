@@ -24,6 +24,8 @@ pub mod msi_replay_package;
 pub mod msix;
 pub mod packaging;
 pub mod paired;
+#[cfg(windows)]
+pub mod portable_msix;
 pub mod sevenzip;
 
 const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
