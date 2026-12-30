@@ -27,6 +27,94 @@
     try { return await invoke(name, args); } catch (error) { throw new Error(errorText(error)); }
   }
 
+  // An explicit, in-memory convenience only: reuse admin-supplied inputs,
+  // never discover an agent hash or create authority. Each preparation still
+  // independently holds and validates these inputs at its existing backend.
+  function setupAssessmentSession() {
+    const groups = {agent:["guestAgent","guestAgentSha256"],evidence:["evidenceParent"],operator:["operator"]};
+    const blank = {guestAgent:"",guestAgentSha256:"",evidenceParent:"",operator:""};
+    const draft = {...blank};
+    let active = {...blank}, picking = false;
+    const adapters = [];
+    const locked = (ignoreOwnPicker=false) => (!ignoreOwnPicker&&picking) || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
+      !["idle","completed","cancelled","failed"].includes(state.current?.phase ?? "idle") || adapters.some(adapter => !adapter.editable());
+    const same = (a,b,keys) => keys.every(key => (a[key]??"")===(b[key]??""));
+    function update() {
+      const disabled=!!locked();
+      for(const id of ["chooseSessionGuestAgent","sessionGuestAgentSha256","chooseSessionEvidenceParent","sessionOperator"]) $(id).disabled=disabled;
+      $("applyAssessmentSessionSetup").disabled=disabled||!draft.guestAgent||!/^(?!0{64}$)[a-f0-9]{64}$/i.test(value("sessionGuestAgentSha256"))||!draft.evidenceParent||!value("sessionOperator");
+      $("clearAssessmentSessionSetup").disabled=disabled||!(Object.values(draft).some(Boolean)||value("sessionGuestAgentSha256")||value("sessionOperator")||Object.values(active).some(Boolean));
+    }
+    function distribute(next, selected=Object.keys(groups), fillBlanks=true) {
+      for (const adapter of adapters) {
+        const current=adapter.read(), result={...current};
+        for(const group of selected){
+          const keys=groups[group];
+          const inherited=adapter.inherited.has(group)&&same(current,active,keys);
+          if(!inherited)adapter.inherited.delete(group);
+          // A locally chosen agent and its pin are atomic: no filling a pin
+          // from another agent, even if the local path or pin alone is blank.
+          if(!inherited&&!(fillBlanks&&keys.every(key=>!(current[key]??""))))continue;
+          for(const key of keys)result[key]=next[key];
+          if(keys.some(key=>!!next[key]))adapter.inherited.add(group);else adapter.inherited.delete(group);
+        }
+        if(!same(current,result,Object.keys(blank)))adapter.write(result);
+      }
+      active={...next};
+      update();
+    }
+    function invalidateAgent() {
+      $("sessionGuestAgentSha256").value="";
+      draft.guestAgentSha256="";
+      if(active.guestAgent||active.guestAgentSha256)distribute({...active,guestAgent:"",guestAgentSha256:""},["agent"],false);
+    }
+    async function pick(key, kind, input) {
+      if(locked())return;
+      picking=true;update();
+      try {
+        const selected=await call("choose_input",{kind});
+        if(!selected||selected===draft[key]||locked(true))return;
+        draft[key]=selected;$(input).value=clean(selected);
+        if(key==="guestAgent")invalidateAgent();
+        text("assessmentSessionSetupStatus",key==="guestAgent"?"Agent changed. Enter its independently recorded pin, then use this setup.":"Evidence parent changed. Use this setup to apply the draft.");
+      }catch(error){text("assessmentSessionSetupStatus",errorText(error));}
+      finally{picking=false;update();}
+    }
+    $("chooseSessionGuestAgent").addEventListener("click",()=>pick("guestAgent","assessment-agent","sessionGuestAgent"));
+    $("chooseSessionEvidenceParent").addEventListener("click",()=>pick("evidenceParent","workspace","sessionEvidenceParent"));
+    $("sessionGuestAgentSha256").addEventListener("input",()=>{
+      if(locked())return;
+      const pin=value("sessionGuestAgentSha256").toLowerCase();
+      if(active.guestAgentSha256&&pin!==active.guestAgentSha256)distribute({...active,guestAgent:"",guestAgentSha256:""},["agent"],false);
+      draft.guestAgentSha256=pin;update();
+    });
+    $("sessionOperator").addEventListener("input",()=>{draft.operator=value("sessionOperator");update();});
+    $("applyAssessmentSessionSetup").addEventListener("click",()=>{
+      update();if($("applyAssessmentSessionSetup").disabled)return;
+      draft.guestAgentSha256=value("sessionGuestAgentSha256").toLowerCase();draft.operator=value("sessionOperator");
+      distribute(draft);
+      text("assessmentSessionSetupStatus","Setup selected for this session. Blank fields and unchanged setup-derived inputs are filled; your per-workflow choices are preserved. Nothing was prepared or started.");
+    });
+    $("clearAssessmentSessionSetup").addEventListener("click",()=>{
+      if(locked())return;
+      distribute(blank,Object.keys(groups),false);
+      Object.assign(draft,blank);
+      for(const id of ["sessionGuestAgent","sessionGuestAgentSha256","sessionEvidenceParent","sessionOperator"])$(id).value="";
+      text("assessmentSessionSetupStatus","Session setup cleared. Independent per-workflow choices and retained results are unchanged.");
+      update();
+    });
+    function register(read, write, editable=()=>true) {
+      const adapter={read,write,editable,inherited:new Set()};adapters.push(adapter);
+      // Registering the replay module after app.js should use the same setup
+      // if one was already explicitly selected, without touching local fields.
+      if(Object.values(active).some(Boolean))distribute(active);
+      update();
+      return { edited: group => {adapter.inherited.delete(group);update();}, update };
+    }
+    update();return {register,update};
+  }
+  const assessmentSession=setupAssessmentSession();
+  window.AiwAssessmentSessionSetup=assessmentSession;
   function assessmentStep(step) {
     switch (step.type) {
       case "stagePortable": return "Stage portable app";
@@ -68,6 +156,7 @@
   function setupAssessmentPreview() {
     const paths = { project: "", settings: "", source: "" };
     const preparation = { guestAgent: "", evidenceParent: "" };
+    let sessionFields;
     const choices = [
       ["chooseAssessmentProject", "assessment-project", "project", "assessmentProject"],
       ["chooseAssessmentSettings", "assessment-settings", "settings", "assessmentSettings"],
@@ -177,6 +266,7 @@
       $("exportAssessmentPackage").disabled = disabled || !exportReady();
       $("assessmentPackageReview").disabled = disabled || !exported;
       show("assessmentReplayExport", previewReady && portableSource && !operatorMode());
+      sessionFields?.update();
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
       const item = document.createElement("li");
@@ -290,10 +380,12 @@
         if (!selected || selected === preparation[key]) return;
         preparation[key] = selected;
         $(input).value = clean(selected);
+        if(key==="guestAgent") { $("assessmentAgentSha256").value="";sessionFields?.edited("agent"); }
+        else sessionFields?.edited("evidence");
         editPreparation();
       }));
     }
-    for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", editPreparation);
+    for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", () => {sessionFields?.edited(id==="assessmentAgentSha256"?"agent":"operator");editPreparation();});
     const previewCurrent = async () => {
       if (!ready()) return;
       reset();
@@ -402,6 +494,15 @@
         preparationStatus = { previousId, workflowId: null };
       }
     }));
+    sessionFields=assessmentSession.register(
+      ()=>({...preparation,guestAgentSha256:value("assessmentAgentSha256"),operator:value("assessmentOperator")}),
+      next=>{
+        preparation.guestAgent=next.guestAgent;preparation.evidenceParent=next.evidenceParent;
+        $("assessmentAgent").value=clean(next.guestAgent);$("assessmentEvidence").value=clean(next.evidenceParent);
+        $("assessmentAgentSha256").value=next.guestAgentSha256;$("assessmentOperator").value=next.operator;
+        editPreparation();
+      },()=>!busy&&!locked()
+    );
     if (!invoke) text("assessmentPreviewStatus", "Open the desktop application to preview an assessment.");
     updateControls();
     return updateControls;
@@ -409,7 +510,7 @@
 
   function setupNewMsi() {
     const paths = {};
-    let selecting = false, previousMode=null;
+    let selecting = false, previousMode=null, sessionFields;
     const exeMode = () => value("assessmentIntakeMode") === "exeInstaller";
     const fields = [["pickNewMsi","newMsiFile","installer","source"],
       ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
@@ -443,6 +544,7 @@
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
         (msiUserCapture() && !value("msiCurrentUserRoot")) ||
         (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()) || !value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
+      sessionFields?.update();
     }
     for (const [button, field, kind, key] of fields) {
       $(button).addEventListener("click", async () => {
@@ -451,12 +553,18 @@
         try {
           const requestedMode=value("assessmentIntakeMode");
           const path = await call("choose_input", { kind:key==="source" && exeMode()?"assessment-exe":kind });
-          if (path && (key!=="source" || requestedMode===value("assessmentIntakeMode"))) { paths[key] = path; $(field).value = clean(path); }
+          if (path && (key!=="source" || requestedMode===value("assessmentIntakeMode"))) {
+            if(path!==paths[key]){
+              if(key==="guestAgent") {$("newMsiPin").value="";sessionFields?.edited("agent");}
+              else if(key==="evidenceParent")sessionFields?.edited("evidence");
+            }
+            paths[key] = path; $(field).value = clean(path);
+          }
         } catch (error) { text("newMsiStatus", errorText(error)); }
         finally { selecting = false; controls(); }
       });
     }
-    for (const id of ["newMsiPin","newMsiOperator",...extra]) $(id).addEventListener("input", controls);
+    for (const id of ["newMsiPin","newMsiOperator",...extra]) $(id).addEventListener("input", ()=>{if(id==="newMsiPin")sessionFields?.edited("agent");else if(id==="newMsiOperator")sessionFields?.edited("operator");controls();});
     for (const id of ["exeInstallerScope","newMsiScope","msiCurrentUserTask"]) $(id).addEventListener("change", controls);
     $("prepareNewMsi").addEventListener("click", async () => {
       if ($("prepareNewMsi").disabled) return;
@@ -466,6 +574,14 @@
         await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope()}},"newMsiStatus");
       }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope"), ...(msiUserCapture()?{captureRootRelativePath:value("msiCurrentUserRoot")}: {}) }, "newMsiStatus");
     });
+    sessionFields=assessmentSession.register(
+      ()=>({guestAgent:paths.guestAgent||"",evidenceParent:paths.evidenceParent||"",guestAgentSha256:value("newMsiPin"),operator:value("newMsiOperator")}),
+      next=>{
+        paths.guestAgent=next.guestAgent;paths.evidenceParent=next.evidenceParent;
+        $("newMsiAgent").value=clean(next.guestAgent);$("newMsiEvidence").value=clean(next.evidenceParent);
+        $("newMsiPin").value=next.guestAgentSha256;$("newMsiOperator").value=next.operator;controls();
+      },()=>!selecting
+    );
     controls();
     return controls;
   }
@@ -1312,6 +1428,7 @@
   }
 
   function applyControls(snapshot, busy) {
+    assessmentSession.update();
     updateNewMsiControls();
     updateAssessmentControls();
     updateAssessmentComparisonControls();

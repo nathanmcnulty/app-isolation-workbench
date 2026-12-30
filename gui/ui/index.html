@@ -278,6 +278,19 @@
       <span>Prepare creates a reviewable plan. Approval records your exact confirmation. Start is a separate action that begins the Sandbox run.</span>
     </section>
 
+    <details class="card advanced" id="assessmentSessionSetup">
+      <summary>Assessment setup (reuse during this session)</summary>
+      <p class="helper">Set the enrolled guest agent, independently recorded SHA-256, existing evidence parent and operator once. Use this setup to fill blank fields in installer, portable and replay workflows. Each still has its own source, Review, approval and Start. This setup is not saved when Workbench closes.</p>
+      <div class="field-grid">
+        <div class="field"><label for="sessionGuestAgent">Enrolled guest agent</label><div class="input-action"><input id="sessionGuestAgent" readonly><button id="chooseSessionGuestAgent" class="secondary" type="button">Choose EXE</button></div></div>
+        <label class="field">Independently recorded guest-agent SHA-256<input id="sessionGuestAgentSha256" class="mono" maxlength="64" spellcheck="false" autocomplete="off"></label>
+        <div class="field"><label for="sessionEvidenceParent">Existing evidence parent</label><div class="input-action"><input id="sessionEvidenceParent" readonly><button id="chooseSessionEvidenceParent" class="secondary" type="button">Choose folder</button></div></div>
+        <label class="field">Operator identity<input id="sessionOperator" autocomplete="off"></label>
+      </div>
+      <button id="applyAssessmentSessionSetup" class="secondary" type="button" disabled>Use this setup</button>
+      <button id="clearAssessmentSessionSetup" class="secondary" type="button" disabled>Clear session setup</button>
+      <p id="assessmentSessionSetupStatus" role="status" aria-live="polite">No shared setup selected. Per-workflow inputs can still be entered directly.</p>
+    </details>
     <section class="card" aria-labelledby="assess-title">
       <h2 id="assess-title">Assess an application</h2>
       <label class="field">How do you want to start?
