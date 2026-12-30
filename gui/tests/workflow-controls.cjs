@@ -2092,6 +2092,41 @@ test("direct machine x86 MSI capture reviews declared platform and exact new sub
   entryArch="x86";await click("assessMsiCapture");assert.equal(element("portableCheckKind").value,"operator");assert.equal(element("savePortableCheck").hidden,true);
   assert.ok(!calls.some(c=>c.name.includes("installed_operator")||c.name.includes("approval")||c.name.startsWith("start_")));
 });
+test("explicit ordinary-user Intel MSI capture separates package, native client and mixed PE candidates without installed Test",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64),entry="control.exe",root="Vendor",source="C:\\x86.msi",agent="C:\\agent.exe",parent="C:\\runs",output="C:\\export",sid="S-1-5-21-1-2-3-1001",agentSid="S-1-5-21-1-2-3-1000";
+  const token={userSid:sid,isElevated:false,isAppContainer:false,integrity:{rid:8192}};
+  let snapshot={phase:"idle"},elevated=false,accountClean=true,clientArch="x64",exportArch="x64",candidateArch="x86",failed=false;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {installer:source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
+    if(name==="prepare_new_msi")return null;
+    if(name==="load_msi_capture"){
+      if(failed)return {runId:"user-intel",reportKind:"unsuccessfulAttempt",outcomeRecorded:"failed",recordedCleanupVerified:false,currentUserX86CaptureContract:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:"Intel;1033"}};
+      return {runId:"user-intel",reportKind:"completedCurrentUserX86Capture",recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,discovery:{beforeInstall:{status:"notRegistered"},afterInstall:{status:"notRegistered"},currentUser:{before:{status:"notRegistered"},after:{status:"installed"},context:{userSid:sid,administratorsEnabled:false},installerToken:token}},currentUserX86Capture:{capture:{packageTemplate:"Intel;1033",installerImagePath:"C:\\Windows\\System32\\msiexec.exe",clientArchitecture:clientArch,installerToken:{...token,isElevated:elevated},agentUserSid:agentSid,processSessionId:2,tokenSessionId:2,agentSessionId:2,rootAbsentBefore:true,jobEmpty:true,candidateScanComplete:true,candidates:[{relativePath:entry,sha256:pin,architecture:"x86"},{relativePath:"helper.exe",sha256:manifest,architecture:"x64"}]},accountCleanup:{environmentDestroyed:true,profileUnloaded:accountClean,accountDeleted:true,errors:[]}},capturedPayload:{rootRelativePath:root,archiveSha256:pin,manifest:{entries:[{},{}],totalSizeBytes:6}}};
+    }
+    if(name==="export_msi_capture")return {sourcePath:"C:\\export\\candidate",manifestSha256:manifest,entrypointRelativePath:entry,entrypointArchitecture:exportArch};
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[entry],architectures:{[entry]:candidateArch}};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");set("newMsiPin",pin);set("newMsiOperator","operator");
+  set("newMsiScope","currentUserX86Capture","change");assert.equal(element("msiCurrentUserCaptureFields").hidden,true);assert.equal(element("msiCurrentUserRootField").hidden,false);assert.equal(element("prepareNewMsi").disabled,true);
+  set("msiCurrentUserRoot",root);await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",scope:"currentUserX86Capture",captureRootRelativePath:root});
+  snapshot={phase:"review",workflowId:"user-intel",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/msi-current-user-x86-capture-review/v0alpha1",capture:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:"Intel;1033"},installerSha256:pin,guestAgentSha256:pin,installTimeoutSeconds:300,maxEntries:2048,maxBytes:268435456}),approvalJson:JSON.stringify({trustDeltas:["Reviewed ordinary-user Intel capture"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/MSI package declares x86 \(Intel\).*Intel;1033/);assert.match(element("reviewExecution").textContent,/fresh ordinary user, without AIW elevation or machine fallback/);assert.match(element("reviewExecution").textContent,/LocalAppData\\Programs\\Vendor/);
+  snapshot={phase:"completed",workflowId:"user-intel",result:{outcome:"verified",runId:"user-intel",workspace:"C:\\capture",msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  elevated=true;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);elevated=false;
+  accountClean=false;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);accountClean=true;
+  clientArch="x86";await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);clientArch="x64";
+  failed=true;await click("openMsiCapture");assert.equal(element("msiCaptureExportPanel").hidden,true);assert.match(element("msiCaptureSummary").textContent,/Requested current-user .*Intel;1033.*No exportable capture/);failed=false;
+  await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,false);assert.equal(element("exeInstalledOperatorPanel").hidden,true);assert.match(element("msiCaptureSummary").textContent,/actual fixed native x64 ordinary Windows Installer client, same-user unmanaged registration and environment\/profile\/account cleanup verified.*1 measured x86, 1 measured x64/);
+  await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");set("exeCaptureEntry","helper.exe");assert.equal(element("exeInstalledOperatorPanel").hidden,true);set("exeCaptureEntry",entry);
+  await click("exportMsiCapture");assert.equal(element("assessMsiCapture").hidden,true);exportArch=undefined;await click("exportMsiCapture");assert.equal(element("assessMsiCapture").hidden,true);
+  exportArch="x86";await click("exportMsiCapture");assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.name==="export_msi_capture").at(-1).args.inputs)),{workspace:"C:\\capture",runId:"user-intel",project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,destinationParent:output,destinationLeaf:"candidate",entryPoint:entry,currentUserX86Capture:true});
+  candidateArch="x64";await click("assessMsiCapture");assert.match(element("assessmentPreviewStatus").textContent,/exported folder differs/);candidateArch="x86";await click("assessMsiCapture");assert.equal(element("portableCheckKind").value,"operator");assert.equal(element("savePortableCheck").hidden,true);
+  assert.ok(!calls.some(c=>c.name.includes("installed_operator")||c.name.includes("approval")||c.name.startsWith("start_")));
+});
 test("direct current-user MSI capture keeps install-only default, then selects a measured candidate from retained results",async()=>{
   const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
   let snapshot={phase:"idle"}, incomplete=false;

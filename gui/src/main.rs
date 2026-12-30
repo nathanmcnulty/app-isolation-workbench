@@ -614,7 +614,10 @@ mod desktop {
         use service::msi_replay_package::InstallScope;
         if (capture_root_relative_path.is_some() && matches!(scope, InstallScope::Machine))
             || (capture_root_relative_path.is_none()
-                && matches!(scope, InstallScope::MachineX86Capture))
+                && matches!(
+                    scope,
+                    InstallScope::MachineX86Capture | InstallScope::CurrentUserX86Capture
+                ))
         {
             return Err("Choose the explicit capture scope and its new relative folder.".into());
         }
@@ -627,6 +630,17 @@ mod desktop {
         };
         spawn_work(app, c, id, move || {
             if let Some(root) = capture_root_relative_path {
+                if matches!(scope, InstallScope::CurrentUserX86Capture) {
+                    return aiw_desktop::msi_capture::run_new_current_user_x86(
+                        &source,
+                        &root,
+                        &guest_agent,
+                        &guest_agent_sha256,
+                        &evidence_parent,
+                        &operator,
+                        &gate,
+                    );
+                }
                 if matches!(scope, InstallScope::MachineX86Capture) {
                     return aiw_desktop::msi_capture::run_new_machine_x86(
                         &source,
