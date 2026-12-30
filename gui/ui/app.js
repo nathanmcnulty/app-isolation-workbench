@@ -1157,8 +1157,8 @@
       if (requested !== revision) return;
       if (!exported?.sourcePath || !/^[a-f0-9]{64}$/.test(exported.manifestSha256) || !exported.entrypointRelativePath || (exported.entrypointArchitecture!=null&&!["x86","x64"].includes(exported.entrypointArchitecture)))
         throw new Error("The export did not return a usable source identity.");
-      if(selectedArchitecture && (exported.entrypointRelativePath!==selectedEntry || (exported.entrypointArchitecture!=null&&exported.entrypointArchitecture!==selectedArchitecture)))throw new Error("The export does not match the measured candidate.");
-      captureExported=selectedArchitecture?{...exported,entrypointArchitecture:selectedArchitecture}:exported; text("msiCaptureExportStatus","Saved "+exported.sourcePath+". Manifest SHA-256: "+exported.manifestSha256+".");
+      if(selectedArchitecture && (exported.entrypointRelativePath!==selectedEntry || exported.entrypointArchitecture!==selectedArchitecture))throw new Error("The export does not match the measured candidate.");
+      captureExported=exported; text("msiCaptureExportStatus","Saved "+exported.sourcePath+". Manifest SHA-256: "+exported.manifestSha256+".");
       show("assessMsiCapture",true);
     }));
     captureAssess.addEventListener("click",()=>{if (!captureAssess.disabled) return window.AiwUseCapturedFolder?.(captureExported);});

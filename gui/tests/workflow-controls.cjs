@@ -1888,6 +1888,11 @@ test("measured Program Files (x86) EXE capture selects measured candidates and r
   set("exeCaptureEntry",entry);assert.equal(element("exportMsiCapture").disabled,false);await click("exportMsiCapture");
   assert.equal(element("assessMsiCapture").hidden,true);
   assert.match(element("reviewedMsiStatus").textContent,/export does not match the measured candidate/);
+  for(const missingArchitecture of [undefined,null]){
+    exportArch=missingArchitecture;await click("exportMsiCapture");
+    assert.equal(element("assessMsiCapture").hidden,true);
+    assert.match(element("reviewedMsiStatus").textContent,/export does not match the measured candidate/);
+  }
   exportArch="x86";await click("exportMsiCapture");
   entryArch="x64";await click("assessMsiCapture");
   assert.match(element("assessmentPreviewStatus").textContent,/exported folder differs/);
