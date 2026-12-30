@@ -210,6 +210,9 @@ pub struct OperatorSessionObservation {
     /// Present only when the retained output matched the reviewed contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
+    /// Bounded sampled job-member evidence; omitted by historical collectors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_job_members: Option<crate::SampledJobMembers>,
     pub error: Option<String>,
 }
 impl OperatorSessionObservation {
@@ -230,6 +233,7 @@ impl OperatorSessionObservation {
             profile_sid: None,
             profile_cleanup: None,
             operator_artifact: None,
+            sampled_job_members: None,
             error: None,
         }
     }
@@ -325,6 +329,13 @@ impl OperatorSessionObservation {
                         .into(),
                 );
             }
+        }
+        if let Some(members) = &self.sampled_job_members {
+            let root = self
+                .process
+                .as_ref()
+                .ok_or("sampled job members lack an admitted root process")?;
+            members.validate_for(root, request)?;
         }
         if !self.passed() && self.error.is_none() {
             return Err("incomplete operator observation lacks a diagnostic".into());

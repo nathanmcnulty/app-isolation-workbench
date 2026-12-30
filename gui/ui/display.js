@@ -57,6 +57,103 @@
     const guestCleanup = factStatuses.get(evidence?.cleanup?.status) ?? "Unmeasured";
     return { ...state, cleanup, guestCleanup, gaps: report.gaps, workflow, steps };
   }
+  const portableOperatorReportSchemas = new Set([
+    "aiw.dev/wsb-portable-operator-session-report/v1",
+    "aiw.dev/wsb-portable-operator-session-report/v2",
+    "aiw.dev/wsb-portable-operator-session-report/v3",
+    "aiw.dev/wsb-portable-operator-session-report/v4",
+  ]);
+  const sampledJobIntegrity = new Map([
+    ["untrusted", "Untrusted"], ["low", "Low"], ["medium", "Medium"],
+    ["mediumPlus", "Medium+"], ["high", "High"], ["system", "System"],
+    ["protectedProcess", "Protected process"], ["unknown", "Unknown"],
+  ]);
+  const u32 = value => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
+  const optionalU32 = value => value == null || u32(value);
+  // Projection only: the backend accepts and retains the typed observation.
+  // Counters are attempts, not unique processes; member identities are one
+  // PID+creation-time lifetime in this run, not across compared runs.
+  function sampledJobMembersSummary(sample, rootContext = null) {
+    if (sample == null) return {summary:"Not recorded for this run.", gaps:[], members:[]};
+    const unavailable = {summary:"Sample summary unavailable; consult the retained report.", gaps:[], members:[]};
+    const counters = ["attemptedSamples","completedSamples","truncatedSamples","memberAttempts",
+      "unavailableMemberSamples","disappearedMemberSamples","omittedMemberSamples","skippedKnownMemberSlots","elapsedMs"];
+    if (sample.schemaVersion !== "aiw.dev/sampled-job-members/v0alpha1" ||
+        !counters.every(key => u32(sample[key])) || typeof sample.samplingBudgetExhausted !== "boolean" ||
+        !Array.isArray(sample.members) || sample.members.length > 24 ||
+        sample.completedSamples > sample.attemptedSamples || sample.truncatedSamples > sample.attemptedSamples) return unavailable;
+    const knownSid = value => typeof value === "string" && value.length <= 184 && /^S-1-[0-9]+(?:-[0-9]+){1,15}$/.test(value);
+    // Compare only actual observed root-token identity, and a profile SID
+    // bound to that root token. Never infer equivalence from requested mode.
+    const rootProfile = rootContext?.isAppContainer === true &&
+      knownSid(rootContext.profileSid) && rootContext.appContainerSid === rootContext.profileSid
+      ? rootContext.profileSid : null;
+    const members = [];
+    for (const member of sample.members) {
+      if (!member || !u32(member.processId) || member.processId === 0 ||
+          typeof member.creationTime100ns !== "string" || !/^[1-9][0-9]{0,19}$/.test(member.creationTime100ns) ||
+          !(member.imageName == null || typeof member.imageName === "string" && member.imageName.length > 0 && member.imageName.length <= 256) ||
+          !optionalU32(member.processSessionId) || !optionalU32(member.tokenSessionId) ||
+          !u32(member.firstSampleMs) || !u32(member.lastSampleMs) || member.lastSampleMs < member.firstSampleMs ||
+          member.lastSampleMs > sample.elapsedMs || !u32(member.sampleCount) || !member.sampleCount ||
+          typeof member.observationsChanged !== "boolean") return unavailable;
+      let tokenDetail = "Token not observed";
+      if (member.token != null) {
+        const token = member.token;
+        if (typeof token.isAppContainer !== "boolean" || typeof token.isElevated !== "boolean" ||
+            !u32(token.capabilityCount) || !sampledJobIntegrity.has(token.integrity?.level)) return unavailable;
+        tokenDetail = (token.isAppContainer ? "AppContainer" : "Non-AppContainer") +
+          " · " + sampledJobIntegrity.get(token.integrity.level) + " integrity · " +
+          (token.isElevated ? "Elevated" : "Not elevated") + " · " + token.capabilityCount + " recorded capabilities";
+      }
+      const accountRelation = knownSid(rootContext?.userSid) && knownSid(member.token?.userSid)
+        ? (rootContext.userSid === member.token.userSid ? "Same measured root account" : "Different measured root account")
+        : "Root account relation unobserved";
+      let profileRelation = "";
+      if (rootContext?.isAppContainer === true) {
+        profileRelation = member.token?.isAppContainer === false ? "Profile not applicable (non-AppContainer member)" :
+          rootProfile && knownSid(member.token?.appContainerSid)
+            ? (member.token.appContainerSid === rootProfile ? "Same measured root AppContainer profile" : "Different measured root AppContainer profile")
+            : "Root profile relation unobserved";
+      }
+      const session = value => value == null ? "Unobserved" : String(value);
+      members.push({
+        identity: (member.imageName ?? "Image not observed") + " · PID " + member.processId +
+          " · Creation time " + member.creationTime100ns + " (Windows FILETIME)",
+        detail: tokenDetail + " · " + accountRelation + (profileRelation ? " · " + profileRelation : "") +
+          " · Process session: " + session(member.processSessionId) +
+          " · Token session: " + session(member.tokenSessionId) +
+          " · " + member.sampleCount + " recorded member samples (" + member.firstSampleMs + "–" + member.lastSampleMs + " ms)" +
+          (member.observationsChanged ? " · Observed facts changed; latest retained." : ""),
+      });
+    }
+    const gaps = [];
+    const addGap = (count, label) => { if (count) gaps.push(label + ": " + count); };
+    addGap(sample.attemptedSamples - sample.completedSamples, "Sampling ticks not completed");
+    addGap(sample.truncatedSamples, "Truncated enumeration ticks");
+    addGap(sample.unavailableMemberSamples, "Unavailable member reads");
+    addGap(sample.disappearedMemberSamples, "Member reads lost to disappearance");
+    addGap(sample.omittedMemberSamples, "Member samples omitted by bounds");
+    addGap(sample.skippedKnownMemberSlots, "Known member slots skipped");
+    if (sample.samplingBudgetExhausted) gaps.push("Sampling time budget exhausted.");
+    return {
+      summary: sample.completedSamples + " of " + sample.attemptedSamples + " sampling ticks completed · " +
+        sample.members.length + " recorded non-root process lifetime" + (sample.members.length === 1 ? "" : "s") +
+        " · " + sample.memberAttempts + " member-read attempts · " + sample.elapsedMs + " ms sampler elapsed",
+      gaps, members,
+    };
+  }
+  function retainedOperatorJobSummary(input, runId) {
+    if (typeof input !== "string" || !runId) return null;
+    let report;
+    try { report = JSON.parse(input); } catch (_) { return null; }
+    if (!report || report.runId !== runId || !portableOperatorReportSchemas.has(report.schemaVersion)) return null;
+    const observation = report.observation, token = observation?.process?.token;
+    return sampledJobMembersSummary(observation?.sampledJobMembers, token ? {
+      userSid:token.userSid, isAppContainer:token.isAppContainer,
+      appContainerSid:token.appContainerSid, profileSid:observation.profileSid,
+    } : null);
+  }
   function assessmentComparisonFailure(run) {
     if (run?.workflowStatus !== "failed" || !run.failure) return "";
     const { step, assertionIndex, exitCode, timedOut } = run.failure;
@@ -100,7 +197,7 @@
     }
     return null;
   }
-  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary, assessmentComparisonFailure });
+  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary, assessmentComparisonFailure, sampledJobMembersSummary, retainedOperatorJobSummary });
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AiwDisplay = api;
 }(globalThis));

@@ -51,6 +51,9 @@ use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::guest_standard_user::StandardUserSession;
 
+mod job_observation;
+pub(crate) use job_observation::JobMemberSampler;
+
 #[link(name = "Advapi32")]
 unsafe extern "system" {
     fn CreateProcessWithLogonW(
@@ -2052,6 +2055,14 @@ impl GuestProcess {
     }
 
     pub(crate) fn wait_for_exit(&self, timeout: Duration) -> Result<i32, GuestMsiExecutionError> {
+        self.wait_for_exit_observing(timeout, |_| {})
+    }
+
+    pub(crate) fn wait_for_exit_observing(
+        &self,
+        timeout: Duration,
+        mut observe: impl FnMut(Instant),
+    ) -> Result<i32, GuestMsiExecutionError> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             GuestMsiExecutionError::Process("process timeout overflowed monotonic clock".to_owned())
         })?;
@@ -2080,7 +2091,7 @@ impl GuestProcess {
                         })?;
                     return Ok(exit_code as i32);
                 }
-                WAIT_TIMEOUT => continue,
+                WAIT_TIMEOUT => observe(deadline),
                 WAIT_FAILED => {
                     return Err(GuestMsiExecutionError::Process(
                         "WaitForSingleObject failed".to_owned(),
@@ -2098,6 +2109,14 @@ impl GuestProcess {
     pub(crate) fn wait_for_window(
         &self,
         timeout: Duration,
+    ) -> Result<HWND, GuestMsiExecutionError> {
+        self.wait_for_window_observing(timeout, |_| {})
+    }
+
+    pub(crate) fn wait_for_window_observing(
+        &self,
+        timeout: Duration,
+        mut observe: impl FnMut(Instant),
     ) -> Result<HWND, GuestMsiExecutionError> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             GuestMsiExecutionError::Process(
@@ -2141,6 +2160,7 @@ impl GuestProcess {
                     user_object_name(unsafe { GetThreadDesktop(self.initial_thread_id) }),
                 )));
             }
+            observe(deadline);
             thread::sleep(Duration::from_millis(25));
         }
     }
@@ -2264,7 +2284,8 @@ struct ScenarioJob {
     handle: OwnedHandle,
 }
 
-const MAX_DIAGNOSTIC_JOB_PIDS: usize = 64;
+const MAX_DIAGNOSTIC_JOB_PIDS: usize =
+    aiw_provider_wsb::job_observation::MAX_JOB_MEMBER_ENUMERATED_SLOTS_PER_SAMPLE as usize;
 const MAX_REPORTED_JOB_PIDS: usize = 16;
 
 #[repr(C)]
@@ -2317,7 +2338,7 @@ impl ScenarioJob {
         Ok(accounting.ActiveProcesses)
     }
 
-    fn diagnostic_processes(&self) -> Result<String, GuestMsiExecutionError> {
+    fn member_pid_list(&self) -> windows::core::Result<DiagnosticJobPidList> {
         let mut list = DiagnosticJobPidList {
             assigned: 0,
             returned: 0,
@@ -2331,8 +2352,12 @@ impl ScenarioJob {
                 std::mem::size_of::<DiagnosticJobPidList>() as u32,
                 None,
             )
-        }
-        .map_err(|error| {
+        }?;
+        Ok(list)
+    }
+
+    fn diagnostic_processes(&self) -> Result<String, GuestMsiExecutionError> {
+        let list = self.member_pid_list().map_err(|error| {
             GuestMsiExecutionError::Process(format!(
                 "query bounded guest job process IDs failed: {error}"
             ))
