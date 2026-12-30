@@ -107,10 +107,10 @@ not signed desktop assembly, runtime acceptance, or public distribution.
 ## Moving from control to release
 
 The manual `desktop-candidate.yml` workflow extends the proven control to the
-three unique executables and the two distribution scripts. By default it retains
+four unique executables (including the root MSIX worker) and the two distribution scripts. By default it retains
 an Actions candidate without publishing a GitHub release. Compilation creates
 an unsigned closed package and a fixed signing-input record. The signer consumes
-only five named files, checks their source/receipt/hash inventory before login,
+only six named files, checks their source/receipt/hash inventory before login,
 and has no checkout or build step. A third job verifies the publisher signatures,
 assembles into a fresh directory, binds all three manifests to the final signed
 guest hash, writes a new receipt last, and exports/expands the signed ZIP.
@@ -124,8 +124,7 @@ handoff scripts before executing the verifier, then checks the fixed packaged
 executables/verifier and exported handoff scripts. Its distribution record lists
 only the signed files; complete-package authenticity remains `notEstablished`
 because project assets, receipt, and archive are not publisher-signed. Independently
-supplied archive/receipt hashes bind their exact contents. Default unsigned/historical
-handoffs retain their existing claim boundary. CI runs unsigned-signature and
+supplied archive/receipt hashes bind their exact contents. The current `aiw.dev/desktop-package/v0alpha3` receipt requires `aiw-msix-worker.exe` and binds its exact digest in the closed file roster. Historical v0alpha1/v0alpha2 receipts keep their original inventories and hashes. Use the matching archive/verifier pair; a newer signed archive script paired with an older verifier that cannot report its verified package schema refuses rather than skipping a signature. Default unsigned/historical handoffs retain their existing claim boundary. The existing publication pause is unchanged. CI runs unsigned-signature and
 build-record-drift refusal controls alongside the existing receipt/archive tests.
 Full signed candidate execution remains unproven until this workflow is merged,
 run, downloaded, and tested on the supported disposable VM.
