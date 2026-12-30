@@ -478,7 +478,7 @@ mod tests {
         legacy_report["activation"]["observation"]["token"]["IsAppContainer"] = json!(false);
         legacy_report["activation"]["observation"]["token"]["IntegritySid"] = json!("S-1-16-8192");
         validate_report(&legacy, &legacy_pin, &legacy_report).unwrap();
-        assert!(legacy_full_trust_mode_missing(&legacy, &legacy_report));
+        assert!(aiw_probe::signed_msix_legacy_full_trust_mode_missing(&legacy, &legacy_report));
         legacy_report["activation"]["observation"]["token"]["IntegritySid"] = json!("S-1-16-4096");
         assert!(validate_report(&legacy, &legacy_pin, &legacy_report).is_err());
     }
