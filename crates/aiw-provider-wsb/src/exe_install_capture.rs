@@ -1,0 +1,634 @@
+//! Reviewed offline machine EXE installation and one newly-created payload
+//! directory. A captured candidate is not an application launch, MSI
+//! registration, installer conversion or compatibility/isolation verdict.
+use aiw_probe::PortableContentEntryKind;
+use aiw_schema::{
+    ApplicationArchitecture, ApplicationSource, CandidateConfiguration, ExecutionProvider,
+    NetworkIntent, Project, RuntimeBoundary, ScenarioStep,
+};
+use aiw_token::{ElevationType, IntegrityLevel, TokenEvidence, TokenType};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::InstalledCapturedPayload;
+
+pub const COMPILED_EXE_INSTALL_CAPTURE_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha1";
+pub const EXE_INSTALL_CAPTURE_REQUEST_SCHEMA: &str = "aiw.dev/exe-install-capture-request/v0alpha1";
+pub const EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha1";
+pub const EXE_INSTALL_CAPTURE_REQUEST_PATH: &str = r"C:\AIW\Tools\exe-install-capture-request.json";
+pub const EXE_INSTALL_CAPTURE_RESULT_PATH: &str = r"C:\AIW\Output\scenario-result.json";
+pub const EXE_INSTALL_CAPTURE_STAGED_SOURCE_PATH: &str = r"C:\AIW\Input\App\payload.exe";
+pub const EXE_INSTALL_CAPTURE_EVENT: &str = "exeInstallCapture";
+pub const MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES: u64 = 128 * 1024;
+
+fn hash_ok(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+}
+fn id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+fn arguments_ok(arguments: &[String]) -> bool {
+    arguments.len() <= 128
+        && arguments
+            .iter()
+            .all(|a| !a.chars().any(char::is_control) && a.len() <= 4096)
+        && arguments
+            .iter()
+            .map(|a| a.encode_utf16().count() + 3)
+            .sum::<usize>()
+            <= 16000
+}
+fn root_ok(root: &str) -> bool {
+    !root.contains('/')
+        && crate::assessment::safe_assessment_relative_path(&root.replace('\\', "/"))
+}
+fn canonical_hash<T: Serialize>(item: &T, field: &str) -> Result<String, String> {
+    let mut value = serde_json::to_value(item).map_err(|e| e.to_string())?;
+    value[field] = serde_json::Value::String(String::new());
+    let bytes = aiw_evidence::canonical_json_bytes(&value).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledExeInstallCapture {
+    pub schema_version: String,
+    pub semantic_sha256: String,
+    pub scenario_id: String,
+    pub installer_sha256: String,
+    pub installer_size_bytes: u64,
+    pub arguments: Vec<String>,
+    pub root_relative_path: String,
+    pub timeout_seconds: u32,
+}
+
+impl CompiledExeInstallCapture {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != COMPILED_EXE_INSTALL_CAPTURE_SCHEMA
+            || !id_ok(&self.scenario_id)
+            || !hash_ok(&self.installer_sha256)
+            || !(1..=MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES).contains(&self.installer_size_bytes)
+            || !arguments_ok(&self.arguments)
+            || !root_ok(&self.root_relative_path)
+            || !(30..=600).contains(&self.timeout_seconds)
+            || !hash_ok(&self.semantic_sha256)
+            || canonical_hash(self, "semanticSha256")? != self.semantic_sha256
+        {
+            return Err("EXE installer capture has invalid or changed reviewed semantics".into());
+        }
+        Ok(())
+    }
+}
+
+/// Compile only an explicitly selected EXE installer operation. The existing
+/// standalone-EXE and MSI compilers are unchanged and cannot consume this plan.
+pub fn compile_exe_install_capture(
+    project: &Project,
+    scenario_id: &str,
+    installer_size_bytes: u64,
+    root_relative_path: &str,
+    timeout_seconds: u32,
+) -> Result<CompiledExeInstallCapture, String> {
+    if !aiw_schema::validate_project_for_planning(project).is_empty() {
+        return Err("EXE installer capture project is invalid".into());
+    }
+    let ApplicationSource::Exe(source) = &project.application else {
+        return Err("Choose an EXE installer.".into());
+    };
+    let intent = &project.isolation_intent;
+    let [provider] = project.execution_providers.as_slice() else {
+        return Err("Choose one Windows Sandbox provider.".into());
+    };
+    let ExecutionProvider::WindowsSandbox(provider) = provider else {
+        return Err("Choose Windows Sandbox.".into());
+    };
+    let [candidate] = project.candidates.as_slice() else {
+        return Err("Choose one Windows Sandbox candidate.".into());
+    };
+    let [scenario] = project.scenarios.as_slice() else {
+        return Err("Choose one install-only scenario.".into());
+    };
+    if source.path != "payload.exe"
+        || source.architecture != ApplicationArchitecture::X64
+        || source.expected_signer.is_some()
+        || source.may_reboot
+        || source.update_uninstall.is_some()
+        || !source.entry_points.is_empty()
+        || !arguments_ok(&source.silent_arguments)
+        || intent.runtime_boundary != RuntimeBoundary::WindowsSandbox
+        || intent.network != NetworkIntent::Blocked
+        || intent.allow_clipboard
+        || intent.allow_host_file_access
+        || intent.allow_host_registry_access
+        || !project.extensions.is_empty()
+        || !project.secrets.is_empty()
+        || project.analyst.is_some()
+        || !candidate.extensions.is_empty()
+        || candidate.experimental
+        || !matches!(&candidate.config,CandidateConfiguration::WindowsSandbox{provider_id,network:NetworkIntent::Blocked} if provider_id==&provider.id)
+        || scenario.id != scenario_id
+        || !matches!(scenario.steps.as_slice(), [ScenarioStep::Install])
+    {
+        return Err("EXE installer capture requires one ordinary offline install-only Sandbox operation, explicit arguments and no reboot, entry point or extra authority.".into());
+    }
+    let mut result = CompiledExeInstallCapture {
+        schema_version: COMPILED_EXE_INSTALL_CAPTURE_SCHEMA.into(),
+        semantic_sha256: String::new(),
+        scenario_id: scenario_id.into(),
+        installer_sha256: source.sha256.clone(),
+        installer_size_bytes,
+        arguments: source.silent_arguments.clone(),
+        root_relative_path: root_relative_path.into(),
+        timeout_seconds,
+    };
+    result.semantic_sha256 = canonical_hash(&result, "semanticSha256")?;
+    result.validate()?;
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExeInstallCaptureGuestRequest {
+    pub schema_version: String,
+    pub run_id: String,
+    pub sandbox_id: String,
+    pub config_sha256: String,
+    pub agent_sha256: String,
+    pub project_revision_sha256: String,
+    pub capture: CompiledExeInstallCapture,
+    pub request_sha256: String,
+}
+impl ExeInstallCaptureGuestRequest {
+    pub fn new(
+        run_id: &str,
+        sandbox_id: &str,
+        config_sha256: &str,
+        agent_sha256: &str,
+        project_revision_sha256: &str,
+        capture: CompiledExeInstallCapture,
+    ) -> Result<Self, String> {
+        let mut result = Self {
+            schema_version: EXE_INSTALL_CAPTURE_REQUEST_SCHEMA.into(),
+            run_id: run_id.into(),
+            sandbox_id: sandbox_id.into(),
+            config_sha256: config_sha256.into(),
+            agent_sha256: agent_sha256.into(),
+            project_revision_sha256: project_revision_sha256.into(),
+            capture,
+            request_sha256: String::new(),
+        };
+        result.request_sha256 = canonical_hash(&result, "requestSha256")?;
+        result.validate()?;
+        Ok(result)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            || !id_ok(&self.run_id)
+            || !crate::is_canonical_uuid(&self.sandbox_id)
+            || ![
+                &self.config_sha256,
+                &self.agent_sha256,
+                &self.project_revision_sha256,
+                &self.request_sha256,
+            ]
+            .into_iter()
+            .all(|h| hash_ok(h))
+            || canonical_hash(self, "requestSha256")? != self.request_sha256
+        {
+            return Err("EXE installer capture request binding differs".into());
+        }
+        self.capture.validate()
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExeInstallerProcessObservation {
+    pub process_id: u32,
+    pub creation_time_100ns: String,
+    pub process_session_id: u32,
+    pub token_session_id: u32,
+    pub agent_session_id: u32,
+    pub agent_user_sid: String,
+    pub image_sha256: String,
+    pub image_size_bytes: u64,
+    pub token: TokenEvidence,
+}
+impl ExeInstallerProcessObservation {
+    /// Exact elevated interactive root token and source bytes measured on held
+    /// process handle before resume; never infer descendant token coverage.
+    pub fn validate_for(&self, capture: &CompiledExeInstallCapture) -> Result<(), String> {
+        let token = &self.token;
+        let genuine_high = match token.integrity.level {
+            IntegrityLevel::High => {
+                token.integrity.rid == 12288 && token.integrity.sid == "S-1-16-12288"
+            }
+            IntegrityLevel::System => {
+                token.integrity.rid == 16384 && token.integrity.sid == "S-1-16-16384"
+            }
+            _ => false,
+        };
+        if self.process_id == 0
+            || self.process_id != token.process_id
+            || !self
+                .creation_time_100ns
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0)
+                .is_some_and(|v| v.to_string() == self.creation_time_100ns)
+            || self.agent_session_id == 0
+            || self.process_session_id != self.agent_session_id
+            || self.token_session_id != self.agent_session_id
+            || self.agent_user_sid.is_empty()
+            || self.agent_user_sid != token.user_sid
+            || self.image_sha256 != capture.installer_sha256
+            || self.image_size_bytes != capture.installer_size_bytes
+            || token.schema_version != aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION
+            || token.token_type != TokenType::Primary
+            || token.impersonation_level.is_some()
+            || token.is_app_container
+            || token.app_container_sid.is_some()
+            || !token.capabilities.is_empty()
+            || !token.is_elevated
+            || token.elevation_type == ElevationType::Limited
+            || !genuine_high
+        {
+            return Err("Installer image, exact session or elevated root token differs.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Guest observed an x64 PE executable in the newly captured directory; the
+/// host verifies the exact hash and manifest member, never assumes it launches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledExeCandidate {
+    pub relative_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub architecture: ApplicationArchitecture,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExeInstallCaptureObservation {
+    pub schema_version: String,
+    pub request_sha256: String,
+    pub semantic_sha256: String,
+    pub source_staged: bool,
+    pub root_absent_before: bool,
+    pub process: Option<ExeInstallerProcessObservation>,
+    pub exit_code: Option<i32>,
+    pub job_empty: Option<bool>,
+    pub candidate_scan_complete: bool,
+    pub captured_payload: Option<InstalledCapturedPayload>,
+    pub candidates: Vec<InstalledExeCandidate>,
+    pub error: Option<String>,
+}
+impl ExeInstallCaptureObservation {
+    pub fn empty(request: &ExeInstallCaptureGuestRequest) -> Self {
+        Self {
+            schema_version: EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA.into(),
+            request_sha256: request.request_sha256.clone(),
+            semantic_sha256: request.capture.semantic_sha256.clone(),
+            source_staged: false,
+            root_absent_before: false,
+            process: None,
+            exit_code: None,
+            job_empty: None,
+            candidate_scan_complete: false,
+            captured_payload: None,
+            candidates: vec![],
+            error: None,
+        }
+    }
+    pub fn passed(&self) -> bool {
+        self.error.is_none()
+            && self.source_staged
+            && self.root_absent_before
+            && self.process.is_some()
+            && self.exit_code == Some(0)
+            && self.job_empty == Some(true)
+            && self.candidate_scan_complete
+            && self.captured_payload.is_some()
+            && !self.candidates.is_empty()
+    }
+    pub fn validate_for(&self, request: &ExeInstallCaptureGuestRequest) -> Result<(), String> {
+        request.validate()?;
+        if self.schema_version != EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA
+            || self.request_sha256 != request.request_sha256
+            || self.semantic_sha256 != request.capture.semantic_sha256
+            || self
+                .error
+                .as_ref()
+                .is_some_and(|e| e.trim().is_empty() || e.len() > 4096)
+        {
+            return Err("EXE installer capture observation binding differs".into());
+        }
+        if let Some(process) = &self.process {
+            if !self.source_staged || !self.root_absent_before {
+                return Err("Installer launched before source or new root verification.".into());
+            }
+            process.validate_for(&request.capture)?;
+        } else if self.exit_code.is_some() || self.job_empty.is_some() {
+            return Err("Installer exit/job observation lacks exact process identity.".into());
+        }
+        if self.passed() {
+            let payload = self
+                .captured_payload
+                .as_ref()
+                .expect("passed requires capture");
+            payload.validate().map_err(|e| e.to_string())?;
+            if payload.root_relative_path != request.capture.root_relative_path
+                || self.candidates.len() > crate::MAX_INSTALLED_CAPTURE_ENTRIES
+            {
+                return Err("Captured root or candidate count differs.".into());
+            }
+            let mut previous: Option<&str> = None;
+            for candidate in &self.candidates {
+                if previous.is_some_and(|p| p >= candidate.relative_path.as_str())
+                    || !crate::assessment::safe_assessment_relative_path(&candidate.relative_path)
+                    || !candidate
+                        .relative_path
+                        .to_ascii_lowercase()
+                        .ends_with(".exe")
+                    || !hash_ok(&candidate.sha256)
+                    || candidate.size_bytes == 0
+                    || candidate.architecture != ApplicationArchitecture::X64
+                    || !payload.manifest.entries.iter().any(|entry| {
+                        entry.relative_path == candidate.relative_path
+                            && entry.kind == PortableContentEntryKind::File
+                            && entry.size_bytes == candidate.size_bytes
+                            && entry.sha256.as_deref() == Some(candidate.sha256.as_str())
+                    })
+                {
+                    return Err(
+                        "Candidate roster is unsorted, malformed or differs from captured bytes."
+                            .into(),
+                    );
+                }
+                previous = Some(&candidate.relative_path);
+            }
+        } else if self.error.is_none()
+            || self.captured_payload.is_some()
+            || !self.candidates.is_empty()
+        {
+            return Err("Incomplete installer observation must carry a diagnostic and no captured payload/candidates.".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn verify_exe_install_capture_evidence(
+    bytes: &[u8],
+    root: &str,
+    request: &ExeInstallCaptureGuestRequest,
+    result: &ExeInstallCaptureObservation,
+) -> Result<(), String> {
+    result.validate_for(request)?;
+    let records = crate::application_token::verified_application_records(bytes, root)?;
+    if records.len() != 1
+        || records[0].kind != EXE_INSTALL_CAPTURE_EVENT
+        || records[0].source != "aiw-guest-agent"
+        || records[0].payload != serde_json::to_value(result).map_err(|e| e.to_string())?
+    {
+        return Err("EXE installer capture differs from receipt-bound evidence.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use aiw_token::IntegrityEvidence;
+
+    pub(crate) fn fixture_project() -> Project {
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
+            "metadata":{"name":"exe-capture","displayName":"EXE capture","owner":"test"},
+            "application":{"type":"exe","path":"payload.exe","sha256":"a".repeat(64),"architecture":"x64","silentArguments":["/literal","argument with spaces"]},
+            "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","requireDescendantCoverage":false},
+            "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":"0.8.114.0","executableSha256":"b".repeat(64)}],
+            "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
+            "scenarios":[{"id":"capture","description":"Reviewed install only","required":true,"steps":[{"type":"install"}]}]
+        })).unwrap()
+    }
+    pub(crate) fn fixture_capture() -> CompiledExeInstallCapture {
+        compile_exe_install_capture(&fixture_project(), "capture", 1024, r"Vendor\Product", 300)
+            .unwrap()
+    }
+    fn request() -> ExeInstallCaptureGuestRequest {
+        ExeInstallCaptureGuestRequest::new(
+            "new-run",
+            "12345678-1234-abcd-9876-1234567890ab",
+            &"b".repeat(64),
+            &"c".repeat(64),
+            &"d".repeat(64),
+            fixture_capture(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn exe_install_capture_compiler_binds_exact_arguments_bytes_root_and_deadline() {
+        let project = fixture_project();
+        let capture = fixture_capture();
+        assert_eq!(capture.arguments, ["/literal", "argument with spaces"]);
+        assert_eq!(capture.root_relative_path, r"Vendor\Product");
+        assert_eq!(capture.installer_size_bytes, 1024);
+        assert_eq!(
+            capture,
+            serde_json::from_value::<CompiledExeInstallCapture>(
+                serde_json::to_value(&capture).unwrap()
+            )
+            .unwrap()
+        );
+        for root in [
+            "",
+            "..",
+            "Vendor\\..",
+            "Vendor/Other",
+            "C:\\Program Files\\Product",
+            "Vendor\\",
+            "Vendor:alt",
+            "PROGRA~1",
+            "CON",
+        ] {
+            assert!(
+                compile_exe_install_capture(&project, "capture", 1024, root, 300).is_err(),
+                "{root}"
+            );
+        }
+        for (size, seconds) in [
+            (0, 300),
+            (MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES + 1, 300),
+            (1024, 29),
+            (1024, 601),
+        ] {
+            assert!(
+                compile_exe_install_capture(&project, "capture", size, "Vendor", seconds).is_err()
+            );
+        }
+        let mut changed = capture.clone();
+        changed.arguments.push("/other".into());
+        assert!(changed.validate().is_err());
+        let mut changed = capture.clone();
+        changed.root_relative_path = "Other".into();
+        assert!(changed.validate().is_err());
+        let mut changed = capture.clone();
+        changed.timeout_seconds = 301;
+        assert!(changed.validate().is_err());
+        let changed =
+            compile_exe_install_capture(&project, "capture", 1025, "Vendor", 300).unwrap();
+        assert_ne!(capture.semantic_sha256, changed.semantic_sha256);
+        let mut project = project;
+        let ApplicationSource::Exe(source) = &mut project.application else {
+            unreachable!()
+        };
+        source.silent_arguments.push("bad\0argument".into());
+        assert!(compile_exe_install_capture(&project, "capture", 1024, "Vendor", 300).is_err());
+        let mut project = fixture_project();
+        project.scenarios[0].steps.push(ScenarioStep::Uninstall);
+        assert!(compile_exe_install_capture(&project, "capture", 1024, "Vendor", 300).is_err());
+        let mut project = fixture_project();
+        project.isolation_intent.network = NetworkIntent::Allowed;
+        assert!(compile_exe_install_capture(&project, "capture", 1024, "Vendor", 300).is_err());
+        let manifest = crate::assessment::assessment_exe_manifest(
+            &capture.installer_sha256,
+            capture.installer_size_bytes,
+        );
+        assert!(
+            crate::operator_session::compile_operator_session(
+                &fixture_project(),
+                "capture",
+                &manifest
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn exe_install_capture_requires_exact_fresh_process_job_and_measured_payload() {
+        let request = request();
+        let mut wrong = request.clone();
+        wrong.capture.arguments.push("drift".into());
+        assert!(wrong.validate().is_err());
+        let mut result = ExeInstallCaptureObservation::empty(&request);
+        assert!(result.validate_for(&request).is_err());
+        result.error = Some("Installer did not start.".into());
+        result.validate_for(&request).unwrap();
+        result.source_staged = true;
+        result.root_absent_before = true;
+        result.error = None;
+        result.process = Some(ExeInstallerProcessObservation {
+            process_id: 15,
+            creation_time_100ns: "12345".into(),
+            process_session_id: 1,
+            token_session_id: 1,
+            agent_session_id: 1,
+            agent_user_sid: "S-1-5-21-1-2-3-1000".into(),
+            image_sha256: request.capture.installer_sha256.clone(),
+            image_size_bytes: request.capture.installer_size_bytes,
+            token: TokenEvidence {
+                schema_version: aiw_token::TOKEN_EVIDENCE_SCHEMA_VERSION.into(),
+                process_id: 15,
+                token_type: TokenType::Primary,
+                impersonation_level: None,
+                is_app_container: false,
+                app_container_sid: None,
+                user_sid: "S-1-5-21-1-2-3-1000".into(),
+                integrity: IntegrityEvidence {
+                    rid: 12288,
+                    sid: "S-1-16-12288".into(),
+                    level: IntegrityLevel::High,
+                },
+                elevation_type: ElevationType::Full,
+                is_elevated: true,
+                capabilities: vec![],
+                restricted_sid_count: 0,
+            },
+        });
+        result.exit_code = Some(0);
+        result.job_empty = Some(true);
+        result.candidate_scan_complete = true;
+        result.captured_payload = Some(InstalledCapturedPayload {
+            root_relative_path: request.capture.root_relative_path.clone(),
+            manifest: crate::assessment::assessment_exe_manifest(&"e".repeat(64), 123),
+            archive_sha256: "f".repeat(64),
+            archive_size_bytes: 512,
+        });
+        result.candidates.push(InstalledExeCandidate {
+            relative_path: "payload.exe".into(),
+            sha256: "e".repeat(64),
+            size_bytes: 123,
+            architecture: ApplicationArchitecture::X64,
+        });
+        assert!(result.passed());
+        result.validate_for(&request).unwrap();
+        let mut log = aiw_evidence::EvidenceLog::new();
+        log.append(aiw_evidence::EvidenceEvent {
+            observed_utc: "2026-08-19T00:00:00Z".into(),
+            kind: EXE_INSTALL_CAPTURE_EVENT.into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result).unwrap(),
+        })
+        .unwrap();
+        let mut bytes = Vec::new();
+        for record in log.records() {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        let root = log.manifest().unwrap().root_hash;
+        verify_exe_install_capture_evidence(&bytes, &root, &request, &result).unwrap();
+        assert!(
+            verify_exe_install_capture_evidence(&bytes, &"0".repeat(64), &request, &result)
+                .is_err()
+        );
+        let mut wrong = result.clone();
+        wrong.process.as_mut().unwrap().image_sha256 = "9".repeat(64);
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.process.as_mut().unwrap().token_session_id = 2;
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.process.as_mut().unwrap().token.is_elevated = false;
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.root_absent_before = false;
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.job_empty = Some(false);
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.candidate_scan_complete = false;
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.candidates[0].sha256 = "9".repeat(64);
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.candidates.push(wrong.candidates[0].clone());
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.captured_payload.as_mut().unwrap().root_relative_path = "Other".into();
+        assert!(wrong.validate_for(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.error = Some("timeout".into());
+        assert!(wrong.validate_for(&request).is_err());
+        let mut failed = result.clone();
+        failed.error = Some("Installer exceeded deadline.".into());
+        failed.exit_code = None;
+        failed.candidate_scan_complete = false;
+        failed.candidates.clear();
+        failed.captured_payload = None;
+        failed.validate_for(&request).unwrap();
+        assert!(!failed.passed());
+    }
+}

@@ -168,6 +168,10 @@ pub enum WindowsSandboxCompletionError {
     InvalidAssessmentChannelPolicy,
     #[error("reviewed MSI capture completion requires its exact closed three-artifact policy")]
     InvalidReviewedMsiCapturePolicy,
+    #[error(
+        "reviewed EXE capture completion requires its exact success or failed-attempt artifact roster"
+    )]
+    InvalidReviewedExeCapturePolicy,
     #[error(transparent)]
     Bundle(#[from] AssessmentBundleError),
     #[error(transparent)]
@@ -192,32 +196,65 @@ pub fn verify_reviewed_msi_capture_completion(
     expectation: &WindowsSandboxCompletionExpectation,
     scenario: &crate::CompiledMsiScenario,
 ) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    if !scenario.is_reviewed_capture() || scenario.validate().is_err() {
+        return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
+    }
+    verify_installed_capture_completion(output_root.as_ref(), expectation, false)
+}
+
+/// EXE installer capture can produce a closed two-artifact failed attempt or
+/// the same closed successful three-artifact payload roster as machine MSI.
+/// The runner independently verifies the typed observation and ZIP contents.
+pub fn verify_exe_install_capture_completion(
+    output_root: impl AsRef<Path>,
+    expectation: &WindowsSandboxCompletionExpectation,
+    capture: &crate::CompiledExeInstallCapture,
+) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    if capture.validate().is_err() {
+        return Err(WindowsSandboxCompletionError::InvalidReviewedExeCapturePolicy);
+    }
+    verify_installed_capture_completion(output_root.as_ref(), expectation, true)
+}
+
+fn verify_installed_capture_completion(
+    output_root: &Path,
+    expectation: &WindowsSandboxCompletionExpectation,
+    allow_failure: bool,
+) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    let policy_error = || {
+        if allow_failure {
+            WindowsSandboxCompletionError::InvalidReviewedExeCapturePolicy
+        } else {
+            WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy
+        }
+    };
     let roster = [
         (
             "scenario-result.json",
             ArtifactRole::ScenarioResults,
             "application/json",
-            crate::MAX_MSI_CAPTURE_RESULT_BYTES,
+            crate::MAX_INSTALLED_CAPTURE_RESULT_BYTES,
         ),
         (
             "evidence.jsonl",
             ArtifactRole::EvidenceLog,
             "application/x-ndjson",
-            crate::MAX_MSI_CAPTURE_EVIDENCE_BYTES,
+            crate::MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES,
         ),
         (
-            crate::MSI_CAPTURE_ARCHIVE_LEAF,
+            crate::INSTALLED_CAPTURE_ARCHIVE_LEAF,
             ArtifactRole::ScenarioResults,
             "application/zip",
-            crate::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+            crate::MAX_INSTALLED_CAPTURE_ARCHIVE_BYTES,
         ),
     ];
-    if !scenario.is_reviewed_capture()
-        || scenario.validate().is_err()
-        || expectation.receipt_path != "completion.json"
+    let success_roster = expectation.artifacts.len() == 3;
+    let count = if success_roster { 3 } else { 2 };
+    if expectation.receipt_path != "completion.json"
         || expectation.evidence_log_path != "evidence.jsonl"
-        || expectation.artifacts.len() != roster.len()
-        || !roster.iter().all(|(path, role, media, maximum)| {
+        || (!allow_failure && !success_roster)
+        || expectation.artifacts.len() != count
+        || !roster[..count].iter().all(|(path, role, media, maximum)| {
             expectation.artifacts.iter().any(|artifact| {
                 artifact.path == *path
                     && artifact.role == *role
@@ -227,14 +264,17 @@ pub fn verify_reviewed_msi_capture_completion(
             })
         })
     {
-        return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
+        return Err(policy_error());
     }
     let archive = expectation
         .artifacts
         .iter()
-        .find(|artifact| artifact.path == crate::MSI_CAPTURE_ARCHIVE_LEAF)
-        .ok_or(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy)?;
-    verify_completion_receipt_inner(output_root.as_ref(), expectation, Some(archive))
+        .find(|artifact| artifact.path == crate::INSTALLED_CAPTURE_ARCHIVE_LEAF);
+    let result = verify_completion_receipt_inner(output_root, expectation, archive)?;
+    if result.successful != success_roster {
+        return Err(policy_error());
+    }
+    Ok(result)
 }
 
 fn measure_capture_archive(
@@ -950,6 +990,81 @@ mod tests {
         (root, expectation, receipt)
     }
 
+    #[test]
+    fn exe_install_capture_completion_requires_exact_success_or_failed_attempt_roster() {
+        let (root, mut expectation, mut receipt) = fixture();
+        let capture = crate::exe_install_capture::tests::fixture_capture();
+        expectation.artifacts[0].maximum_bytes = crate::MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES;
+        let result = b"{\"synthetic\":true}";
+        fs::write(root.0.join("scenario-result.json"), result).unwrap();
+        expectation.artifacts.push(CompletionArtifactExpectation {
+            path: "scenario-result.json".into(),
+            role: ArtifactRole::ScenarioResults,
+            sensitivity: DataSensitivity::Internal,
+            media_type: "application/json".into(),
+            maximum_bytes: crate::MAX_INSTALLED_CAPTURE_RESULT_BYTES,
+        });
+        receipt.artifacts.push(CompletionArtifact {
+            path: "scenario-result.json".into(),
+            role: ArtifactRole::ScenarioResults,
+            media_type: "application/json".into(),
+            size_bytes: result.len() as u64,
+            sha256: hex::encode(Sha256::digest(result)),
+        });
+        receipt.status = CompletionStatus::Failed;
+        receipt.exit_code = 1;
+        fs::write(
+            root.0.join("completion.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        let failed =
+            verify_exe_install_capture_completion(&root.0, &expectation, &capture).unwrap();
+        assert!(!failed.successful);
+        receipt.status = CompletionStatus::Succeeded;
+        receipt.exit_code = 0;
+        fs::write(
+            root.0.join("completion.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(verify_exe_install_capture_completion(&root.0, &expectation, &capture).is_err());
+        let archive = b"opaque synthetic archive bytes";
+        fs::write(root.0.join(crate::INSTALLED_CAPTURE_ARCHIVE_LEAF), archive).unwrap();
+        expectation.artifacts.push(CompletionArtifactExpectation {
+            path: crate::INSTALLED_CAPTURE_ARCHIVE_LEAF.into(),
+            role: ArtifactRole::ScenarioResults,
+            sensitivity: DataSensitivity::Internal,
+            media_type: "application/zip".into(),
+            maximum_bytes: crate::MAX_INSTALLED_CAPTURE_ARCHIVE_BYTES,
+        });
+        receipt.artifacts.push(CompletionArtifact {
+            path: crate::INSTALLED_CAPTURE_ARCHIVE_LEAF.into(),
+            role: ArtifactRole::ScenarioResults,
+            media_type: "application/zip".into(),
+            size_bytes: archive.len() as u64,
+            sha256: hex::encode(Sha256::digest(archive)),
+        });
+        fs::write(
+            root.0.join("completion.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            verify_exe_install_capture_completion(&root.0, &expectation, &capture)
+                .unwrap()
+                .successful
+        );
+        assert!(verify_completion_receipt(&root.0, &expectation).is_err());
+        receipt.status = CompletionStatus::Failed;
+        receipt.exit_code = 1;
+        fs::write(
+            root.0.join("completion.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(verify_exe_install_capture_completion(&root.0, &expectation, &capture).is_err());
+    }
     #[test]
     fn reviewed_msi_capture_completion_measures_only_exact_private_archive() {
         let (root, mut expectation, mut receipt) = fixture();
