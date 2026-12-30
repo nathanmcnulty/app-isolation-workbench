@@ -686,6 +686,9 @@ impl HeldPortableDirectory {
             WorkspaceError::InvalidParent | WorkspaceError::InvalidLeaf => {
                 SourceInspectionError::InvalidPath(error.to_string())
             }
+            WorkspaceError::IdentityRejected => {
+                SourceInspectionError::PolicyRejected(error.to_string())
+            }
             _ => native(error),
         })?;
         let root = location.duplicate_root().map_err(native)?;
@@ -1811,12 +1814,28 @@ mod tests {
         // The old absolute leaf open could cross this junction. The held
         // root-first walker must refuse the redirect before leaf access.
         let denied = HeldFixedSourceDirectory::open(&junction.join("interior"));
+        let direct = HeldPortableDirectory::open(&junction);
         let portable = HeldPortableDirectory::open(&junction.join("interior"));
         let replay = HeldPortableDirectory::open_replay_package(&junction.join("interior"));
         let evidence = HeldEvidenceDirectory::open(&junction.join("interior"));
         fs::remove_dir(&junction).unwrap();
         assert!(matches!(denied, Err(WorkspaceError::IdentityRejected)));
-        assert!(portable.is_err() && replay.is_err() && evidence.is_err());
+        assert!(matches!(
+            direct,
+            Err(SourceInspectionError::PolicyRejected(_))
+        ));
+        assert!(matches!(
+            portable,
+            Err(SourceInspectionError::PolicyRejected(_))
+        ));
+        assert!(matches!(
+            replay,
+            Err(SourceInspectionError::PolicyRejected(_))
+        ));
+        assert!(matches!(
+            evidence,
+            Err(SourceInspectionError::PolicyRejected(_))
+        ));
         assert_eq!(fs::read(interior.join("app.exe")).unwrap(), b"untouched");
     }
 
