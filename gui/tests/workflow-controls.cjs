@@ -1928,3 +1928,21 @@ test("optional portable operator state scope is default off, validated and revie
   assert.match(element("reviewExecution").textContent,/Incomplete snapshots remain unknown/);
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow","save_basic_portable_check"].includes(c.name)));
 });
+
+test("state report versions retain operator Results and repeat/package affordances",async()=>{
+  let snapshot={phase:"idle"};
+  const {element,poll}=await retainedResultsFixture(name=>{assert.equal(name,"get_state");return snapshot;});
+  for(const [version,mode] of [["v5","ordinary"],["v6","classicAppContainer"]]){
+    const runId="state-"+version;
+    const report={schemaVersion:"aiw.dev/wsb-portable-operator-session-report/"+version,runId,
+      requestedStateScope:{filesystem:{root:"localAppData",relativePath:"Vendor"}},
+      observation:{state:{before:null,after:null}},stateChanges:null};
+    snapshot={phase:"completed",workflowId:runId,result:{outcome:"verified",runId,workspace:"C:\\owned\\state-"+version,
+      liveGenericAssessment:true,portableOperatorMode:mode,reportMarkdown:JSON.stringify(report)}};
+    await poll();
+    assert.equal(element("result-title").textContent,"Operator session observed");
+    assert.equal(element("portableOperatorRepeat").hidden,false);
+    assert.equal(element("portableOperatorPackaging").hidden,false);
+    assert.equal(element("portableOperatorState").hidden,false);
+  }
+});
