@@ -519,6 +519,7 @@ pub struct InstalledExeOperatorContract {
     pub source_run_id: String,
     pub source_receipt_sha256: String,
     pub source_evidence_root_hash: String,
+    pub source_guest_agent_sha256: String,
     pub selected: InstalledExeCandidate,
     pub task: String,
     pub arguments: Vec<String>,
@@ -533,6 +534,7 @@ impl InstalledExeOperatorContract {
             || !id_ok(&self.source_run_id)
             || !hash_ok(&self.source_receipt_sha256)
             || !hash_ok(&self.source_evidence_root_hash)
+            || !hash_ok(&self.source_guest_agent_sha256)
             || !crate::assessment::safe_assessment_relative_path(&selected.relative_path)
             || !selected
                 .relative_path
@@ -850,6 +852,7 @@ pub(crate) mod tests {
             source_run_id: "prior-capture".into(),
             source_receipt_sha256: "1".repeat(64),
             source_evidence_root_hash: "2".repeat(64),
+            source_guest_agent_sha256: "3".repeat(64),
             selected: InstalledExeCandidate {
                 relative_path: "bin/tool.exe".into(),
                 sha256: "e".repeat(64),
@@ -896,7 +899,7 @@ pub(crate) mod tests {
                 .get("operator")
                 .is_none()
         );
-        let contract = capture.operator.as_ref().unwrap();
+        let contract = capture.operator.as_ref().unwrap().clone();
         let mut project = fixture_project();
         project.scenarios[0]
             .steps
@@ -954,6 +957,16 @@ pub(crate) mod tests {
         assert_eq!(
             request.schema_version,
             INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        );
+        assert_ne!(request.agent_sha256, contract.source_guest_agent_sha256);
+        assert_eq!(
+            request
+                .capture
+                .operator
+                .as_ref()
+                .unwrap()
+                .source_guest_agent_sha256,
+            contract.source_guest_agent_sha256
         );
         assert_eq!(
             serde_json::from_value::<ExeInstallCaptureGuestRequest>(

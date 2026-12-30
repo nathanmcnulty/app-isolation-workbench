@@ -971,6 +971,7 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         source_run_id: "previous-capture".into(),
         source_receipt_sha256: "a".repeat(64),
         source_evidence_root_hash: "b".repeat(64),
+        source_guest_agent_sha256: "d".repeat(64),
         selected: InstalledExeCandidate {
             relative_path: "bin/tool.exe".into(),
             sha256: "c".repeat(64),

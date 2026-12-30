@@ -127,6 +127,8 @@ pub struct InstalledExeOperatorPrepareInput<'a> {
     pub run_id: &'a str,
     pub project: &'a Project,
     pub guest_agent_sha256: &'a str,
+    pub current_guest_agent: Option<&'a Path>,
+    pub current_guest_agent_sha256: Option<&'a str>,
     pub receipt_sha256: &'a str,
     pub evidence_root_hash: &'a str,
     pub selected_entrypoint: &'a str,
@@ -144,6 +146,14 @@ pub fn prepare_installed_exe_operator(
     if input.operator.trim().is_empty() || !valid_sha256(input.guest_agent_sha256) {
         bail!("Enter the operator identity and independently enrolled guest-agent SHA-256.");
     }
+    let current_agent = match (input.current_guest_agent, input.current_guest_agent_sha256) {
+        (None, None) => None,
+        (Some(path), Some(pin)) if valid_sha256(pin) => Some((path, pin)),
+        _ => bail!(
+            "Choose a current guest-agent file and its independently enrolled SHA-256 together."
+        ),
+    };
+    let fresh_agent_pin = current_agent.map_or(input.guest_agent_sha256, |(_, pin)| pin);
     let task = input.task.trim();
     let project = aiw_runner::installed_exe_operator_project(input.project, task)?;
     let run_id = format!("exe-installed-operator-{}", nonce());
@@ -164,6 +174,7 @@ pub fn prepare_installed_exe_operator(
                 run_id: input.run_id,
                 project: input.project,
                 expected_agent: input.guest_agent_sha256,
+                current_agent,
                 receipt_sha256: input.receipt_sha256,
                 evidence_root_hash: input.evidence_root_hash,
                 selected_entrypoint: input.selected_entrypoint,
@@ -181,7 +192,7 @@ pub fn prepare_installed_exe_operator(
     aiw_runner::import_windows_sandbox_preparation(
         &workspace,
         &project,
-        input.guest_agent_sha256,
+        fresh_agent_pin,
         &now_rfc3339(),
     )?;
     let capture = &prepared
@@ -195,7 +206,7 @@ pub fn prepare_installed_exe_operator(
     }
     let recipe = serde_json::json!({
         "schemaVersion":"aiw.dev/exe-installed-operator-review/v0alpha1",
-        "capture":capture,"guestAgentSha256":input.guest_agent_sha256,
+        "capture":capture,"guestAgentSha256":fresh_agent_pin,
         "downloadMetadataArchived":false,
         "priorDownloadMetadataArchived":prior_download_metadata_archived,
         "mappings":prepared.wsb_plan.mappings,

@@ -217,7 +217,7 @@ fn with_bound_report<T>(
         observation: None,
         limitations: vec![
             if request.capture.is_installed_operator() {
-                "Receipt-bound fresh machine installer and selected installed application root observations. The reviewed new Program Files subtree was remeasured; only the exact prior selected image was launched, as a fresh ordinary user. No captured ZIP was used or published.".into()
+                "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.scope.is_current_user() {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh subtree in the measured ordinary user's LocalAppData Programs directory is in capture scope; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else {
@@ -397,6 +397,7 @@ pub struct WsbInstalledExeOperatorPrepareInput<'a> {
     pub run_id: &'a str,
     pub project: &'a Project,
     pub expected_agent: &'a str,
+    pub current_agent: Option<(&'a Path, &'a str)>,
     pub receipt_sha256: &'a str,
     pub evidence_root_hash: &'a str,
     pub selected_entrypoint: &'a str,
@@ -450,15 +451,22 @@ pub fn prepare_verified_installed_exe_operator(
                 source_run_id: report.run_id.clone(),
                 source_receipt_sha256: input.receipt_sha256.into(),
                 source_evidence_root_hash: input.evidence_root_hash.into(),
+                source_guest_agent_sha256: input.expected_agent.into(),
                 selected,
                 task: input.task.into(),
                 arguments: input.arguments.to_vec(),
                 window_wait_seconds: input.window_wait_seconds,
                 operator_session_seconds: input.operator_session_seconds,
             };
+            // The original agent remains held and bound to verifying the
+            // old capture. A separately selected/enrolled current agent is
+            // measured by the existing fresh preparation path and receives
+            // its own explicit approval; this is not a comparison.
+            let (fresh_agent, fresh_agent_pin) =
+                input.current_agent.unwrap_or((agent, input.expected_agent));
             let prepared = preparation::exe_install_capture::prepare_windows_sandbox_exe_install_capture_operation(
                 input.workspace_parent, input.new_run_id, input.new_project,
-                agent, input.expected_agent, input.created_at,
+                fresh_agent, fresh_agent_pin, input.created_at,
                 preparation::WsbExeInstallCapturePreparationInput {
                     source: Path::new(&capture.staged.file.final_path),
                     scenario_id: &capture.scenario_id,
