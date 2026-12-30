@@ -639,8 +639,9 @@
 
   function completedMsiResult(snapshot, locatorKey = "msiDiscovery") {
     const result = snapshot?.result, locator = result?.[locatorKey];
-    return snapshot?.phase === "completed" && snapshot.workflowId && result?.outcome === "verified" &&
-      result.workspace && result.runId && locator?.project &&
+    const eligible=locatorKey==="exeInstalledOperator"?["completed","failed","cancelled"].includes(snapshot?.phase):snapshot?.phase==="completed" && result?.outcome==="verified";
+    return eligible && snapshot.workflowId &&
+      result?.workspace && result.runId && locator?.project &&
       [locator.guestAgentSha256, locator.receiptSha256, locator.evidenceRootHash].every(v => typeof v === "string" && /^[a-f0-9]{64}$/i.test(v)) ? result : null;
   }
 
@@ -666,6 +667,15 @@
     const captureExport = $("exportMsiCapture"), captureAssess = $("assessMsiCapture");
     let captureSource = null, captureParent = null, captureExported = null, captureKind = null;
     const exeCaptureEntry=$("exeCaptureEntry");
+    const installedFields=["exeInstalledTask","exeInstalledArgs","exeInstalledWait","exeInstalledSeconds","exeInstalledOperator"];
+    const installedButton=$("prepareInstalledExeOperator");
+    let installedEligible=false, replacementAgent=null;
+    const installedArguments=()=>{
+      try{
+        const args=JSON.parse($("exeInstalledArgs").value||"[]");
+        return Array.isArray(args)&&args.length<=128&&args.every(v=>typeof v==="string"&&v.length<=4096&&!/[\x00-\x1f\x7f-\x9f]/u.test(v))?args:null;
+      }catch(_){return null;}
+    };
     let captureEntry = null;
     function captureRoots() {
       if (captureEntry === entry.value) return;
@@ -734,10 +744,19 @@
       exeCaptureEntry.disabled = !captureSource || busy || !["exe","msiUser"].includes(captureKind);
       captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim() || (["exe","msiUser"].includes(captureKind) && !exeCaptureEntry.value);
       captureAssess.disabled = !!locked || !captureExported;
+      for(const id of installedFields)$(id).disabled=!!locked||!installedEligible;
+      $("chooseExeInstalledNewAgent").disabled=!!locked||!installedEligible;
+      $("clearExeInstalledNewAgent").disabled=!!locked||!installedEligible||!replacementAgent;
+      $("exeInstalledNewAgentPin").disabled=!!locked||!installedEligible||!replacementAgent;
+      const replacementPin=value("exeInstalledNewAgentPin"), replacementReady=replacementAgent? /^(?!0{64}$)[a-f0-9]{64}$/i.test(replacementPin):!replacementPin;
+      const task=value("exeInstalledTask"), wait=Number(value("exeInstalledWait")),installedSeconds=Number(value("exeInstalledSeconds"));
+      installedButton.disabled=!!locked||!installedEligible||!captureSource||!exeCaptureEntry.value||!replacementReady||
+        !task||task.length>512||/[\x00-\x1f\x7f-\x9f]/u.test(task)||!value("exeInstalledOperator")||
+        !Number.isSafeInteger(wait)||wait<1||wait>60||!Number.isSafeInteger(installedSeconds)||installedSeconds<30||installedSeconds>600||installedArguments()===null;
     }
     function reset() {
       show("msiDiscoveryResult", false);
-      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); captureSource = captureParent = captureKind = null; show("exeCaptureEntryField",false); exeCaptureEntry.value=""; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
+      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); installedEligible=false; replacementAgent=null; $("exeInstalledNewAgent").value=""; $("exeInstalledNewAgentPin").value=""; show("exeInstalledOperatorPanel",false); $("exeInstalledTask").value="Use the installed app and close it normally."; $("exeInstalledArgs").value="[]"; $("exeInstalledWait").value="30"; $("exeInstalledSeconds").value="120"; text("exeInstalledStatus",""); text("msiCaptureTitle","Installed-file capture"); captureSource = captureParent = captureKind = null; show("exeCaptureEntryField",false); exeCaptureEntry.value=""; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
       captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
@@ -870,12 +889,13 @@
         if (revision !== requested) return;
         if (result?.runId !== runId) throw new Error("The returned report does not match the selected run ID.");
         if (handoff) {
-          const current = completedMsiResult(state.current, locatorKey);
+          const key=handoff.locatorKey??locatorKey;
+          const current = completedMsiResult(state.current, key);
           if (!current || state.current.workflowId !== handoff.workflowId || current.runId !== runId ||
-              current.workspace !== handoff.workspace || current[locatorKey].project !== handoff.locator.project ||
-              current[locatorKey].guestAgentSha256 !== handoff.locator.guestAgentSha256 ||
-              current[locatorKey].receiptSha256 !== handoff.locator.receiptSha256 ||
-              current[locatorKey].evidenceRootHash !== handoff.locator.evidenceRootHash || state.stateReadError) {
+              current.workspace !== handoff.workspace || current[key].project !== handoff.locator.project ||
+              current[key].guestAgentSha256 !== handoff.locator.guestAgentSha256 ||
+              current[key].receiptSha256 !== handoff.locator.receiptSha256 ||
+              current[key].evidenceRootHash !== handoff.locator.evidenceRootHash || state.stateReadError) {
             throw new Error("The selected workflow changed. Open the current result again.");
           }
           if (result.receiptSha256 !== handoff.locator.receiptSha256 || result.evidenceRootHash !== handoff.locator.evidenceRootHash) {
@@ -1003,8 +1023,31 @@
       $("resultsView").click(); captureOpen.focus();
       return verifyCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator});
     });
-    const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE install capture.",result=>{
+    const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE installer result.",result=>{
       const observed=result.observation,payload=observed?.capturedPayload;
+      if(result.requestedOperator){
+        const requested=result.requestedOperator, app=observed?.operator, token=app?.process?.token, context=app?.standardContext, cleanup=app?.accountCleanup;
+        const selected=app?.selected, expected=requested.selected;
+        const sameSelection=selected&&expected&&selected.relativePath===expected.relativePath&&selected.sha256===expected.sha256&&selected.sizeBytes===expected.sizeBytes;
+        const ordinary=token?.isElevated===false&&token?.isAppContainer===false&&token?.integrity?.rid===8192&&context?.administratorsEnabled===false&&context.userSid===token.userSid;
+        const appCleanup=cleanup?.environmentDestroyed===true&&cleanup?.profileUnloaded===true&&cleanup?.accountDeleted===true&&Array.isArray(cleanup.errors)&&cleanup.errors.length===0;
+        const fact=v=>v===true?"verified":v===false?"not verified":"not observed";
+        const installerToken=observed?.process?.token;
+        const installerTokenText=installerToken?"Installer root token: "+(installerToken.integrity?.level??"integrity unobserved")+", elevated: "+(installerToken.isElevated===true?"yes":installerToken.isElevated===false?"no":"unobserved")+", AppContainer: "+(installerToken.isAppContainer===true?"yes":installerToken.isAppContainer===false?"no":"unobserved")+".":"Installer root token not observed.";
+        const installer=observed?.sourceStaged===true&&observed?.rootAbsentBefore===true&&observed?.process&&observed?.exitCode===0&&observed?.jobEmpty===true;
+        const verified=result.recordedCleanupVerified===true&&result.evidenceStatus==="receiptBound"&&observed?.error==null&&installer&&sameSelection&&ordinary&&app?.windowObserved===true&&app.exitCode===0&&app.jobEmpty===true&&appCleanup&&
+          [result.receiptSha256,result.evidenceRootHash].every(v=>/^[a-f0-9]{64}$/.test(v));
+        text("msiCaptureTitle","Installed application test");
+        text("msiCaptureSummary",(verified?"Installer and ordinary installed application window, natural exit and cleanup observed.":"Installed application test observations are incomplete or unverified.")+
+          " Requested executable: "+(expected?.relativePath??"not recorded")+". Task (not independently measured): "+(requested.task??"not recorded")+
+          ". Installer exit: "+(observed?.exitCode??"not observed")+". Installer job empty: "+fact(observed?.jobEmpty)+
+          ". "+installerTokenText+" Installed executable remeasured: "+(sameSelection?"verified":"not verified")+". Application window: "+(app?.windowObserved===true?"observed":"not observed")+
+          ". Application natural exit: "+(app?.exitCode??"not observed")+". Application job empty: "+fact(app?.jobEmpty)+
+          ". Ordinary application root token: "+(ordinary?"verified":"unverified or not observed")+". Temporary ordinary account cleanup: "+(appCleanup?"verified":"unverified or not observed")+
+          ". Historical Sandbox cleanup: "+fact(result.recordedCleanupVerified)+". "+(observed?.error??"")+
+          " No portable export is produced by this run; installer and application activity outside the owned jobs and manual task completion remain unmeasured.");
+        show("msiCaptureResult",true);text(status,"Retained installed application test read.");return;
+      }
       const requestedScope=result.requestedScope??"machineProgramFiles";
       const capturedScope=observed?.scope??"machineProgramFiles";
       const currentUser=requestedScope==="currentUserLocalAppDataPrograms";
@@ -1036,6 +1079,7 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
+      installedEligible=!currentUser; show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
       text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
         observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
@@ -1051,6 +1095,29 @@
       $("resultsView").click();exeCaptureOpen.focus();
       return verifyExeCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator});
     });
+    $("viewExeInstalledOperatorResults").addEventListener("click",()=>{
+      const result=completedMsiResult(state.current,"exeInstalledOperator");
+      if(!result || busy || state.busy || state.stateReadError)return;
+      const locator=result.exeInstalledOperator;
+      for(const [i,path] of [result.workspace,locator.project].entries()){
+        locations[i].selected=path;locations[i].input.value=clean(path);
+      }
+      run.value=result.runId;hash.value=locator.guestAgentSha256;reset();
+      $("resultsView").click();exeCaptureOpen.focus();
+      return verifyExeCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator,locatorKey:"exeInstalledOperator"});
+    });
+    $("chooseExeInstalledNewAgent").addEventListener("click",()=>withControls($("chooseExeInstalledNewAgent"),async()=>{
+      const selected=await call("choose_input",{kind:"assessment-agent"});
+      if(selected && selected!==replacementAgent){replacementAgent=selected;$("exeInstalledNewAgent").value=clean(selected);$("exeInstalledNewAgentPin").value="";}
+    }));
+    $("clearExeInstalledNewAgent").addEventListener("click",()=>{if($("clearExeInstalledNewAgent").disabled)return;replacementAgent=null;$("exeInstalledNewAgent").value="";$("exeInstalledNewAgentPin").value="";controls();});
+    $("exeInstalledNewAgentPin").addEventListener("input",controls);    for(const id of installedFields)$(id).addEventListener("input",controls);
+    installedButton.addEventListener("click",()=>withControls(installedButton,async()=>{
+      if(!installedEligible||!captureSource||!exeCaptureEntry.value)return;
+      text("exeInstalledStatus","Preparing a fresh installed application test for review. Nothing has started.");
+      await action("prepare_installed_exe_operator",{inputs:{...captureSource,entryPoint:exeCaptureEntry.value,task:value("exeInstalledTask"),
+        arguments:installedArguments(),windowWaitSeconds:Number(value("exeInstalledWait")),operatorSessionSeconds:Number(value("exeInstalledSeconds")),operator:value("exeInstalledOperator"),...(replacementAgent?{currentGuestAgent:replacementAgent,currentGuestAgentSha256:value("exeInstalledNewAgentPin").toLowerCase()}: {})}},"exeInstalledStatus");
+    }));
     exeCaptureEntry.addEventListener("input",()=>{clearCaptureExport();controls();});
     $("chooseMsiCaptureParent").addEventListener("click",() => withControls($("chooseMsiCaptureParent"),async()=>{
       const selected=await call("choose_input",{kind:"package-output"});
@@ -1343,7 +1410,24 @@
         lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
       };
     }
-    if(recipe?.schemaVersion==="aiw.dev/exe-install-capture-review/v0alpha1"){
+    if(recipe?.schemaVersion==="aiw.dev/exe-installed-operator-review/v0alpha1"){
+      const capture=recipe.capture, operator=capture?.operator, selected=operator?.selected;
+      if(!approval.trustDeltas.length||!capture||!operator||!selected?.relativePath||!operator.task||
+        (capture.scope!=null&&capture.scope!=="machineProgramFiles")||!Array.isArray(capture.arguments)||!Array.isArray(operator.arguments)||
+        !capture.arguments.every(a=>typeof a==="string")||!operator.arguments.every(a=>typeof a==="string")||
+        ![capture.installerSha256,selected.sha256,operator.sourceReceiptSha256,operator.sourceEvidenceRootHash,operator.sourceGuestAgentSha256,recipe.guestAgentSha256].every(v=>/^[a-f0-9]{64}$/.test(v))||
+        ![capture.timeoutSeconds,operator.windowWaitSeconds,operator.operatorSessionSeconds].every(Number.isSafeInteger))return null;
+      return {execution:[
+        "Reinstall the exact measured machine EXE as administrator in a fresh offline disposable Sandbox. Use the installer if interactive and close it normally.",
+        "Installer SHA-256: "+capture.installerSha256+"; exact installer arguments: "+JSON.stringify(capture.arguments)+"; limit: "+capture.timeoutSeconds+" seconds.",
+        "Prior capture guest-agent SHA-256: "+operator.sourceGuestAgentSha256+". Guest agent for this fresh test SHA-256: "+recipe.guestAgentSha256+". "+(operator.sourceGuestAgentSha256===recipe.guestAgentSha256?"Reuse the prior enrolled agent.":"Use the explicitly selected current enrolled agent for this test only; this is not a same-agent parity claim."),
+        "Require the retained measured executable reappears in initially absent Program Files\\"+capture.rootRelativePath+" as "+selected.relativePath+" (SHA-256 "+selected.sha256+").",
+        "Open that exact installed executable in place as a fresh ordinary user, not elevated. No portable-copy launch, export or fallback. Application arguments: "+JSON.stringify(operator.arguments)+".",
+        "Window wait: "+operator.windowWaitSeconds+" seconds. Use the application for up to "+operator.operatorSessionSeconds+" seconds and close normally. Requested task (not independently measured): "+operator.task+".",
+        "Installer and application observations are distinct. Owned-job completion and temporary ordinary-user account/profile/environment cleanup are required; activity outside the observed jobs remains unmeasured.",
+        recipe.downloadMetadataArchived===true?"Original allowlisted download metadata remains archived on this computer, not mapped into the guest.":"Only the separately staged exact ordinary installer bytes are mapped into the guest."
+      ].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. This is an installed-context ordinary application test, not installer conversion, portable packaging, functionality verification or an isolation verdict."};
+    }    if(recipe?.schemaVersion==="aiw.dev/exe-install-capture-review/v0alpha1"){
       const {capture,maxEntries,maxBytes}=recipe;
       if(!approval.trustDeltas.length || !capture || !Array.isArray(capture.arguments) || !capture.arguments.every(a=>typeof a==="string") ||
         !capture.rootRelativePath || !/^[a-f0-9]{64}$/.test(capture.installerSha256) || !Number.isSafeInteger(capture.timeoutSeconds) ||
@@ -1529,6 +1613,7 @@
     show("viewInstallResults", !!completedMsiResult(state.current));
     show("viewCaptureResults", !!completedMsiResult(state.current,"msiCapture"));
     show("viewExeCaptureResults", !!completedMsiResult(state.current,"exeInstallCapture"));
+    show("viewExeInstalledOperatorResults", !!completedMsiResult(state.current,"exeInstalledOperator"));
     show("assessmentReportExport", result?.canExportAssessmentReport === true);
     renderRetainedAssessment(result, workflowId);
     if (!result) return;

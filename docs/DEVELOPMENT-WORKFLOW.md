@@ -104,6 +104,32 @@ logs and receipts needed for diagnosis, rather than whole failed build trees.
 There is no automatic evidence deletion or cache quota claim, and a policy-blocked
 cleanup must not be retried through another mechanism.
 
+When switching worktrees on the same Windows target, a cached local crate can
+occasionally describe the other branch (for example, a compiler reports a
+`ScenarioStep` variant absent from this checkout). Confirm the discrepancy in
+the current source first. After the prior compiler/test/artifact consumer
+releases the shared target, use this targeted fingerprint refresh from the
+clean intended checkout, then repeat the same offline check:
+
+```powershell
+if (Get-Process cargo,rustc -ErrorAction SilentlyContinue) { throw 'Compiler still active' }
+if (git status --porcelain) { throw 'Freeze a clean checkout first' }
+$tracked = 'crates/aiw-schema/src/lib.rs' # Exact affected tracked dependency
+git ls-files --error-unmatch -- $tracked
+if ($LASTEXITCODE) { throw 'Not an exact tracked source' }
+$file = Get-Item -LiteralPath $tracked
+if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected source link' }
+$hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+$file.LastWriteTimeUtc = [DateTime]::UtcNow
+if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $hash -or (git status --porcelain)) {
+    throw 'Source bytes or checkout changed'
+}
+```
+
+This changes only the timestamp of the exact identified local source, not source
+bytes or approval/evidence. Do not touch the entire tree, clear the whole shared
+cache, or move to a duplicate target merely because one local crate is stale.
+
 Unknown Sandbox CLI versions can be investigated with the opt-in, fixed
 [read-only protocol capture](SANDBOX-PROTOCOL-CAPTURE.md). Its diagnostic output
 does not establish production execution readiness. Admission checks the minimum

@@ -5,11 +5,13 @@ use super::exe_capture_intake::WsbExeCaptureStagedPayload;
 use super::*;
 use aiw_provider_wsb::exe_install_capture::{
     CompiledExeInstallCapture, EXE_INSTALL_CAPTURE_REQUEST_PATH, EXE_INSTALL_CAPTURE_RESULT_PATH,
-    ExeInstallCaptureScope, compile_exe_install_capture_with_scope,
+    ExeInstallCaptureScope, InstalledExeOperatorContract, compile_exe_install_capture_operation,
 };
 
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
+pub const INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v3";
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v2";
 
@@ -25,21 +27,27 @@ pub struct WsbExeInstallCapture {
 
 impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() {
+        if self.compiled.is_installed_operator() {
+            INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
+        } else if self.compiled.scope.is_current_user() {
             CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
         } else {
             EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
         }
     }
     pub(crate) fn start_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() {
+        if self.compiled.is_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-start/v3"
+        } else if self.compiled.scope.is_current_user() {
             "aiw.dev/wsb-exe-install-capture-start/v2"
         } else {
             "aiw.dev/wsb-exe-install-capture-start/v1"
         }
     }
     pub(crate) fn import_schema(&self) -> &'static str {
-        if self.compiled.scope.is_current_user() {
+        if self.compiled.is_installed_operator() {
+            aiw_orchestrator::WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+        } else if self.compiled.scope.is_current_user() {
             aiw_orchestrator::WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
         } else {
             aiw_orchestrator::WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
@@ -83,13 +91,14 @@ impl WsbExeInstallCapture {
     }
 
     pub(crate) fn validate_project(&self, project: &Project) -> Result<(), WsbPreparationError> {
-        let expected = compile_exe_install_capture_with_scope(
+        let expected = compile_exe_install_capture_operation(
             project,
             &self.scenario_id,
             self.compiled.installer_size_bytes,
             &self.compiled.root_relative_path,
             self.compiled.timeout_seconds,
             self.compiled.scope,
+            self.compiled.operator.clone(),
         )
         .map_err(WsbPreparationError::Contract)?;
         if self.compiled != expected {
@@ -139,17 +148,42 @@ pub fn prepare_windows_sandbox_exe_install_capture(
     created_at: &str,
     input: WsbExeInstallCapturePreparationInput<'_>,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_windows_sandbox_exe_install_capture_operation(
+        workspace_parent,
+        run_id,
+        project,
+        agent_source,
+        agent_sha256,
+        created_at,
+        input,
+        None,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
+    workspace_parent: &Path,
+    run_id: &str,
+    project: &Project,
+    agent_source: &Path,
+    agent_sha256: &str,
+    created_at: &str,
+    input: WsbExeInstallCapturePreparationInput<'_>,
+    operator: Option<InstalledExeOperatorContract>,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     use aiw_windows_platform::HeldRunWorkspace;
     validate_request_contract(run_id, project, created_at)?;
     let source = exe_capture_intake::hold_exe_install_capture_source(input.source)?;
     let observed = source.observation();
-    let compiled = compile_exe_install_capture_with_scope(
+    let compiled = compile_exe_install_capture_operation(
         project,
         input.scenario_id,
         observed.size_bytes,
         input.root_relative_path,
         input.timeout_seconds,
         input.scope,
+        operator,
     )
     .map_err(WsbPreparationError::Contract)?;
     if observed.sha256 != compiled.installer_sha256
@@ -276,6 +310,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 current_user: capture.compiled.scope.is_current_user(),
+                installed_operator: capture.compiled.is_installed_operator(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
                 provider_sha256: receipt.provider.sha256.clone(),
@@ -288,8 +323,9 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::CollectEvidence,
         ],
         vec![
-            aiw_orchestrator::exe_install_capture_trust_delta(
+            aiw_orchestrator::exe_install_capture_operation_trust_delta(
                 capture.compiled.scope.is_current_user(),
+                capture.compiled.is_installed_operator(),
             )
             .into(),
             TRUST_DELTA_MAPPINGS.into(),

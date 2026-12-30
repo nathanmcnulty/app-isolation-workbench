@@ -168,6 +168,98 @@ fn snapshot_operator_state(
     })
 }
 
+/// Shared held-root observation for the portable and installed-context paths.
+/// This grants no access or launch authority; only the caller's already-owned
+/// root/job and caller-specific at-window identity check are used.
+pub(crate) struct VisibleOperatorPlan {
+    pub(crate) window_deadline: Instant,
+    pub(crate) session_seconds: u32,
+    pub(crate) expected_exit_code: i32,
+    pub(crate) sample_budget_seconds: Option<u32>,
+    pub(crate) window_description: &'static str,
+}
+
+pub(crate) struct VisibleOperatorResult {
+    pub(crate) process: Option<OperatorProcessObservation>,
+    pub(crate) window_observed: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) job_empty: Option<bool>,
+    pub(crate) sampled_job_members: Option<aiw_provider_wsb::SampledJobMembers>,
+    pub(crate) outcome: Result<()>,
+    pub(crate) cleanup_error: Option<String>,
+}
+
+pub(crate) fn observe_visible_operator(
+    application: &GuestProcess,
+    initial: Option<OperatorProcessObservation>,
+    token: &aiw_token::TokenEvidence,
+    plan: VisibleOperatorPlan,
+    verify_window: impl FnOnce(&GuestProcess, &OperatorProcessObservation) -> Result<()>,
+) -> VisibleOperatorResult {
+    let mut process = None;
+    let mut window_observed = false;
+    let mut exit_code = None;
+    let mut sampled = plan.sample_budget_seconds.map(JobMemberSampler::new);
+    let outcome = (|| -> Result<()> {
+        let initial = initial.ok_or("missing measured target before resume")?;
+        if initial.token != *token || initial.process_id != application.process_id() {
+            return Err("launched target differs from held observation".into());
+        }
+        let initial = process.insert(initial);
+        let remaining = plan
+            .window_deadline
+            .saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("operator window deadline elapsed".into());
+        }
+        let window = application
+            .wait_for_window_observing(remaining, |deadline| {
+                if let Some(sampler) = &mut sampled {
+                    sampler.observe(application, deadline);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if Instant::now() >= plan.window_deadline {
+            return Err("application window observed after deadline".into());
+        }
+        require_visible_process_window(window, application.process_id(), plan.window_description)
+            .map_err(|e| e.to_string())?;
+        verify_window(application, initial)?;
+        window_observed = true;
+        let exit = application
+            .wait_for_exit_observing(
+                Duration::from_secs(plan.session_seconds.into()),
+                |deadline| {
+                    if let Some(sampler) = &mut sampled {
+                        sampler.observe(application, deadline);
+                    }
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        exit_code = Some(exit);
+        if exit != plan.expected_exit_code {
+            return Err(format!("application naturally exited with code {exit}"));
+        }
+        Ok(())
+    })();
+    let sampled_job_members = sampled.and_then(JobMemberSampler::finish);
+    let cleanup = if outcome.is_ok() {
+        application.verify_empty_after_success()
+    } else {
+        application.cleanup()
+    };
+    let job_empty = process.as_ref().map(|_| cleanup.is_ok());
+    VisibleOperatorResult {
+        process,
+        window_observed,
+        exit_code,
+        job_empty,
+        sampled_job_members,
+        outcome,
+        cleanup_error: cleanup.err().map(|error| error.to_string()),
+    }
+}
+
 /// Never accepts an arbitrary path, elevated target or caller-selected session.
 /// Returns the measured prefix on failure; only a visible owned window, its
 /// natural exit and confirmed cleanup can qualify the scoped session.
@@ -328,78 +420,53 @@ pub fn execute_portable_operator_session(
                 )
                 .map_err(|e| e.to_string())?
             };
-            let mut sampled = JobMemberSampler::new(request.session.total_timeout_seconds());
-            let outcome = (|| -> Result<()> {
-                let initial = initial.ok_or("missing measured target before resume")?;
-                if initial.token != token || initial.process_id != application.process_id() {
-                    return Err("launched target differs from held observation".into());
-                }
-                report.process = Some(initial);
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err("operator window deadline elapsed".into());
-                }
-                let window = application
-                    .wait_for_window_observing(remaining, |deadline| {
-                        sampled.observe(&application, deadline)
-                    })
-                    .map_err(|e| e.to_string())?;
-                if Instant::now() >= deadline {
-                    return Err("application window observed after deadline".into());
-                }
-                require_visible_process_window(
-                    window,
-                    application.process_id(),
-                    "reviewed portable application window",
-                )
-                .map_err(|e| e.to_string())?;
-                if request.session.is_restricted() {
-                    // Re-observe the same held root after the owned window appears:
-                    // lifetime, image hash/size, token, actual administrator group,
-                    // physical and token session all match pre-resume evidence.
-                    let at_window = observe_held_process(
-                        application.held_process(),
-                        &image,
-                        agent_session,
-                        true,
-                    )?;
-                    validate_operator_token(
-                        &request.session,
-                        user.context(),
-                        &at_window.token,
-                        report.profile_sid.as_deref(),
-                        at_window.administrator_group_present,
-                    )?;
-                    if report.process.as_ref() != Some(&at_window) {
-                        return Err("restricted root process identity or token changed at its visible window".into());
+            let observed = observe_visible_operator(
+                &application,
+                initial,
+                &token,
+                VisibleOperatorPlan {
+                    window_deadline: deadline,
+                    session_seconds: request.session.operator_session_seconds,
+                    expected_exit_code: request.session.expected_exit_code,
+                    sample_budget_seconds: Some(request.session.total_timeout_seconds()),
+                    window_description: "reviewed portable application window",
+                },
+                |application, initial| {
+                    if request.session.is_restricted() {
+                        // Re-observe the same held root after the owned window appears:
+                        // lifetime, image hash/size, token, actual administrator group,
+                        // physical and token session all match pre-resume evidence.
+                        let at_window = observe_held_process(
+                            application.held_process(),
+                            &image,
+                            agent_session,
+                            true,
+                        )?;
+                        validate_operator_token(
+                            &request.session,
+                            user.context(),
+                            &at_window.token,
+                            report.profile_sid.as_deref(),
+                            at_window.administrator_group_present,
+                        )?;
+                        if *initial != at_window {
+                            return Err("restricted root process identity or token changed at its visible window".into());
+                        }
+                    } else if application.collect_token().map_err(|e| e.to_string())? != token {
+                        return Err("application token changed after launch".into());
                     }
-                } else if application.collect_token().map_err(|e| e.to_string())? != token {
-                    return Err("application token changed after launch".into());
-                }
-                report.window_observed = true;
-                let exit = application
-                    .wait_for_exit_observing(
-                        Duration::from_secs(request.session.operator_session_seconds.into()),
-                        |deadline| sampled.observe(&application, deadline),
-                    )
-                    .map_err(|e| e.to_string())?;
-                report.exit_code = Some(exit);
-                if exit != request.session.expected_exit_code {
-                    return Err(format!("application naturally exited with code {exit}"));
-                }
-                Ok(())
-            })();
-            report.sampled_job_members = sampled.finish();
-            let cleanup = if outcome.is_ok() {
-                application.verify_empty_after_success()
-            } else {
-                application.cleanup()
-            };
-            report.job_empty = report.process.as_ref().map(|_| cleanup.is_ok());
-            if let Err(error) = cleanup {
+                    Ok(())
+                },
+            );
+            report.process = observed.process;
+            report.window_observed = observed.window_observed;
+            report.exit_code = observed.exit_code;
+            report.job_empty = observed.job_empty;
+            report.sampled_job_members = observed.sampled_job_members;
+            if let Some(error) = observed.cleanup_error {
                 note(&mut report, error);
             }
-            outcome?;
+            observed.outcome?;
             if report.job_empty != Some(true) {
                 return Err("owned application job cleanup is unresolved".into());
             }
