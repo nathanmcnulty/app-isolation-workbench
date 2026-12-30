@@ -37,6 +37,25 @@ For either ordinary or Classic AppContainer mode, optionally enable **Verify a f
 
 The retained Results report distinguishes the observed session and optional verified saved file from the requested task, which remains an operator instruction. The report is receipt-bound, not signed collector evidence; it establishes no general functionality or effective isolation verdict. Keep the workspace and its sibling generated project to reopen Results. For a settled run, choose **Prepare other mode** to repeat the same measured application, executable, arguments, task, time bounds, optional artifact contract, and exactly enrolled guest agent in a new Sandbox. AIW reuses the held original staged input; no reference or source reselection is needed. The fresh plan has its own Review, approval and separate Start; the previous run is not changed. An older retained guest agent may not support the new mode or file-check contract; use a fresh ordinary session with the current enrolled agent if needed. Results can be selected as ordinary baseline and AppContainer candidate for read-only comparison, which refuses different source, entry, arguments, task, time, artifact contract or agent. Compare actual root token, visible window, natural exit, cleanup and the optional verified output. Other task details and broader isolation remain unmeasured. Choose the existing **Basic check** or advanced authored assessment when you need scripted assertions, comparable CLI lanes or portable replay/export; an interactive observation is not a substitute for those contracts.
 
+When you use a portable application yourself, **Observe settings changes (optional)**
+lets you select one known user-relative Local or Roaming AppData folder, one
+relative registry subtree below that same user's HKCU\Software, or both. There
+is no default observation. Review the exact scopes before Approval and Start.
+The disposable guest records bounded metadata before launch and after natural
+exit and owned-job cleanup: relative file paths, sizes and hashes, registry
+key/value names, types, lengths and hashes in the two user registry views.
+No file contents or raw registry values are retained. Names and hashes can still
+be sensitive; use synthetic or non-sensitive test data. No automatic export or
+telemetry is added. Results display actual
+added, removed and changed metadata entries in complete scopes; a missing
+phase, unreadable root/view or exceeded limit is explicitly unknown, not an
+unchanged result. The root's presence/absence is separately reported, including
+an empty but newly present root. A repeat reuses the same reviewed state scope;
+the paired comparison presents each run's own observations without inferring
+identity or causation across runs. AppContainer redirection to other paths,
+state elsewhere, changes between snapshots, and the application's complete
+dependencies and effective isolation remain unmeasured.
+
 When job sampling is available in the enrolled guest agent, the same Results view also shows **Sampled application processes**: bounded observations of non-root members of the actual owned application job. Expand the observed process lifetimes for the recorded executable leaf, PID and creation time, latest observed token mode/integrity/elevation/capabilities, same/different measured root account and AppContainer profile when known, process and token sessions, sample offsets and whether observed facts changed. These are reported facts sampled from held processes; token and session reads are separate local observations, not an atomic snapshot. Unknown values remain unknown; older reports say **Not recorded**. Sampling ticks, member-read attempts and unavailable/disappeared/omitted reads describe observations, not unique processes. The reviewed sampling budget and member bounds can truncate coverage; brief processes, changes between samples, and processes outside the observed job may be missed. These facts are not exhaustive descendant observations or a broader isolation verdict. The paired read-only comparison presents each run's samples independently, does not match PIDs between runs, and does not add a separate comparison or approval gate.
 
 For a settled portable operator result, **Package this assessed application** takes the exact retained application
