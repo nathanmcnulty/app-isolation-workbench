@@ -1367,7 +1367,9 @@ fn execute_wsb_golden_probe_with_channel(
         Some(verification.evidence_root_hash.clone()),
         true,
         if let Some(observation)=&exe_install_capture_observation {
-            if observation.passed() {
+            if observation.passed() && observation.scope.is_current_user() {
+                "Offline current-user EXE installer observed the reviewed ordinary user and natural root exit, empty owned job, fresh selected LocalAppData Programs subtree and verified account/profile cleanup; captured application compatibility and isolation were not tested."
+            } else if observation.passed() {
                 "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
             } else {
                 "EXE installer capture ended with failed or incomplete observations; exact receipt-bound details are retained, with no exportable payload."
@@ -1578,8 +1580,8 @@ fn start_approved_windows_sandbox_inner(
     }
 
     let request = WsbGoldenProbeStart {
-        schema_version: if artifacts.receipt.exe_install_capture.is_some() {
-            "aiw.dev/wsb-exe-install-capture-start/v1"
+        schema_version: if let Some(capture) = &artifacts.receipt.exe_install_capture {
+            capture.start_schema()
         } else if artifacts.receipt.portable_operator_session.is_some() {
             "aiw.dev/wsb-portable-operator-session-start/v1"
         } else if artifacts.receipt.application_assessment.is_some() {
@@ -3505,6 +3507,7 @@ fn ensure_approval(
     if let Some(capture) = &request.exe_install_capture {
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            current_user,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3515,7 +3518,8 @@ fn ensure_approval(
         capture
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
-        if intake_receipt_sha256 != &capture.intake_receipt_sha256
+        if *current_user != capture.compiled.scope.is_current_user()
+            || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
                     .capture_sha256()
@@ -3523,7 +3527,7 @@ fn ensure_approval(
             || plan
                 .trust_deltas
                 .iter()
-                .filter(|v| v.as_str() == aiw_orchestrator::EXE_INSTALL_CAPTURE_TRUST_DELTA)
+                .filter(|v| v.as_str() == aiw_orchestrator::exe_install_capture_trust_delta(*current_user))
                 .count()
                 != 1
             || request.wsb_plan
@@ -3718,8 +3722,8 @@ fn validate_start(
     {
         return Err(RunnerError::Drift);
     }
-    let schema = if request.exe_install_capture.is_some() {
-        "aiw.dev/wsb-exe-install-capture-start/v1"
+    let schema = if let Some(capture) = &request.exe_install_capture {
+        capture.start_schema()
     } else if request.portable_operator_session.is_some() {
         "aiw.dev/wsb-portable-operator-session-start/v1"
     } else if request.application_assessment.is_some() {

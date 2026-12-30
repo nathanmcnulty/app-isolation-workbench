@@ -543,8 +543,8 @@ impl WsbPreparationReceipt {
             .is_some_and(|msi| msi.scenario.uses_generic_installer());
         let expected_schema = if install_discovery {
             INSTALL_DISCOVERY_PREPARATION
-        } else if self.exe_install_capture.is_some() {
-            exe_install_capture::EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        } else if let Some(capture) = &self.exe_install_capture {
+            capture.preparation_schema()
         } else if self.portable_operator_session.is_some() {
             portable_operator::PORTABLE_OPERATOR_PREPARATION_SCHEMA
         } else if self.application_assessment.is_some() {
@@ -2827,8 +2827,8 @@ fn import_preparation_with_inspector(
     )?;
     let run_id = held.artifacts.receipt.run_id.clone();
     let receipt = WsbPlanningImportReceipt {
-        schema_version: if held.artifacts.receipt.exe_install_capture.is_some() {
-            aiw_orchestrator::WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        schema_version: if let Some(capture) = &held.artifacts.receipt.exe_install_capture {
+            capture.import_schema()
         } else if held.artifacts.receipt.portable_operator_session.is_some() {
             aiw_orchestrator::WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA
         } else if held.artifacts.receipt.application_assessment.is_some() {

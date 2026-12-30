@@ -6,10 +6,12 @@ use aiw_provider_wsb::{
     MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES, MAX_INSTALLED_CAPTURE_RESULT_BYTES,
     WindowsSandboxCompletionVerification,
     exe_install_capture::{
-        ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation,
+        ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallCaptureScope,
         verify_exe_install_capture_evidence,
     },
 };
+
+fn machine_scope(scope: &ExeInstallCaptureScope) -> bool { !scope.is_current_user() }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +20,8 @@ pub struct WsbExeInstallCaptureReport {
     pub run_id: String,
     pub project_revision_sha256: String,
     pub installer_sha256: String,
+    #[serde(skip_serializing_if = "machine_scope")]
+    pub requested_scope: ExeInstallCaptureScope,
     pub requested_root_relative_path: String,
     pub requested_arguments: Vec<String>,
     pub requested_timeout_seconds: u32,
@@ -169,10 +173,11 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: "aiw.dev/wsb-exe-install-capture-report/v1".into(),
+        schema_version: if request.capture.scope.is_current_user() { "aiw.dev/wsb-exe-install-capture-report/v2" } else { "aiw.dev/wsb-exe-install-capture-report/v1" }.into(),
         run_id: run_id.into(),
         project_revision_sha256: request.project_revision_sha256.clone(),
         installer_sha256: request.capture.installer_sha256.clone(),
+        requested_scope: request.capture.scope,
         requested_root_relative_path: request.capture.root_relative_path.clone(),
         requested_arguments: request.capture.arguments.clone(),
         requested_timeout_seconds: request.capture.timeout_seconds,
@@ -186,7 +191,11 @@ fn with_bound_report<T>(
         recorded_outcome: terminal.map(|result| result.outcome),
         receipt_sha256: None, evidence_root_hash: None, observation: None,
         limitations: vec![
-            "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh Program Files subtree was captured; services, registry, drivers and outside-root dependencies are unmeasured.".into(),
+            if request.capture.scope.is_current_user() {
+                "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh subtree in the measured ordinary user's LocalAppData Programs directory is in capture scope; services, registry, drivers and outside-root dependencies are unmeasured.".into()
+            } else {
+                "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh Program Files subtree was captured; services, registry, drivers and outside-root dependencies are unmeasured.".into()
+            },
             "AIW does not separately launch captured executables; installer child behavior beyond owned-job completion is unmeasured. Reassess exported files as a portable candidate; this is not an installer conversion or isolation verdict.".into(),
             "Sandbox cleanup is historical and does not inspect the current provider.".into(),
             "Allowlisted download metadata, when present, is archived under protected host custody; only the separately staged exact ordinary EXE bytes are mapped into the guest.".into(),
@@ -301,4 +310,59 @@ pub fn export_verified_exe_captured_payload(
             })
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_machine_report_omits_scope_but_current_user_is_explicit() {
+        let mut report = WsbExeInstallCaptureReport {
+            schema_version: "aiw.dev/wsb-exe-install-capture-report/v1".into(),
+            run_id: "capture".into(),
+            project_revision_sha256: "a".repeat(64),
+            installer_sha256: "b".repeat(64),
+            requested_scope: ExeInstallCaptureScope::MachineProgramFiles,
+            requested_root_relative_path: "Vendor".into(),
+            requested_arguments: vec![],
+            requested_timeout_seconds: 30,
+            download_metadata_archived: false,
+            evidence_status: "notRun".into(),
+            recorded_cleanup_verified: None,
+            recorded_outcome: None,
+            receipt_sha256: None,
+            evidence_root_hash: None,
+            observation: None,
+            limitations: vec![],
+        };
+        let machine = serde_json::to_value(&report).unwrap();
+        assert!(machine.get("requestedScope").is_none());
+        assert_eq!(
+            machine,
+            serde_json::json!({
+                "schemaVersion":"aiw.dev/wsb-exe-install-capture-report/v1",
+                "runId":"capture",
+                "projectRevisionSha256":"a".repeat(64),
+                "installerSha256":"b".repeat(64),
+                "requestedRootRelativePath":"Vendor",
+                "requestedArguments":[],
+                "requestedTimeoutSeconds":30,
+                "downloadMetadataArchived":false,
+                "evidenceStatus":"notRun",
+                "recordedCleanupVerified":null,
+                "recordedOutcome":null,
+                "receiptSha256":null,
+                "evidenceRootHash":null,
+                "observation":null,
+                "limitations":[]
+            })
+        );
+        report.schema_version = "aiw.dev/wsb-exe-install-capture-report/v2".into();
+        report.requested_scope = ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms;
+        let user = serde_json::to_value(&report).unwrap();
+        assert_eq!(user["requestedScope"], "currentUserLocalAppDataPrograms");
+        assert!(user["observation"].is_null());
+        assert!(user["recordedCleanupVerified"].is_null());
+    }
 }
