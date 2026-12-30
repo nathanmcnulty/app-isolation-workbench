@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+/// CreateProcessWithLogonW command-line maximum, including terminating NUL.
+pub const MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS: usize = 1024;
+
 /// Quote one argument using the escaping rules consumed by CommandLineToArgvW.
 pub fn quote_argument(value: &str) -> String {
     if !value.is_empty()

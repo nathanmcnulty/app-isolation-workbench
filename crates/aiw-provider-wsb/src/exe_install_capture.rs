@@ -24,6 +24,8 @@ pub const EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA: &str =
 pub const EXE_INSTALL_CAPTURE_REQUEST_PATH: &str = r"C:\AIW\Tools\exe-install-capture-request.json";
 pub const EXE_INSTALL_CAPTURE_RESULT_PATH: &str = r"C:\AIW\Output\scenario-result.json";
 pub const EXE_INSTALL_CAPTURE_STAGED_SOURCE_PATH: &str = r"C:\AIW\Input\App\payload.exe";
+pub const EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH: &str =
+    r"C:\AIW\ExeInstallCapture\installer.exe";
 pub const EXE_INSTALL_CAPTURE_EVENT: &str = "exeInstallCapture";
 pub const MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES: u64 = 128 * 1024;
@@ -144,6 +146,17 @@ impl CompiledExeInstallCapture {
             || canonical_hash(self, "semanticSha256")? != self.semantic_sha256
         {
             return Err("EXE installer capture has invalid or changed reviewed semantics".into());
+        }
+        if self.scope.is_current_user() {
+            let command_line = aiw_windows_command_line::join_arguments(
+                std::iter::once(EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH)
+                    .chain(self.arguments.iter().map(String::as_str)),
+            );
+            if command_line.encode_utf16().count() + 1
+                > aiw_windows_command_line::MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS
+            {
+                return Err("Current-user installer arguments exceed the CreateProcessWithLogonW command-line limit (1024 UTF-16 units including terminator).".into());
+            }
         }
         Ok(())
     }
@@ -1004,5 +1017,62 @@ pub(crate) mod tests {
         wrong.candidates.clear();
         wrong.validate_for(&request).unwrap();
         assert!(!wrong.passed());
+    }
+
+    #[test]
+    fn current_user_exe_capture_exact_quoted_command_line_limit() {
+        use aiw_windows_command_line::{
+            MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS as LIMIT, join_arguments,
+        };
+        let mut project = fixture_project();
+        let ApplicationSource::Exe(source) = &mut project.application else {
+            unreachable!()
+        };
+        // Includes a literal quote, a quoted trailing slash, and a non-BMP
+        // character, so naive byte/character counts would be wrong.
+        source.silent_arguments = vec![
+            "quoted \"literal\"".into(),
+            "path with space\\".into(),
+            "\u{1f600}".into(),
+            "x".into(),
+        ];
+        let command_units = |arguments: &[String]| {
+            join_arguments(
+                std::iter::once(EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH)
+                    .chain(arguments.iter().map(String::as_str)),
+            )
+            .encode_utf16()
+            .count()
+                + 1
+        };
+        let fill = LIMIT - command_units(&source.silent_arguments) + 1;
+        *source.silent_arguments.last_mut().unwrap() = "x".repeat(fill);
+        assert_eq!(command_units(&source.silent_arguments), LIMIT);
+        compile_exe_install_capture_with_scope(
+            &project,
+            "capture",
+            1024,
+            "Vendor",
+            300,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+        )
+        .unwrap();
+        let ApplicationSource::Exe(source) = &mut project.application else {
+            unreachable!()
+        };
+        source.silent_arguments.last_mut().unwrap().push('x');
+        assert_eq!(command_units(&source.silent_arguments), LIMIT + 1);
+        let error = compile_exe_install_capture_with_scope(
+            &project,
+            "capture",
+            1024,
+            "Vendor",
+            300,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+        )
+        .unwrap_err();
+        assert!(error.contains("CreateProcessWithLogonW"));
+        // Legacy machine capture retains its earlier argv limit.
+        compile_exe_install_capture(&project, "capture", 1024, "Vendor", 300).unwrap();
     }
 }
