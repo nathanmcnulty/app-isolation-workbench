@@ -152,6 +152,7 @@ name = "aiw-probe"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aiw-evidence",
+ "aiw-schema",
  "hex",
  "schemars",
  "serde",

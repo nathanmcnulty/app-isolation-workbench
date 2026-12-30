@@ -1,10 +1,15 @@
 //! Explicit export of an already verified signed candidate for a separate
 //! test PC. Neither export nor opening a report executes the application.
 use aiw_admin_workflow::{
+    operator_artifact::{
+        HeldReviewedOperatorFile, OperatorArtifactContract, OperatorArtifactSelection,
+        hold_reviewed_operator_file, measure_operator_selection,
+    },
     portable_msix_receipts::{SignedCopyRequest, is_local_dos, prepare_lifecycle_for_worker},
     portable_msix_test::{
-        RetainedTestReport, SignedMsixLifecycleRequest, SignedMsixOperatorUse, encode_request,
-        load_report, load_request,
+        RetainedTestReport, SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_OPERATOR_INPUT_FILE,
+        SignedMsixLifecycleRequest, SignedMsixOperatorUse, encode_request, load_report,
+        load_request,
     },
 };
 use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile};
@@ -25,6 +30,10 @@ pub struct TestPackageHandoff {
     pub full_trust: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operator_use: Option<SignedMsixOperatorUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operator_artifact: Option<OperatorArtifactContract>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operator_artifact_data_subpath: Option<String>,
 }
 
 fn plain_path(path: &Path) -> Result<PathBuf, String> {
@@ -51,7 +60,11 @@ pub fn export(
     expected_signed_sha256: &str,
     parent: &Path,
     operator_use: Option<SignedMsixOperatorUse>,
+    artifact: Option<OperatorArtifactSelection>,
 ) -> Result<TestPackageHandoff, String> {
+    if artifact.is_some() && operator_use.is_none() {
+        return Err("A reviewed saved-file check requires Use it myself.".into());
+    }
     if let Some(operator) = operator_use.as_ref() {
         operator.validate()?;
     }
@@ -74,6 +87,20 @@ pub fn export(
         Some(operator) => request.with_operator_use(operator)?,
         None => request,
     };
+    let (request, reviewed_input) = match artifact.as_ref() {
+        Some(selection) => {
+            let contract = measure_operator_selection(selection).map_err(|e| format!("{e:#}"))?;
+            let reviewed_input = match (selection.input.as_ref(), contract.input.as_ref()) {
+                (Some(path), Some(file)) => {
+                    Some(hold_reviewed_operator_file(path, file).map_err(|e| format!("{e:#}"))?)
+                }
+                (None, None) => None,
+                _ => return Err("Reviewed input selection changed.".into()),
+            };
+            (request.with_operator_artifact(contract)?, reviewed_input)
+        }
+        None => (request, None),
+    };
     if request.signed_sha256 != expected_signed_sha256 {
         return Err(
             "The signed copy changed since verification. Verify the selected copy again.".into(),
@@ -90,12 +117,19 @@ pub fn export(
     )?;
     let held = HeldApplicationFile::open(source.resolved_path()).map_err(|e| e.to_string())?;
     let leaf = format!("aiw-msix-test-{}", uuid::Uuid::new_v4());
-    write_verified(&request, &held, destination.resolved_path(), &leaf)
+    write_verified(
+        &request,
+        &held,
+        reviewed_input.as_ref(),
+        destination.resolved_path(),
+        &leaf,
+    )
 }
 
 fn write_verified(
     request: &SignedMsixLifecycleRequest,
     signed: &HeldApplicationFile,
+    reviewed_input: Option<&HeldReviewedOperatorFile>,
     parent: &Path,
     leaf: &str,
 ) -> Result<TestPackageHandoff, String> {
@@ -103,6 +137,24 @@ fn write_verified(
     if signed.observation().sha256 != request.signed_sha256 {
         return Err("Signed package bytes no longer match the reviewed test request.".into());
     }
+    let input_contract = request
+        .operator_artifact
+        .as_ref()
+        .and_then(|contract| contract.input.as_ref());
+    match (input_contract, reviewed_input) {
+        (Some(expected), Some(held))
+            if held.file().observation().sha256 == expected.sha256
+                && held.file().observation().size_bytes == expected.size_bytes =>
+        {
+            held.revalidate().map_err(|e| format!("{e:#}"))?
+        }
+        (None, None) => (),
+        _ => {
+            return Err(
+                "Reviewed input bytes are missing or do not match the approved file.".into(),
+            );
+        }
+    };
     signed.revalidate().map_err(|e| e.to_string())?;
     let root = CreatedWorkspaceDirectory::create_protected_with_recovery(parent, leaf)
         .map_err(|error| error.to_string())?;
@@ -122,6 +174,22 @@ fn write_verified(
         {
             anyhow::bail!("Copied signed package identity differs.");
         }
+        // Stage the one reviewed input before the request is committed. It is
+        // separate from the signed archive and reference bytes.
+        let copied_input = match (input_contract, reviewed_input) {
+            (Some(expected), Some(input)) => {
+                let mut target = root.create_file_new(SIGNED_MSIX_OPERATOR_INPUT_FILE)?;
+                input.file().copy_to(target.as_file_mut())?;
+                target.revalidate()?;
+                drop(target);
+                Some(hold_reviewed_operator_file(
+                    &folder.join(SIGNED_MSIX_OPERATOR_INPUT_FILE),
+                    expected,
+                )?)
+            }
+            (None, None) => None,
+            _ => anyhow::bail!("Reviewed input contract differs."),
+        };
         let mut file = root.create_file_new("request.json")?;
         file.as_file_mut().write_all(&request_bytes)?;
         file.as_file_mut().sync_all()?;
@@ -137,6 +205,12 @@ fn write_verified(
         saved.revalidate()?;
         copied.revalidate()?;
         signed.revalidate()?;
+        if let Some(input) = reviewed_input {
+            input.revalidate()?;
+        }
+        if let Some(input) = &copied_input {
+            input.revalidate()?;
+        }
         root.revalidate()?;
         Ok(())
     };
@@ -154,6 +228,11 @@ fn write_verified(
         package_name: request.package_name.clone(),
         full_trust: request.full_trust,
         operator_use: request.operator_use.clone(),
+        operator_artifact: request.operator_artifact.clone(),
+        operator_artifact_data_subpath: request
+            .operator_artifact
+            .as_ref()
+            .map(|_| SIGNED_MSIX_ARTIFACT_DATA_SUBPATH.into()),
     })
 }
 
@@ -172,7 +251,19 @@ pub fn reopen(folder: &Path, result: &Path) -> Result<RetainedTestReport, String
             "The original test folder's signed package no longer matches its request.".into(),
         );
     }
+    let input = request
+        .operator_artifact
+        .as_ref()
+        .and_then(|contract| contract.input.as_ref())
+        .map(|expected| {
+            hold_reviewed_operator_file(&folder.join(SIGNED_MSIX_OPERATOR_INPUT_FILE), expected)
+        })
+        .transpose()
+        .map_err(|e| format!("{e:#}"))?;
     let report = load_report(request, pin, result).map_err(|e| format!("{e:#}"))?;
+    if let Some(input) = &input {
+        input.revalidate().map_err(|e| format!("{e:#}"))?;
+    }
     signed.revalidate().map_err(|e| e.to_string())?;
     location.revalidate().map_err(|e| e.to_string())?;
     Ok(report)
@@ -204,11 +295,11 @@ mod tests {
         })).unwrap();
         let original_hash = request.signed_sha256.clone();
         request.signed_sha256 = "9".repeat(64);
-        assert!(write_verified(&request, &signed, &root, "wrong").is_err());
+        assert!(write_verified(&request, &signed, None, &root, "wrong").is_err());
         assert!(!root.join("wrong").exists());
         request.signed_sha256 = original_hash;
-        let handoff = write_verified(&request, &signed, &root, "handoff").unwrap();
-        assert!(write_verified(&request, &signed, &root, "handoff").is_err());
+        let handoff = write_verified(&request, &signed, None, &root, "handoff").unwrap();
+        assert!(write_verified(&request, &signed, None, &root, "handoff").is_err());
         assert_eq!(
             std::fs::read(handoff.folder.join("signed.msix")).unwrap(),
             b"inert test bytes; not a package"
@@ -224,6 +315,55 @@ mod tests {
         data["requestSha256"] = json!("0".repeat(64));
         std::fs::write(&report_path, serde_json::to_vec(&data).unwrap()).unwrap();
         assert!(reopen(&handoff.folder, &plain_path(&report_path).unwrap()).is_err());
+        // The exact protected optional input is committed before the request,
+        // with no reference or application output in the handoff.
+        let input_path = root.join("source.txt");
+        let reference_path = root.join("reference.txt");
+        std::fs::write(&input_path, b"reviewed input").unwrap();
+        std::fs::write(&reference_path, b"expected output").unwrap();
+        let selection = OperatorArtifactSelection {
+            input: Some(input_path.clone()),
+            expected_reference: reference_path.clone(),
+            output_leaf: "saved.txt".into(),
+        };
+        let contract = measure_operator_selection(&selection).unwrap();
+        let input =
+            hold_reviewed_operator_file(&input_path, contract.input.as_ref().unwrap()).unwrap();
+        let measured = request
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 60,
+                task: "Save and close".into(),
+            })
+            .unwrap()
+            .with_operator_artifact(contract.clone())
+            .unwrap();
+        assert!(write_verified(&measured, &signed, None, &root, "missing-input").is_err());
+        assert!(!root.join("missing-input").exists());
+        let handoff = write_verified(&measured, &signed, Some(&input), &root, "measured").unwrap();
+        assert_eq!(handoff.operator_artifact, Some(contract));
+        let copied_input = handoff.folder.join(SIGNED_MSIX_OPERATOR_INPUT_FILE);
+        assert_eq!(std::fs::read(&copied_input).unwrap(), b"reviewed input");
+        let mut leaves = std::fs::read_dir(&handoff.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        leaves.sort();
+        assert_eq!(
+            leaves,
+            ["operator-input.bin", "request.json", "signed.msix"].map(std::ffi::OsString::from)
+        );
+        let mut data = json!({"schema":measured.result_schema(),"requestSha256":handoff.request_sha256,
+            "planSha256":measured.plan_sha256,"signedSha256":measured.signed_sha256,"status":"incomplete","isolationTested":false,
+            "operatorUse":measured.operator_use,"operatorArtifact":measured.operator_artifact});
+        std::fs::write(&report_path, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(reopen(&handoff.folder, &plain_path(&report_path).unwrap()).is_ok());
+        std::fs::write(&copied_input, b"tampered").unwrap();
+        assert!(reopen(&handoff.folder, &plain_path(&report_path).unwrap()).is_err());
+        data["verifiedArtifact"] = json!(measured.operator_artifact);
+        std::fs::write(&copied_input, b"reviewed input").unwrap();
+        std::fs::write(&report_path, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(reopen(&handoff.folder, &plain_path(&report_path).unwrap()).is_err());
+        drop(input);
         drop(signed);
         std::fs::remove_dir_all(root).unwrap();
     }

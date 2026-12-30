@@ -1,6 +1,9 @@
 //! Shared, local-data-only handoff and result binding for a verified signed MSIX.
 //! A retained worker report is not a signature or independent attestation.
-pub use aiw_probe::{SignedMsixLifecycleRequest, SignedMsixOperatorUse};
+pub use aiw_probe::{
+    SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_OPERATOR_INPUT_FILE,
+    SIGNED_MSIX_OPERATOR_OUTPUT_FILE, SignedMsixLifecycleRequest, SignedMsixOperatorUse,
+};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -55,15 +58,43 @@ pub fn load_report(
     pin: String,
     result_path: &Path,
 ) -> Result<RetainedTestReport> {
+    // Hold the returned report's existing parent and file while confirming
+    // its fixed sibling artifact. Never open a location supplied by result JSON.
+    let report_location = aiw_windows_platform::hold_existing_fixed_file(result_path)?;
     let (bytes, _) = read_json(result_path)?;
     let result: Value =
         serde_json::from_slice(&bytes).context("Invalid retained worker report.")?;
     validate_report(&request, &pin, &result)?;
+    let retained_artifact = if let Some(contract) = &request.operator_artifact {
+        let parent = result_path
+            .parent()
+            .context("Returned report folder is missing.")?;
+        let output = parent.join(SIGNED_MSIX_OPERATOR_OUTPUT_FILE);
+        if result["status"] == "passed" {
+            Some(crate::operator_artifact::hold_reviewed_operator_file(
+                &output,
+                &contract.output,
+            )?)
+        } else {
+            match std::fs::symlink_metadata(&output) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                _ => {
+                    bail!("An unsuccessful file check cannot contain an accepted output artifact.")
+                }
+            }
+        }
+    } else {
+        None
+    };
+    report_location.revalidate()?;
+    if let Some(artifact) = &retained_artifact {
+        artifact.revalidate()?;
+    }
     let legacy_worker_id_unobserved = request.is_basic()
         && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
         && result["observedWorkerUuid"].is_null();
-    let legacy_root_mode_from_token =
-        result["status"] == "passed" && legacy_full_trust_mode_missing(&request, &result);
+    let legacy_root_mode_from_token = result["status"] == "passed"
+        && aiw_probe::signed_msix_legacy_full_trust_mode_missing(&request, &result);
     Ok(RetainedTestReport {
         request_sha256: pin,
         request,
@@ -83,6 +114,7 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
     let status = result["status"].as_str().unwrap_or_default();
     if result["schema"] != request.result_schema()
         || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
+        || result["operatorArtifact"] != serde_json::to_value(&request.operator_artifact)?
         || result["requestSha256"] != pin
         || result["planSha256"] != request.plan_sha256
         || result["signedSha256"] != request.signed_sha256
@@ -96,187 +128,20 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
     {
         bail!("The report does not belong to this exact test request, signed package or test PC.");
     }
+    let expected_artifact = serde_json::to_value(&request.operator_artifact)?;
+    if status == "passed" && request.operator_artifact.is_some() {
+        if result["verifiedArtifact"] != expected_artifact {
+            bail!("The recorded file check does not match the reviewed artifact.");
+        }
+    } else if !result["verifiedArtifact"].is_null() {
+        bail!("A failed or non-file-check lifecycle cannot claim a verified artifact.");
+    }
     // The report is the worker's recorded statement, not independently
     // authenticated evidence. Refuse an internally contradictory pass.
-    if status == "passed" && !recorded_pass_matches(request, result) {
+    if status == "passed" && !aiw_probe::signed_msix_recorded_pass_matches(request, result) {
         bail!("The retained report has an inconsistent recorded pass.");
     }
     Ok(())
-}
-
-fn legacy_full_trust_mode_missing(request: &SignedMsixLifecycleRequest, result: &Value) -> bool {
-    request.is_basic()
-        && request.full_trust
-        && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
-        && result["activation"]["observedRootTokenMode"].is_null()
-}
-
-fn recorded_pass_matches(request: &SignedMsixLifecycleRequest, result: &Value) -> bool {
-    // The fixed earlier lab worker verified its PC before registration but
-    // did not publish a separate observed UUID. No new target gets that exception.
-    let worker_matches = result["observedWorkerUuid"] == request.worker_uuid
-        || (request.is_basic()
-            && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
-            && result["observedWorkerUuid"].is_null());
-    let installation = &result["installation"];
-    let activation = &result["activation"];
-    let observation = &activation["observation"];
-    let token = &observation["token"];
-    let operator = &result["operator"];
-    let expected_mode = if request.full_trust {
-        "nonAppContainer"
-    } else {
-        "appContainer"
-    };
-    let expected_integrity = if request.full_trust {
-        "S-1-16-8192"
-    } else {
-        "S-1-16-4096"
-    };
-    let Some(executable) = request
-        .payload
-        .iter()
-        .find(|file| file.source == request.executable)
-    else {
-        return false;
-    };
-    let Some(family) = installation["packageFamilyName"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-    else {
-        return false;
-    };
-    let aumid = format!("{family}!App");
-    let Some(package_name) = installation["packageFullName"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-    else {
-        return false;
-    };
-    let Some((family_name, publisher_id)) = family.split_once('_') else {
-        return false;
-    };
-    let expected_full_name = format!(
-        "{}_{}_{}__{publisher_id}",
-        request.package_name, request.version, request.architecture
-    );
-    let Some(install_location) = installation["installLocation"]
-        .as_str()
-        .filter(|path| !path.is_empty())
-    else {
-        return false;
-    };
-    let Some(image_path) = observation["imagePath"].as_str() else {
-        return false;
-    };
-    let expected_image = Path::new(install_location)
-        .join("App")
-        .join(request.executable.replace('/', "\\"));
-    let registration_and_image_match = family_name.eq_ignore_ascii_case(&request.package_name)
-        && !publisher_id.is_empty()
-        && publisher_id.bytes().all(|b| b.is_ascii_alphanumeric())
-        && package_name.eq_ignore_ascii_case(&expected_full_name)
-        && crate::portable_msix_receipts::is_local_dos(Path::new(install_location))
-        && expected_image
-            .to_str()
-            .is_some_and(|path| path.to_lowercase() == image_path.to_lowercase())
-        && observation["creationFileTime"]
-            .as_u64()
-            .is_some_and(|time| time > 0);
-    let same_user = token["UserSid"].as_str().is_some_and(|sid| !sid.is_empty())
-        && token["UserSid"] == operator["UserSid"];
-    let same_session = token["TokenSessionId"]
-        .as_u64()
-        .is_some_and(|session| session > 0)
-        && token["TokenSessionId"] == operator["TokenSessionId"];
-    let root_matches = same_user
-        && same_session
-        && operator["IsElevated"] == false
-        && operator["AdministratorsEnabled"] == false
-        && operator["IsAppContainer"] == false
-        && operator["IntegritySid"] == "S-1-16-8192"
-        && token["PackageFullName"] == package_name
-        && token["IsElevated"] == false
-        && token["AdministratorsEnabled"] == false
-        && token["IsAppContainer"] == !request.full_trust
-        && token["IntegritySid"] == expected_integrity
-        && (request.full_trust || recorded_restricted_capabilities(activation, token));
-    worker_matches
-        && registration_and_image_match
-        && result["completed"] == true
-        && result["signature"]["status"] == "Valid"
-        && result["signature"]["timestampPresent"] == true
-        && result["archiveVerified"] == true
-        && result["installationTested"] == true
-        && installation["status"] == "registered"
-        && installation["payloadVerified"] == true
-        && activation["status"] == "runtimeObserved"
-        && activation["method"] == "IApplicationActivationManager"
-        && activation["aumid"] == aumid
-        && activation["processId"].as_u64().is_some_and(|pid| pid > 0)
-        && (activation["observedRootTokenMode"] == expected_mode
-            || legacy_full_trust_mode_missing(request, result))
-        && observation["imageSha256"] == executable.sha256
-        && (observation["applicationUserModelId"].is_null()
-            || observation["applicationUserModelId"] == aumid)
-        && root_matches
-        && activation["processExitObserved"] == true
-        && activation["ownedProcessStopped"] == true
-        && activation["exitCode"] == 0
-        && activation["deadlineExceeded"] == false
-        && activation["forcedTermination"] == false
-        && recorded_operator_use_matches(request, activation)
-        && result["cleanup"]["status"] == "registrationRemoved"
-        && result["cleanup"]["registrationAbsent"] == true
-}
-
-fn recorded_operator_use_matches(request: &SignedMsixLifecycleRequest, activation: &Value) -> bool {
-    let Some(operator) = request.operator_use.as_ref() else {
-        return true;
-    };
-    activation["operatorWindowObserved"] == true
-        && activation["windowOwnerProcessId"] == activation["processId"]
-        && activation["windowWaitElapsedMilliseconds"]
-            .as_u64()
-            .is_some_and(|elapsed| {
-                elapsed <= u64::from(aiw_probe::SIGNED_MSIX_WINDOW_WAIT_SECONDS) * 1000
-            })
-        && activation["operatorSessionElapsedMilliseconds"]
-            .as_u64()
-            .is_some_and(|elapsed| elapsed <= u64::from(operator.timeout_seconds) * 1000)
-        && activation["closeRequested"] == false
-}
-
-fn recorded_restricted_capabilities(activation: &Value, token: &Value) -> bool {
-    let Some(sid) = activation["expectedAppContainerSid"].as_str() else {
-        return false;
-    };
-    let Some(hash) = sid.strip_prefix("S-1-15-2-") else {
-        return false;
-    };
-    if hash.split('-').count() != 7
-        || hash
-            .split('-')
-            .any(|part| part.parse::<u32>().map_or(true, |n| n.to_string() != part))
-        || token["AppContainerSid"] != sid
-        || token["TokenType"] != 1
-    {
-        return false;
-    }
-    let capability_sid = format!("S-1-15-3-{hash}");
-    let Some(raw) = token["Capabilities"].as_array() else {
-        return false;
-    };
-    let evidence = &activation["restrictedCapabilityEvidence"];
-    let intrinsic = raw.len();
-    (raw.is_empty()
-        || (raw.len() == 1 && raw[0]["Sid"] == capability_sid && raw[0]["Attributes"] == 4))
-        && evidence["rosterObserved"] == true
-        && evidence["matches"] == true
-        && evidence["expectedPackageCapabilitySid"] == capability_sid
-        && evidence["rawCapabilityCount"] == intrinsic
-        && evidence["intrinsicPackageCapabilityCount"] == intrinsic
-        && evidence["additionalCapabilityCount"] == 0
 }
 
 #[cfg(test)]
@@ -351,6 +216,59 @@ mod tests {
         guided_report["activation"]["closeRequested"] = json!(false);
         validate_report(&guided, &guided_pin, &guided_report).unwrap();
         assert!(validate_report(&request, &pin, &guided_report).is_err());
+
+        let output_bytes = b"expected output";
+        let output_hash = hex::encode(Sha256::digest(output_bytes));
+        let artifact: aiw_schema::OperatorArtifactContract = serde_json::from_value(json!({
+            "output":{"leaf":"saved.txt","sha256":output_hash,"sizeBytes":output_bytes.len()}
+        }))
+        .unwrap();
+        let measured = guided
+            .clone()
+            .with_operator_artifact(artifact.clone())
+            .unwrap();
+        let (_, measured_pin) = encode_request(&measured).unwrap();
+        let mut measured_report = guided_report.clone();
+        measured_report["schema"] = json!(measured.result_schema());
+        measured_report["requestSha256"] = json!(measured_pin);
+        measured_report["operatorArtifact"] = json!(artifact);
+        measured_report["verifiedArtifact"] = json!(artifact);
+        measured_report["workerScriptCleanup"] = json!("removed");
+        measured_report["candidateCleanup"] = json!("removed");
+        validate_report(&measured, &measured_pin, &measured_report).unwrap();
+        let mut refused = measured_report.clone();
+        refused["status"] = json!("failed");
+        assert!(validate_report(&measured, &measured_pin, &refused).is_err());
+        refused["verifiedArtifact"] = Value::Null;
+        validate_report(&measured, &measured_pin, &refused).unwrap();
+        let mut refused = measured_report.clone();
+        refused["candidateCleanup"] = json!("unverified");
+        assert!(validate_report(&measured, &measured_pin, &refused).is_err());
+        let mut refused = measured_report.clone();
+        refused["verifiedArtifact"]["output"]["sha256"] = json!("0".repeat(64));
+        assert!(validate_report(&measured, &measured_pin, &refused).is_err());
+
+        // Reopening independently measures the returned fixed sibling rather
+        // than trusting the worker's claimed digest or a path in JSON.
+        let parent = std::env::temp_dir().join(format!("aiw-signed-view-{}", crate::nonce()));
+        std::fs::create_dir(&parent).unwrap();
+        let report_path = parent.join("result.json");
+        let returned_file = parent.join(SIGNED_MSIX_OPERATOR_OUTPUT_FILE);
+        std::fs::write(&report_path, serde_json::to_vec(&measured_report).unwrap()).unwrap();
+        assert!(load_report(measured.clone(), measured_pin.clone(), &report_path).is_err());
+        std::fs::write(&returned_file, b"incorrect bytes").unwrap();
+        assert!(load_report(measured.clone(), measured_pin.clone(), &report_path).is_err());
+        std::fs::write(&returned_file, output_bytes).unwrap();
+        assert!(load_report(measured.clone(), measured_pin.clone(), &report_path).is_ok());
+        measured_report["status"] = json!("failed");
+        measured_report["verifiedArtifact"] = Value::Null;
+        std::fs::write(&report_path, serde_json::to_vec(&measured_report).unwrap()).unwrap();
+        assert!(load_report(measured.clone(), measured_pin.clone(), &report_path).is_err());
+        std::fs::remove_file(&returned_file).unwrap();
+        assert!(load_report(measured, measured_pin, &report_path).is_ok());
+        std::fs::remove_file(&report_path).unwrap();
+        std::fs::remove_dir(&parent).unwrap();
+
         let mut bad = guided_report.clone();
         bad["operatorUse"]["task"] = json!("Different task");
         assert!(validate_report(&guided, &guided_pin, &bad).is_err());
