@@ -92,6 +92,22 @@ fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     }
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
+    if msi.scenario.is_reviewed_capture()
+        && let Some((selection, root)) = msi
+            .scenario
+            .reviewed_entry_point
+            .as_ref()
+            .zip(msi.scenario.capture_root_relative_path.as_deref())
+    {
+        return format!(
+            "installs the exact approved MSI elevated in one fresh offline disposable Windows Sandbox; rechecks fresh machine registration and exact reviewed executable from run {} ({}; SHA-256 {}); captures only the reviewed Program Files subtree {} into a bounded ZIP; no launch, host installation or automatic export; files outside the subtree, dependencies and compatibility are unmeasured",
+            selection.source_run_id,
+            selection.candidate.relative_path,
+            selection.candidate.sha256,
+            root
+        );
+    }
+
     if let Some(selection) = &msi.scenario.reviewed_entry_point {
         if msi.scenario.is_reviewed_document_edit()
             && let (Some(document), Some(seconds)) = (
@@ -316,6 +332,13 @@ impl WsbMsiApplication {
         &self,
         workspace: &WorkspaceBindingEvidence,
     ) -> Result<(), WsbPreparationError> {
+        if self.scenario.is_reviewed_capture()
+            && (self.launch_profile.is_some()
+                || self.required_observations.is_some()
+                || self.staged_document.is_some())
+        {
+            return Err(WsbPreparationError::Contract("reviewed MSI capture cannot request launch, auxiliary input, profile or observation overrides".into()));
+        }
         if self.scenario.is_reviewed_launch()
             && (self.launch_profile.is_some()
                 || self.required_observations.is_some()
@@ -1155,7 +1178,9 @@ pub fn build_wsb_msi_preparation(
     msi: WsbMsiApplication,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     msi.validate(workspace)?;
-    let compiled = if msi.scenario.reviewed_entry_point.is_some() {
+    let compiled = if msi.scenario.is_reviewed_capture() {
+        recompile_msi_capture(&msi.scenario, project, run_id)
+    } else if msi.scenario.reviewed_entry_point.is_some() {
         msi.scenario.recompile_reviewed_launch(project, run_id)
     } else if let Some(document) = &msi.staged_document {
         aiw_provider_wsb::compile_notepad_plus_plus_msi_scenario_with_document(
@@ -1688,6 +1713,33 @@ pub struct WsbMsiPreparationInput<'a> {
 }
 
 #[cfg(windows)]
+pub struct WsbMsiCapturePreparationInput<'a> {
+    pub import_receipt: &'a aiw_probe::ApplicationFileImportReceipt,
+    pub scenario_id: &'a str,
+    pub reviewed_entry_point: &'a crate::VerifiedWsbMsiEntryPoint,
+    pub capture_root_relative_path: &'a str,
+}
+
+pub(crate) fn recompile_msi_capture(
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+    project: &Project,
+    run_id: &str,
+) -> Result<aiw_provider_wsb::CompiledMsiScenario, aiw_provider_wsb::ScenarioCompileError> {
+    let (reviewed, root) = scenario
+        .reviewed_entry_point
+        .as_ref()
+        .zip(scenario.capture_root_relative_path.as_deref())
+        .ok_or(aiw_provider_wsb::ScenarioCompileError::InvalidCompiledProfile)?;
+    aiw_provider_wsb::compile_reviewed_msi_capture(
+        project,
+        &scenario.scenario_id,
+        run_id,
+        reviewed,
+        root,
+    )
+}
+
+#[cfg(windows)]
 pub struct WsbBambuPreparationInput<'a> {
     pub import_receipt: &'a aiw_probe::ApplicationFileImportReceipt,
     pub scenario_id: &'a str,
@@ -1695,7 +1747,7 @@ pub struct WsbBambuPreparationInput<'a> {
 
 #[cfg(windows)]
 enum WsbPreparationApplicationInput<'a> {
-    Msi(WsbMsiPreparationInput<'a>),
+    Msi(WsbMsiPreparationInput<'a>, Option<&'a str>),
     Bambu(WsbBambuPreparationInput<'a>),
 }
 
@@ -1736,7 +1788,38 @@ pub fn prepare_windows_sandbox_msi_bundle(
         workspace_parent,
         run_id,
         created_at,
-        Some(WsbPreparationApplicationInput::Msi(msi)),
+        Some(WsbPreparationApplicationInput::Msi(msi, None)),
+    )
+}
+
+#[cfg(windows)]
+pub fn prepare_windows_sandbox_msi_capture(
+    run_id: &str,
+    project: &Project,
+    guest_agent_source: &Path,
+    expected_guest_agent_sha256: &str,
+    workspace_parent: &Path,
+    created_at: &str,
+    input: WsbMsiCapturePreparationInput<'_>,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_bundle(
+        run_id,
+        project,
+        guest_agent_source,
+        expected_guest_agent_sha256,
+        workspace_parent,
+        run_id,
+        created_at,
+        Some(WsbPreparationApplicationInput::Msi(
+            WsbMsiPreparationInput {
+                import_receipt: input.import_receipt,
+                scenario_id: input.scenario_id,
+                reviewed_entry_point: Some(input.reviewed_entry_point),
+                document_input: None,
+                launch_profile: None,
+            },
+            Some(input.capture_root_relative_path),
+        )),
     )
 }
 
@@ -1780,24 +1863,42 @@ fn prepare_bundle(
 
     validate_request_contract(run_id, project, created_at)?;
     let profile_validation = match &application_input {
-        Some(WsbPreparationApplicationInput::Msi(input)) => input
+        Some(WsbPreparationApplicationInput::Msi(input, _)) => input
             .launch_profile
             .map(|(profile, expected)| crate::launch_profile::reverify_profile(profile, expected))
             .transpose()
             .map_err(WsbPreparationError::Contract)?,
         _ => None,
     };
-    let operator_input = matches!(&application_input, Some(WsbPreparationApplicationInput::Msi(input)) if input.reviewed_entry_point.is_some());
+    let operator_input = matches!(&application_input, Some(WsbPreparationApplicationInput::Msi(input,_)) if input.reviewed_entry_point.is_some());
     let held_document_input = match &application_input {
-        Some(WsbPreparationApplicationInput::Msi(input)) => input
+        Some(WsbPreparationApplicationInput::Msi(input, _)) => input
             .document_input
             .map(|path| open_msi_auxiliary_input(path, operator_input))
             .transpose()?,
         _ => None,
     };
     let mut held_application = match &application_input {
-        Some(WsbPreparationApplicationInput::Msi(input)) => {
-            let scenario = if let Some(reviewed) = input.reviewed_entry_point {
+        Some(WsbPreparationApplicationInput::Msi(input, capture_root)) => {
+            let scenario = if let Some(root) = capture_root {
+                let reviewed = input.reviewed_entry_point.ok_or_else(|| {
+                    WsbPreparationError::Contract(
+                        "capture requires reverified discovery selection".into(),
+                    )
+                })?;
+                if input.launch_profile.is_some() || input.document_input.is_some() {
+                    return Err(WsbPreparationError::Contract(
+                        "capture cannot carry launch or auxiliary options".into(),
+                    ));
+                }
+                aiw_provider_wsb::compile_reviewed_msi_capture(
+                    project,
+                    input.scenario_id,
+                    run_id,
+                    reviewed.selection(),
+                    root,
+                )
+            } else if let Some(reviewed) = input.reviewed_entry_point {
                 if input.launch_profile.is_some() {
                     return Err(WsbPreparationError::Contract(
                         "reviewed MSI launch does not accept legacy launch options".into(),
@@ -1937,7 +2038,7 @@ fn prepare_bundle(
         let held_staged_application = if let Some((held, scenario)) = &mut held_application {
             let (file_name, expected_receipt) = match (&application_input, &*scenario) {
                 (
-                    Some(WsbPreparationApplicationInput::Msi(input)),
+                    Some(WsbPreparationApplicationInput::Msi(input, _)),
                     PreparedApplicationScenario::Msi(_),
                 ) => (MSI_FILE, input.import_receipt),
                 (
@@ -1976,7 +2077,7 @@ fn prepare_bundle(
                 PreparedApplicationScenario::Msi(scenario) => {
                     let binding = WsbMsiApplication {
                         launch_profile: match &application_input {
-                            Some(WsbPreparationApplicationInput::Msi(input)) => {
+                            Some(WsbPreparationApplicationInput::Msi(input, _)) => {
                                 input.launch_profile.map(|(profile, _)| profile.clone())
                             }
                             _ => None,
@@ -2375,7 +2476,9 @@ fn open_verified_preparation_with_inspector(
         .msi
         .as_ref()
         .map(|msi| {
-            let compiled = if msi.scenario.reviewed_entry_point.is_some() {
+            let compiled = if msi.scenario.is_reviewed_capture() {
+                recompile_msi_capture(&msi.scenario, project, &receipt.run_id)
+            } else if msi.scenario.reviewed_entry_point.is_some() {
                 msi.scenario
                     .recompile_reviewed_launch(project, &receipt.run_id)
             } else if let Some(document) = &msi.staged_document {

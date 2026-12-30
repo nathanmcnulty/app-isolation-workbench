@@ -17,7 +17,7 @@ pub use bundle::{
     ASSESSMENT_BUNDLE_VERIFICATION_SCHEMA_VERSION, ArtifactClass, ArtifactRole,
     AssessmentBundleError, AssessmentBundleManifest, AssessmentBundleSpec, BundleArtifact,
     BundleArtifactSpec, BundlePurpose, BundleVerification, ContentDeclaration, DataSensitivity,
-    build_assessment_bundle, verify_assessment_bundle,
+    build_assessment_bundle, measure_ordinary_file, verify_assessment_bundle,
 };
 
 pub const EVIDENCE_RECORD_SCHEMA_VERSION: &str = "aiw.dev/evidence-record/v0alpha1";

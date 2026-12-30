@@ -220,7 +220,9 @@ pub fn execute_generic_msi_install(
         time::Duration,
     };
 
-    if !(operation.is_generic_install_only() || operation.is_reviewed_launch())
+    if !(operation.is_generic_install_only()
+        || operation.is_reviewed_launch()
+        || operation.is_reviewed_capture())
         || operation.validate().is_err()
     {
         return Err(failure("install contract", ERROR_INVALID_DATA));
@@ -260,6 +262,21 @@ pub fn execute_generic_msi_install(
             "expected fresh machine registration",
             ERROR_INVALID_DATA,
         ));
+    }
+    if operation.is_reviewed_capture() {
+        let selection = operation.reviewed_entry_point.as_ref().ok_or_else(|| {
+            failure(
+                "capture selection missing before installation",
+                ERROR_INVALID_DATA,
+            )
+        })?;
+        if capture.product_code != selection.product_code {
+            return Err(failure(
+                "capture installer ProductCode differs",
+                ERROR_INVALID_DATA,
+            ));
+        }
+        crate::guest_msi_capture::require_absent_capture_root(operation)?;
     }
     if operation.is_current_user_msi() {
         return execute_current_user_msi_install(operation, &local, capture);

@@ -41,6 +41,7 @@
         <div class="result-grid"><div class="result-fact"><span>Run</span><strong id="resultRun" class="mono">—</strong></div><div class="result-fact"><span>Workspace</span><strong id="resultWorkspace">—</strong></div><div class="result-fact"><span>Evidence root</span><strong id="resultEvidence">—</strong></div></div>
         <p id="resultSummary" class="result-summary"></p>
         <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
+        <button id="viewCaptureResults" class="secondary hidden" type="button">View capture</button>
         <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
         <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
           <h3 id="retainedAssessmentTitle">Retained assessment evidence</h3>
@@ -82,6 +83,7 @@
         </div>
         <button id="openMsiDiscovery" class="primary" type="button" disabled>Open install discovery</button>
         <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open application test</button>
+        <button id="openMsiCapture" class="secondary" type="button" disabled>Open installed-file capture</button>
         <p id="reviewedMsiStatus" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
@@ -98,12 +100,16 @@
             <tbody id="msiDiscoveryCandidates"></tbody>
           </table></div>
           <section id="msiExportPanel" class="hidden" aria-labelledby="msiExportHeading">
-            <h4 id="msiExportHeading">Test installed application</h4>
-            <p>The installation Sandbox has already been removed. AIW will prepare a fresh Sandbox to reinstall the same measured MSI and launch the selected executable. Review and Start remain separate.</p>
+            <h4 id="msiExportHeading">Installed application next action</h4>
+            <p>The installation Sandbox has already been removed. AIW will prepare a fresh Sandbox to reinstall the same measured MSI for the selected action. Review and Start remain separate.</p>
             <div class="field-grid">
               <label class="field">Measured executable<select id="msiExportEntry"></select></label>
-              <label class="field">Test type<select id="msiTestMode"><option value="openAndClose">Open and close (basic check)</option><option value="useItMyself">Use it myself</option></select></label>
+              <label class="field">Next action<select id="msiTestMode"><option value="openAndClose">Open and close (basic check)</option><option value="useItMyself">Use it myself</option><option value="capture">Capture installed files for packaging</option></select></label>
               <label class="field">Operator identity<input id="msiTestOperator" autocomplete="off" spellcheck="false"></label>
+                            <div id="msiTestCapture" class="hidden">
+                <label class="field">Directory under Program Files<select id="msiCaptureRoot"></select></label>
+                <p class="helper">Reinstall and capture only the selected directory. No application runs. Registry, services, drivers and external dependencies are not captured. Use a fresh install assessment from the current Workbench if an older guest agent does not support capture.</p>
+              </div>
               <div id="msiTestInteractive" class="hidden">
                 <label class="field">Minutes to use the app<input id="msiTestMinutes" type="number" min="0.5" max="10" step="0.5" value="2"></label>
                 <label class="field">What will you try?<input id="msiTestTask" maxlength="256" autocomplete="off" placeholder="For example, open a document and try editing it"></label>
@@ -137,6 +143,20 @@
             </details>
           </section>
           <p class="helper">The scan covers registered executable file key paths under Program Files. Shortcuts and other installed files fall outside its scope.</p>
+        </div>
+        <div id="msiCaptureResult" class="hidden">
+          <h4>Installed-file capture</h4>
+          <p id="msiCaptureSummary"></p>
+          <div id="msiCaptureExportPanel" class="hidden">
+            <p class="helper">Export the measured directory as a candidate portable source. This is not installer conversion or evidence of application compatibility.</p>
+            <div class="field-grid">
+              <label class="field">Save under<div class="input-action"><input id="msiCaptureParent" readonly><button id="chooseMsiCaptureParent" class="secondary" type="button">Choose folder</button></div></label>
+              <label class="field">New folder name<input id="msiCaptureName" autocomplete="off"></label>
+            </div>
+            <button id="exportMsiCapture" class="primary" type="button" disabled>Export captured files</button>
+            <p id="msiCaptureExportStatus" role="status"></p>
+            <button id="assessMsiCapture" class="secondary hidden" type="button">Assess exported folder</button>
+          </div>
         </div>
         <div id="reviewedMsiResult" class="hidden">
           <div class="result-grid">

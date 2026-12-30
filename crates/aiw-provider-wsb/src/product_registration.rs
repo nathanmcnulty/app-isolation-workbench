@@ -211,6 +211,7 @@ mod tests {
                 interactive_document: None,
                 operator_artifact: None,
                 reviewed_entry_point: None,
+                capture_root_relative_path: None,
             },
             "c".repeat(64),
             1024,

@@ -663,6 +663,50 @@ mod desktop {
     }
 
     #[tauri::command]
+    fn prepare_reviewed_msi_capture(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        inputs: aiw_desktop::msi_capture::MsiCaptureInputs,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Reviewed MSI installed-file capture".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::msi_capture::run(inputs, &gate)
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn load_msi_capture(
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        guest_agent_sha256: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::msi_capture::load(&workspace, &run_id, &project, &guest_agent_sha256)
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| "The desktop could not verify the MSI capture.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn export_msi_capture(
+        inputs: aiw_desktop::msi_capture::MsiCaptureExportInputs,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::msi_capture::export(inputs).map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| "The desktop could not export the verified MSI capture.".to_owned())?
+    }
+    #[tauri::command]
     async fn compare_retained_assessments(
         baseline_workspace: PathBuf,
         baseline_run_id: String,
@@ -1066,6 +1110,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -1112,6 +1157,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -1159,6 +1205,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: if verified {
                             ResultOutcome::Verified
@@ -1242,6 +1289,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: bambu_report_outcome(&report),
                         run_id: result.run_id.clone(),
@@ -1269,6 +1317,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::NotRun,
                         run_id: result.run_id.clone(),
@@ -1287,6 +1336,7 @@ mod desktop {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
+                    msi_capture: None,
                     assessment_report_run: None,
                     outcome: report_outcome(&report),
                     run_id: result.run_id.clone(),
@@ -1423,6 +1473,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id: run.run_id.clone(),
@@ -1451,6 +1502,7 @@ mod desktop {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
+                    msi_capture: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id: run.run_id.clone(),
@@ -1540,6 +1592,7 @@ mod desktop {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
                     msi_discovery: None,
+                    msi_capture: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id,
@@ -1610,6 +1663,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: Some(run),
                         outcome,
                         run_id,
@@ -1639,6 +1693,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1668,6 +1723,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1691,6 +1747,7 @@ mod desktop {
                         portable_operator_mode: None,
                         live_generic_assessment: false,
                         msi_discovery: None,
+                        msi_capture: None,
                         assessment_report_run: None,
                         outcome: if report["workflowVerified"] == true {
                             ResultOutcome::Verified
@@ -1711,7 +1768,7 @@ mod desktop {
                 return Ok((Phase::Completed, ResultView {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
-                    msi_discovery: None,
+                    msi_discovery: None, msi_capture: None,
                     assessment_report_run: None,
                     outcome: bambu_report_outcome(&report),
                     run_id,
@@ -1728,7 +1785,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, msi_capture: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
@@ -1766,6 +1823,9 @@ mod desktop {
                 prepare_msi_replay,
                 prepare_new_msi,
                 prepare_reviewed_msi_launch,
+                prepare_reviewed_msi_capture,
+                load_msi_capture,
+                export_msi_capture,
                 review_replay_packages,
                 review_portable_msix,
                 build_portable_msix,

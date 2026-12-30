@@ -157,6 +157,7 @@ pub struct HeldPortableDirectory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DirectoryInspectionPolicy {
     PortableInput,
+    InstalledPayload,
     ReplayPackage,
     Evidence,
 }
@@ -242,6 +243,20 @@ impl HeldPortableCopyObject<'_> {
         self.object.observation.size_bytes
     }
 
+    /// Stream one already held ordinary file into a caller-owned bounded archive.
+    pub(crate) fn copy_file_to_writer(
+        &self,
+        destination: &mut impl Write,
+    ) -> Result<(), SourceInspectionError> {
+        if self.object.kind != PortableContentEntryKind::File {
+            return Err(SourceInspectionError::InvalidShape);
+        }
+        stream_held_file(
+            &self.object.file,
+            self.object.observation.size_bytes,
+            destination,
+        )
+    }
     pub(crate) fn copy_file_to(&self, destination: &mut File) -> Result<(), SourceInspectionError> {
         if self.object.kind != PortableContentEntryKind::File
             || destination.metadata().map_err(native)?.len() != 0
@@ -513,6 +528,18 @@ impl HeldApplicationFile {
         Ok(status)
     }
 
+    /// Duplicate the existing read-only authority for a bounded streaming
+    /// reader. The original remains held; neither pathname reopening nor
+    /// write/delete authority is introduced. Revalidate before and after use.
+    pub fn duplicate_readonly_handle(&self) -> Result<File, SourceInspectionError> {
+        use std::io::{Seek, SeekFrom};
+        self.revalidate()?;
+        let mut reader = self.file.try_clone().map_err(native)?;
+        // DuplicateHandle shares the file cursor. Position it explicitly for
+        // the caller; neither handle should be read concurrently.
+        reader.seek(SeekFrom::Start(0)).map_err(native)?;
+        Ok(reader)
+    }
     pub fn copy_to(&self, destination: &mut File) -> Result<(), SourceInspectionError> {
         if destination.metadata().map_err(native)?.len() != 0 {
             return Err(SourceInspectionError::InvalidShape);
@@ -668,6 +695,11 @@ impl HeldPortableDirectory {
         Self::open_for_policy(path, DirectoryInspectionPolicy::PortableInput)
     }
 
+    /// Capture one already reviewed guest-local installed subtree using the
+    /// same held portable-source inventory, with the transport's smaller bounds.
+    pub(crate) fn open_installed_payload(path: &Path) -> Result<Self, SourceInspectionError> {
+        Self::open_for_policy(path, DirectoryInspectionPolicy::InstalledPayload)
+    }
     /// Hold a closed replay package tree for its inventory verifier. The payload
     /// wrapper adds one level to the portable-source depth budget.
     pub fn open_replay_package(path: &Path) -> Result<Self, SourceInspectionError> {
@@ -707,18 +739,23 @@ impl HeldPortableDirectory {
         while let Some((parent_index, depth)) = pending.pop() {
             let maximum_depth = match policy {
                 DirectoryInspectionPolicy::Evidence => 16,
-                DirectoryInspectionPolicy::PortableInput => MAX_PORTABLE_DEPTH,
+                DirectoryInspectionPolicy::PortableInput
+                | DirectoryInspectionPolicy::InstalledPayload => MAX_PORTABLE_DEPTH,
                 DirectoryInspectionPolicy::ReplayPackage => MAX_PORTABLE_DEPTH + 1,
             };
-            let maximum_entries = if policy == DirectoryInspectionPolicy::Evidence {
-                512
-            } else {
-                MAX_PORTABLE_ENTRIES
+            let maximum_entries = match policy {
+                DirectoryInspectionPolicy::Evidence => 512,
+                DirectoryInspectionPolicy::InstalledPayload => {
+                    aiw_provider_wsb::MAX_MSI_CAPTURE_ENTRIES
+                }
+                _ => MAX_PORTABLE_ENTRIES,
             };
-            let maximum_bytes = if policy == DirectoryInspectionPolicy::Evidence {
-                16 * 1024 * 1024
-            } else {
-                MAX_PORTABLE_BYTES
+            let maximum_bytes = match policy {
+                DirectoryInspectionPolicy::Evidence => 16 * 1024 * 1024,
+                DirectoryInspectionPolicy::InstalledPayload => {
+                    aiw_provider_wsb::MAX_MSI_CAPTURE_BYTES
+                }
+                _ => MAX_PORTABLE_BYTES,
             };
             if depth >= maximum_depth && !objects[parent_index].observation.children.is_empty() {
                 return Err(SourceInspectionError::BoundsExceeded);
@@ -744,8 +781,11 @@ impl HeldPortableDirectory {
                     .join(&child.name);
                 let opened_path = final_path(&file).map_err(native)?;
                 if !same_path(&opened_path, &expected_path)
-                    || (policy == DirectoryInspectionPolicy::PortableInput
-                        && opened_path.file_name() != Some(OsStr::new(&child.name)))
+                    || (matches!(
+                        policy,
+                        DirectoryInspectionPolicy::PortableInput
+                            | DirectoryInspectionPolicy::InstalledPayload
+                    ) && opened_path.file_name() != Some(OsStr::new(&child.name)))
                 {
                     return Err(SourceInspectionError::Drift);
                 }
@@ -841,6 +881,17 @@ fn copy_held_file(
     size_bytes: u64,
     destination: &mut File,
 ) -> Result<(), SourceInspectionError> {
+    stream_held_file(source, size_bytes, destination)?;
+    destination.flush().map_err(native)?;
+    destination.sync_all().map_err(native)?;
+    Ok(())
+}
+
+fn stream_held_file(
+    source: &File,
+    size_bytes: u64,
+    destination: &mut impl Write,
+) -> Result<(), SourceInspectionError> {
     let mut offset = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     while offset < size_bytes {
@@ -858,11 +909,8 @@ fn copy_held_file(
             .checked_add(count as u64)
             .ok_or(SourceInspectionError::BoundsExceeded)?;
     }
-    destination.flush().map_err(native)?;
-    destination.sync_all().map_err(native)?;
     Ok(())
 }
-
 fn observe_portable_object(
     file: &File,
     directory: bool,
@@ -886,7 +934,8 @@ fn observe_portable_object(
         reject_case_sensitive_directory(file).map_err(exact)?;
         verify_stream_policy(file, true, 0).map_err(exact)?;
         let mut children = match policy {
-            DirectoryInspectionPolicy::PortableInput => {
+            DirectoryInspectionPolicy::PortableInput
+            | DirectoryInspectionPolicy::InstalledPayload => {
                 portable_input_directory_entries(file).map_err(exact)?
             }
             DirectoryInspectionPolicy::ReplayPackage => {
@@ -928,10 +977,10 @@ fn observe_portable_object(
         })
     } else {
         let size_bytes = file_size(file).map_err(exact)?;
-        let maximum_file_bytes = if policy == DirectoryInspectionPolicy::Evidence {
-            4 * 1024 * 1024
-        } else {
-            MAX_PORTABLE_BYTES
+        let maximum_file_bytes = match policy {
+            DirectoryInspectionPolicy::Evidence => 4 * 1024 * 1024,
+            DirectoryInspectionPolicy::InstalledPayload => aiw_provider_wsb::MAX_MSI_CAPTURE_BYTES,
+            _ => MAX_PORTABLE_BYTES,
         };
         if size_bytes > maximum_file_bytes {
             return Err(SourceInspectionError::BoundsExceeded);
@@ -1522,12 +1571,19 @@ mod tests {
 
     #[test]
     fn ordinary_file_is_hash_bound_and_blocks_write_and_rename() {
+        use std::io::Read as _;
         let root = Root::new();
         let path = root.0.join("setup.exe");
         fs::write(&path, b"held-source").unwrap();
         let held = HeldApplicationFile::open(&path).unwrap();
         assert_eq!(held.observation().size_bytes, 11);
         assert_eq!(held.observation().link_count, 1);
+        let mut duplicate = held.duplicate_readonly_handle().unwrap();
+        let mut bytes = Vec::new();
+        duplicate.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"held-source");
+        assert!(duplicate.write_all(b"not writable").is_err());
+        drop(duplicate);
         assert!(held.observation().only_unnamed_data_stream);
         assert!(OpenOptions::new().write(true).open(&path).is_err());
         assert!(fs::rename(&path, root.0.join("replacement.exe")).is_err());

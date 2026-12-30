@@ -1622,3 +1622,57 @@ test("portable operator repeat carries only verified locator into fresh preparat
   assert.match(element("assessmentComparisonGaps").children[0].textContent,/baseline incomplete/);
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
 });
+
+test("MSI capture chooses a reviewed ancestor, verifies retained output, exports and hands off to ordinary portable intake", async () => {
+  const pin="a".repeat(64), receipt="b".repeat(64), evidence="c".repeat(64), manifest="d".repeat(64);
+  const candidate={relativePath:"Vendor\\Tools\\app.exe",componentCode:"{GUID}",sizeBytes:3,sha256:pin};
+  let snapshot={phase:"idle"}, drift=false, captureFailure=false;
+  const selected={workspace:"C:\\source","assessment-project":"C:\\install.json","package-output":"C:\\export"};
+  const exported={sourcePath:"C:\\export\\candidate",manifestSha256:manifest,entrypointRelativePath:"Tools/app.exe"};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return selected[args.kind];
+    if(name==="load_msi_install_discovery")return {runId:"original",installerSha256:pin,recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
+      discovery:{productCode:"{GUID}",beforeInstall:{status:"notRegistered"},afterInstall:{status:"installed"},candidateScanComplete:true,candidates:[candidate]}};
+    if(name==="prepare_reviewed_msi_capture")return null;
+    if(name==="load_msi_capture")return captureFailure ? {runId:"capture", reportKind:"unsuccessfulAttempt", outcomeRecorded:"failed", recordedCleanupVerified:true, diagnostic:{receiptBound:false,summary:"Capture scope was occupied."}} : {runId:"capture",reportKind:"completedCapture",receiptSha256:receipt,evidenceRootHash:drift?"e".repeat(64):evidence,
+      recordedCleanupVerified:true,entrypointRelativePath:exported.entrypointRelativePath,capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:42}}};
+    if(name==="export_msi_capture")return exported;
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();
+  const set=(id,value)=> {element(id).value=value;element(id).handlers.input();};
+  await click("chooseReviewedMsiWorkspace");await click("chooseReviewedMsiProject");
+  set("reviewedMsiRunId","original");set("reviewedMsiGuestHash",pin);
+  await click("openMsiDiscovery");set("msiExportEntry",candidate.relativePath);set("msiTestOperator","Operator");
+  set("msiTestMode","capture");
+  assert.equal(element("msiCaptureRoot").value,"Vendor\\Tools");
+  set("msiCaptureRoot","Vendor");await click("prepareMsiTest");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_reviewed_msi_capture").args.inputs)),{
+    workspace:selected.workspace,runId:"original",project:selected["assessment-project"],guestAgentSha256:pin,
+    receiptSha256:receipt,evidenceRootHash:evidence,entryPoint:candidate.relativePath,captureRootRelativePath:"Vendor",operator:"Operator"});
+  snapshot={phase:"completed",workflowId:"capture-workflow",result:{outcome:"verified",runId:"capture",workspace:"C:\\capture",
+    msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  assert.equal(element("viewCaptureResults").hidden,false);
+  drift=true;await click("viewCaptureResults");
+  assert.equal(element("msiCaptureResult").hidden,true);
+  drift=false;await click("viewCaptureResults");
+  assert.equal(element("msiCaptureResult").hidden,false);
+  await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");await click("exportMsiCapture");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="export_msi_capture").args.inputs)),{
+    workspace:"C:\\capture",runId:"capture",project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,
+    destinationParent:selected["package-output"],destinationLeaf:"candidate"});
+  await click("assessMsiCapture");
+  assert.equal(element("assessmentSource").value,exported.sourcePath);
+  assert.equal(element("portableEntry").value,exported.entrypointRelativePath);
+  captureFailure=true; await click("openMsiCapture");
+  assert.equal(element("msiCaptureResult").hidden,false);
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  assert.equal(element("exportMsiCapture").disabled,true);
+  assert.equal(element("assessMsiCapture").hidden,true);
+  assert.match(element("msiCaptureSummary").textContent,/Failed attempt.*Historical cleanup verified.*Unverified guest diagnostic.*No exportable capture/);
+  assert.equal(calls.filter(c=>c.name==="export_msi_capture").length,1);
+  assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,1);
+  assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
+});

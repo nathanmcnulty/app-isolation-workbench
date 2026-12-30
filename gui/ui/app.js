@@ -290,11 +290,13 @@
       text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
     };
     $("previewAssessment").addEventListener("click", () => withControls("assessmentPreviewStatus", previewCurrent));
-    $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
+    const inspectCurrent = async (expected = null) => {
       if (!guided() || !paths.source) return;
       forgetDraft(); forgetInspection();
       const result = await call("inspect_portable_executables", { source: paths.source, kind: portableSource ? "folder" : "exe" });
       if (!/^[a-f0-9]{64}$/.test(result.manifestSha256) || !Array.isArray(result.executables)) throw new Error("Incomplete source inspection.");
+      if (expected && (result.manifestSha256 !== expected.manifestSha256 || !result.executables.includes(expected.entrypointRelativePath)))
+        throw new Error("The exported folder differs from the verified capture. Reopen and export it again.");
       observed = result;
       const placeholder = $("portableEntry").children[0];
       $("portableEntry").replaceChildren(placeholder, ...observed.executables.map(path => {
@@ -302,8 +304,17 @@
         option.textContent = portableSource ? clean(path) : clean(paths.source) + " (staged as " + clean(path) + ")";
         return option;
       }));
+      if (expected) $("portableEntry").value = expected.entrypointRelativePath;
       text("assessmentPreviewStatus", observed.executables.length ? "Select the executable you intend to assess." : "No supported executable was found. No check was created.");
-    }));
+    };
+    $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
+    window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
+      $("assessmentIntakeMode").value="portable"; visibleIntake();
+      forgetDraft(); forgetInspection(); paths.source=exported.sourcePath; portableSource=true;
+      $("assessmentSource").value=clean(paths.source);
+      $("workflowView").click();
+      await inspectCurrent(exported);
+    });
     for (const id of ["portableEntry", "portableMode", "portableCheckKind"]) $(id).addEventListener("change", () => {
       forgetDraft();
       text("assessmentPreviewStatus", operatorMode() ? "Choose the measured executable and how long you want to use it; then prepare for review." : "Save and preview the selected check before preparing it.");
@@ -523,8 +534,8 @@
     return updateControls;
   }
 
-  function completedMsiResult(snapshot) {
-    const result = snapshot?.result, locator = result?.msiDiscovery;
+  function completedMsiResult(snapshot, locatorKey = "msiDiscovery") {
+    const result = snapshot?.result, locator = result?.[locatorKey];
     return snapshot?.phase === "completed" && snapshot.workflowId && result?.outcome === "verified" &&
       result.workspace && result.runId && locator?.project &&
       [locator.guestAgentSha256, locator.receiptSha256, locator.evidenceRootHash].every(v => typeof v === "string" && /^[a-f0-9]{64}$/i.test(v)) ? result : null;
@@ -536,7 +547,7 @@
       { kind: "assessment-project", button: $("chooseReviewedMsiProject"), input: $("reviewedMsiProject"), selected: null },
     ];
     const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
-    const discovery = $("openMsiDiscovery");
+    const discovery = $("openMsiDiscovery"), captureOpen = $("openMsiCapture");
     const pickers = [
       ["chooseExportInstaller", "msiExportInstaller", "installer"],
       ["chooseExportProject", "msiExportProject", "assessment-project"],
@@ -548,6 +559,24 @@
     const mode = $("msiExportMode"), exportButton = $("msiExportButton");
     const testMode = $("msiTestMode"), testMinutes = $("msiTestMinutes"), testTask = $("msiTestTask"), testOperator = $("msiTestOperator");
     const testButton = $("prepareMsiTest");
+    const captureRoot = $("msiCaptureRoot"), captureName = $("msiCaptureName");
+    const captureExport = $("exportMsiCapture"), captureAssess = $("assessMsiCapture");
+    let captureSource = null, captureParent = null, captureExported = null;
+    let captureEntry = null;
+    function captureRoots() {
+      if (captureEntry === entry.value) return;
+      captureEntry = entry.value;
+      const parts = (entry.value || "").split("\\");
+      const roots = [];
+      for (let i = parts.length - 1; i > 0; --i) roots.push(parts.slice(0,i).join("\\"));
+      captureRoot.replaceChildren(...roots.map(root => {
+        const option = document.createElement("option"); option.value = root; option.textContent = clean(root); return option;
+      }));
+      captureRoot.value = roots[0] || "";
+    }
+    function clearCaptureExport() {
+      captureExported = null; show("assessMsiCapture",false); text("msiCaptureExportStatus","");
+    }
     const artifactEnabled = $("msiTestArtifactEnabled"), artifactLeaf = $("msiTestArtifactLeaf");
     let artifactInput = null, artifactReference = null;
     const artifactInputButton = $("chooseMsiTestArtifactInput"), artifactReferenceButton = $("chooseMsiTestArtifactReference"), artifactClear = $("clearMsiTestArtifactInput");
@@ -578,9 +607,12 @@
         !folder.value.trim() || !paths.get("msiExportInstaller") || !paths.get("msiExportParent");
       const interactive = testMode.value === "useItMyself";
       show("msiTestInteractive", interactive);
+      const capture = testMode.value === "capture";
+      show("msiTestCapture", capture); if (capture) captureRoots();
+      text("prepareMsiTest", capture ? "Prepare capture for review" : "Prepare test for review");
       const locked = !invoke || busy || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
-      for (const field of [testMode, testMinutes, testTask, testOperator]) field.disabled = !!locked || !source;
+      for (const field of [testMode, testMinutes, testTask, testOperator, captureRoot]) field.disabled = !!locked || !source;
       const artifact = interactive && artifactEnabled.checked;
       show("msiTestArtifactPanel", !!artifact);
       artifactEnabled.disabled = !!locked || !source || !interactive;
@@ -588,15 +620,22 @@
       artifactClear.disabled = !!locked || !source || !artifact || !artifactInput;
       const seconds = Number(testMinutes.value) * 60;
       testButton.disabled = !!locked || !source || !entry.value || !testOperator.value.trim() ||
-        !["openAndClose","useItMyself"].includes(testMode.value) ||
+        !["openAndClose","useItMyself","capture"].includes(testMode.value) ||
+        (capture && !captureRoot.value) ||
         (interactive && (!Number.isSafeInteger(seconds) || seconds < 30 || seconds > 600 ||
           !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
         (!!artifact && (!artifactReference || !artifactLeaf.value.trim()));
       run.disabled = hash.disabled = !invoke || busy;
-      discovery.disabled = open.disabled = !invoke || busy || !ready();
+      discovery.disabled = open.disabled = captureOpen.disabled = !invoke || busy || !ready();
+      $("chooseMsiCaptureParent").disabled = !captureSource || busy;
+      captureName.disabled = !captureSource || busy;
+      captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim();
+      captureAssess.disabled = !!locked || !captureExported;
     }
     function reset() {
       show("msiDiscoveryResult", false);
+      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); captureSource = captureParent = null; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
+      captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
       source = null;
@@ -677,10 +716,16 @@
       artifactLeaf.value = selected.split(/[\\/]/).pop() || "";
     }));
     artifactClear.addEventListener("click", () => { if (artifactClear.disabled) return; artifactInput = null; $("msiTestArtifactInput").value = ""; controls(); });
-    for (const field of [entry, testMode, testMinutes, testTask, testOperator, artifactEnabled, artifactLeaf]) {
+    for (const field of [entry, testMode, testMinutes, testTask, testOperator, artifactEnabled, artifactLeaf, captureRoot]) {
       field.addEventListener("input", () => { text("msiTestStatus", ""); controls(); });
     }
     testButton.addEventListener("click", () => withControls(testButton, async () => {
+      if (testMode.value === "capture") {
+        const inputs = {...source, entryPoint:entry.value, captureRootRelativePath:captureRoot.value, operator:testOperator.value.trim()};
+        text("msiTestStatus","Preparing reviewed installed-file capture. Nothing has started.");
+        await action("prepare_reviewed_msi_capture",{inputs},"msiTestStatus");
+        return;
+      }
       const check = testMode.value === "useItMyself"
         ? {type:"useItMyself", timeoutSeconds: Number(testMinutes.value) * 60, task:testTask.value.trim()}
         : {type:"openAndClose"};
@@ -715,7 +760,7 @@
     });
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
-    function openReport(button, command, pending, render) {
+    function openReport(button, command, pending, render, locatorKey = "msiDiscovery") {
       const verify = (handoff = null) => withControls(button, async () => {
         if (!ready()) return;
         reset();
@@ -735,12 +780,12 @@
         if (revision !== requested) return;
         if (result?.runId !== runId) throw new Error("The returned report does not match the selected run ID.");
         if (handoff) {
-          const current = completedMsiResult(state.current);
+          const current = completedMsiResult(state.current, locatorKey);
           if (!current || state.current.workflowId !== handoff.workflowId || current.runId !== runId ||
-              current.workspace !== handoff.workspace || current.msiDiscovery.project !== handoff.locator.project ||
-              current.msiDiscovery.guestAgentSha256 !== handoff.locator.guestAgentSha256 ||
-              current.msiDiscovery.receiptSha256 !== handoff.locator.receiptSha256 ||
-              current.msiDiscovery.evidenceRootHash !== handoff.locator.evidenceRootHash || state.stateReadError) {
+              current.workspace !== handoff.workspace || current[locatorKey].project !== handoff.locator.project ||
+              current[locatorKey].guestAgentSha256 !== handoff.locator.guestAgentSha256 ||
+              current[locatorKey].receiptSha256 !== handoff.locator.receiptSha256 ||
+              current[locatorKey].evidenceRootHash !== handoff.locator.evidenceRootHash || state.stateReadError) {
             throw new Error("The selected workflow changed. Open the current result again.");
           }
           if (result.receiptSha256 !== handoff.locator.receiptSha256 || result.evidenceRootHash !== handoff.locator.evidenceRootHash) {
@@ -817,6 +862,56 @@
       discovery.focus();
       return verifyDiscovery({ workflowId: state.current.workflowId, workspace: result.workspace, locator });
     });
+    const verifyCapture = openReport(captureOpen, "load_msi_capture", "Verifying the retained capture.", result => {
+      if (result.reportKind === "unsuccessfulAttempt") {
+        const outcome = result.outcomeRecorded === "cancelled" ? "Cancelled attempt" : "Failed attempt";
+        const cleanup = result.recordedCleanupVerified === true ? "Historical cleanup verified." : "Historical cleanup unverified.";
+        const diagnostic = result.diagnostic?.summary
+          ? (result.diagnostic.receiptBound === true ? " Receipt-bound diagnostic: " : " Unverified guest diagnostic: ") + result.diagnostic.summary
+          : " No accepted guest diagnostic.";
+        text("msiCaptureSummary", outcome + ". " + cleanup + diagnostic + " No exportable capture accepted.");
+        show("msiCaptureResult", true);
+        text(status, "Retained unsuccessful capture attempt verified.");
+        return;
+      }
+      if (result.reportKind !== "completedCapture") throw new Error("Unrecognized capture report kind.");
+      const payload = result.capturedPayload;
+      if (!payload || !Array.isArray(payload.manifest?.entries) || !Number.isSafeInteger(payload.manifest.totalSizeBytes) || payload.manifest.totalSizeBytes < 0 || result.recordedCleanupVerified !== true ||
+          ![result.receiptSha256, result.evidenceRootHash,payload.archiveSha256].every(v => /^[a-f0-9]{64}$/.test(v)))
+        throw new Error("The returned capture or cleanup is incomplete.");
+      captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
+        guestAgentSha256:hash.value.trim(),receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
+      text("msiCaptureSummary", "Program Files\\"+payload.rootRelativePath+"; entry point: "+result.entrypointRelativePath+
+        "; "+payload.manifest.entries.length+" entries, "+payload.manifest.totalSizeBytes.toLocaleString()+" bytes. Archive SHA-256: "+payload.archiveSha256+". Cleanup verified.");
+      show("msiCaptureResult",true); show("msiCaptureExportPanel",true); text(status,"Retained installed-file capture verified.");
+    }, "msiCapture");
+    $("viewCaptureResults").addEventListener("click", () => {
+      const result = completedMsiResult(state.current,"msiCapture");
+      if (!result || busy || state.busy || state.stateReadError) return;
+      const locator = result.msiCapture;
+      for (const [i,path] of [result.workspace,locator.project].entries()) {
+        locations[i].selected = path; locations[i].input.value = clean(path);
+      }
+      run.value=result.runId; hash.value=locator.guestAgentSha256; reset();
+      $("resultsView").click(); captureOpen.focus();
+      return verifyCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator});
+    });
+    $("chooseMsiCaptureParent").addEventListener("click",() => withControls($("chooseMsiCaptureParent"),async()=>{
+      const selected=await call("choose_input",{kind:"package-output"});
+      if (selected) { captureParent=selected; $("msiCaptureParent").value=clean(selected); clearCaptureExport(); }
+    }));
+    captureName.addEventListener("input",()=>{clearCaptureExport(); controls();});
+    captureExport.addEventListener("click",()=>withControls(captureExport,async()=>{
+      clearCaptureExport();
+      const requested=revision;
+      const exported=await call("export_msi_capture",{inputs:{...captureSource,destinationParent:captureParent,destinationLeaf:captureName.value.trim()}});
+      if (requested !== revision) return;
+      if (!exported?.sourcePath || !/^[a-f0-9]{64}$/.test(exported.manifestSha256) || !exported.entrypointRelativePath)
+        throw new Error("The export did not return a usable source identity.");
+      captureExported=exported; text("msiCaptureExportStatus","Saved "+exported.sourcePath+". Manifest SHA-256: "+exported.manifestSha256+".");
+      show("assessMsiCapture",true);
+    }));
+    captureAssess.addEventListener("click",()=>{if (!captureAssess.disabled) return window.AiwUseCapturedFolder?.(captureExported);});
     openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI application test…", result => {
       if (!["interactiveSession","basicClose","unsuccessfulAttempt"].includes(result.outcome)) {
         throw new Error("The returned report has an unrecognized session outcome.");
@@ -1060,6 +1155,19 @@
         lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
       };
     }
+    if (recipe?.schemaVersion === "aiw.dev/msi-capture-review/v0alpha1") {
+      const {entryPoint,captureRoot,installTimeoutSeconds,maxEntries,maxBytes,sourceSelection}=recipe;
+      if (!approval.trustDeltas.length || !entryPoint || !captureRoot || !sourceSelection?.installerSha256 ||
+          !Number.isSafeInteger(installTimeoutSeconds) || !Number.isSafeInteger(maxEntries) || !Number.isSafeInteger(maxBytes)) return null;
+      return {
+        execution: ["Reinstall the same measured MSI as administrator inside a fresh disposable Sandbox, with networking blocked.",
+          "Installer SHA-256: "+sourceSelection.installerSha256+"; installer limit: "+installTimeoutSeconds+" seconds.",
+          "Capture only Program Files\\"+captureRoot+"; selected executable: "+entryPoint+".",
+          "Maximum "+maxEntries+" entries and "+maxBytes+" bytes. No application is launched."].join("\n"),
+        changes:approval.trustDeltas.join("\n\n"),
+        lifetime:"The Sandbox is temporary and the verified capture remains in local evidence. Registry, services, drivers and external dependencies are not captured. This does not convert the installer or establish isolation or compatibility.",
+      };
+    }
     if (recipe?.schemaVersion === "aiw.dev/msi-launch-review/v0alpha1") {
       const {entryPoint, launchMode, installTimeoutSeconds, processWaitTimeoutSeconds, interactiveSessionSeconds, operatorTask, operatorArtifact} = recipe;
       if (!approval.trustDeltas.length || typeof entryPoint !== "string" || !entryPoint ||
@@ -1154,6 +1262,7 @@
   function renderResult(result, workflowId) {
     show("resultCard", !!result);
     show("viewInstallResults", !!completedMsiResult(state.current));
+    show("viewCaptureResults", !!completedMsiResult(state.current,"msiCapture"));
     show("assessmentReportExport", result?.canExportAssessmentReport === true);
     renderRetainedAssessment(result, workflowId);
     if (!result) return;

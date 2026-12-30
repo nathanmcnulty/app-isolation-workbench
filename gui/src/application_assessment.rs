@@ -277,6 +277,7 @@ fn operator_result_view(
         portable_operator_mode: None,
         live_generic_assessment: false,
         msi_discovery: None,
+        msi_capture: None,
         assessment_report_run: None,
         outcome,
         run_id: run_id.into(),
@@ -751,6 +752,7 @@ fn run_prepared_msi(
                 portable_operator_mode: None,
                 outcome,
                 live_generic_assessment: false,
+                msi_capture: None,
                 msi_discovery: discovery.map(|verified| crate::MsiDiscoveryLocator {
                     project: project_path.to_owned(),
                     guest_agent_sha256: guest_agent_sha256.to_owned(),
@@ -948,6 +950,7 @@ fn assessment_result(
             outcome,
             live_generic_assessment: true,
             msi_discovery: None,
+            msi_capture: None,
             assessment_report_run,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),
@@ -1431,6 +1434,308 @@ mod tests {
                 .unwrap();
         assert_eq!(reopened_phase, phase);
         assert_eq!(reopened.report_markdown, result.report_markdown);
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeMsiCaptureFixture {
+        installer: PathBuf,
+        installer_sha256: String,
+        entry_point: String,
+        capture_root_relative_path: String,
+        expected_companions: Vec<String>,
+        guest_agent: PathBuf,
+        guest_agent_sha256: String,
+        evidence_parent: PathBuf,
+        operator: String,
+        #[serde(default)]
+        build_msix: bool,
+        // Optional prior verified discovery with the exact same enrolled guest.
+        #[serde(default)]
+        retained_discovery: Option<NativeRetainedMsiRun>,
+        // Optional completed capture: verify and export only, never Start.
+        #[serde(default)]
+        retained_capture: Option<NativeRetainedMsiRun>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeRetainedMsiRun {
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+    }
+    /// Real development worker control: verified discovery (fresh or retained)
+    /// and a distinct explicitly reviewed fresh capture; no application launch. Ordinary replay
+    /// export. Optional MakeAppx candidate build is unsigned/uninstalled.
+    #[test]
+    #[ignore = "requires an enrolled measured static guest agent, known harmless x64 MSI and disposable Windows Sandbox; optional SDK for unsigned build"]
+    fn native_msi_capture_to_portable_candidate() {
+        use aiw_admin_workflow::msi_replay_package::InstallScope;
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_MSI_CAPTURE_FIXTURE").expect("set fixture JSON path"),
+        );
+        let fixture: NativeMsiCaptureFixture =
+            serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
+        assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
+        let installer =
+            aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
+                &fixture.installer,
+                aiw_admin_workflow::msi_replay_package::MAX_GENERIC_MSI_BYTES,
+            )
+            .unwrap();
+        assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        drop(installer);
+        if let Some(retained) = &fixture.retained_capture {
+            assert!(
+                fixture.retained_discovery.is_none(),
+                "choose only one retained run"
+            );
+            native_capture_to_portable_candidate(
+                &fixture,
+                &retained.workspace,
+                &retained.run_id,
+                &retained.project,
+                None,
+            );
+            return;
+        }
+        // A host-only verifier correction can reuse a genuine prior successful
+        // discovery with the same measured agent. Reopening is read-only and
+        // the capture still gets its own fresh Review/approval/Start.
+        let (discovery_workspace, discovery_run_id, discovery_project) =
+            if let Some(retained) = &fixture.retained_discovery {
+                (
+                    retained.workspace.clone(),
+                    retained.run_id.clone(),
+                    retained.project.clone(),
+                )
+            } else {
+                let discovery_gate = TestGate {
+                    approve: true,
+                    start: true,
+                    offered_start: Cell::new(false),
+                };
+                let (phase, discovery) = run_new_msi(
+                    &fixture.installer,
+                    InstallScope::Machine,
+                    &fixture.guest_agent,
+                    &fixture.guest_agent_sha256,
+                    &fixture.evidence_parent,
+                    &fixture.operator,
+                    &discovery_gate,
+                )
+                .unwrap();
+                assert_eq!(phase, Phase::Completed, "{}", discovery.report_markdown);
+                assert_eq!(discovery.outcome, ResultOutcome::Verified);
+                assert!(discovery_gate.offered_start.get());
+                let source = discovery
+                    .msi_discovery
+                    .expect("verified machine MSI discovery locator");
+                assert_eq!(source.guest_agent_sha256, fixture.guest_agent_sha256);
+                (
+                    PathBuf::from(discovery.workspace),
+                    discovery.run_id,
+                    source.project,
+                )
+            };
+        let source_report = crate::retained_assessments::load_msi_install_discovery(
+            &discovery_workspace,
+            &discovery_run_id,
+            &discovery_project,
+            &fixture.guest_agent_sha256,
+        )
+        .unwrap();
+        assert!(source_report.report.recorded_cleanup_verified);
+        assert_eq!(
+            source_report.report.installer_sha256,
+            fixture.installer_sha256
+        );
+        assert!(
+            source_report
+                .report
+                .discovery
+                .candidates
+                .iter()
+                .any(|candidate| candidate.relative_path == fixture.entry_point)
+        );
+        let capture_inputs=serde_json::from_value::<crate::msi_capture::MsiCaptureInputs>(json!({
+            "workspace":discovery_workspace,"runId":discovery_run_id,"project":discovery_project,
+            "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":source_report.receipt_sha256,
+            "evidenceRootHash":source_report.evidence_root_hash,"entryPoint":fixture.entry_point,
+            "captureRootRelativePath":fixture.capture_root_relative_path,"operator":fixture.operator,
+        })).unwrap();
+        let capture_gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        let (phase, captured) = crate::msi_capture::run(capture_inputs, &capture_gate).unwrap();
+        assert!(capture_gate.offered_start.get());
+        assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
+        assert_eq!(
+            captured.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            captured.report_markdown
+        );
+        let locator = captured
+            .msi_capture
+            .as_ref()
+            .expect("verified capture locator");
+        native_capture_to_portable_candidate(
+            &fixture,
+            Path::new(&captured.workspace),
+            &captured.run_id,
+            &locator.project,
+            Some(locator),
+        );
+    }
+
+    fn native_capture_to_portable_candidate(
+        fixture: &NativeMsiCaptureFixture,
+        workspace: &Path,
+        run_id: &str,
+        project: &Path,
+        expected: Option<&crate::MsiDiscoveryLocator>,
+    ) {
+        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        let report =
+            crate::msi_capture::load(workspace, run_id, project, &fixture.guest_agent_sha256)
+                .unwrap();
+        assert_eq!(report["reportKind"], "completedCapture");
+        assert_eq!(report["installerSha256"], fixture.installer_sha256);
+        if let Some(locator) = expected {
+            assert_eq!(locator.guest_agent_sha256, fixture.guest_agent_sha256);
+            assert_eq!(report["receiptSha256"], locator.receipt_sha256);
+            assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
+        }
+        assert_eq!(report["recordedCleanupVerified"], true);
+        assert_eq!(
+            report["capturedPayload"]["rootRelativePath"],
+            fixture.capture_root_relative_path
+        );
+        let entry = report["entrypointRelativePath"].as_str().unwrap();
+        let archive_manifest = &report["capturedPayload"]["manifest"];
+        let pin = archive_manifest["manifestSha256"].as_str().unwrap();
+        let entries = archive_manifest["entries"].as_array().unwrap();
+        assert!(!fixture.expected_companions.is_empty());
+        for companion in &fixture.expected_companions {
+            assert!(
+                aiw_admin_workflow::guided_assessment::safe_assessment_relative_path(companion)
+            );
+            assert_ne!(companion, entry);
+            assert!(
+                entries
+                    .iter()
+                    .any(|item| item["relativePath"] == *companion && item["kind"] == "file"),
+                "The reviewed subtree is missing expected companion {companion}"
+            );
+        }
+        let export_inputs=serde_json::from_value::<crate::msi_capture::MsiCaptureExportInputs>(json!({
+            "workspace":workspace,"runId":run_id,"project":project,
+            "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":report["receiptSha256"],
+            "evidenceRootHash":report["evidenceRootHash"],"destinationParent":fixture.evidence_parent,
+            "destinationLeaf":"captured-application"
+        })).unwrap();
+        let exported = crate::msi_capture::export(export_inputs).unwrap();
+        let source_path = PathBuf::from(exported["sourcePath"].as_str().unwrap());
+        assert_eq!(exported["manifestSha256"], pin);
+        assert_eq!(exported["entrypointRelativePath"], entry);
+        let observed = inspect_executables(&source_path, PortableKind::Folder).unwrap();
+        assert_eq!(observed.manifest_sha256, pin);
+        assert!(observed.executables.contains(&entry.to_owned()));
+        for companion in &fixture.expected_companions {
+            let expected = entries
+                .iter()
+                .find(|item| item["relativePath"] == *companion)
+                .unwrap();
+            let size = expected["sizeBytes"].as_u64().unwrap();
+            let file = aiw_windows_platform::HeldApplicationFile::open_bounded(
+                &companion
+                    .split('/')
+                    .fold(source_path.clone(), |parent, leaf| parent.join(leaf)),
+                size.max(1),
+            )
+            .unwrap();
+            assert_eq!(file.observation().size_bytes, size);
+            assert_eq!(
+                file.observation().sha256,
+                expected["sha256"].as_str().unwrap()
+            );
+            file.revalidate().unwrap();
+        }
+        let check = save_basic_check(
+            &source_path,
+            PortableKind::Folder,
+            pin,
+            entry,
+            AssessmentMode::Ordinary,
+            &fixture.evidence_parent,
+        )
+        .unwrap();
+        let preview = application_assessment::preview_from_files(
+            &check.project,
+            &check.settings,
+            &source_path,
+        )
+        .unwrap();
+        assert_eq!(preview.provider_calls, 0);
+        assert_eq!(preview.application_executions, 0);
+        let compiled = preview
+            .compiled
+            .expect("ordinary portable assessment preview");
+        let (package, manifest_sha256) = export_portable_replay(
+            &check.project,
+            &check.settings,
+            &source_path,
+            &BTreeMap::new(),
+            &fixture.evidence_parent,
+            "captured-replay",
+            &compiled.semantic_sha256,
+        )
+        .unwrap();
+        println!(
+            "capture result: {}\nportable replay: {} manifest {}",
+            serde_json::to_string_pretty(&report).unwrap(),
+            package.display(),
+            manifest_sha256
+        );
+        if fixture.build_msix {
+            use aiw_admin_workflow::portable_msix::{CandidateRequest, PackageMode, build, review};
+            let req = CandidateRequest {
+                package,
+                manifest_sha256,
+                package_mode: PackageMode::FullTrust,
+                executable: entry.to_owned(),
+                name: "AIW.Capture.NativeControl".into(),
+                publisher: "CN=AIW Native Capture Lab".into(),
+                version: "1.0.0.0".into(),
+                output: fixture.evidence_parent.join("captured-candidate.msix"),
+            };
+            let reviewed = review(req.clone()).unwrap();
+            assert_eq!(reviewed["status"], "review");
+            let approval = reviewed["planSha256"].as_str().unwrap().to_owned();
+            let built = build(req, approval.clone()).unwrap();
+            assert_eq!(built["status"], "pre-sign candidate");
+            assert_eq!(built["planSha256"], approval);
+            assert_eq!(built["signed"], false);
+            assert_eq!(built["path"], reviewed["plan"]["output"]);
+            let package_path = PathBuf::from(built["path"].as_str().unwrap());
+            let bytes = aiw_windows_platform::HeldApplicationFile::open_bounded(
+                &package_path,
+                512 * 1024 * 1024,
+            )
+            .unwrap();
+            assert_eq!(
+                bytes.observation().sha256,
+                built["sha256"].as_str().unwrap()
+            );
+            bytes.revalidate().unwrap();
+            println!(
+                "unsigned captured candidate: {}",
+                serde_json::to_string_pretty(&built).unwrap()
+            );
+        }
     }
     #[test]
     #[ignore = "requires an enrolled harmless portable GUI control and an operator to close each reviewed window in separate disposable Windows Sandbox sessions"]

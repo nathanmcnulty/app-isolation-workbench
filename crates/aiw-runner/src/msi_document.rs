@@ -14,6 +14,9 @@ pub(crate) fn verify_output(
     result
         .validate_for_request(request)
         .map_err(|error| RunnerError::Receipt(error.to_string()))?;
+    if let Some(payload) = &result.captured_payload {
+        crate::msi_capture::verify_output(output, payload)?;
+    }
     if let Some(artifact) = &result.operator_artifact {
         let bytes = read_bounded_bytes(
             &output.join(aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE),
