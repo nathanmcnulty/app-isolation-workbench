@@ -19,6 +19,7 @@
     </header>
 
     <nav aria-label="Workbench views" class="view-nav"><button id="workflowView" type="button" aria-pressed="true">Workflow</button><button id="resultsView" type="button" aria-pressed="false">Results</button></nav>
+    <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Workflow needs attention</strong><span>The window cannot safely close while a workflow or recovery is outstanding. Keep it open until the backend finishes or follow the recovery instructions in Workflow.</span></div>
     <section id="resultsPanel" class="card hidden" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
       <section aria-labelledby="retained-title">
@@ -166,7 +167,6 @@
       <strong>Two deliberate gates</strong>
       <span>Prepare creates a reviewable plan. Approval records your exact confirmation. Start is a separate action that begins the Sandbox run.</span>
     </section>
-    <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Operation in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
 
     <section class="card" aria-labelledby="assess-title">
       <h2 id="assess-title">Assess an application</h2>

@@ -1344,6 +1344,45 @@ test("phase transitions focus their destination without stealing focus on repeat
   fail=true;await poll();assert.equal(focused,"errorCard");
 });
 
+test("owned recovery stays in Workflow and blocked close remains visible across views", async () => {
+  const html=fs.readFileSync(require.resolve("../ui/index.html"),"utf8");
+  assert.ok(html.indexOf('id="closeWarning"') >= 0);
+  assert.ok(html.indexOf('id="closeWarning"') < html.indexOf('id="resultsPanel"'));
+  const calls=[];
+  let snapshot={phase:"idle",workflowId:null};
+  const {element,poll,focused}=await retainedResultsFixture((name)=>{
+    calls.push(name);
+    assert.equal(name,"get_state");
+    return snapshot;
+  });
+  element("resultsView").click();
+  snapshot={phase:"completed",workflowId:"retained-pair",pairedRecoveryRequired:true,result:{outcome:"incomplete",canExportDocument:false}};
+  await poll();
+  assert.equal(element("resultsView").getAttribute("aria-pressed"),"false");
+  assert.equal(element("recoverPaired").hidden,false);
+  assert.equal(element("recoverPaired").disabled,false);
+  assert.equal(focused(),element("progressCard"));
+  assert.equal(element("resultCard").hidden,false); // still available read-only
+  element("resultsView").click();
+  await poll();
+  assert.equal(element("resultsView").getAttribute("aria-pressed"),"true");
+  snapshot={...snapshot,closeRefused:true};
+  await poll();
+  assert.equal(element("resultsView").getAttribute("aria-pressed"),"true");
+  assert.equal(element("closeWarning").hidden,false);
+  assert.equal(focused(),element("closeWarning"));
+  snapshot={...snapshot,closeRefused:false,pairedRecoveryRequired:false};
+  await poll();
+  assert.equal(element("closeWarning").hidden,true);
+  assert.equal(element("recoverPaired").hidden,true);
+  assert.equal(element("resultsView").getAttribute("aria-pressed"),"true");
+  snapshot={...snapshot,pairedRecoveryRequired:true};
+  await poll(); // backend can settle the worker without a distinct phase or run ID
+  assert.equal(element("resultsView").getAttribute("aria-pressed"),"false");
+  assert.equal(focused(),element("progressCard"));
+  assert.ok(calls.length>=6 && calls.every(name=>name==="get_state"));
+});
+
 test("View install results rechecks only the completed MSI selection and refuses stale evidence", async () => {
   const workspace = "C:\\evidence\\install", project = "C:\\inputs\\install.jsn";
   const guestAgentSha256 = "a".repeat(64), receiptSha256 = "b".repeat(64), evidenceRootHash = "c".repeat(64);

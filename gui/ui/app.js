@@ -1026,7 +1026,7 @@
     const active = ["preparing", "review", "approved", "running", "exporting"].includes(snapshot.phase);
     show("progressCard", active || ["completed", "cancelled", "failed"].includes(snapshot.phase));
     show("progressTrack", ["preparing", "running", "exporting"].includes(snapshot.phase));
-    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result below.", cancelled: "The workflow was cancelled; inspect the retained state before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
+    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result in Results.", cancelled: "The workflow was cancelled; inspect the retained state in Results before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
     text("progressSummary", (["preparing", "running"].includes(snapshot.phase) && snapshot.progress) || messages[snapshot.phase] || "Ready.");
     const editing = snapshot.phase === "running" && snapshot.review && snapshot.review.workflowName === "Interactive Notepad++ document transfer";
     show("editingInstructions", editing);
@@ -1049,6 +1049,7 @@
     const previousPhase = state.current && state.current.phase;
     const previousId = state.current?.workflowId;
     const previousCloseRefused = state.current && state.current.closeRefused;
+    const previousRecovery = !!state.current?.pairedRecoveryRequired;
     if (!state.current || state.current.workflowId !== snapshot.workflowId) {
       state.startedAt = null;
       text("elapsed", "Elapsed 00:00");
@@ -1056,9 +1057,13 @@
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
-    if ((previousPhase !== snapshot.phase || previousId !== snapshot.workflowId) &&
+    if ((previousPhase !== snapshot.phase || previousId !== snapshot.workflowId ||
+      previousRecovery !== !!snapshot.pairedRecoveryRequired) &&
       ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
-      const target = snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
+      // An unresolved owned worker outranks the read-only result. Keep recovery
+      // visible without performing it or stealing focus on repeated polls.
+      const target = snapshot.pairedRecoveryRequired ? "progressCard" :
+        snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
       if (target) {
         if (target === "resultCard") $("resultsView").click?.();
         else if (["reviewCard","startBox","progressCard"].includes(target)) $("workflowView").click?.();
