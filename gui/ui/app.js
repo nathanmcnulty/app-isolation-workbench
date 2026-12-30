@@ -79,6 +79,8 @@
       ["chooseAssessmentEvidence", "evidence", "evidenceParent", "assessmentEvidence"],
     ];
     let busy = false;
+    const guided = () => value("assessmentIntakeMode") === "portable";
+    let observed = null;
     let previewReady = false;
     let portableSource = false;
     let previewSemanticSha256 = "";
@@ -115,6 +117,11 @@
     const updateControls = () => {
       renderPreparationStatus();
       const disabled = busy || !invoke || locked() || !!(preparationStatus && !preparationStatus.workflowId);
+      $("assessmentIntakeMode").disabled = disabled;
+      $("inspectPortable").disabled = disabled || !guided() || !paths.source;
+      $("portableEntry").disabled = disabled || !observed;
+      $("portableMode").disabled = disabled;
+      $("savePortableCheck").disabled = disabled || !guided() || !observed?.executables.includes(value("portableEntry"));
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
       for (const fixture of fixtures) fixture.button.disabled = disabled;
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
@@ -143,6 +150,34 @@
       setList("assessmentPreviewSteps", []);
       setList("assessmentPreviewBlockers", []);
     };
+    const forgetInspection = () => {
+      observed = null;
+      const placeholder = document.createElement("option");
+      placeholder.value = ""; placeholder.textContent = "Select an executable";
+      $("portableEntry").replaceChildren(placeholder);
+      $("portableEntry").value = "";
+    };
+    const forgetDraft = () => {
+      paths.project = paths.settings = "";
+      $("assessmentProject").value = $("assessmentSettings").value = "";
+      reset();
+    };
+    const visibleIntake = () => {
+      const source = value("assessmentIntakeMode");
+      show("assessmentMsiForm", source === "msi");
+      show("assessmentPortableForm", source !== "msi");
+      show("assessmentGuidedFields", guided());
+      show("assessmentBasicAuthoring", guided());
+      show("assessmentAuthoredFields", !guided());
+      show("previewAssessment", !guided());
+    };
+    $("assessmentIntakeMode").addEventListener("change", () => {
+      forgetDraft(); forgetInspection();
+      paths.source = ""; $("assessmentSource").value = "";
+      visibleIntake(); updateControls();
+      text("assessmentPreviewStatus", guided() ? "Choose a portable folder or standalone executable." : "Choose the project, settings, and application source.");
+    });
+    visibleIntake();
     const withControls = async (status, operation) => {
       if (busy || !invoke || locked()) return;
       busy = true;
@@ -191,10 +226,13 @@
         const selected = await call("choose_input", { kind });
         if (!selected || selected === paths[key]) return;
         paths[key] = selected;
-        if (key === "source") portableSource = kind === "workspace";
+        if (key === "source") {
+          portableSource = kind === "workspace";
+          if (guided()) { forgetInspection(); forgetDraft(); }
+        }
         $(input).value = clean(selected);
         reset();
-        text("assessmentPreviewStatus", ready() ? "Inputs selected. Preview the assessment." : "Choose the remaining inputs.");
+        text("assessmentPreviewStatus", guided() ? "Find the executable choices in the selected source." : ready() ? "Inputs selected. Preview the assessment." : "Choose the remaining inputs.");
       }));
     }
     for (const [button, kind, key, input] of preparationChoices) {
@@ -207,7 +245,7 @@
       }));
     }
     for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", editPreparation);
-    $("previewAssessment").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
+    const previewCurrent = async () => {
       if (!ready()) return;
       reset();
       text("assessmentPreviewStatus", "Checking the assessment inputs…");
@@ -231,6 +269,39 @@
       show("assessmentPreviewResult", true);
       show("assessmentPreparation", previewReady);
       text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
+    };
+    $("previewAssessment").addEventListener("click", () => withControls("assessmentPreviewStatus", previewCurrent));
+    $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
+      if (!guided() || !paths.source) return;
+      forgetDraft(); forgetInspection();
+      const result = await call("inspect_portable_executables", { source: paths.source, kind: portableSource ? "folder" : "exe" });
+      if (!/^[a-f0-9]{64}$/.test(result.manifestSha256) || !Array.isArray(result.executables)) throw new Error("Incomplete source inspection.");
+      observed = result;
+      const placeholder = $("portableEntry").children[0];
+      $("portableEntry").replaceChildren(placeholder, ...observed.executables.map(path => {
+        const option = document.createElement("option"); option.value = path;
+        option.textContent = portableSource ? clean(path) : clean(paths.source) + " (staged as " + clean(path) + ")";
+        return option;
+      }));
+      text("assessmentPreviewStatus", observed.executables.length ? "Select the executable you intend to assess." : "No supported executable was found. No check was created.");
+    }));
+    for (const id of ["portableEntry", "portableMode"]) $(id).addEventListener("change", () => {
+      forgetDraft();
+      text("assessmentPreviewStatus", "Save and preview the selected check before preparing it.");
+      updateControls();
+    });
+    $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
+      const entry = value("portableEntry");
+      if (!guided() || !observed?.executables.includes(entry)) return;
+      const destination = await call("choose_input", { kind: "evidence" });
+      if (!destination) return;
+      forgetDraft();
+      const draft = await call("save_basic_portable_check", { source: paths.source, kind: portableSource ? "folder" : "exe",
+        manifestSha256: observed.manifestSha256, entry, mode: value("portableMode"), destination });
+      paths.project = draft.project; paths.settings = draft.settings;
+      preparation.evidenceParent = destination; $("assessmentEvidence").value = clean(destination);
+      await previewCurrent();
+      if (previewReady) text("assessmentPreviewStatus", "Saved the reusable check at " + clean(draft.project) + ". Preview ready; nothing has run.");
     }));
     $("assessmentPackageId").addEventListener("input", updateControls);
     $("exportAssessmentPackage").addEventListener("click", () => withControls("assessmentPackageStatus", async () => {

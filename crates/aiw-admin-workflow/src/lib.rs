@@ -17,6 +17,8 @@ pub mod application_installer;
 pub mod application_package;
 pub mod approval_review;
 #[cfg(windows)]
+pub mod guided_assessment;
+#[cfg(windows)]
 mod installer_inspection;
 #[cfg(windows)]
 pub mod msi_replay_package;

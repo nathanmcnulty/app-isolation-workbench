@@ -343,6 +343,43 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn inspect_portable_executables(
+        source: PathBuf,
+        kind: service::guided_assessment::PortableKind,
+    ) -> std::result::Result<service::guided_assessment::ExecutableChoices, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::application_assessment::inspect_executables(&source, kind)
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| "Could not inspect the application.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn save_basic_portable_check(
+        source: PathBuf,
+        kind: service::guided_assessment::PortableKind,
+        manifest_sha256: String,
+        entry: String,
+        mode: service::guided_assessment::AssessmentMode,
+        destination: PathBuf,
+    ) -> std::result::Result<aiw_desktop::application_assessment::SavedCheck, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::application_assessment::save_basic_check(
+                &source,
+                kind,
+                &manifest_sha256,
+                &entry,
+                mode,
+                &destination,
+            )
+            .map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| "Could not save the assessment files.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn preview_application_assessment(
         project: String,
         settings: String,
@@ -1564,6 +1601,8 @@ mod desktop {
                 export_generic_assessment_report,
                 get_state,
                 choose_input,
+                inspect_portable_executables,
+                save_basic_portable_check,
                 preview_application_assessment,
                 export_portable_replay,
                 prepare_application_assessment,

@@ -679,8 +679,22 @@ unmeasured. [Standalone EXE verification](https://github.com/nathanmcnulty/app-i
 
 ## Preview a generic assessment in the desktop
 
-In **Prepare an application assessment**, choose a project file, its assessment
-settings, and the portable app folder or standalone EXE. **Preview assessment**
+Start in **Assess an application**. Choose **Windows installer (.msi)** for the
+existing install assessment. For a known x64 portable app, choose **Portable
+folder or standalone executable**, select the source, and click **Find executable
+choices**. Pick the exact executable and choose the ordinary baseline or
+restricted AppContainer. A standalone executable is staged as `payload.exe`.
+EXE installation and automatic GUI close are not supported by this check.
+
+**Choose evidence folder, save check and preview** writes ordinary, reusable
+`project.json` and `settings.json` files in a new folder without overwriting prior
+work. The check launches without arguments and expects exit 0 within 30 seconds
+and zero bytes on stderr. An application can write informational stderr or need
+operator input; a failed check is not by itself an isolation verdict. The evidence
+folder carries forward; saving the check does not approve or start a run.
+
+For different arguments, assertions, or scenarios, select **Advanced: use an
+existing project and settings** and choose those files and the source. **Preview assessment**
 uses the same planner as `application plan-assessment`. It shows the planned conditions
 and steps, or lists the fields that need attention. Paths and arguments are the
 requested values for a future worker run. The preview reads the selected inputs.

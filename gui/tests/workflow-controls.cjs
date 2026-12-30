@@ -1359,3 +1359,31 @@ test("View install results rechecks only the completed MSI selection and refuses
   assert.equal(calls.filter(c => c.name === "load_msi_install_discovery").length, 3);
   assert.ok(calls.every(c => ["get_state", "load_msi_install_discovery"].includes(c.name)));
 });
+test("guided portable intake binds a deliberate entry to inspected bytes and reuses normal preview", async () => {
+  const sha = "a".repeat(64), folder="C:\\Portable", destination="C:\\Evidence";
+  let modified = false;
+  const {element,calls} = await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return {phase:"idle"};
+    if(name==="choose_input")return {workspace:folder,evidence:destination}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:sha,executables:["main.exe","tools/other.exe"]};
+    if(name==="save_basic_portable_check"){
+      assert.deepEqual({...args},{source:folder,kind:"folder",manifestSha256:sha,entry:"tools/other.exe",mode:"classicAppContainer",destination});
+      if(modified)throw new Error("The application changed.");
+      return {project:destination+"\\draft\\project.json",settings:destination+"\\draft\\settings.json"};
+    }
+    assert.equal(name,"preview_application_assessment");
+    assert.equal(args.source,folder);assert.equal(args.project,destination+"\\draft\\project.json");
+    return {applicationDisplayName:"Portable check",compiled:{steps:[],settings:{},inputs:[],assertions:[],mode:"classicAppContainer",semanticSha256:sha},blockers:[]};
+  });
+  const change=async(id,v)=>{element(id).value=v;await element(id).handlers.change();};
+  const click=id=>element(id).handlers.click();
+  await change("assessmentIntakeMode","portable"); await click("chooseAssessmentFolder"); await click("inspectPortable");
+  assert.equal(element("savePortableCheck").disabled,true);assert.equal(element("portableEntry").value,"");
+  await change("portableEntry","tools/other.exe");await change("portableMode","classicAppContainer");
+  await click("savePortableCheck");
+  assert.equal(element("assessmentEvidence").value,destination);assert.equal(element("assessmentPreparation").hidden,false);
+  modified=true;await click("savePortableCheck");assert.equal(element("assessmentPreparation").hidden,true);
+  assert.match(element("assessmentPreviewStatus").textContent,/changed/i);
+  await change("assessmentIntakeMode","authored");assert.equal(element("assessmentSource").value,"");assert.equal(element("previewAssessment").disabled,true);
+  assert.ok(!calls.some(({name})=>name.includes("prepare_")||name.includes("approval")||name.includes("start_")));
+});
