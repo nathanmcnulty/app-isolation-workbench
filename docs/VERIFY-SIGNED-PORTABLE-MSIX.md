@@ -69,3 +69,20 @@ The non-credentialed build, a single signing operation on a copy, and separate n
 | Manifest | `31f2b2002d48ec1cc1ec8a66c5e62bbdcef20297c4b3b2e41338bbc8f341b0fa` |
 
 The verified test files and receipts were privately retained and the three transient workflow artifacts were deleted (artifact list verified empty). The one-shot signing workflow has been removed; the normal verification path remains non-credentialed. This was a signing/verification qualification for a synthetic test, not installation, operator task completion, effective isolation, or a release.
+
+### Restricted measured-file GUI signing control
+
+[Run 52759475749](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/52759475749) at `45a2e4c317eba2f33338ca2a02b9f85a00843ca7` assembled the fixed first-party `AIW.RestrictedFileOperatorControl` (x64, version 1.0.0.0, `fullTrust=false`, no declared capabilities). Its [test-only source at that revision](https://github.com/nathanmcnulty/app-isolation-workbench/blob/45a2e4c317eba2f33338ca2a02b9f85a00843ca7/fixtures/msix-lifecycle/packaged-file-operator-control.rs) exposes explicit Open and Save buttons, a manually editable field and ordinary window close, with only fixed input/output leaves in the package's own LocalState test folder. It does not automatically edit or save a file.
+
+The non-credentialed build, one signing operation on a copy, and separate non-credentialed verification succeeded. An independent Windows machine verified the same full publisher above, valid signature, RFC 3161 timestamp, reviewed restricted manifest and unchanged logical content.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Fixed GUI source | `46a6537d02875713056b30d7e4bd070b62103a9ba646430bb03680f192c48a54` |
+| Hosted x64 executable | `b590fc8396c9dcb4df5472247d17a6318593335082974375ead75527a6602d86` |
+| Original unsigned MSIX | `288d6e08558dcc6ffbfac66c98e5b5b942d1950fc67ca183bc425fbffc20ea82` |
+| Signed copy | `7fa643083c8de91c230077969a4ea4b44e3e8866ca66087b31459935b15b2ebf` |
+| Unchanged logical content | `6e96e32a30396d40216995381b4cbf10fe6d150f36aa8e6d69abf840952e1a02` |
+| Approved plan | `30e9c115022664251330eacc355fceb703a0e1392f4adaca4beeabfa702372d6` |
+
+The six verified files were privately retained. The three transient workflow artifacts were deleted and the run's artifact inventory was confirmed empty. This one-shot signing workflow, assembly helper and qualification fixture were removed; normal verification needs no signing authority. These are signature and unchanged-content facts, not proof of installation, application use, saved output, isolation or public release.
