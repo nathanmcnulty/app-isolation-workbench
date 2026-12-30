@@ -222,7 +222,11 @@ mod tests {
         let file = root.join("receipts.json");
         let original = pair();
         std::fs::write(&file, original.export_bytes().unwrap()).unwrap();
-        let observed = load(&file);
+        let canonical = file.canonicalize().unwrap();
+        let spelling = canonical.to_str().unwrap();
+        let observed = load(Path::new(
+            spelling.strip_prefix(r"\\?\").unwrap_or(spelling),
+        ));
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_dir(&root).unwrap();
         assert_eq!(observed.unwrap(), original);

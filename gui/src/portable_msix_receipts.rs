@@ -71,8 +71,13 @@ mod tests {
         assert!(save(&canonical_pair, &replay.join("receipts.json")).is_err());
         assert!(!output.exists());
         save(&pair, &output).unwrap();
+        // The trusted receipt loader intentionally refuses aliases. Read back
+        // this owned test file using its canonical ordinary DOS spelling.
+        let canonical_output = output.canonicalize().unwrap();
+        let spelling = canonical_output.to_str().unwrap();
+        let readback = Path::new(spelling.strip_prefix(r"\\?\").unwrap_or(spelling));
         assert_eq!(
-            aiw_admin_workflow::portable_msix_receipts::load(&output).unwrap(),
+            aiw_admin_workflow::portable_msix_receipts::load(readback).unwrap(),
             pair
         );
         assert!(save(&pair, &output).is_err());
