@@ -1804,10 +1804,7 @@ fn prepare_bundle(
                 (None, None) => (),
                 (Some(contract), Some(held))
                     if held.observation().sha256 == contract.sha256
-                        && held.observation().size_bytes == contract.size_bytes =>
-                {
-                    ()
-                }
+                        && held.observation().size_bytes == contract.size_bytes => {}
                 _ => {
                     return Err(WsbPreparationError::Contract(
                         "staged auxiliary input differs from reviewed contract".into(),
