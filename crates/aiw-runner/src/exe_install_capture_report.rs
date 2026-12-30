@@ -21,6 +21,7 @@ pub struct WsbExeInstallCaptureReport {
     pub requested_root_relative_path: String,
     pub requested_arguments: Vec<String>,
     pub requested_timeout_seconds: u32,
+    pub download_metadata_archived: bool,
     pub evidence_status: String,
     pub recorded_cleanup_verified: Option<bool>,
     pub recorded_outcome: Option<RunOutcome>,
@@ -147,9 +148,7 @@ fn with_bound_report<T>(
     capture
         .validate_project(project)
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let content =
-        preparation::application_assessment::HeldAssessmentIntake::open(&capture.intake_receipt)
-            .map_err(|_| RunnerError::Drift)?;
+    let content = capture.open_intake(&retained.held).map_err(|_| RunnerError::Drift)?;
     let request = ExeInstallCaptureGuestRequest::new(
         run_id,
         &deterministic_sandbox_id(run_id),
@@ -175,6 +174,11 @@ fn with_bound_report<T>(
         requested_root_relative_path: request.capture.root_relative_path.clone(),
         requested_arguments: request.capture.arguments.clone(),
         requested_timeout_seconds: request.capture.timeout_seconds,
+        download_metadata_archived: matches!(
+            &capture.intake_receipt,
+            preparation::application_assessment::AssessmentIntakeReceipt::Exe(receipt)
+                if receipt.download_metadata_archive.is_some()
+        ),
         evidence_status: if retained.has_transaction() { "incompletePublication" } else { "notRun" }.into(),
         recorded_cleanup_verified: cleanup,
         recorded_outcome: terminal.map(|result| result.outcome),
@@ -183,6 +187,7 @@ fn with_bound_report<T>(
             "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh Program Files subtree was captured; services, registry, drivers and outside-root dependencies are unmeasured.".into(),
             "Captured executables have not been launched. Reassess exported files as a portable candidate; this is not an installer conversion or isolation verdict.".into(),
             "Sandbox cleanup is historical and does not inspect the current provider.".into(),
+            "Allowlisted download metadata, when present, is archived under protected host custody; only the separately staged exact ordinary EXE bytes are mapped into the guest.".into(),
         ],
     };
     let mut custody = Vec::new();

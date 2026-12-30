@@ -1885,7 +1885,7 @@ mod tests {
             let req = CandidateRequest {
                 package,
                 manifest_sha256,
-                package_mode: PackageMode::FullTrust,
+                package_mode: PackageMode::AppContainer,
                 executable: fixture.entry_point,
                 name: "AIW.ExeCapture.NativeControl".into(),
                 publisher: "CN=AIW Native Capture Lab".into(),
@@ -1895,6 +1895,7 @@ mod tests {
             let reviewed = review(req.clone()).unwrap();
             let approval = reviewed["planSha256"].as_str().unwrap().to_owned();
             assert_eq!(reviewed["status"], "review");
+            assert_eq!(reviewed["plan"]["fullTrust"], false);
             let built = build(req, approval.clone()).unwrap();
             assert_eq!(built["status"], "pre-sign candidate");
             assert_eq!(built["planSha256"], approval);

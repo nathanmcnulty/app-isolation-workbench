@@ -57,10 +57,11 @@ portable launch. Supply a locally acquired x64 EXE, explicit arguments (empty
 is fine for an interactive installer), a known new non-root directory relative
 to `C:\Program Files` and a bounded installation timeout. AIW never guesses
 silent switches. It does not support installer reboot or online bootstrapper
-acquisition in this operation. This first EXE path uses the existing ordinary
-single-file intake; installers with archived download-metadata streams are
-not yet accepted by this workflow. Do not remove original provenance metadata
-to make an unreviewed file pass intake.
+acquisition in this operation. When the original EXE carries allowlisted
+download-metadata streams, AIW retains their exact bytes in the protected
+host intake, without changing the original. Only the separately staged and
+reverified ordinary installer file is mapped into the guest; archived metadata
+is not exposed there and does not establish publisher trust.
 
 Review the exact pinned source, argument vector, expected directory, disposable
 guest elevation and deadline. Approval and Start remain separate. The installer
