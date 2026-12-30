@@ -156,6 +156,7 @@ pub fn prepare_windows_sandbox_portable_operator_session(
     let source = application_assessment::open_assessment_source(project, input.source)?;
     let compiled = compile_operator_session(project, input.scenario_id, &source.manifest())
         .map_err(|e| WsbPreparationError::Contract(format!("{e:?}")))?;
+    source.require_operator_architecture(&compiled)?;
     let held_artifact_input = input
         .artifact_input
         .map(|path| open_auxiliary_input(path, true))
@@ -229,6 +230,7 @@ pub fn prepare_windows_sandbox_portable_operator_session(
         artifacts.wsb_plan = fixed_operator_wsb_plan(workspace.evidence(), &session);
         artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan)?;
         let custody = application_assessment::HeldAssessmentIntake::open(&session.intake_receipt)?;
+        custody.require_operator_architecture(&session.compiled)?;
         let staged_input = open_staged_operator_artifact_input(&workspace, &session)?;
         artifacts.receipt.portable_operator_session = Some(session);
         artifacts.run_plan = expected_operator_run_plan(&artifacts.receipt)?;

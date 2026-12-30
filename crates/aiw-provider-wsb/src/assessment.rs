@@ -455,7 +455,9 @@ fn compile(
         ApplicationSource::PortableDirectory(source)
             if source.update_uninstall.is_none()
                 && source.expected_signer.is_none()
-                && source.architecture == X64 =>
+                && (source.architecture == X64
+                    || (!require_output_assertions
+                        && source.architecture == aiw_schema::ApplicationArchitecture::X86)) =>
         {
             validate_manifest(manifest)?;
             if source.content_manifest_sha256 != manifest.manifest_sha256 {
@@ -470,7 +472,9 @@ fn compile(
         ApplicationSource::Exe(source)
             if source.update_uninstall.is_none()
                 && source.expected_signer.is_none()
-                && source.architecture == X64
+                && (source.architecture == X64
+                    || (!require_output_assertions
+                        && source.architecture == aiw_schema::ApplicationArchitecture::X86))
                 && !source.may_reboot
                 && source.silent_arguments.is_empty() =>
         {
@@ -497,7 +501,11 @@ fn compile(
             return reject(
                 B::UnsupportedSource,
                 "application",
-                "requires an x64 portable directory or standalone EXE without signer, silent-install, reboot, update or uninstall settings",
+                if require_output_assertions {
+                    "requires an x64 portable directory or standalone EXE without signer, silent-install, reboot, update or uninstall settings"
+                } else {
+                    "requires an x64 or x86 portable directory or standalone EXE without signer, silent-install, reboot, update or uninstall settings"
+                },
             );
         }
     };

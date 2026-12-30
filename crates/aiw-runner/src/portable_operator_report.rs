@@ -25,6 +25,10 @@ pub struct WsbPortableOperatorSessionReport {
     pub requested_window_wait_seconds: u32,
     #[serde(skip_serializing_if = "ordinary_mode")]
     pub requested_mode: AssessmentMode,
+    #[serde(
+        skip_serializing_if = "aiw_provider_wsb::operator_session::is_default_operator_architecture"
+    )]
+    pub requested_architecture: aiw_schema::ApplicationArchitecture,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_artifact: Option<aiw_schema::OperatorArtifactContract>,
     pub evidence_status: String,
@@ -235,6 +239,11 @@ fn with_bound_operator_report<T>(
     let content =
         preparation::application_assessment::HeldAssessmentIntake::open(&operator.intake_receipt)
             .map_err(|_| RunnerError::Drift)?;
+    if operator.compiled.architecture == aiw_schema::ApplicationArchitecture::X86 {
+        content
+            .require_operator_architecture(&operator.compiled)
+            .map_err(|_| RunnerError::Drift)?;
+    }
     let artifact_input =
         preparation::portable_operator::open_staged_operator_artifact_input(held, operator)
             .map_err(|_| RunnerError::Drift)?;
@@ -261,15 +270,19 @@ fn with_bound_operator_report<T>(
         .find(|s| s.id == operator.scenario_id)
         .ok_or(RunnerError::ApprovalBinding)?;
     let mut report=WsbPortableOperatorSessionReport{
-        schema_version:match (operator.compiled.is_restricted(),operator.compiled.operator_artifact.is_some()) {
-            (false,false) => "aiw.dev/wsb-portable-operator-session-report/v1",
-            (true,false) => "aiw.dev/wsb-portable-operator-session-report/v2",
-            (false,true) => "aiw.dev/wsb-portable-operator-session-report/v3",
-            (true,true) => "aiw.dev/wsb-portable-operator-session-report/v4",
+        schema_version:match (operator.compiled.architecture == aiw_schema::ApplicationArchitecture::X86,operator.compiled.is_restricted(),operator.compiled.operator_artifact.is_some()) {
+            (true,false,false) => "aiw.dev/wsb-portable-operator-session-report/v7",
+            (true,true,false) => "aiw.dev/wsb-portable-operator-session-report/v8",
+            (true,false,true) => "aiw.dev/wsb-portable-operator-session-report/v9",
+            (true,true,true) => "aiw.dev/wsb-portable-operator-session-report/v10",
+            (false,false,false) => "aiw.dev/wsb-portable-operator-session-report/v1",
+            (false,true,false) => "aiw.dev/wsb-portable-operator-session-report/v2",
+            (false,false,true) => "aiw.dev/wsb-portable-operator-session-report/v3",
+            (false,true,true) => "aiw.dev/wsb-portable-operator-session-report/v4",
         }.into(),
         run_id:run_id.into(),project_revision_sha256:request.project_revision_sha256.clone(),
         semantic_sha256:request.session.semantic_sha256.clone(),source_manifest_sha256:request.session.portable_manifest_sha256.clone(),
-        requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,requested_mode:operator.compiled.mode,requested_artifact:operator.compiled.operator_artifact.clone(),
+        requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,requested_mode:operator.compiled.mode,requested_architecture:operator.compiled.architecture,requested_artifact:operator.compiled.operator_artifact.clone(),
         evidence_status:if retained.has_transaction(){"incompletePublication".into()}else{"notRun".into()},
         recorded_cleanup_verified:cleanup,recorded_outcome:terminal.map(|r|r.outcome),
         receipt_sha256:None,evidence_root_hash:None,observation:None,
@@ -407,6 +420,9 @@ pub fn with_verified_portable_operator_package_source<T>(
                 return Err(RunnerError::Receipt(
                     "Packaging requires a settled retained attempt with verified historical Sandbox cleanup".into(),
                 ));
+            }
+            if operator.compiled.architecture != aiw_schema::ApplicationArchitecture::X64 {
+                return Err(RunnerError::Preparation("Unsigned MSIX packaging remains x64-only; x86 operator evidence does not establish packaging support".into()));
             }
             if !operator.compiled.arguments.is_empty() {
                 return Err(RunnerError::Preparation(
@@ -721,6 +737,7 @@ pub(crate) mod comparison_tests {
                 image_size_bytes: 3,
                 token,
                 administrator_group_present: restricted.then_some(false),
+                wow64_architecture: None,
             }),
             window_observed: true,
             exit_code: Some(0),
@@ -748,6 +765,7 @@ pub(crate) mod comparison_tests {
             requested_use_seconds: 120,
             requested_window_wait_seconds: 30,
             requested_mode: mode,
+            requested_architecture: aiw_schema::ApplicationArchitecture::X64,
             requested_artifact: None,
             evidence_status: "receiptBound".into(),
             recorded_cleanup_verified: Some(true),

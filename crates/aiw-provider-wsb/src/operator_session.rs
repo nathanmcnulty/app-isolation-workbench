@@ -2,7 +2,9 @@
 //! authenticated noninteractive CLI assessment: a visible window and normal
 //! exit do not establish independently measured application functionality.
 use aiw_probe::{PortableContentEntry, PortableContentManifest};
-use aiw_schema::{ApplicationSource, NetworkIntent, Project, ScenarioStep};
+use aiw_schema::{
+    ApplicationArchitecture, ApplicationSource, NetworkIntent, Project, ScenarioStep,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,7 +30,23 @@ fn ordinary_mode() -> AssessmentMode {
 fn is_ordinary(mode: &AssessmentMode) -> bool {
     *mode == AssessmentMode::Ordinary
 }
-fn schema_for_mode(mode: AssessmentMode, artifact: bool) -> &'static str {
+fn schema_for_mode(
+    mode: AssessmentMode,
+    artifact: bool,
+    architecture: ApplicationArchitecture,
+) -> &'static str {
+    if architecture == ApplicationArchitecture::X86 {
+        return match (mode, artifact) {
+            (AssessmentMode::Ordinary, false) => "aiw.dev/compiled-operator-session/v0alpha7",
+            (AssessmentMode::ClassicAppContainer, false) => {
+                "aiw.dev/compiled-operator-session/v0alpha8"
+            }
+            (AssessmentMode::Ordinary, true) => "aiw.dev/compiled-operator-session/v0alpha9",
+            (AssessmentMode::ClassicAppContainer, true) => {
+                "aiw.dev/compiled-operator-session/v0alpha10"
+            }
+        };
+    }
     match (mode, artifact) {
         (AssessmentMode::Ordinary, false) => COMPILED_OPERATOR_SESSION_SCHEMA,
         (AssessmentMode::ClassicAppContainer, false) => COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA,
@@ -39,6 +57,13 @@ fn schema_for_mode(mode: AssessmentMode, artifact: bool) -> &'static str {
     }
 }
 
+pub fn default_operator_architecture() -> ApplicationArchitecture {
+    ApplicationArchitecture::X64
+}
+pub fn is_default_operator_architecture(architecture: &ApplicationArchitecture) -> bool {
+    *architecture == ApplicationArchitecture::X64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledOperatorSession {
@@ -46,6 +71,11 @@ pub struct CompiledOperatorSession {
     // Ordinary v1 serialized bytes and hashes remain unchanged.
     #[serde(default = "ordinary_mode", skip_serializing_if = "is_ordinary")]
     pub mode: AssessmentMode,
+    #[serde(
+        default = "default_operator_architecture",
+        skip_serializing_if = "is_default_operator_architecture"
+    )]
+    pub architecture: ApplicationArchitecture,
     pub semantic_sha256: String,
     pub portable_manifest_sha256: String,
     pub portable_entries: Vec<PortableContentEntry>,
@@ -98,6 +128,11 @@ fn compile(
             "Operator use requires one ordinary or zero-capability Classic AppContainer candidate.",
         ));
     }
+    let architecture = match &project.application {
+        ApplicationSource::Exe(source) => source.architecture,
+        ApplicationSource::PortableDirectory(source) => source.architecture,
+        _ => ApplicationArchitecture::Unknown,
+    };
     let standalone_exe = match project.application {
         ApplicationSource::Exe(_) => true,
         ApplicationSource::PortableDirectory(_) => false,
@@ -193,8 +228,9 @@ fn compile(
         ));
     }
     let mut compiled = CompiledOperatorSession {
-        schema_version: schema_for_mode(intake.mode, artifact.is_some()).into(),
+        schema_version: schema_for_mode(intake.mode, artifact.is_some(), architecture).into(),
         mode: intake.mode,
+        architecture,
         semantic_sha256: String::new(),
         portable_manifest_sha256: manifest.manifest_sha256.clone(),
         portable_entries: manifest.entries.clone(),
@@ -218,6 +254,9 @@ fn compile(
         "operatorSessionSeconds":compiled.operator_session_seconds,"expectedExitCode":compiled.expected_exit_code,
         "runtime":match compiled.mode { AssessmentMode::Ordinary => "ordinaryVisibleOperator", AssessmentMode::ClassicAppContainer => "classicAppContainerVisibleOperator" }
     });
+    if compiled.architecture == ApplicationArchitecture::X86 {
+        semantic["architecture"] = serde_json::json!(compiled.architecture);
+    }
     if let Some(contract) = &compiled.operator_artifact {
         semantic["operatorArtifact"] = serde_json::to_value(contract).map_err(|_| {
             refused(
@@ -263,7 +302,12 @@ impl CompiledOperatorSession {
     /// Worker-side wire validation reuses compiler rules. It does not establish
     /// custody or approval; the host must compare independently protected source.
     pub fn validate(&self) -> Result<(), AssessmentBlocker> {
-        if self.schema_version != schema_for_mode(self.mode, self.operator_artifact.is_some())
+        if self.schema_version
+            != schema_for_mode(
+                self.mode,
+                self.operator_artifact.is_some(),
+                self.architecture,
+            )
             || self.expected_exit_code != 0
         {
             return Err(refused(
@@ -276,11 +320,11 @@ impl CompiledOperatorSession {
             serde_json::json!([{"id":self.entrypoint,"path":self.path,"arguments":self.arguments}]);
         let application = if self.standalone_exe {
             serde_json::json!({"type":"exe","path":crate::assessment::ASSESSMENT_EXE_LEAF,
-                "sha256":self.sha256,"architecture":"x64","entryPoints":entry_points})
+                "sha256":self.sha256,"architecture":self.architecture,"entryPoints":entry_points})
         } else {
             serde_json::json!({"type":"portableDirectory","path":"source",
                 "contentManifestSha256":self.portable_manifest_sha256,
-                "architecture":"x64","entryPoints":entry_points})
+                "architecture":self.architecture,"entryPoints":entry_points})
         };
         let mut steps = Vec::new();
         if !self.standalone_exe {
@@ -411,6 +455,55 @@ mod tests {
     }
 
     #[test]
+    fn x86_is_operator_only_and_uses_new_reviewed_contracts() {
+        for (mut project, settings, manifest) in [fixture(), exe_fixture()] {
+            let image = if matches!(project.application, ApplicationSource::Exe(_)) {
+                crate::assessment::ASSESSMENT_EXE_LEAF
+            } else {
+                "tool.exe"
+            };
+            let set_arch = |project: &mut Project, architecture| match &mut project.application {
+                ApplicationSource::Exe(source) => source.architecture = architecture,
+                ApplicationSource::PortableDirectory(source) => source.architecture = architecture,
+                _ => unreachable!(),
+            };
+            set_arch(&mut project, ApplicationArchitecture::X86);
+            assert!(compile_assessment(&project, &settings, &manifest).is_err());
+            operator(&mut project, image);
+            for mode in [
+                AssessmentMode::Ordinary,
+                AssessmentMode::ClassicAppContainer,
+            ] {
+                let mut selected = project.clone();
+                if mode == AssessmentMode::ClassicAppContainer {
+                    selected.candidates = fixture().0.candidates.into_iter().skip(1).collect();
+                }
+                let x86 = compile_operator_session(&selected, "workflow", &manifest).unwrap();
+                assert_eq!(x86.architecture, ApplicationArchitecture::X86);
+                assert_eq!(serde_json::to_value(&x86).unwrap()["architecture"], "x86");
+                assert_eq!(
+                    x86.schema_version,
+                    schema_for_mode(mode, false, ApplicationArchitecture::X86)
+                );
+                x86.validate().unwrap();
+                let mut changed = x86.clone();
+                changed.architecture = ApplicationArchitecture::X64;
+                assert!(changed.validate().is_err());
+                set_arch(&mut selected, ApplicationArchitecture::X64);
+                let old = compile_operator_session(&selected, "workflow", &manifest).unwrap();
+                assert!(
+                    serde_json::to_value(&old)
+                        .unwrap()
+                        .get("architecture")
+                        .is_none()
+                );
+                assert_ne!(old.semantic_sha256, x86.semantic_sha256);
+                set_arch(&mut selected, ApplicationArchitecture::Arm64);
+                assert!(compile_operator_session(&selected, "workflow", &manifest).is_err());
+            }
+        }
+    }
+    #[test]
     fn optional_saved_file_check_roundtrips_and_binds_both_modes_without_changing_old_fields() {
         for (mut project, _, manifest) in [fixture(), exe_fixture()] {
             let image = if matches!(project.application, ApplicationSource::Exe(_)) {
@@ -461,7 +554,10 @@ mod tests {
                 assert_eq!(compiled.mode, mode);
                 assert_eq!(compiled.operator_artifact, Some(contract.clone()));
                 assert_ne!(old.semantic_sha256, compiled.semantic_sha256);
-                assert_eq!(compiled.schema_version, schema_for_mode(mode, true));
+                assert_eq!(
+                    compiled.schema_version,
+                    schema_for_mode(mode, true, ApplicationArchitecture::X64)
+                );
                 let reread: CompiledOperatorSession =
                     serde_json::from_slice(&serde_json::to_vec(&compiled).unwrap()).unwrap();
                 reread.validate().unwrap();
@@ -554,6 +650,7 @@ mod tests {
             image_size_bytes: compiled.size_bytes,
             token,
             administrator_group_present: Some(false),
+            wow64_architecture: None,
         });
         report.window_observed = true;
         report.exit_code = Some(0);
@@ -593,6 +690,53 @@ mod tests {
                 attributes: 4,
             });
         assert!(bad.validate_for(&request).is_err());
+        // The new x86 lane needs actual held root WOW64 evidence, not just
+        // authored architecture or a filename; historical x64 still omits it.
+        let mut x86_project = project.clone();
+        if let ApplicationSource::PortableDirectory(source) = &mut x86_project.application {
+            source.architecture = ApplicationArchitecture::X86;
+        }
+        let x86_session = compile_operator_session(&x86_project, "workflow", &manifest).unwrap();
+        let x86_request = OperatorSessionGuestRequest::new(
+            "fresh-x86-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            x86_session,
+        )
+        .unwrap();
+        let mut x86_result = report.clone();
+        x86_result.schema_version = OperatorSessionObservation::empty(&x86_request).schema_version;
+        x86_result.request_sha256 = x86_request.request_sha256.clone();
+        x86_result.semantic_sha256 = x86_request.session.semantic_sha256.clone();
+        assert!(!x86_result.passed());
+        assert!(x86_result.validate_for(&x86_request).is_err());
+        x86_result.process.as_mut().unwrap().wow64_architecture =
+            Some(crate::operator_execution::Wow64ArchitectureObservation {
+                process_machine: 0x014c,
+                native_machine: 0x8664,
+            });
+        assert!(x86_result.passed());
+        x86_result.validate_for(&x86_request).unwrap();
+        let mut x64_with_wow = report.clone();
+        x64_with_wow.process.as_mut().unwrap().wow64_architecture = x86_result
+            .process
+            .as_ref()
+            .unwrap()
+            .wow64_architecture
+            .clone();
+        assert!(x64_with_wow.validate_for(&request).is_err());
+        x86_result
+            .process
+            .as_mut()
+            .unwrap()
+            .wow64_architecture
+            .as_mut()
+            .unwrap()
+            .native_machine = 0xaa64;
+        assert!(!x86_result.passed());
+        assert!(x86_result.validate_for(&x86_request).is_err());
         // Honest incomplete prefix remains readable, not a successful runtime.
         let mut incomplete = OperatorSessionObservation::empty(&request);
         incomplete.error = Some("AppContainer launch unavailable".into());
