@@ -11,9 +11,10 @@ use std::{
 };
 
 use aiw_probe::powershell::POWERSHELL_EXECUTABLE;
-const FRAGMENTS: [&str; 4] = [
+const FRAGMENTS: [&str; 5] = [
     include_str!("../../../scripts/powershell-runtime.ps1"),
     include_str!("../../../scripts/local-directory.ps1"),
+    include_str!("../../../scripts/machine-sdk.ps1"),
     include_str!("../../../scripts/portable-msix-verification.ps1"),
     include_str!("../../../scripts/portable-msix-candidate.ps1"),
 ];

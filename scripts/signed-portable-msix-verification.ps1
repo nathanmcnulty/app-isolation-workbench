@@ -116,18 +116,9 @@ function Assert-AiwMsixSigningPolicy($Signature,[string]$Publisher) {
     if (-not $Signature.TimeStamperCertificate) { throw 'Windows verified the signer but no trusted timestamp was reported. No verified receipt.' }
 }
 
-function Get-AiwSignedCopySignTool {
-    # Use installed kit tools, not PATH, the candidate or its historical build tool.
-    $root=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction Stop).KitsRoot10
-    Assert-AiwBuildLocalDirectory $root
-    foreach ($kit in '10.0.28000.0','10.0.26100.0') {
-        $tool=Join-Path $root "bin\$kit\x64\signtool.exe"
-        if (-not [IO.File]::Exists($tool)) { continue }
-        Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($tool))
-        if ([IO.File]::GetAttributes($tool) -band [IO.FileAttributes]::ReparsePoint) { throw 'SDK SignTool must be a regular file.' }
-        return $tool
-    }
-    throw 'Install the Windows SDK x64 signing tools to verify a signed copy.'
+function Get-AiwSignedCopySignTool([string]$SdkRoot = (Get-AiwMachineSdkRoot)) {
+    # Independent verifier: no historical MakeAppx need and no tool from the receipt.
+    (Get-AiwMachineSdkTool SignTool $SdkRoot).path
 }
 
 function Get-AiwMsixSignToolEvidence([string]$Package) {
