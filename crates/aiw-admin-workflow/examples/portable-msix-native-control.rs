@@ -4,7 +4,7 @@
 fn main() {}
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
-    use aiw_admin_workflow::portable_msix::{CandidateRequest, build, review};
+    use aiw_admin_workflow::portable_msix::{CandidateRequest, PackageMode, build, review};
     use aiw_admin_workflow::portable_msix_receipts::{
         RECEIPT_SCHEMA, ReceiptPair, SignedCopyRequest, load, verify,
     };
@@ -72,6 +72,7 @@ fn main() -> anyhow::Result<()> {
         "Use only the scratch fixture from the portable MSIX regression test"
     );
     let request = CandidateRequest {
+        package_mode: Default::default(),
         package,
         manifest_sha256,
         output,
@@ -100,6 +101,50 @@ fn main() -> anyhow::Result<()> {
     ensure!(
         build(changed, pin.clone()).is_err() && !request.output.exists(),
         "Changed plan published output"
+    );
+    let mut restricted = request.clone();
+    restricted.package_mode = PackageMode::AppContainer;
+    ensure!(
+        build(restricted.clone(), pin.clone()).is_err() && !request.output.exists(),
+        "Wrong-mode review published output"
+    );
+    restricted.output.set_file_name("native-restricted.msix");
+    let restricted_review = review(restricted.clone())?;
+    let restricted_result = build(
+        restricted.clone(),
+        restricted_review["planSha256"]
+            .as_str()
+            .context("Restricted review lacks digest")?
+            .into(),
+    )?;
+    ensure!(
+        restricted_review["plan"]["fullTrust"] == false && restricted_result["signed"] == false,
+        "Did not build requested restricted package"
+    );
+    let restricted_receipts = ReceiptPair {
+        schema: RECEIPT_SCHEMA.into(),
+        review: restricted_review,
+        build_receipt: restricted_result,
+    };
+    let restricted_pair = restricted.output.with_extension("json");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&restricted_pair)?
+        .write_all(&restricted_receipts.export_bytes()?)?;
+    let unsigned_copy = restricted
+        .output
+        .with_file_name("native-restricted-unsigned-copy.msix");
+    fs::copy(&restricted.output, &unsigned_copy)?;
+    let rejected = verify(SignedCopyRequest {
+        receipts: load(&restricted_pair)?,
+        unsigned: restricted.output,
+        signed_copy: unsigned_copy,
+    })
+    .expect_err("Unsigned restricted copy must not verify");
+    ensure!(
+        format!("{rejected:#}").contains("does not contain an embedded MSIX signature"),
+        "Unexpected restricted verification refusal: {rejected:#}"
     );
     let result = build(request.clone(), pin.clone())?;
     ensure!(

@@ -86,7 +86,7 @@
       }
     });
   }
-  const msixInputs = { executable: $("msixExecutable"), name: $("msixName"), publisher: $("msixPublisher"),
+  const msixInputs = { packageMode: $("msixPackageMode"), executable: $("msixExecutable"), name: $("msixName"), publisher: $("msixPublisher"),
     version: $("msixVersion"), checkout: $("msixCheckout"), cli: $("msixCli"), output: $("msixOutput") };
   function clearMsixCommand() {
     $("msixCommand").value = "";
@@ -114,6 +114,7 @@
     $("msixBridge").open = false;
     $("msixBridge").classList.toggle("hidden", true);
     for (const field of ["name", "publisher", "output"]) msixInputs[field].value = "";
+    msixInputs.packageMode.value = "FullTrust";
     msixInputs.version.value = "1.0.0.0";
     const paths = review ? window.AiwPortableMsix.choices(review.steps) : [];
     msixInputs.executable.replaceChildren(...paths.map(path => {
@@ -247,16 +248,17 @@
   $("reviewMsix").addEventListener("click", () => {
     if ($("reviewMsix").disabled || !msixReview || busy || !invoke) return;
     const request = {package: msixReview.path, manifestSha256: msixReview.manifestSha256};
-    for (const field of ["executable", "name", "publisher", "version", "output"]) request[field] = msixInputs[field].value;
+    for (const field of ["packageMode", "executable", "name", "publisher", "version", "output"]) request[field] = msixInputs[field].value;
     return withBusy(async () => {
       updateMsixFields();
       try {
         $("msixStatus").textContent = "Verifying the replay and package tools…";
         const review = await invoke("review_portable_msix", {request});
         if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
+        if (!["FullTrust", "AppContainer"].includes(request.packageMode) || review.plan.fullTrust !== (request.packageMode === "FullTrust")) throw new Error("Returned package mode does not match your selection.");
         msixPlan = {request, approval: review.planSha256, review};
         const p = review.plan;
-        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + " · Full trust; unsigned");
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
         $("msixPlanField").classList.toggle("hidden", false);
         $("msixStatus").textContent = "Review ready. No package written.";
@@ -283,7 +285,7 @@
         $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
         $("msixReceipt").classList.toggle("hidden", false);
         $("saveBuiltMsixReceipts").classList.toggle("hidden", false);
-        $("msixStatus").textContent = "Unsigned full-trust candidate created. Save both receipts and keep the original unsigned file. Installation and isolation are not tested.";
+        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file. Installation and isolation are not tested.";
       } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
     });
   });

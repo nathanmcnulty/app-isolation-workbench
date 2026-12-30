@@ -29,7 +29,9 @@
         +input.version.split(".")[0] < 1 || input.version.split(".").some(n => +n > 65535)) {
       throw new Error("Enter a package name, publisher beginning CN=, and four-part numeric version.");
     }
-    const parameters = { Aiw, Package, PackageSha256: review.manifestSha256, Executable: input.executable,
+    const PackageMode = input.packageMode ?? "FullTrust";
+    if (!["FullTrust", "AppContainer"].includes(PackageMode)) throw new Error("Choose a supported execution mode.");
+    const parameters = { PackageMode, Aiw, Package, PackageSha256: review.manifestSha256, Executable: input.executable,
       Name: input.name, Publisher: input.publisher, Version: input.version, Output };
     // Paths and identity fields are data, never interpolated PowerShell syntax.
     // Both invocations use an identical argument map; the second revalidates the plan.
@@ -42,7 +44,7 @@
       "  $review.plan | ConvertTo-Json -Depth 8 | Out-Host",
       "  Write-Host ('Reviewed MakeAppx: ' + $review.makeAppxVersion)",
       "  Write-Host ('Reviewed plan SHA-256: ' + $review.planSha256)",
-      "  if ((Read-Host 'Type BUILD to create this unsigned full-trust MSIX; Enter cancels') -cne 'BUILD') { return }",
+      "  if ((Read-Host 'Type BUILD to create this reviewed unsigned MSIX; Enter cancels') -cne 'BUILD') { return }",
       "  & $entry @params -ApprovePlanSha256 $review.planSha256", "}",
     ].join("\n");
   }

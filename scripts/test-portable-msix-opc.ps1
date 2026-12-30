@@ -1,5 +1,41 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
+# Alter only a copy of the project-owned test archive; recompute its manifest hash
+# in the test plan to exercise semantic policy separately from byte authentication.
+function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
+    $bytes=[IO.File]::ReadAllBytes($Path)
+    foreach ($change in 'none','wrongPlan','extraCapability','fullTrust','missingCapabilities','conflictingTrust','extension') {
+        $plan=@{} + $ReviewedPlan
+        $ms=[IO.MemoryStream]::new()
+        try {
+            $ms.Write($bytes); $ms.Position=0
+            $zip=[IO.Compression.ZipArchive]::new($ms,'Update',$true)
+            try {
+                $entry=$zip.GetEntry('AppxManifest.xml')
+                $s=$entry.Open()
+                try {
+                    $reader=[IO.StreamReader]::new($s,[Text.Encoding]::UTF8,$true,1024,$true)
+                    try { $manifest=$reader.ReadToEnd() } finally { $reader.Dispose() }
+                    if (!$manifest.Contains("EntryPoint='windows.partialTrustApplication'") -or !$manifest.Contains('<Capabilities></Capabilities>') -or $manifest.Contains('runFullTrust')) { throw 'Native restricted manifest was not as requested.' }
+                    switch ($change) {
+                        wrongPlan { $plan.fullTrust=$true }
+                        extraCapability { $manifest=$manifest.Replace('<Capabilities>',"<Capabilities><Capability Name='internetClient'/>") }
+                        fullTrust { $manifest=$manifest.Replace('windows.partialTrustApplication','Windows.FullTrustApplication') }
+                        missingCapabilities { $manifest=$manifest.Replace('<Capabilities></Capabilities>','') }
+                        extension { $manifest=$manifest.Replace('</Application>',"<Extensions><Extension Category='windows.backgroundTasks'/></Extensions></Application>") }
+                        conflictingTrust { $manifest=$manifest.Replace(" Id='App'"," xmlns:uap10='http://schemas.microsoft.com/appx/manifest/uap/windows10/10' uap10:TrustLevel='mediumIL' Id='App'") }
+                    }
+                    $updated=[Text.Encoding]::UTF8.GetBytes($manifest)
+                    $s.SetLength(0); $s.Write($updated)
+                    $plan.manifestSha256=Get-AiwMsixDigest $updated
+                } finally { $s.Dispose() }
+            } finally { $zip.Dispose() }
+            $ms.Position=0
+            if ($change -ceq 'none') { $null=Test-AiwPortableMsixArchive $ms $plan }
+            else { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'Manifest differs' }
+        } finally { $ms.Dispose() }
+    }
+}
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')

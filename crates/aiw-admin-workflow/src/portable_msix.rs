@@ -19,11 +19,20 @@ const FRAGMENTS: [&str; 4] = [
 ];
 const LOGO: &[u8] = include_bytes!("../../../gui/icons/icon.png");
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub enum PackageMode {
+    #[default]
+    FullTrust,
+    AppContainer,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CandidateRequest {
     pub package: PathBuf,
     pub manifest_sha256: String,
+    #[serde(default)]
+    pub package_mode: PackageMode,
     pub executable: String,
     pub name: String,
     pub publisher: String,
@@ -62,7 +71,7 @@ $null = Assert-AiwPowerShellRuntime
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 100
 $params = @{
     Package = $request.package; PackageSha256 = $request.manifestSha256
-    Executable = $request.executable; Name = $request.name
+    PackageMode = $request.packageMode; Executable = $request.executable; Name = $request.name
     Publisher = $request.publisher; Version = $request.version; Output = $request.output
     Source = $request.verifiedSource; LogoBytes = [byte[]]$request.logo
     VerificationEngine = 'workbench'; VerificationEngineSha256 = $request.verifierSha256
@@ -132,7 +141,7 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     let input = serde_json::to_vec(&json!({
         "package": package, "manifestSha256": request.manifest_sha256,
         "executable": request.executable, "name": request.name, "publisher": request.publisher,
-        "version": request.version, "output": request.output, "approval": approval,
+        "packageMode": request.package_mode, "version": request.version, "output": request.output, "approval": approval,
         "verifiedSource": source.package, "logo": LOGO,
         "verifierSha256": verifier.observation().sha256,
     }))?;
@@ -231,6 +240,17 @@ mod tests {
             "version": "1.0.0.0", "output": r"C:\Output\example.msix",
         });
         let typed: CandidateRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(typed.package_mode, PackageMode::FullTrust);
+        let mut selected = request.clone();
+        selected["packageMode"] = json!("AppContainer");
+        assert_eq!(
+            serde_json::from_value::<CandidateRequest>(selected.clone())
+                .unwrap()
+                .package_mode,
+            PackageMode::AppContainer
+        );
+        selected["packageMode"] = json!("Unknown");
+        assert!(serde_json::from_value::<CandidateRequest>(selected).is_err());
         assert!(typed.package.to_string_lossy().contains("$(literal)"));
         assert!(!fixed_program().contains("$(literal)"));
         assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
