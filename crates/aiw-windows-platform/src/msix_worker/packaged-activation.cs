@@ -11,6 +11,7 @@ interface IAiwApplicationActivationManager {
 public sealed class AiwPackagedActivation : IDisposable {
  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint processId);
  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process,out long creation,out long exit,out long kernel,out long user);
+ [DllImport("kernel32.dll", SetLastError=true)] static extern bool IsWow64Process2(IntPtr process,out ushort processMachine,out ushort nativeMachine);
  [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr process,uint milliseconds);
  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
  [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
@@ -39,6 +40,13 @@ public sealed class AiwPackagedActivation : IDisposable {
    if(result.handle==IntPtr.Zero)result.OpenError=Marshal.GetLastWin32Error();
    return result;
   } finally {Marshal.ReleaseComObject(manager);}
+ }
+ // Query the exact held AUMID activation handle. A package manifest or the
+ // worker's own architecture cannot establish the architecture of this root.
+ public ushort[] Wow64Machines() {
+  ushort processMachine,nativeMachine;
+  if(handle==IntPtr.Zero || !IsWow64Process2(handle,out processMachine,out nativeMachine))throw new Win32Exception(Marshal.GetLastWin32Error());
+  return new ushort[]{processMachine,nativeMachine};
  }
  public long CreationTime() {
   long created,exit,kernel,user;

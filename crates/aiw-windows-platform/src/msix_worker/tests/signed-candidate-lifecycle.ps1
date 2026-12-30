@@ -2,6 +2,12 @@
 #Requires -PSEdition Core
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+# Test entrypoint uses exact repository fragments on disk instead of an
+# oversized Windows -Command argument; production embeds the same bodies.
+$worker=Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot '..\..\..\..\..\scripts\portable-msix-manifest.ps1')
+. (Join-Path $worker 'signed-candidate-archive.ps1')
+. (Join-Path $worker 'signed-candidate-functions.ps1')
 function Assert-Fails([scriptblock]$Action) {
  $failed=$false
  try{& $Action}catch{$failed=$true}

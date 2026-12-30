@@ -445,7 +445,7 @@ fn render_operator_result(
             "Actual x86-on-x64 WOW64 root evidence was not verified."
         };
         format!(
-            "{summary} Reviewed architecture: x86. {fact} Unsigned packaging-only source export is available from retained Results, and a separately signed x86 copy can be verified. AIW does not sign, install or test that package yet. x86 unattended/basic assessment remains unsupported; machine EXE capture has its own reviewed Program Files (x86) scope."
+            "{summary} Reviewed architecture: x86. {fact} Retained Results can prepare an unsigned MSIX packaging source. Verify a separately signed copy and use Test Package to measure its packaged runtime; neither is proven by this assessment. x86 unattended/basic assessment remains unsupported; machine EXE capture has its own reviewed Program Files (x86) scope."
         )
     } else {
         summary

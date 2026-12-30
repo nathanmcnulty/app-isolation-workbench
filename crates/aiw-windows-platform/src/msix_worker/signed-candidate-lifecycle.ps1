@@ -128,10 +128,16 @@ try {
    $result.activation.observedRootTokenMode=if($observed.IsAppContainer){'appContainer'}else{'nonAppContainer'}
    try{$observation.applicationUserModelId=[AiwMsixNative]::ApplicationId($activation.Handle)}catch{$observation.applicationIdError=$_.Exception.Message}
    $imageHash=Hash $image;$observation.imageSha256=$imageHash
+   $architectureMatches=$true
+   if($request.architecture -ceq 'x86'){
+    $observation.wow64Architecture=Get-AiwLifecycleWow64 $activation
+    $architectureMatches=Test-AiwLifecycleX86 $observation.wow64Architecture
+    if(!$architectureMatches){$result.activation.status='runtimeMismatch';throw 'Actual activated root is not the reviewed I386 process on native AMD64.'}
+   }
    # The OS activation returns this PID for the reviewed AUMID. Native process
    # package, image and token remain required; process AUMID may be unavailable
    # for a full-trust process, but a contradictory observed AUMID fails.
-   $runtimeMatched=$created -ge $activation.ActivationStarted -and $image -ieq $expectedImage -and
+   $runtimeMatched=$architectureMatches -and $created -ge $activation.ActivationStarted -and $image -ieq $expectedImage -and
        $imageHash -ceq $entryFile.sha256 -and $observed.PackageFullName -ceq $ownedRegistration.PackageFullName -and
        ($null -eq $observation.applicationUserModelId -or $observation.applicationUserModelId -ceq $aumid) -and
        (Test-AiwLifecycleRootToken $request $observed $operator $session $result.activation.expectedAppContainerSid)
@@ -142,7 +148,11 @@ try {
    if($result.activation.status -ne 'runtimeMismatch'){$result.activation.status='runtimeUnobserved'}
   }
   if($runtimeMatched -and $null -ne $operatorUse){
-   Wait-AiwOperatorActivation $activation $result
+   if($request.architecture -ceq 'x86'){
+    # Keep the original activation handle; never infer architecture from the
+    # archive or reopen a PID. Check the held lifetime and pair at its window.
+    Wait-AiwOperatorActivation $activation $result ${function:Confirm-AiwLifecycleX86Window}
+   }else{Wait-AiwOperatorActivation $activation $result}
   }elseif($activation.Wait(0)){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true;if($runtimeMatched){$result.activation.ownedProcessStopped=$true}}
   elseif($runtimeMatched){
    if(!$activation.Wait(10000)){
