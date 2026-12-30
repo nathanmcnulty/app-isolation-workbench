@@ -2,7 +2,7 @@
 //! A reviewed argv is passed directly to the held image, not a shell. Captured
 //! files are a bounded portable assessment input, not a product or isolation
 //! verdict; only an explicit fresh installed-context operator contract launches
-//! the exact selected machine-installed executable as a fresh ordinary user.
+//! the exact selected installed executable under the reviewed ordinary context.
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile, HeldPortableDirectory,
     guest_assessment::{self, CaptureInstallerStage, Directories},
@@ -12,6 +12,7 @@ use crate::{
         measured_candidates,
     },
     guest_standard_user::StandardUserSession,
+    primary_interactive_user::AdmittedInstallerPrimary,
 };
 use aiw_provider_wsb::exe_install_capture::{
     ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallerProcessObservation,
@@ -117,7 +118,61 @@ fn execute_installed_operator(
     };
     observation.standard_context = Some(user.context().clone());
     let mut started = false;
-    let operation = (|| -> Result<(), String> {
+    let operation = execute_installed_operator_in_session(
+        contract,
+        observation,
+        parent,
+        image,
+        InstalledOperatorContext {
+            user: &user,
+            primary: None,
+            agent_session_id,
+            agent_user_sid,
+        },
+        &mut started,
+    );
+    observation.account_cleanup = if !started || observation.job_empty == Some(true) {
+        user.cleanup_assessment()
+    } else {
+        user.defer_assessment_cleanup()
+    };
+    let cleanup = &observation.account_cleanup;
+    if operation.is_ok()
+        && (cleanup.environment_destroyed != Some(true)
+            || cleanup.profile_unloaded != Some(true)
+            || cleanup.account_deleted != Some(true)
+            || !cleanup.errors.is_empty())
+    {
+        return Err("installed application ordinary user/profile/environment cleanup was not fully verified".into());
+    }
+    operation
+}
+
+struct InstalledOperatorContext<'a> {
+    user: &'a StandardUserSession,
+    primary: Option<&'a AdmittedInstallerPrimary>,
+    agent_session_id: u32,
+    agent_user_sid: &'a str,
+}
+
+/// Same held image/window observer for machine and current-user installed use.
+/// Account establishment and teardown stay with the caller, so the current-
+/// user route retains one live account across two separately owned jobs.
+fn execute_installed_operator_in_session(
+    contract: &InstalledExeOperatorContract,
+    observation: &mut InstalledExeOperatorObservation,
+    parent: &Directories,
+    image: &HeldApplicationFile,
+    context: InstalledOperatorContext<'_>,
+    started: &mut bool,
+) -> Result<(), String> {
+    let InstalledOperatorContext {
+        user,
+        primary,
+        agent_session_id,
+        agent_user_sid,
+    } = context;
+    (|| -> Result<(), String> {
         guest_assessment::guard_no_impersonation()?;
         user.context().validate()?;
         if user.context().user_sid == agent_user_sid {
@@ -137,6 +192,7 @@ fn execute_installed_operator(
             .checked_add(Duration::from_secs(contract.window_wait_seconds.into()))
             .ok_or("installed application window deadline overflow")?;
         let mut initial = None;
+        let mut authentication_id = None;
         let check = |handle: &std::os::windows::io::OwnedHandle| {
             if Instant::now() >= deadline {
                 return Err(process_error(
@@ -156,6 +212,9 @@ fn execute_installed_operator(
                     "installed application token PID differs from held root",
                 ));
             }
+            if let Some(primary) = primary {
+                authentication_id = Some(primary.child_authentication_id(handle)?);
+            }
             if Instant::now() >= deadline {
                 return Err(process_error(
                     "installed application window deadline expired before resume",
@@ -164,10 +223,20 @@ fn execute_installed_operator(
             initial = Some(observed);
             Ok(())
         };
-        started = true;
-        let (application, token) =
-            GuestProcess::start_standard_user_checked(path, &contract.arguments, &user, check)
-                .map_err(|error| error.to_string())?;
+        *started = true;
+        let (application, token) = match primary {
+            Some(primary) => GuestProcess::start_installed_user_checked(
+                primary,
+                user,
+                path,
+                &contract.arguments,
+                check,
+            ),
+            None => {
+                GuestProcess::start_standard_user_checked(path, &contract.arguments, user, check)
+            }
+        }
+        .map_err(|error| error.to_string())?;
         let measured = guest_assessment::observe_visible_operator(
             &application,
             initial,
@@ -188,12 +257,28 @@ fn execute_installed_operator(
                     false,
                 )?;
                 user.context().validate_token(&at_window.token)?;
+                if let Some(primary) = primary {
+                    let actual = primary
+                        .child_authentication_id(application.held_process())
+                        .map_err(|error| error.to_string())?;
+                    if authentication_id.as_ref() != Some(&actual) {
+                        return Err(
+                            "installed application authentication ID changed at its visible window"
+                                .into(),
+                        );
+                    }
+                }
                 if at_window != *initial {
                     return Err("installed root process identity or ordinary token changed at its visible window".into());
                 }
                 Ok(())
             },
         );
+        observation.authentication_id = if measured.process.is_some() {
+            authentication_id
+        } else {
+            None
+        };
         observation.process = measured.process;
         observation.window_observed = measured.window_observed;
         observation.exit_code = measured.exit_code;
@@ -213,22 +298,7 @@ fn execute_installed_operator(
         parent.revalidate()?;
         image.revalidate().map_err(|error| error.to_string())?;
         Ok(())
-    })();
-    observation.account_cleanup = if !started || observation.job_empty == Some(true) {
-        user.cleanup_assessment()
-    } else {
-        user.defer_assessment_cleanup()
-    };
-    let cleanup = &observation.account_cleanup;
-    if operation.is_ok()
-        && (cleanup.environment_destroyed != Some(true)
-            || cleanup.profile_unloaded != Some(true)
-            || cleanup.account_deleted != Some(true)
-            || !cleanup.errors.is_empty())
-    {
-        return Err("installed application ordinary user/profile/environment cleanup was not fully verified".into());
-    }
-    operation
+    })()
 }
 
 /// Return an exact measured prefix even when installation/capture fails. A
@@ -340,6 +410,7 @@ pub fn execute_exe_install_capture(
             let deadline = Instant::now()
                 .checked_add(timeout)
                 .ok_or("installer deadline overflow")?;
+            let mut installed_primary = None;
             let check = |handle: &std::os::windows::io::OwnedHandle| {
                 guest_assessment::guard_no_impersonation().map_err(process_error)?;
                 if Instant::now() >= deadline {
@@ -387,6 +458,23 @@ pub fn execute_exe_install_capture(
                     return Err(process_error(
                         "installer launch deadline elapsed before resume",
                     ));
+                }
+                if capture.is_current_user_installed_operator() {
+                    let context = context.ok_or_else(|| {
+                        process_error(
+                            "current-user installed test requires its exact ordinary context",
+                        )
+                    })?;
+                    let primary =
+                        AdmittedInstallerPrimary::capture(handle, context, agent_session_id)?;
+                    if Instant::now() >= deadline {
+                        return Err(process_error(
+                            "installer primary logon capture exceeded launch deadline",
+                        ));
+                    }
+                    report.installer_authentication_id =
+                        Some(primary.authentication_id().to_owned());
+                    installed_primary = Some(primary);
                 }
                 report.process = Some(measured);
                 Ok(())
@@ -464,11 +552,11 @@ pub fn execute_exe_install_capture(
                 return Err("captured subtree has no measured x64 executable candidates".into());
             }
             if let Some(contract) = capture.operator.as_ref() {
-                // Current-user installers keep their original capture-only path.
-                if capture.scope.is_current_user() {
-                    return Err("installed-context operator is machine-installer only".into());
+                let root = match user.as_ref() {
+                    Some(user) => user.local_app_data().join("Programs"),
+                    None => Path::new(r"C:\Program Files").to_path_buf(),
                 }
-                let root = Path::new(r"C:\Program Files").join(&capture.root_relative_path);
+                .join(&capture.root_relative_path);
                 let (entry_parent, selected) =
                     hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?;
                 let observation = report
@@ -480,14 +568,36 @@ pub fn execute_exe_install_capture(
                 // read-only application runtime. Only selected image+ancestry
                 // stays held during ordinary installed-context use.
                 drop(held);
-                execute_installed_operator(
-                    contract,
-                    observation,
-                    &entry_parent,
-                    &selected,
-                    agent_session_id,
-                    &agent.user_sid,
-                )?;
+                if let Some(user) = user.as_ref() {
+                    let primary = installed_primary
+                        .as_ref()
+                        .ok_or("missing admitted installer primary logon")?;
+                    let mut started = false;
+                    let used = execute_installed_operator_in_session(
+                        contract,
+                        observation,
+                        &entry_parent,
+                        &selected,
+                        InstalledOperatorContext {
+                            user,
+                            primary: Some(primary),
+                            agent_session_id,
+                            agent_user_sid: &agent.user_sid,
+                        },
+                        &mut started,
+                    );
+                    launch_unsettled = started && observation.job_empty != Some(true);
+                    used?;
+                } else {
+                    execute_installed_operator(
+                        contract,
+                        observation,
+                        &entry_parent,
+                        &selected,
+                        agent_session_id,
+                        &agent.user_sid,
+                    )?;
+                }
                 selected.revalidate().map_err(|error| error.to_string())?;
                 entry_parent.revalidate()?;
                 installer.revalidate().map_err(|error| error.to_string())?;

@@ -1430,6 +1430,15 @@ pub(crate) struct GuestProcess {
     initial_thread: OwnedHandle,
 }
 
+/// Borrowed, already admitted logon and environment, private to the shared
+/// fixed primary launch implementation. Callers establish their own identity
+/// and authorize the exact child before its suspended thread can resume.
+struct PrimaryLaunchContext {
+    token: HANDLE,
+    environment: *mut c_void,
+    session: u32,
+}
+
 const PRIMARY_CONTROL_IMAGE: &str = r"C:\Windows\System32\cmd.exe";
 const PRIMARY_CONTROL_ARGUMENTS: [&str; 3] = ["/d", "/c", "exit 42"];
 
@@ -1524,6 +1533,82 @@ impl GuestProcess {
         arguments: &[&str],
         directory: &str,
     ) -> Result<Self, GuestMsiExecutionError> {
+        Self::start_primary_bound_checked(
+            PrimaryLaunchContext {
+                token: user.token(),
+                environment: user.environment(),
+                session: user.session,
+            },
+            path,
+            arguments,
+            directory,
+            |process| user.validate_child(process),
+        )
+    }
+
+    /// Only the previously admitted installer primary for this exact ordinary
+    /// user, not another LogonUser call or reused password. Every launch still
+    /// has its own owned job and suspended checked held root.
+    pub(crate) fn start_installed_user_checked(
+        primary: &crate::primary_interactive_user::AdmittedInstallerPrimary,
+        standard_user: &StandardUserSession,
+        path: &str,
+        arguments: &[String],
+        check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
+        primary.validate_context(standard_user.context())?;
+        let directory = Path::new(path)
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or_else(|| {
+                GuestMsiExecutionError::Process(
+                    "fixed installed executable has no ordinary parent".into(),
+                )
+            })?;
+        // Keep the previously reviewed standard-user argv bound even though
+        // CreateProcessAsUserW itself supports a larger native buffer.
+        let command = wide(&aiw_windows_command_line::join_arguments(
+            std::iter::once(path).chain(arguments.iter().map(String::as_str)),
+        ))?;
+        validate_standard_user_command_line(&command)?;
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let mut held_token = None;
+        let child = Self::start_primary_bound_checked(
+            PrimaryLaunchContext {
+                token: primary.token(),
+                environment: standard_user.environment(),
+                session: primary.session(),
+            },
+            path,
+            &arguments,
+            directory,
+            |process| {
+                standard_user.validate_suspended_child(process.as_handle())?;
+                primary.child_authentication_id(process)?;
+                let token = collect_process_token(process.as_handle())
+                    .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
+                check(process)?;
+                held_token = Some(token);
+                Ok(())
+            },
+        )?;
+        // Checked before resume; never infer it from an earlier setup token.
+        let Some(held_token) = held_token else {
+            let cleanup = child.cleanup();
+            return Err(GuestMsiExecutionError::Process(format!(
+                "missing installed primary token observation; cleanup={cleanup:?}"
+            )));
+        };
+        Ok((child, held_token))
+    }
+
+    fn start_primary_bound_checked(
+        user: PrimaryLaunchContext,
+        path: &str,
+        arguments: &[&str],
+        directory: &str,
+        check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<Self, GuestMsiExecutionError> {
         use windows::Win32::System::Threading::CreateProcessAsUserW;
         let application = wide(path)?;
         let directory = wide(directory)?;
@@ -1542,18 +1627,18 @@ impl GuestProcess {
             "SeIncreaseQuotaPrivilege",
             "SeAssignPrimaryTokenPrivilege",
         ])?;
-        // SAFETY: held WTS primary token/environment, fixed writable command and
+        // SAFETY: held admitted primary token/environment, fixed writable command and
         // default interactive desktop. No handles inherited across sessions.
         let created = unsafe {
             CreateProcessAsUserW(
-                Some(user.token()),
+                Some(user.token),
                 PCWSTR(application.as_ptr()),
                 Some(PWSTR(command.as_mut_ptr())),
                 None,
                 None,
                 false,
                 CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                Some(user.environment().cast_const()),
+                Some(user.environment.cast_const()),
                 PCWSTR(directory.as_ptr()),
                 &startup,
                 &mut information,
@@ -1565,7 +1650,7 @@ impl GuestProcess {
         let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess.0) };
         let thread = unsafe { OwnedHandle::from_raw_handle(information.hThread.0) };
         let checked = (|| {
-            user.validate_child(&process)?;
+            check(&process)?;
             let mut physical_session = 0;
             // SAFETY: exact held suspended child PID, writable session output.
             if unsafe { ProcessIdToSessionId(information.dwProcessId, &mut physical_session) } == 0
