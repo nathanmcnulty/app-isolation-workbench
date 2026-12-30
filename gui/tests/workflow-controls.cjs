@@ -1247,7 +1247,7 @@ test("review overview stays inert, preserves expanded details, and resets on a n
   await poll();
   assert.match(element("reviewExecution").textContent,/Open the selected input.*source.bin/);
   assert.match(element("reviewExecution").textContent,/Save the expected output.*result.bin/);
-  assert.match(element("reviewExecution").textContent,/reference stays on the host/);
+  assert.match(element("reviewExecution").textContent,/reference is measured on the host, not separately transferred/);
   assert.equal(element("reviewExecution").innerHTML,"untouched");
   snapshot.review = { ...snapshot.review, challengeId: "invalid-msi", approvalJson: "{}" };
   await poll();
@@ -1617,7 +1617,7 @@ test("portable operator file task requires a reference, stages only selected inp
   await poll();
   assert.match(element("reviewExecution").textContent,/AIW\\Assessment\\Work\\AIW\\Scenario\\input.txt/);
   assert.match(element("reviewExecution").textContent,/AIW\\Assessment\\Work\\AIW\\Scenario\\saved.txt/);
-  assert.match(element("reviewExecution").textContent,/reference stays on the host/);
+  assert.match(element("reviewExecution").textContent,/reference is measured on the host, not separately transferred/);
   assert.ok(!element("reviewExecution").textContent.includes(reference));
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
 });

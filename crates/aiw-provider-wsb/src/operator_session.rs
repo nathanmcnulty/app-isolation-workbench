@@ -647,10 +647,17 @@ mod tests {
         let mut changed = report.clone();
         changed.job_empty = Some(false);
         assert!(changed.validate_for(&measured_request).is_err());
-        let mut changed = report;
+        let mut changed = report.clone();
         changed.profile_cleanup = None;
+        changed.error = Some("Profile cleanup incomplete".into());
         assert!(!changed.passed());
         assert!(changed.validate_for(&measured_request).is_err());
+        let mut changed = report.clone();
+        changed.error = Some("Later custody failure".into());
+        assert!(!changed.passed());
+        assert!(changed.validate_for(&measured_request).is_err());
+        changed.operator_artifact = None;
+        changed.validate_for(&measured_request).unwrap();
     }
 
     #[test]

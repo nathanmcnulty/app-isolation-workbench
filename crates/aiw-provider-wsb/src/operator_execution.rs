@@ -283,10 +283,7 @@ impl OperatorSessionObservation {
             || (self.profile_sid.is_some() && self.standard_context.is_none())
             || (self.profile_cleanup.is_some() && self.standard_context.is_none())
             || self.operator_artifact.as_ref().is_some_and(|artifact| {
-                Some(artifact) != request.session.operator_artifact.as_ref()
-                    || self.exit_code != Some(request.session.expected_exit_code)
-                    || !self.window_observed
-                    || self.job_empty != Some(true)
+                Some(artifact) != request.session.operator_artifact.as_ref() || !self.passed()
             })
             || self.agent_session_id == Some(0)
             || (self.exit_code.is_some() && !self.window_observed)

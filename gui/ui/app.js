@@ -1162,7 +1162,7 @@
     return [
       ...(input ? ["Open the selected input in the app from " + guest + input.leaf + " (" + input.sizeBytes + " bytes, SHA-256 " + input.sha256 + ")."] : []),
       "Save the expected output in the fresh Sandbox folder: " + guest + file.leaf,
-      "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference stays on the host; only a matching output is retained in evidence."
+      "Expected " + file.sizeBytes + " bytes; SHA-256 " + file.sha256 + ". The reference is measured on the host, not separately transferred; only a matching output is retained in evidence."
     ];
   }
 
@@ -1181,7 +1181,7 @@
       return { execution:[ session.mode === "classicAppContainer" ? "Open the measured application in a fresh offline Windows Sandbox as a standard user in a Classic AppContainer (Low integrity, no capabilities). No ordinary-user fallback." : "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
         `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
         `Operator task (requested): ${recipe.operatorTask}`, ...artifactInstructions,
-        session.operatorArtifact ? "AIW measures the saved file, not the remaining task details." : "Operator task is not independently measured."].join("\n"),
+        session.operatorArtifact ? "Selected application source files and the optional input remain available in the Sandbox. AIW measures the saved file, not the remaining task details." : "Operator task is not independently measured."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
         lifetime:"The Sandbox is temporary. Source and recorded evidence stay local; no automatic host export or isolation verdict." };
     }

@@ -104,13 +104,11 @@ fn operator_matched_artifact(
 ) -> Result<Option<aiw_schema::OperatorArtifactContract>, RunnerError> {
     let observed: OperatorSessionObservation =
         read_bounded_json(&output.join("operator-session-result.json"), 64 * 1024)?;
-    if observed
-        .operator_artifact
-        .as_ref()
-        .is_some_and(|matched| session.operator_artifact.as_ref() != Some(matched))
-    {
+    if observed.operator_artifact.as_ref().is_some_and(|matched| {
+        session.operator_artifact.as_ref() != Some(matched) || !observed.passed()
+    }) {
         return Err(RunnerError::Receipt(
-            "operator file result differs from the approved contract".into(),
+            "operator file result differs from the approved contract or full successful observation".into(),
         ));
     }
     Ok(observed.operator_artifact)
@@ -921,6 +919,29 @@ pub(crate) mod comparison_tests {
             *verify_operator_output(root, &request, &receipt).unwrap(),
             matched
         );
+        // Matching bytes in a self-consistent failed receipt do not establish
+        // successful artifact evidence. The guest strips any such output.
+        for cleanup_failed in [false, true] {
+            let mut invalid = matched.clone();
+            invalid.error = Some("Later cleanup or custody failed".into());
+            if cleanup_failed {
+                invalid.account_cleanup.account_deleted = Some(false);
+            }
+            assert!(!invalid.passed());
+            publish(&invalid, Some(b"done"));
+            assert!(verify_operator_completion(root, &expectation, &request).is_err());
+            assert!(invalid.validate_for(&request).is_err());
+            invalid.operator_artifact = None;
+            publish(&invalid, None);
+            let failure = verify_operator_completion(root, &expectation, &request).unwrap();
+            assert_eq!(failure.artifact_count, 2);
+            assert!(!failure.successful);
+            assert_eq!(
+                *verify_operator_output(root, &request, &failure).unwrap(),
+                invalid
+            );
+        }
+
         // A self-consistent receipt for the wrong bytes cannot stand in for the
         // independent, pre-reviewed expected output.
         publish(&matched, Some(b"bad!"));
