@@ -1121,7 +1121,11 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         revalidate()?;
         return Ok(WsbMsiRunReport::UnsuccessfulAttempt(Box::new(
             WsbMsiUnsuccessfulReport {
-                current_user_capture_root_relative_path: if msi.scenario.is_current_user_capture() { msi.scenario.capture_root_relative_path.clone() } else { None },
+                current_user_capture_root_relative_path: if msi.scenario.is_current_user_capture() {
+                    msi.scenario.capture_root_relative_path.clone()
+                } else {
+                    None
+                },
                 approved_document_transfer: msi.scenario.interactive_document.clone(),
                 interactive_session_seconds: msi.scenario.interactive_session_seconds,
                 schema_version: if msi.scenario.is_current_user_capture() {

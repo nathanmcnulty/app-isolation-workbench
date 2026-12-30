@@ -77,7 +77,10 @@ pub fn report_windows_sandbox_msi_capture(
         .clone()
         .ok_or_else(|| rejected("capture absent"))?;
     if let Some(current_user_capture) = report.scenario.current_user_capture.clone() {
-        let discovery = report.scenario.install_discovery.clone()
+        let discovery = report
+            .scenario
+            .install_discovery
+            .clone()
             .filter(|discovery| discovery.current_user.is_some())
             .ok_or_else(|| rejected("same-user registration absent"))?;
         if !report.recorded_cleanup_verified || report.capture_reviewed_entry_point.is_some() {
@@ -136,8 +139,15 @@ pub fn export_verified_msi_captured_payload(
     destination_leaf: &str,
 ) -> Result<WsbMsiCapturedSource, RunnerError> {
     export_verified_msi_capture(
-        root, run_id, project, expected_agent, expected_receipt_sha256,
-        expected_evidence_root_hash, None, destination_parent, destination_leaf,
+        root,
+        run_id,
+        project,
+        expected_agent,
+        expected_receipt_sha256,
+        expected_evidence_root_hash,
+        None,
+        destination_parent,
+        destination_leaf,
     )
 }
 
@@ -155,8 +165,15 @@ pub fn export_verified_current_user_msi_captured_payload(
     destination_leaf: &str,
 ) -> Result<WsbMsiCapturedSource, RunnerError> {
     export_verified_msi_capture(
-        root, run_id, project, expected_agent, expected_receipt_sha256,
-        expected_evidence_root_hash, Some(selected_entrypoint), destination_parent, destination_leaf,
+        root,
+        run_id,
+        project,
+        expected_agent,
+        expected_receipt_sha256,
+        expected_evidence_root_hash,
+        Some(selected_entrypoint),
+        destination_parent,
+        destination_leaf,
     )
 }
 
@@ -191,22 +208,47 @@ fn export_verified_msi_capture(
         .map_err(|error| rejected(format!("hold verified output: {error}")))?;
     let report = report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)
         .map_err(|error| rejected(format!("reopen verified captured report: {error}")))?;
-    let (recorded_cleanup_verified, report_run_id, receipt_sha256, evidence_root_hash, captured_payload, entrypoint_relative_path) =
-        match (report, selected_entrypoint) {
-            (WsbMsiCaptureRunReport::CompletedCapture(report), None) => (
-                report.recorded_cleanup_verified, report.run_id, report.receipt_sha256,
-                report.evidence_root_hash, report.captured_payload, report.entrypoint_relative_path,
-            ),
-            (WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report), Some(selected)) => {
-                let candidate = report.current_user_capture.candidates.iter()
-                    .find(|candidate| candidate.relative_path == selected)
-                    .ok_or_else(|| rejected("selected executable is not a measured current-user capture candidate"))?;
-                let path = candidate.relative_path.clone();
-                (report.recorded_cleanup_verified, report.run_id, report.receipt_sha256,
-                    report.evidence_root_hash, report.captured_payload, path)
-            }
-            _ => return Err(rejected("capture is unsuccessful or requires the correct explicit entry point selection")),
-        };
+    let (
+        recorded_cleanup_verified,
+        report_run_id,
+        receipt_sha256,
+        evidence_root_hash,
+        captured_payload,
+        entrypoint_relative_path,
+    ) = match (report, selected_entrypoint) {
+        (WsbMsiCaptureRunReport::CompletedCapture(report), None) => (
+            report.recorded_cleanup_verified,
+            report.run_id,
+            report.receipt_sha256,
+            report.evidence_root_hash,
+            report.captured_payload,
+            report.entrypoint_relative_path,
+        ),
+        (WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report), Some(selected)) => {
+            let candidate = report
+                .current_user_capture
+                .candidates
+                .iter()
+                .find(|candidate| candidate.relative_path == selected)
+                .ok_or_else(|| {
+                    rejected("selected executable is not a measured current-user capture candidate")
+                })?;
+            let path = candidate.relative_path.clone();
+            (
+                report.recorded_cleanup_verified,
+                report.run_id,
+                report.receipt_sha256,
+                report.evidence_root_hash,
+                report.captured_payload,
+                path,
+            )
+        }
+        _ => {
+            return Err(rejected(
+                "capture is unsuccessful or requires the correct explicit entry point selection",
+            ));
+        }
+    };
     if !recorded_cleanup_verified
         || receipt_sha256 != expected_receipt_sha256
         || evidence_root_hash != expected_evidence_root_hash

@@ -140,11 +140,20 @@ mod msi_document;
 mod operator_artifact;
 #[cfg(windows)]
 mod retained_interactive;
-pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbCurrentUserMsiCapturedPayloadReport, WsbMsiCapturedSource};
+pub use msi_capture::{
+    WsbCurrentUserMsiCapturedPayloadReport, WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport,
+    WsbMsiCapturedSource,
+};
 #[cfg(windows)]
-pub use msi_capture::{export_verified_msi_captured_payload, export_verified_current_user_msi_captured_payload, report_windows_sandbox_msi_capture};
+pub use msi_capture::{
+    export_verified_current_user_msi_captured_payload, export_verified_msi_captured_payload,
+    report_windows_sandbox_msi_capture,
+};
 #[cfg(windows)]
-pub use preparation::{WsbMsiCapturePreparationInput, prepare_windows_sandbox_msi_capture, WsbCurrentUserMsiCapturePreparationInput, prepare_windows_sandbox_current_user_msi_capture};
+pub use preparation::{
+    WsbCurrentUserMsiCapturePreparationInput, WsbMsiCapturePreparationInput,
+    prepare_windows_sandbox_current_user_msi_capture, prepare_windows_sandbox_msi_capture,
+};
 mod preparation;
 pub use assessment_report::{
     AssessmentEvidenceGap, FailureProgressEvidence, UnverifiedGuestDiagnostic,
@@ -3662,7 +3671,13 @@ fn ensure_approval(
                     .map_err(|_| RunnerError::ApprovalBinding)?;
                 if msi.scenario.is_current_user_capture() {
                     let expected = preparation::msi_trust_delta(msi);
-                    if plan.trust_deltas.iter().filter(|delta| delta.as_str() == expected.as_str()).count() != 1 {
+                    if plan
+                        .trust_deltas
+                        .iter()
+                        .filter(|delta| delta.as_str() == expected.as_str())
+                        .count()
+                        != 1
+                    {
                         return Err(RunnerError::ApprovalBinding);
                     }
                 }
