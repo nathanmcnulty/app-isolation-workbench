@@ -367,16 +367,15 @@ fn export_verified_msi_capture(
         destination_parent,
         destination_leaf,
     )?;
-    if let Some(expected) = entrypoint_architecture {
-        if source
+    if let Some(expected) = entrypoint_architecture
+        && source
             .execution_architecture(&entrypoint_relative_path)
             .map_err(rejected)?
             != expected
-        {
-            return Err(rejected(
-                "exported selected executable architecture differs",
-            ));
-        }
+    {
+        return Err(rejected(
+            "exported selected executable architecture differs",
+        ));
     }
     let manifest = source.manifest();
     source.revalidate().map_err(rejected)?;

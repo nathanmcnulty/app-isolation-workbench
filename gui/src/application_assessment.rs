@@ -3060,7 +3060,7 @@ mod tests {
                 observed.architectures.get(entry),
                 Some(&aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86)
             );
-            let project = author_operator_session_for_mode(
+            let project = aiw_admin_workflow::guided_assessment::author_operator_session_for_mode(
                 &source_path,
                 PortableKind::Folder,
                 pin,
