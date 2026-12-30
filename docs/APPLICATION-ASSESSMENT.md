@@ -800,6 +800,9 @@ exact executable in place as a fresh ordinary user, not from a portable export.
 For machine scope, that user is distinct from the installer administrator; for
 current-user scope, both roots use the same measured ordinary user, interactive
 session and logon identity in the new Sandbox, with no elevation fallback.
+The ordinary Medium-integrity broker and installer share that account and
+logon: held root, image, token, session and job observations are not tamper-proof
+isolation against hostile processes running under the same account.
 Use the application's window and
 close normally. The result distinguishes installer exit/job observations from
 the installed application's root token, window, natural exit and owned-job
