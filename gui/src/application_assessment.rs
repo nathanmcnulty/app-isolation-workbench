@@ -1757,12 +1757,7 @@ mod tests {
         let fixture: NativeExeInstallCaptureFixture =
             serde_json::from_slice(&fs::read(fixture_path).unwrap()).unwrap();
         assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
-        let installer =
-            aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
-                &fixture.installer,
-                aiw_provider_wsb::MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES,
-            )
-            .unwrap();
+        let installer = aiw_runner::hold_exe_install_capture_source(&fixture.installer).unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
         drop(installer);
         let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
