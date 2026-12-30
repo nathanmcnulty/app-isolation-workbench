@@ -7,7 +7,7 @@ use aiw_provider_wsb::{
     WindowsSandboxCompletionVerification,
     exe_install_capture::{
         ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallCaptureScope,
-        verify_exe_install_capture_evidence,
+        InstalledExeOperatorContract, verify_exe_install_capture_evidence,
     },
 };
 
@@ -27,6 +27,8 @@ pub struct WsbExeInstallCaptureReport {
     pub requested_root_relative_path: String,
     pub requested_arguments: Vec<String>,
     pub requested_timeout_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_operator: Option<InstalledExeOperatorContract>,
     pub download_metadata_archived: bool,
     pub evidence_status: String,
     pub recorded_cleanup_verified: Option<bool>,
@@ -64,7 +66,7 @@ pub(crate) fn hold_output(
     request: &ExeInstallCaptureGuestRequest,
 ) -> Result<Vec<aiw_windows_platform::HeldApplicationFile>, RunnerError> {
     let mut files = installed_payload::hold_capture_result(output)?;
-    if read_observation(output, request)?.passed() {
+    if read_observation(output, request)?.passed() && !request.capture.is_installed_operator() {
         installed_payload::hold_capture_archive(output, &mut files)?;
     }
     Ok(files)
@@ -79,7 +81,7 @@ pub(crate) fn verify_completion(
     request: &ExeInstallCaptureGuestRequest,
 ) -> Result<WindowsSandboxCompletionVerification, RunnerError> {
     let mut expectation = expectation.clone();
-    if read_observation(output, request)?.passed() {
+    if read_observation(output, request)?.passed() && !request.capture.is_installed_operator() {
         expectation.artifacts.push(CompletionArtifactExpectation {
             path: INSTALLED_CAPTURE_ARCHIVE_LEAF.into(),
             role: aiw_evidence::ArtifactRole::ScenarioResults,
@@ -127,9 +129,13 @@ pub fn report_windows_sandbox_exe_install_capture(
     project: &Project,
     expected_agent: &str,
 ) -> Result<WsbExeInstallCaptureReport, RunnerError> {
-    with_bound_report(root, run_id, project, expected_agent, |report, _, _| {
-        Ok(report)
-    })
+    with_bound_report(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        |report, _, _, _, _| Ok(report),
+    )
 }
 
 #[cfg(windows)]
@@ -142,6 +148,8 @@ fn with_bound_report<T>(
         WsbExeInstallCaptureReport,
         &aiw_windows_platform::HeldRunWorkspace,
         &[aiw_windows_platform::HeldApplicationFile],
+        &WsbExeInstallCapture,
+        &Path,
     ) -> Result<T, RunnerError>,
 ) -> Result<T, RunnerError> {
     let retained =
@@ -175,7 +183,14 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: if request.capture.scope.is_current_user() { "aiw.dev/wsb-exe-install-capture-report/v2" } else { "aiw.dev/wsb-exe-install-capture-report/v1" }.into(),
+        schema_version: if request.capture.is_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-report/v3"
+        } else if request.capture.scope.is_current_user() {
+            "aiw.dev/wsb-exe-install-capture-report/v2"
+        } else {
+            "aiw.dev/wsb-exe-install-capture-report/v1"
+        }
+        .into(),
         run_id: run_id.into(),
         project_revision_sha256: request.project_revision_sha256.clone(),
         installer_sha256: request.capture.installer_sha256.clone(),
@@ -183,24 +198,42 @@ fn with_bound_report<T>(
         requested_root_relative_path: request.capture.root_relative_path.clone(),
         requested_arguments: request.capture.arguments.clone(),
         requested_timeout_seconds: request.capture.timeout_seconds,
+        requested_operator: request.capture.operator.clone(),
         download_metadata_archived: matches!(
             &capture.intake_receipt,
             preparation::application_assessment::AssessmentIntakeReceipt::Exe(receipt)
                 if receipt.download_metadata_archive.is_some()
         ),
-        evidence_status: if retained.has_transaction() { "incompletePublication" } else { "notRun" }.into(),
+        evidence_status: if retained.has_transaction() {
+            "incompletePublication"
+        } else {
+            "notRun"
+        }
+        .into(),
         recorded_cleanup_verified: cleanup,
         recorded_outcome: terminal.map(|result| result.outcome),
-        receipt_sha256: None, evidence_root_hash: None, observation: None,
+        receipt_sha256: None,
+        evidence_root_hash: None,
+        observation: None,
         limitations: vec![
-            if request.capture.scope.is_current_user() {
+            if request.capture.is_installed_operator() {
+                "Receipt-bound fresh machine installer and selected installed application root observations. The reviewed new Program Files subtree was remeasured; only the exact prior selected image was launched, as a fresh ordinary user. No captured ZIP was used or published.".into()
+            } else if request.capture.scope.is_current_user() {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh subtree in the measured ordinary user's LocalAppData Programs directory is in capture scope; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh Program Files subtree was captured; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             },
-            "AIW does not separately launch captured executables; installer child behavior beyond owned-job completion is unmeasured. Reassess exported files as a portable candidate; this is not an installer conversion or isolation verdict.".into(),
+            if request.capture.is_installed_operator() {
+                "Installer and application root lifecycles and owned-job completion are measured separately; outside-job processes, services, drivers, registry dependencies, operator task completion, and general compatibility or isolation are not established. The original capture remains independently exportable.".into()
+            } else {
+                "AIW does not separately launch captured executables; installer child behavior beyond owned-job completion is unmeasured. Reassess exported files as a portable candidate; this is not an installer conversion or isolation verdict.".into()
+            },
             "Sandbox cleanup is historical and does not inspect the current provider.".into(),
-            "Allowlisted download metadata, when present, is archived under protected host custody; only the separately staged exact ordinary EXE bytes are mapped into the guest.".into(),
+            if request.capture.is_installed_operator() {
+                "This fresh review uses only the exact retained ordinary installer stream. Original download metadata, if archived, remains bound to the earlier capture receipt; it was not transferred or remeasured.".into()
+            } else {
+                "Allowlisted download metadata, when present, is archived under protected host custody; only the separately staged exact ordinary EXE bytes are mapped into the guest.".into()
+            },
         ],
     };
     let mut custody = Vec::new();
@@ -240,7 +273,13 @@ fn with_bound_report<T>(
         retained.revalidate()
     };
     revalidate()?;
-    let value = use_report(report, &retained.held, &custody)?;
+    let value = use_report(
+        report,
+        &retained.held,
+        &custody,
+        capture,
+        retained.agent_file.final_path(),
+    )?;
     revalidate()?;
     Ok(value)
 }
@@ -263,8 +302,9 @@ pub fn export_verified_exe_captured_payload(
         run_id,
         project,
         expected_agent,
-        |report, held, custody| {
-            if report.recorded_cleanup_verified != Some(true)
+        |report, held, custody, _, _| {
+            if report.requested_operator.is_some()
+                || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(expected_receipt_sha256)
                 || report.evidence_root_hash.as_deref() != Some(expected_evidence_root_hash)
             {
@@ -314,6 +354,124 @@ pub fn export_verified_exe_captured_payload(
     )
 }
 
+/// Create the reviewed project description from the exact prior installer
+/// project; no installed entry point is declared as an installer entry point.
+#[cfg(any(windows, test))]
+pub fn installed_exe_operator_project(
+    project: &Project,
+    task: &str,
+) -> Result<Project, RunnerError> {
+    if task.trim().is_empty()
+        || task.trim() != task
+        || task.len() > 512
+        || task.chars().any(char::is_control)
+    {
+        return Err(RunnerError::Preparation(
+            "Choose one bounded operator task.".into(),
+        ));
+    }
+    let mut result = project.clone();
+    let [scenario] = result.scenarios.as_mut_slice() else {
+        return Err(RunnerError::ApprovalBinding);
+    };
+    if !matches!(
+        scenario.steps.as_slice(),
+        [aiw_schema::ScenarioStep::Install]
+    ) {
+        return Err(RunnerError::ApprovalBinding);
+    }
+    scenario.description = format!(
+        "Repeat reviewed machine installation, then use the verified installed executable as an ordinary user: {task}"
+    );
+    scenario
+        .steps
+        .push(aiw_schema::ScenarioStep::OperatorCheckpoint {
+            prompt: task.into(),
+        });
+    Ok(result)
+}
+
+#[cfg(windows)]
+pub struct WsbInstalledExeOperatorPrepareInput<'a> {
+    pub workspace: &'a Path,
+    pub run_id: &'a str,
+    pub project: &'a Project,
+    pub expected_agent: &'a str,
+    pub receipt_sha256: &'a str,
+    pub evidence_root_hash: &'a str,
+    pub selected_entrypoint: &'a str,
+    pub task: &'a str,
+    pub arguments: &'a [String],
+    pub window_wait_seconds: u32,
+    pub operator_session_seconds: u32,
+    pub workspace_parent: &'a Path,
+    pub new_run_id: &'a str,
+    pub new_project: &'a Project,
+    pub created_at: &'a str,
+}
+
+/// Prepare from the verified retained machine capture, holding its exact
+/// original and separately staged installer, closed output, project and
+/// enrolled guest agent during the fresh preparation. Never launch the ZIP
+/// or treat caller-provided prior pins as evidence.
+#[cfg(windows)]
+pub fn prepare_verified_installed_exe_operator(
+    input: WsbInstalledExeOperatorPrepareInput<'_>,
+) -> Result<(PreparedWsbArtifacts, bool), RunnerError> {
+    with_bound_report(
+        input.workspace,
+        input.run_id,
+        input.project,
+        input.expected_agent,
+        |report, _, _, capture, agent| {
+            if capture.compiled.scope.is_current_user()
+                || capture.compiled.is_installed_operator()
+                || report.recorded_cleanup_verified != Some(true)
+                || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
+                || report.evidence_root_hash.as_deref() != Some(input.evidence_root_hash)
+                || report.evidence_status != "receiptBound"
+                || input.new_run_id == input.run_id
+                || &installed_exe_operator_project(input.project, input.task)? != input.new_project
+            {
+                return Err(RunnerError::ApprovalBinding);
+            }
+            let observed = report
+                .observation
+                .as_ref()
+                .filter(|o| o.passed())
+                .ok_or(RunnerError::ApprovalBinding)?;
+            let selected = observed
+                .candidates
+                .iter()
+                .find(|c| c.relative_path == input.selected_entrypoint)
+                .ok_or(RunnerError::ApprovalBinding)?
+                .clone();
+            let contract = InstalledExeOperatorContract {
+                source_run_id: report.run_id.clone(),
+                source_receipt_sha256: input.receipt_sha256.into(),
+                source_evidence_root_hash: input.evidence_root_hash.into(),
+                selected,
+                task: input.task.into(),
+                arguments: input.arguments.to_vec(),
+                window_wait_seconds: input.window_wait_seconds,
+                operator_session_seconds: input.operator_session_seconds,
+            };
+            let prepared = preparation::exe_install_capture::prepare_windows_sandbox_exe_install_capture_operation(
+                input.workspace_parent, input.new_run_id, input.new_project,
+                agent, input.expected_agent, input.created_at,
+                preparation::WsbExeInstallCapturePreparationInput {
+                    source: Path::new(&capture.staged.file.final_path),
+                    scenario_id: &capture.scenario_id,
+                    root_relative_path: &capture.compiled.root_relative_path,
+                    timeout_seconds: capture.compiled.timeout_seconds,
+                    scope: capture.compiled.scope,
+                },
+                Some(contract),
+            ).map_err(|e| RunnerError::Preparation(e.to_string()))?;
+            Ok((prepared, report.download_metadata_archived))
+        },
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +487,7 @@ mod tests {
             requested_root_relative_path: "Vendor".into(),
             requested_arguments: vec![],
             requested_timeout_seconds: 30,
+            requested_operator: None,
             download_metadata_archived: false,
             evidence_status: "notRun".into(),
             recorded_cleanup_verified: None,

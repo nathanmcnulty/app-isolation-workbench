@@ -132,7 +132,9 @@ mod installed_payload;
 pub use exe_install_capture_report::WsbExeInstallCaptureReport;
 #[cfg(windows)]
 pub use exe_install_capture_report::{
-    export_verified_exe_captured_payload, report_windows_sandbox_exe_install_capture,
+    WsbInstalledExeOperatorPrepareInput, export_verified_exe_captured_payload,
+    installed_exe_operator_project, prepare_verified_installed_exe_operator,
+    report_windows_sandbox_exe_install_capture,
 };
 pub use installed_payload::WsbInstalledPayloadSource;
 mod msi_capture;
@@ -3517,6 +3519,7 @@ fn ensure_approval(
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
             current_user,
+            installed_operator,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3528,6 +3531,7 @@ fn ensure_approval(
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
         if *current_user != capture.compiled.scope.is_current_user()
+            || *installed_operator != capture.compiled.is_installed_operator()
             || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
@@ -3537,7 +3541,11 @@ fn ensure_approval(
                 .trust_deltas
                 .iter()
                 .filter(|v| {
-                    v.as_str() == aiw_orchestrator::exe_install_capture_trust_delta(*current_user)
+                    v.as_str()
+                        == aiw_orchestrator::exe_install_capture_operation_trust_delta(
+                            *current_user,
+                            *installed_operator,
+                        )
                 })
                 .count()
                 != 1

@@ -199,7 +199,7 @@ pub fn verify_reviewed_msi_capture_completion(
     if !scenario.is_reviewed_capture() || scenario.validate().is_err() {
         return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
     }
-    verify_installed_capture_completion(output_root.as_ref(), expectation, false)
+    verify_installed_capture_completion(output_root.as_ref(), expectation, false, false)
 }
 
 /// Current-user and machine MSI captures share the same closed successful
@@ -213,7 +213,7 @@ pub fn verify_msi_capture_completion(
     if !scenario.is_capture() || scenario.validate().is_err() {
         return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
     }
-    verify_installed_capture_completion(output_root.as_ref(), expectation, false)
+    verify_installed_capture_completion(output_root.as_ref(), expectation, false, false)
 }
 /// EXE installer capture can produce a closed two-artifact failed attempt or
 /// the same closed successful three-artifact payload roster as machine MSI.
@@ -226,13 +226,19 @@ pub fn verify_exe_install_capture_completion(
     if capture.validate().is_err() {
         return Err(WindowsSandboxCompletionError::InvalidReviewedExeCapturePolicy);
     }
-    verify_installed_capture_completion(output_root.as_ref(), expectation, true)
+    verify_installed_capture_completion(
+        output_root.as_ref(),
+        expectation,
+        true,
+        capture.is_installed_operator(),
+    )
 }
 
 fn verify_installed_capture_completion(
     output_root: &Path,
     expectation: &WindowsSandboxCompletionExpectation,
     allow_failure: bool,
+    installed_operator: bool,
 ) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
     let policy_error = || {
         if allow_failure {
@@ -266,6 +272,7 @@ fn verify_installed_capture_completion(
     if expectation.receipt_path != "completion.json"
         || expectation.evidence_log_path != "evidence.jsonl"
         || (!allow_failure && !success_roster)
+        || (installed_operator && success_roster)
         || expectation.artifacts.len() != count
         || !roster[..count].iter().all(|(path, role, media, maximum)| {
             expectation.artifacts.iter().any(|artifact| {
@@ -284,7 +291,7 @@ fn verify_installed_capture_completion(
         .iter()
         .find(|artifact| artifact.path == crate::INSTALLED_CAPTURE_ARCHIVE_LEAF);
     let result = verify_completion_receipt_inner(output_root, expectation, archive)?;
-    if result.successful != success_roster {
+    if !installed_operator && result.successful != success_roster {
         return Err(policy_error());
     }
     Ok(result)
@@ -1007,6 +1014,7 @@ mod tests {
     fn exe_install_capture_completion_requires_exact_success_or_failed_attempt_roster() {
         let (root, mut expectation, mut receipt) = fixture();
         let capture = crate::exe_install_capture::tests::fixture_capture();
+        let installed_operator = crate::exe_install_capture::tests::fixture_installed_operator();
         expectation.artifacts[0].maximum_bytes = crate::MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES;
         let result = b"{\"synthetic\":true}";
         fs::write(root.0.join("scenario-result.json"), result).unwrap();
@@ -1042,6 +1050,11 @@ mod tests {
         )
         .unwrap();
         assert!(verify_exe_install_capture_completion(&root.0, &expectation, &capture).is_err());
+        assert!(
+            verify_exe_install_capture_completion(&root.0, &expectation, &installed_operator)
+                .unwrap()
+                .successful
+        );
         let archive = b"opaque synthetic archive bytes";
         fs::write(root.0.join(crate::INSTALLED_CAPTURE_ARCHIVE_LEAF), archive).unwrap();
         expectation.artifacts.push(CompletionArtifactExpectation {
@@ -1067,6 +1080,10 @@ mod tests {
             verify_exe_install_capture_completion(&root.0, &expectation, &capture)
                 .unwrap()
                 .successful
+        );
+        assert!(
+            verify_exe_install_capture_completion(&root.0, &expectation, &installed_operator)
+                .is_err()
         );
         assert!(verify_completion_receipt(&root.0, &expectation).is_err());
         receipt.status = CompletionStatus::Failed;

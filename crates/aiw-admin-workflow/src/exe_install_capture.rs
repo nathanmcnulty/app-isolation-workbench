@@ -118,3 +118,102 @@ pub fn prepare_new_exe_install_capture(
         project: project_path,
     })
 }
+
+/// A new reviewed installed-context test derived only from a receipt-bound
+/// eligible machine capture. The prior source and enrolled agent are reused
+/// under held custody rather than asking the operator to find them again.
+pub struct InstalledExeOperatorPrepareInput<'a> {
+    pub workspace: &'a Path,
+    pub run_id: &'a str,
+    pub project: &'a Project,
+    pub guest_agent_sha256: &'a str,
+    pub receipt_sha256: &'a str,
+    pub evidence_root_hash: &'a str,
+    pub selected_entrypoint: &'a str,
+    pub task: &'a str,
+    pub arguments: &'a [String],
+    pub window_wait_seconds: u32,
+    pub operator_session_seconds: u32,
+    pub evidence_parent: &'a Path,
+    pub operator: &'a str,
+}
+
+pub fn prepare_installed_exe_operator(
+    input: InstalledExeOperatorPrepareInput<'_>,
+) -> Result<PreparedExeInstallCapture> {
+    if input.operator.trim().is_empty() || !valid_sha256(input.guest_agent_sha256) {
+        bail!("Enter the operator identity and independently enrolled guest-agent SHA-256.");
+    }
+    let task = input.task.trim();
+    let project = aiw_runner::installed_exe_operator_project(input.project, task)?;
+    let run_id = format!("exe-installed-operator-{}", nonce());
+    let root = CreatedWorkspaceDirectory::create_protected(input.evidence_parent, &run_id)?;
+    let evidence_root = root.final_path().to_path_buf();
+    let project_path = evidence_root.join("project.json");
+    {
+        let mut file = root.create_file_new("project.json")?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &project)?;
+        file.as_file_mut().sync_all()?;
+    }
+    root.revalidate()?;
+    drop(root);
+    let (prepared, prior_download_metadata_archived) =
+        aiw_runner::prepare_verified_installed_exe_operator(
+            aiw_runner::WsbInstalledExeOperatorPrepareInput {
+                workspace: input.workspace,
+                run_id: input.run_id,
+                project: input.project,
+                expected_agent: input.guest_agent_sha256,
+                receipt_sha256: input.receipt_sha256,
+                evidence_root_hash: input.evidence_root_hash,
+                selected_entrypoint: input.selected_entrypoint,
+                task,
+                arguments: input.arguments,
+                window_wait_seconds: input.window_wait_seconds,
+                operator_session_seconds: input.operator_session_seconds,
+                workspace_parent: &evidence_root,
+                new_run_id: &run_id,
+                new_project: &project,
+                created_at: &now_rfc3339(),
+            },
+        )?;
+    let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
+    aiw_runner::import_windows_sandbox_preparation(
+        &workspace,
+        &project,
+        input.guest_agent_sha256,
+        &now_rfc3339(),
+    )?;
+    let capture = &prepared
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .ok_or_else(|| anyhow!("Prepared installed-context assessment is missing."))?
+        .compiled;
+    if !capture.is_installed_operator() {
+        bail!("Fresh review did not bind an installed-context assessment.");
+    }
+    let recipe = serde_json::json!({
+        "schemaVersion":"aiw.dev/exe-installed-operator-review/v0alpha1",
+        "capture":capture,"guestAgentSha256":input.guest_agent_sha256,
+        "downloadMetadataArchived":false,
+        "priorDownloadMetadataArchived":prior_download_metadata_archived,
+        "mappings":prepared.wsb_plan.mappings,
+    });
+    let review = ApprovalReview {
+        run_id,
+        workspace,
+        evidence_root,
+        recipe,
+        proposed_approval: ApprovalRecord::for_plan(
+            &prepared.run_plan,
+            input.operator.trim(),
+            prepared.receipt.created_at,
+        )?,
+        plan: prepared.run_plan,
+    };
+    Ok(PreparedExeInstallCapture {
+        review,
+        project: project_path,
+    })
+}

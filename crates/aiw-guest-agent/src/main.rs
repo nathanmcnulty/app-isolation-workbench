@@ -1464,7 +1464,11 @@ fn read_request(path: &Path) -> Result<GuestRequest> {
         Some(aiw_provider_wsb::assessment_request::APPLICATION_ASSESSMENT_REQUEST_SCHEMA) => {
             bail!("application assessment requires its exact fixed request path")
         }
-        Some(aiw_provider_wsb::exe_install_capture::EXE_INSTALL_CAPTURE_REQUEST_SCHEMA) => {
+        Some(
+            aiw_provider_wsb::exe_install_capture::EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            | aiw_provider_wsb::exe_install_capture::CURRENT_USER_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            | aiw_provider_wsb::exe_install_capture::INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+        ) => {
             bail!("EXE installer capture requires its exact fixed request path")
         }
         Some(aiw_provider_wsb::sevenzip::SEVENZIP_REQUEST_SCHEMA) => serde_json::from_value(value)
