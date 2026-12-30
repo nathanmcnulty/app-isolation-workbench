@@ -12,6 +12,7 @@ fn main() {
             "preview_application_assessment",
             "export_portable_replay",
             "prepare_application_assessment",
+            "prepare_portable_operator_session",
             "prepare_portable_replay",
             "prepare_msi_replay",
             "prepare_new_msi",

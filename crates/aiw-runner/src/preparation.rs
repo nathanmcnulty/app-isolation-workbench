@@ -18,6 +18,12 @@ pub use application_assessment::{
     AssessmentIntakeReceipt, WsbApplicationAssessment, WsbAssessmentInput,
     build_wsb_application_assessment_preparation,
 };
+pub(crate) mod portable_operator;
+pub use portable_operator::WsbPortableOperatorSession;
+#[cfg(windows)]
+pub use portable_operator::{
+    WsbPortableOperatorPreparationInput, prepare_windows_sandbox_portable_operator_session,
+};
 pub(crate) mod paired;
 pub(crate) mod sevenzip;
 #[cfg(windows)]
@@ -271,6 +277,8 @@ pub struct WsbPreparationReceipt {
     pub seven_zip: Option<WsbSevenZipAssessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_assessment: Option<WsbApplicationAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_operator_session: Option<WsbPortableOperatorSession>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -496,6 +504,8 @@ impl WsbPreparationReceipt {
             .is_some_and(|msi| msi.scenario.uses_generic_installer());
         let expected_schema = if install_discovery {
             INSTALL_DISCOVERY_PREPARATION
+        } else if self.portable_operator_session.is_some() {
+            portable_operator::PORTABLE_OPERATOR_PREPARATION_SCHEMA
         } else if self.application_assessment.is_some() {
             if historical
                 && matches!(
@@ -548,6 +558,7 @@ impl WsbPreparationReceipt {
             self.paired_controls.is_some(),
             self.seven_zip.is_some(),
             self.application_assessment.is_some(),
+            self.portable_operator_session.is_some(),
         ]
         .iter()
         .filter(|v| **v)
@@ -567,9 +578,12 @@ impl WsbPreparationReceipt {
             || (deferred
                 && self.paired_controls.is_none()
                 && self.seven_zip.is_none()
-                && self.application_assessment.is_none())
+                && self.application_assessment.is_none()
+                && self.portable_operator_session.is_none())
             || (self.seven_zip.is_some() && !deferred)
             || (self.application_assessment.is_some() && !deferred)
+            || (self.portable_operator_session.is_some()
+                && (!deferred || self.host_os_version.is_none()))
             || (self.application_assessment.is_some() && self.host_os_version.is_none())
             || self.wsb_plan_relative_path != WSB_PLAN_FILE
             || self.run_plan_relative_path != RUN_PLAN_FILE
@@ -642,6 +656,7 @@ impl WsbPreparationReceipt {
         }
         let historical_static_baseline = deferred
             && self.application_assessment.is_none()
+            && self.portable_operator_session.is_none()
             && self.provider_protocol.cli_version == HISTORICAL_CLI_VERSION;
         let historical_generic_v1 = historical
             && self.schema_version == application_assessment::HISTORICAL_APPLICATION_PREPARATION_V1;
@@ -655,6 +670,9 @@ impl WsbPreparationReceipt {
                 "preparation protocol differs from the recorded provider or Store package version"
                     .into(),
             ));
+        }
+        if let Some(operator) = &self.portable_operator_session {
+            operator.validate(&self.workspace)?;
         }
         if let Some(assessment) = &self.application_assessment {
             assessment.validate(&self.workspace)?;
@@ -721,6 +739,9 @@ impl PreparedWsbArtifacts {
             self.receipt.validate_historical()?;
         } else {
             self.receipt.validate()?;
+        }
+        if self.receipt.portable_operator_session.is_some() {
+            return portable_operator::validate_operator_artifacts(self);
         }
         if self.receipt.application_assessment.is_some() {
             return application_assessment::validate_application_artifacts(self, historical);
@@ -1103,6 +1124,7 @@ fn build_preparation_identity(
         paired_controls: None,
         seven_zip: None,
         application_assessment: None,
+        portable_operator_session: None,
     };
     let artifacts = PreparedWsbArtifacts {
         run_plan,
@@ -2101,6 +2123,7 @@ pub(crate) struct HeldVerifiedWsbPreparation {
         aiw_windows_platform::HeldApplicationFile,
     )>,
     held_assessment: Option<application_assessment::HeldApplicationAssessmentFiles>,
+    held_portable_operator: Option<application_assessment::HeldAssessmentIntake>,
     workspace: aiw_windows_platform::HeldRunWorkspace,
 }
 
@@ -2116,6 +2139,9 @@ impl HeldVerifiedWsbPreparation {
             .map_err(|error| WsbPreparationError::Workspace(error.to_string()))?;
         ensure_empty_directory(&self.workspace.output_path())?;
         paired::require_receipt_tools(&self.workspace.tools_path(), &self.artifacts.receipt)?;
+        if let Some(intake) = &self.held_portable_operator {
+            intake.revalidate()?;
+        }
         if let Some(assessment) = &self.held_assessment {
             assessment.revalidate()?;
         }
@@ -2266,7 +2292,8 @@ fn open_verified_preparation_with_inspector(
             || receipt.bambu.is_some()
             || receipt.paired_controls.is_some()
             || receipt.seven_zip.is_some()
-            || receipt.application_assessment.is_some())
+            || receipt.application_assessment.is_some()
+            || receipt.portable_operator_session.is_some())
     {
         return Err(WsbPreparationError::Contract(
             "discard requires the fixed golden-probe workspace shape".to_owned(),
@@ -2453,6 +2480,9 @@ fn open_verified_preparation_with_inspector(
         receipt,
     };
     observed.validate()?;
+    if let Some(operator) = &observed.receipt.portable_operator_session {
+        operator.validate_project(project)?;
+    }
     if let Some(assessment) = &observed.receipt.application_assessment {
         assessment.validate_project(project)?;
     }
@@ -2471,6 +2501,7 @@ fn open_verified_preparation_with_inspector(
         || observed.receipt.paired_controls.is_some()
         || observed.receipt.seven_zip.is_some()
         || observed.receipt.application_assessment.is_some()
+        || observed.receipt.portable_operator_session.is_some()
     {
         let identity = inspector
             .static_identity()
@@ -2498,6 +2529,12 @@ fn open_verified_preparation_with_inspector(
     } else {
         None
     };
+    let held_portable_operator = observed
+        .receipt
+        .portable_operator_session
+        .as_ref()
+        .map(|v| application_assessment::HeldAssessmentIntake::open(&v.intake_receipt))
+        .transpose()?;
     let mut held = HeldVerifiedWsbPreparation {
         artifacts: observed,
         receipt_file,
@@ -2508,6 +2545,7 @@ fn open_verified_preparation_with_inspector(
         held_controls,
         held_document,
         held_assessment,
+        held_portable_operator,
         workspace,
     };
     held.revalidate(state)?;
@@ -2639,7 +2677,9 @@ fn import_preparation_with_inspector(
     )?;
     let run_id = held.artifacts.receipt.run_id.clone();
     let receipt = WsbPlanningImportReceipt {
-        schema_version: if held.artifacts.receipt.application_assessment.is_some() {
+        schema_version: if held.artifacts.receipt.portable_operator_session.is_some() {
+            aiw_orchestrator::WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA
+        } else if held.artifacts.receipt.application_assessment.is_some() {
             aiw_orchestrator::WSB_APPLICATION_ASSESSMENT_IMPORT_SCHEMA
         } else if held.artifacts.receipt.seven_zip.is_some() {
             aiw_orchestrator::WSB_SEVENZIP_IMPORT_SCHEMA
@@ -3242,6 +3282,11 @@ fn read_preparation_receipt(
 
 #[cfg(windows)]
 fn preparation_receipt_limit(receipt: &WsbPreparationReceipt) -> u64 {
+    if receipt.portable_operator_session.is_some()
+        && receipt.schema_version == portable_operator::PORTABLE_OPERATOR_PREPARATION_SCHEMA
+    {
+        return MAX_GENERIC_PREPARATION_RECEIPT_BYTES;
+    }
     if receipt.application_assessment.is_some()
         && receipt.msi.is_none()
         && receipt.bambu.is_none()
@@ -3401,7 +3446,9 @@ fn require_workspace_for_receipt(
     state: PreparationWorkspaceState,
     receipt: &WsbPreparationReceipt,
 ) -> Result<(), WsbPreparationError> {
-    if receipt.application_assessment.is_some() {
+    if receipt.portable_operator_session.is_some() {
+        portable_operator::require_operator_workspace(root, state)
+    } else if receipt.application_assessment.is_some() {
         application_assessment::require_application_workspace(root, state)
     } else {
         require_workspace_allowlist(root, state)

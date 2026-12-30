@@ -10,6 +10,15 @@
 //! script, URL, or arbitrary policy API.
 
 mod application_report;
+mod portable_operator_report;
+pub use portable_operator_report::WsbPortableOperatorSessionReport;
+#[cfg(windows)]
+pub use portable_operator_report::report_windows_sandbox_portable_operator_session;
+pub use preparation::WsbPortableOperatorSession;
+#[cfg(windows)]
+pub use preparation::{
+    WsbPortableOperatorPreparationInput, prepare_windows_sandbox_portable_operator_session,
+};
 #[cfg(windows)]
 mod assessment_channel_host;
 #[cfg(all(windows, feature = "offline-rehearsal"))]
@@ -221,11 +230,16 @@ pub struct WsbGoldenProbeStart {
     pub seven_zip: Option<preparation::WsbSevenZipAssessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_assessment: Option<WsbApplicationAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_operator_session: Option<WsbPortableOperatorSession>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WsbGoldenProbeExecution {
+    #[serde(skip)]
+    operator_observation:
+        Option<Box<aiw_provider_wsb::operator_execution::OperatorSessionObservation>>,
     #[serde(skip)]
     application_observation:
         Option<Box<aiw_provider_wsb::assessment_evidence::VerifiedAssessmentEvidence>>,
@@ -297,12 +311,20 @@ pub struct WsbImportedMsiExecution {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WsbApprovedExecution {
+    PortableOperatorSession(Box<WsbPortableOperatorSessionExecution>),
     ApplicationAssessment(Box<WsbApplicationAssessmentExecution>),
     SevenZip(Box<WsbSevenZipExecution>),
     GoldenProbe(WsbGoldenProbeExecution),
     PairedControls(Box<WsbPairedControlExecution>),
     ImportedMsi(WsbImportedMsiExecution),
     ImportedBambu(Box<WsbBambuExecution>),
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbPortableOperatorSessionExecution {
+    pub lifecycle: WsbGoldenProbeExecution,
+    pub observation: aiw_provider_wsb::operator_execution::OperatorSessionObservation,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -911,6 +933,14 @@ fn execute_wsb_golden_probe_with_channel(
     } else {
         None
     };
+    #[cfg(windows)]
+    let operator_output_custody = if request.portable_operator_session.is_some() {
+        Some(finish_cleaned_attempt(layout, || {
+            portable_operator_report::hold_operator_output(&context.output_root)
+        })?)
+    } else {
+        None
+    };
     let authenticated_verification = {
         #[cfg(windows)]
         {
@@ -935,6 +965,7 @@ fn execute_wsb_golden_probe_with_channel(
                     context.guest_request,
                     ExecutionGuestRequest::SevenZip(_)
                         | ExecutionGuestRequest::ApplicationAssessment(_)
+                        | ExecutionGuestRequest::PortableOperatorSession(_)
                 ) =>
         {
             value
@@ -977,6 +1008,18 @@ fn execute_wsb_golden_probe_with_channel(
         record_terminal_failure(layout, RunnerError::Cancelled)?;
         return Err(RunnerError::Cancelled);
     }
+    let operator_observation =
+        if let ExecutionGuestRequest::PortableOperatorSession(expected) = &context.guest_request {
+            Some(finish_cleaned_attempt(layout, || {
+                portable_operator_report::verify_operator_output(
+                    &context.output_root,
+                    expected,
+                    &verification,
+                )
+            })?)
+        } else {
+            None
+        };
     let seven_zip_observation =
         if let ExecutionGuestRequest::SevenZip(expected) = &context.guest_request {
             let verified = (|| {
@@ -1144,6 +1187,7 @@ fn execute_wsb_golden_probe_with_channel(
                 )
             }
             ExecutionGuestRequest::ApplicationAssessment(_)
+            | ExecutionGuestRequest::PortableOperatorSession(_)
             | ExecutionGuestRequest::Golden(_)
             | ExecutionGuestRequest::ImportedBambu(_)
             | ExecutionGuestRequest::PairedControls(_)
@@ -1179,13 +1223,30 @@ fn execute_wsb_golden_probe_with_channel(
             Ok(())
         })?;
     }
+    #[cfg(windows)]
+    if let Some(files) = &operator_output_custody {
+        finish_cleaned_attempt(layout, || {
+            for file in files {
+                file.revalidate().map_err(|_| RunnerError::Drift)?;
+            }
+            Ok(())
+        })?;
+    }
     let result = RunResult::new(
         context.plan.run_id.clone(),
-        RunOutcome::InsufficientEvidence,
+        if operator_observation.as_ref().is_some_and(|v|!v.passed()) { RunOutcome::Failed } else { RunOutcome::InsufficientEvidence },
         "provider-time-not-trusted",
         Some(verification.evidence_root_hash.clone()),
         true,
-        "Approved Windows Sandbox lifecycle completed; containment conclusions require host-side process, token, trace, and canary evidence.",
+        if let Some(observation)=&operator_observation {
+            if observation.passed() {
+                "Portable operator session observed the reviewed ordinary-user application window, natural exit and cleanup; operator task success and isolation were not independently measured."
+            } else {
+                "Portable operator session ended with incomplete or failed observations; exact receipt-bound details are retained."
+            }
+        } else {
+            "Approved Windows Sandbox lifecycle completed; containment conclusions require host-side process, token, trace, and canary evidence."
+        },
     )
     .map_err(journal_error)?;
     layout.write_result(&result).map_err(journal_error)?;
@@ -1205,6 +1266,7 @@ fn execute_wsb_golden_probe_with_channel(
         paired_observation,
         seven_zip_observation,
         application_observation,
+        operator_observation,
         scenario,
         application_token,
         behavior,
@@ -1237,6 +1299,7 @@ pub fn start_approved_windows_sandbox_golden_probe(
     )? {
         WsbApprovedExecution::GoldenProbe(result) => Ok(result),
         WsbApprovedExecution::ApplicationAssessment(_)
+        | WsbApprovedExecution::PortableOperatorSession(_)
         | WsbApprovedExecution::ImportedMsi(_)
         | WsbApprovedExecution::ImportedBambu(_)
         | WsbApprovedExecution::PairedControls(_)
@@ -1362,7 +1425,8 @@ fn start_approved_windows_sandbox_inner(
         || artifacts.receipt.bambu.is_some()
         || artifacts.receipt.paired_controls.is_some()
         || artifacts.receipt.seven_zip.is_some()
-        || artifacts.receipt.application_assessment.is_some())
+        || artifacts.receipt.application_assessment.is_some()
+        || artifacts.receipt.portable_operator_session.is_some())
         && !allow_msi
     {
         return Err(RunnerError::ApprovalBinding);
@@ -1377,7 +1441,9 @@ fn start_approved_windows_sandbox_inner(
     }
 
     let request = WsbGoldenProbeStart {
-        schema_version: if artifacts.receipt.application_assessment.is_some() {
+        schema_version: if artifacts.receipt.portable_operator_session.is_some() {
+            "aiw.dev/wsb-portable-operator-session-start/v1"
+        } else if artifacts.receipt.application_assessment.is_some() {
             "aiw.dev/wsb-application-assessment-start/v0alpha2"
         } else if artifacts.receipt.seven_zip.is_some() {
             "aiw.dev/wsb-sevenzip-start/v0alpha1"
@@ -1404,6 +1470,7 @@ fn start_approved_windows_sandbox_inner(
         paired_controls: artifacts.receipt.paired_controls.clone(),
         seven_zip: artifacts.receipt.seven_zip.clone(),
         application_assessment: artifacts.receipt.application_assessment.clone(),
+        portable_operator_session: artifacts.receipt.portable_operator_session.clone(),
     };
     let approval = layout.read_approval().map_err(journal_error)?;
     if !matches!(
@@ -1478,6 +1545,18 @@ fn start_approved_windows_sandbox_inner(
             .as_mut()
             .map(|channel| channel as &mut dyn AuthenticatedAssessmentChannel),
     )?;
+    if request.portable_operator_session.is_some() {
+        let observation = *result
+            .operator_observation
+            .take()
+            .ok_or(RunnerError::Drift)?;
+        return Ok(WsbApprovedExecution::PortableOperatorSession(Box::new(
+            WsbPortableOperatorSessionExecution {
+                lifecycle: result,
+                observation,
+            },
+        )));
+    }
     if request.application_assessment.is_some() {
         let evidence = *result
             .application_observation
@@ -1835,6 +1914,7 @@ fn require_generic_recovery_approval(
         matches!(
             action,
             PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
         )
     }) {
         retained.plan.ensure_current().map_err(journal_error)?;
@@ -2171,7 +2251,22 @@ fn build_execution_context(
         return Err(RunnerError::Drift);
     }
     let mut descriptor_sha256 = None;
-    let guest_request = if let Some(assessment) = &request.application_assessment {
+    let guest_request = if let Some(operator) = &request.portable_operator_session {
+        operator
+            .validate(&request.workspace)
+            .map_err(|e| RunnerError::Preparation(e.to_string()))?;
+        ExecutionGuestRequest::PortableOperatorSession(Box::new(
+            aiw_provider_wsb::operator_execution::OperatorSessionGuestRequest::new(
+                &plan.run_id,
+                &session_id,
+                &rendered.sha256,
+                &request.guest_agent.sha256,
+                &plan.project_revision_hash,
+                operator.compiled.clone(),
+            )
+            .map_err(RunnerError::Preparation)?,
+        ))
+    } else if let Some(assessment) = &request.application_assessment {
         assessment
             .validate(&request.workspace)
             .map_err(|error| RunnerError::Preparation(error.to_string()))?;
@@ -2302,6 +2397,9 @@ fn build_execution_context(
     }
     if request.bambu.is_some() {
         add_bambu_artifact_expectation(&mut completion);
+    }
+    if request.portable_operator_session.is_some() {
+        portable_operator_report::configure_completion(&mut completion);
     }
     if request.application_assessment.is_some() {
         completion.artifacts[0].path = "assessment-result.json".into();
@@ -2922,8 +3020,18 @@ fn application_request_path(path: &Path, pending: bool) -> bool {
         .is_some_and(|actual| actual.eq_ignore_ascii_case(name))
 }
 
+fn operator_request_path(path: &Path, pending: bool) -> bool {
+    let name = if pending {
+        "operator-session-request.json.pending"
+    } else {
+        "operator-session-request.json"
+    };
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case(name))
+}
 fn request_artifact_limit(path: &Path, pending: bool) -> u64 {
-    if application_request_path(path, pending) {
+    if application_request_path(path, pending) || operator_request_path(path, pending) {
         aiw_provider_wsb::assessment_request::APPLICATION_ASSESSMENT_REQUEST_MAX_BYTES
     } else {
         64 * 1024
@@ -2936,6 +3044,8 @@ fn validate_request_family(
 ) -> Result<(), RunnerError> {
     if application_request_path(path, false)
         != matches!(request, ExecutionGuestRequest::ApplicationAssessment(_))
+        || operator_request_path(path, false)
+            != matches!(request, ExecutionGuestRequest::PortableOperatorSession(_))
     {
         return Err(RunnerError::Drift);
     }
@@ -3063,6 +3173,7 @@ struct GuestRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 enum ExecutionGuestRequest {
+    PortableOperatorSession(Box<aiw_provider_wsb::operator_execution::OperatorSessionGuestRequest>),
     ApplicationAssessment(
         Box<aiw_provider_wsb::assessment_request::ApplicationAssessmentGuestRequest>,
     ),
@@ -3076,6 +3187,7 @@ enum ExecutionGuestRequest {
 impl ExecutionGuestRequest {
     fn digest(&self) -> &str {
         match self {
+            Self::PortableOperatorSession(v) => &v.request_sha256,
             Self::ApplicationAssessment(v) => &v.request_sha256,
             Self::SevenZip(v) => &v.request_sha256,
             Self::Golden(v) => &v.request_sha256,
@@ -3086,6 +3198,7 @@ impl ExecutionGuestRequest {
     }
     fn binding(&self) -> (&str, &str, &str) {
         match self {
+            Self::PortableOperatorSession(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::ApplicationAssessment(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::SevenZip(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::Golden(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
@@ -3096,6 +3209,7 @@ impl ExecutionGuestRequest {
     }
     fn validate(&self) -> Result<(), RunnerError> {
         match self {
+            Self::PortableOperatorSession(v) => v.validate().map_err(RunnerError::Preparation),
             Self::ApplicationAssessment(v) => v.validate().map_err(RunnerError::Preparation),
             Self::SevenZip(v) => v.validate().map_err(|_| RunnerError::Drift),
             Self::Golden(v) => {
@@ -3171,6 +3285,7 @@ fn ensure_approval(
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxGoldenProbe { .. }
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
                 | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxImportedBambuScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxPairedControls { .. }
@@ -3186,6 +3301,7 @@ fn ensure_approval(
         request.paired_controls.is_some(),
         request.seven_zip.is_some(),
         request.application_assessment.is_some(),
+        request.portable_operator_session.is_some(),
     ]
     .iter()
     .filter(|v| **v)
@@ -3194,7 +3310,41 @@ fn ensure_approval(
     {
         return Err(RunnerError::ApprovalBinding);
     }
-    if let Some(assessment) = &request.application_assessment {
+    if let Some(operator) = &request.portable_operator_session {
+        plan.ensure_current().map_err(journal_error)?;
+        let PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+            intake_receipt_sha256,
+            source_manifest_sha256,
+            session_sha256,
+            ..
+        } = &plan.actions[2]
+        else {
+            return Err(RunnerError::ApprovalBinding);
+        };
+        operator
+            .validate(&request.workspace)
+            .map_err(|_| RunnerError::ApprovalBinding)?;
+        if plan
+            .trust_deltas
+            .iter()
+            .filter(|v| v.as_str() == aiw_orchestrator::PORTABLE_OPERATOR_TRUST_DELTA)
+            .count()
+            != 1
+            || intake_receipt_sha256 != &operator.intake_receipt_sha256
+            || source_manifest_sha256 != &operator.compiled.portable_manifest_sha256
+            || session_sha256
+                != &operator
+                    .session_sha256()
+                    .map_err(|_| RunnerError::ApprovalBinding)?
+            || request.wsb_plan
+                != preparation::portable_operator::fixed_operator_wsb_plan(
+                    &request.workspace,
+                    operator,
+                )
+        {
+            return Err(RunnerError::ApprovalBinding);
+        }
+    } else if let Some(assessment) = &request.application_assessment {
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
             intake_receipt_sha256,
@@ -3337,7 +3487,9 @@ fn validate_start(
     {
         return Err(RunnerError::Drift);
     }
-    let schema = if request.application_assessment.is_some() {
+    let schema = if request.portable_operator_session.is_some() {
+        "aiw.dev/wsb-portable-operator-session-start/v1"
+    } else if request.application_assessment.is_some() {
         "aiw.dev/wsb-application-assessment-start/v0alpha2"
     } else if request.seven_zip.is_some() {
         "aiw.dev/wsb-sevenzip-start/v0alpha1"
@@ -4187,6 +4339,7 @@ mod tests {
             paired_controls: None,
             seven_zip: None,
             application_assessment: None,
+            portable_operator_session: None,
         };
         let mut plan = RunPlan::new(
             "w1-run",
@@ -5759,6 +5912,7 @@ mod tests {
             paired_controls: None,
             seven_zip: None,
             application_assessment: None,
+            portable_operator_session: None,
         };
         let native = NativeWsbProcess {
             state: Mutex::new(NativeWsbState {

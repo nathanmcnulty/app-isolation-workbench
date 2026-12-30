@@ -56,6 +56,10 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V3: &str =
     "aiw.dev/run-plan/application-assessment/v3";
 pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
     "aiw.dev/run-plan/application-assessment/v2";
+pub const PORTABLE_OPERATOR_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/portable-operator-session/v1";
+pub const WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import-receipt/portable-operator-session/v1";
+pub const PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable as an ordinary user in the interactive Sandbox session for a bounded operator task; records measured application launch, window, exit and cleanup facts separately; no host installation, automatic export, AppContainer or general compatibility claim";
 pub const APPLICATION_CHANNEL_START_INTENT_FILE: &str = "assessment-channel-start-intent.json";
 pub const APPLICATION_ASSESSMENT_TRUST_DELTA: &str = "stages reviewed portable application and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
 pub const EXE_ASSESSMENT_TRUST_DELTA: &str = "stages one reviewed standalone EXE and fixture inputs in one fresh offline Windows Sandbox; fixed first-party collector runs as Sandbox SYSTEM in token and process session 0; application remains a fresh standard user in session 0 under the selected ordinary or classic AppContainer policy; desktop policy noninteractiveLogonDefault uses an explicit empty desktop string and supports offline CLI only, without rights grants, session changes or desktop ACL repair; fresh Start binds this execution context, host acknowledgement key and nonce; protected guest-local collection, authenticated signedCollector/p256-sha256/v1 transport and all measured collector file/process/thread guards are required before application creation; grants only owned guest application/work paths; sampled bounded output monitoring is not a disk quota; retains bounded facts and independent cleanup; no automatic host export, installation, interactive GUI, fallback or general compatibility verdict";
@@ -132,6 +136,17 @@ pub enum PlannedAction {
         intake_receipt_sha256: String,
         source_manifest_sha256: String,
         assessment_sha256: String,
+    },
+    ExecuteWindowsSandboxPortableOperatorSession {
+        provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
+        sandbox_plan_sha256: String,
+        provider_sha256: String,
+        guest_agent_sha256: String,
+        workspace: Box<WorkspaceBindingEvidence>,
+        workspace_identity_sha256: String,
+        intake_receipt_sha256: String,
+        source_manifest_sha256: String,
+        session_sha256: String,
     },
     ExecuteWindowsSandboxSevenZipAssessment {
         sandbox_plan_sha256: String,
@@ -224,6 +239,14 @@ impl PlannedAction {
     pub fn windows_sandbox_binding(&self) -> Option<WindowsSandboxActionBinding<'_>> {
         match self {
             Self::ExecuteWindowsSandboxApplicationAssessment {
+                sandbox_plan_sha256,
+                provider_sha256,
+                guest_agent_sha256,
+                workspace,
+                workspace_identity_sha256,
+                ..
+            }
+            | Self::ExecuteWindowsSandboxPortableOperatorSession {
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -370,6 +393,13 @@ impl RunPlan {
             schema: if actions.iter().any(|action| {
                 matches!(
                     action,
+                    PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+                )
+            }) {
+                PORTABLE_OPERATOR_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
                     PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
                 )
             }) {
@@ -435,6 +465,10 @@ impl RunPlan {
 
     fn action_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
         self.actions.iter().find_map(|action| match action {
+            PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+                provider_protocol,
+                ..
+            } => Some(provider_protocol),
             PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
                 provider_protocol, ..
             }
@@ -506,6 +540,7 @@ impl RunPlan {
             schema,
             Some(RUN_PLAN_SCHEMA_VERSION)
                 | Some(APPLICATION_ASSESSMENT_RUN_PLAN_SCHEMA)
+                | Some(PORTABLE_OPERATOR_RUN_PLAN_SCHEMA)
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
                 | Some(IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION)
@@ -4163,14 +4198,23 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             PlannedAction::ExecuteWindowsSandboxSevenZipAssessment { .. }
         )
     });
-    let expected_schema = if has_application_assessment
+    let has_portable_operator = plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+        )
+    });
+    let expected_schema = if has_portable_operator {
+        PORTABLE_OPERATOR_RUN_PLAN_SCHEMA
+    } else if has_application_assessment
         && historical
         && matches!(
             plan.schema.as_str(),
             HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V1
                 | HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2
                 | HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V3
-        ) {
+        )
+    {
         plan.schema.as_str()
     } else if has_application_assessment {
         APPLICATION_ASSESSMENT_RUN_PLAN_SCHEMA
@@ -4313,6 +4357,46 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                     return Err(run_error(
                         "AIW_APPLICATION_ASSESSMENT_BINDING_INVALID",
                         "application assessment workspace does not match its reviewed binding",
+                        "plan",
+                        &plan.run_id,
+                    ));
+                }
+            }
+            PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+                provider_protocol,
+                sandbox_plan_sha256,
+                provider_sha256,
+                guest_agent_sha256,
+                workspace,
+                workspace_identity_sha256,
+                intake_receipt_sha256,
+                source_manifest_sha256,
+                session_sha256,
+            } => {
+                for (field, hash) in [
+                    ("sandboxPlanSha256", sandbox_plan_sha256),
+                    ("providerSha256", provider_sha256),
+                    ("guestAgentSha256", guest_agent_sha256),
+                    ("workspaceIdentitySha256", workspace_identity_sha256),
+                    ("intakeReceiptSha256", intake_receipt_sha256),
+                    ("sourceManifestSha256", source_manifest_sha256),
+                    ("sessionSha256", session_sha256),
+                ] {
+                    validate_hash(hash, field, &plan.run_id)?;
+                }
+                if provider_protocol.adapter().is_err()
+                    || workspace.validate().is_err()
+                    || hash_value(workspace)? != *workspace_identity_sha256
+                    || plan
+                        .trust_deltas
+                        .iter()
+                        .filter(|v| v.as_str() == PORTABLE_OPERATOR_TRUST_DELTA)
+                        .count()
+                        != 1
+                {
+                    return Err(run_error(
+                        "AIW_PORTABLE_OPERATOR_BINDING_INVALID",
+                        "portable operator session requires exact protocol, workspace and interactive trust delta",
                         "plan",
                         &plan.run_id,
                     ));
@@ -4587,6 +4671,7 @@ fn wsb_workspace(plan: &RunPlan) -> Result<&WorkspaceBindingEvidence, AiwError> 
     match action {
         PlannedAction::ExecuteWindowsSandboxGoldenProbe { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { workspace, .. }
+        | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxSevenZipAssessment { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxPairedControls { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario { workspace, .. }
@@ -4615,6 +4700,21 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
         workspace,
         workspace_identity_sha256,
     ) = match action {
+        PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+            sandbox_plan_sha256,
+            provider_sha256,
+            guest_agent_sha256,
+            workspace,
+            workspace_identity_sha256,
+            ..
+        } => (
+            WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA,
+            sandbox_plan_sha256,
+            provider_sha256,
+            guest_agent_sha256,
+            workspace,
+            workspace_identity_sha256,
+        ),
         PlannedAction::ExecuteWindowsSandboxApplicationAssessment {
             sandbox_plan_sha256,
             provider_sha256,
@@ -4758,6 +4858,7 @@ fn action_allowed(lifecycle: RunLifecycleKind, action: &PlannedAction) -> bool {
             action,
             PlannedAction::AssessHost
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
                 | PlannedAction::PrepareWorkspace
                 | PlannedAction::ExecuteScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxGoldenProbe { .. }
@@ -4780,6 +4881,7 @@ fn action_allowed(lifecycle: RunLifecycleKind, action: &PlannedAction) -> bool {
             action,
             PlannedAction::LaunchValidatedProfile { .. }
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
+                | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
                 | PlannedAction::ExecuteVmMsix { .. }
                 | PlannedAction::ExecuteWindowsSandboxPairedControls { .. }
                 | PlannedAction::ExecuteWindowsSandboxSevenZipAssessment { .. }

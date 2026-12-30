@@ -1557,3 +1557,30 @@ test("verified MSI discovery prepares a basic or operator-use test with exact so
   refuse=true; await click("openMsiDiscovery");
   assert.equal(element("prepareMsiTest").disabled,true);
 });
+test("portable Use it myself prepares one ordinary reviewed operator session without CLI JSON or Start", async () => {
+  const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
+  let snapshot={phase:"idle"};
+  const {element,calls}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
+    assert.equal(name,"prepare_portable_operator_session");
+    assert.deepEqual({...args},{source,kind:"folder",manifestSha256:pin,entry:"app.exe",seconds:120,task:"Use the application",guestAgent:agent,guestAgentSha256:pin,evidenceParent:evidence,operator:"Lab Admin"});
+    snapshot={phase:"preparing",workflowId:"owned"};
+    return null;
+  });
+  const change=(id,v,event="change")=>{element(id).value=v;element(id).handlers[event]();};
+  const click=id=>element(id).handlers.click();
+  change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
+  change("portableEntry","app.exe");change("portableMode","classicAppContainer");change("portableCheckKind","operator");
+  change("portableOperatorSeconds","120","input");change("portableOperatorTask","Use the application","input");
+  assert.equal(element("portableRunAs").hidden,true);assert.equal(element("savePortableCheck").hidden,true);
+  assert.equal(element("assessmentPreparation").hidden,false);
+  await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
+  change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
+  assert.equal(element("prepareAssessment").disabled,false);
+  change("portableOperatorSeconds","601","input");assert.equal(element("prepareAssessment").disabled,true);
+  change("portableOperatorSeconds","120","input");await click("prepareAssessment");
+  assert.equal(calls.filter(c=>c.name==="prepare_portable_operator_session").length,1);
+  assert.ok(!calls.some(c=>["save_basic_portable_check","preview_application_assessment","prepare_application_assessment","submit_approval","start_approved_workflow"].includes(c.name)));
+});

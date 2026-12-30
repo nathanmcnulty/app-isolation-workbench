@@ -244,6 +244,7 @@ fn protected_pair_rehearsal(unknown_cleanup: bool) {
         paired_controls: artifacts.receipt.paired_controls.clone(),
         seven_zip: None,
         application_assessment: None,
+        portable_operator_session: None,
     };
     assert_eq!(
         start.run_root, artifacts.receipt.workspace.root.final_path,

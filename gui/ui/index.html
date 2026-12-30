@@ -232,7 +232,13 @@
       <div id="assessmentBasicAuthoring" class="hidden">
         <button id="inspectPortable" type="button" disabled>Find executable choices</button>
         <label class="field">Executable to check<select id="portableEntry"><option value="">Select an executable</option></select></label>
-        <label class="field">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
+        <label class="field">Test type<select id="portableCheckKind"><option value="basic">Basic unattended check</option><option value="operator">Use it myself</option></select></label>
+        <label class="field" id="portableRunAs">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
+        <div id="portableOperatorFields" class="hidden">
+          <p>Open the selected app in a fresh offline Windows Sandbox as an ordinary user. Use it in the Sandbox, then close the app normally. AIW measures the window, user and exit, not the task you perform.</p>
+          <label class="field">Time to use the app (seconds)<input id="portableOperatorSeconds" type="number" min="30" max="600" step="1" value="300"></label>
+          <label class="field">What you intend to test (optional)<input id="portableOperatorTask" maxlength="1024" placeholder="e.g. Open an example file"></label>
+        </div>
         <button id="savePortableCheck" type="button" disabled>Choose evidence folder, save check and preview…</button>
       </div>
       <button id="previewAssessment" class="primary" type="button" disabled>Preview assessment</button>

@@ -100,6 +100,7 @@ impl Fixture {
             paired_controls: artifacts.receipt.paired_controls.clone(),
             seven_zip: None,
             application_assessment: None,
+            portable_operator_session: None,
         };
         Self {
             parent,

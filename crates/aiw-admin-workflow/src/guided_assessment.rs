@@ -69,12 +69,12 @@ pub fn inspect_executables(source: &Path, kind: PortableKind) -> Result<Executab
     })
 }
 
-fn basic_check(
+fn project_for_entry(
     kind: PortableKind,
     manifest: &PortableContentManifest,
     entry: &str,
     mode: assessment::AssessmentMode,
-) -> Result<(Project, AssessmentSettings)> {
+) -> Result<Project> {
     let selected = manifest
         .entries
         .iter()
@@ -175,10 +175,20 @@ fn basic_check(
         migration_review: None,
         extensions: Default::default(),
     };
+    Ok(project)
+}
+fn basic_check(
+    kind: PortableKind,
+    manifest: &PortableContentManifest,
+    entry: &str,
+    mode: AssessmentMode,
+) -> Result<(Project, AssessmentSettings)> {
+    let project = project_for_entry(kind, manifest, entry, mode)?;
+    let candidate_id = project.candidates[0].id.clone();
     let settings = AssessmentSettings {
         schema_version: assessment::ASSESSMENT_SETTINGS_SCHEMA.into(),
         scenario_id: "basic".into(),
-        candidate_id: candidate_id.into(),
+        candidate_id,
         working_directory: ".".into(),
         inputs: vec![],
         assertions: vec![AssessmentAssertion {
@@ -212,4 +222,130 @@ pub fn author_basic_check(
         bail!("The application changed. Inspect it again before selecting an executable.");
     }
     basic_check(kind, &manifest, entry, mode)
+}
+/// Return a native project with the existing ordinary operator-close vocabulary.
+pub fn author_operator_session(
+    source: &Path,
+    kind: PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    seconds: u32,
+    task: &str,
+) -> Result<Project> {
+    let manifest = inspect(source, kind)?;
+    if manifest.manifest_sha256 != manifest_sha256 {
+        bail!("The application changed. Inspect it again before selecting an executable.");
+    }
+    let mut project = project_for_entry(kind, &manifest, entry, AssessmentMode::Ordinary)?;
+    if task.len() > 1024 || task.chars().any(|c| c.is_control()) {
+        bail!("Keep the operator task description to one short line.");
+    }
+    project.metadata.display_name = format!("Portable operator session: {entry}");
+    let scenario = &mut project.scenarios[0];
+    scenario.id = "operator-session".into();
+    scenario.description = if task.trim().is_empty() {
+        "Use the application and close it normally.".into()
+    } else {
+        task.trim().into()
+    };
+    let leaf = entry.rsplit('/').next().unwrap_or(entry).to_owned();
+    scenario.steps.pop();
+    scenario.steps.extend([
+        ScenarioStep::WaitForProcess {
+            image: leaf,
+            timeout_seconds: 30,
+        },
+        ScenarioStep::WaitForUserClose {
+            timeout_seconds: seconds,
+        },
+        ScenarioStep::ExpectExitCode { value: 0 },
+    ]);
+    aiw_provider_wsb::operator_session::compile_operator_session(
+        &project,
+        "operator-session",
+        &manifest,
+    )
+    .map_err(|e| anyhow!("Cannot author operator session: {e:?}"))?;
+    Ok(project)
+}
+
+pub struct PreparedPortableOperatorSession {
+    pub review: ApprovalReview,
+    pub project: Project,
+    pub project_path: PathBuf,
+    pub agent_sha256: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_operator_session(
+    project: Project,
+    source: &Path,
+    guest_agent: &Path,
+    agent_sha256: &str,
+    evidence_parent: &Path,
+    operator: &str,
+) -> Result<PreparedPortableOperatorSession> {
+    if operator.trim().is_empty() || !valid_sha256(agent_sha256) {
+        bail!("Enter the operator identity and independently enrolled guest agent SHA-256.");
+    }
+    // The outer desktop holds verified source and evidence-parent boundaries.
+    // Keep the durable project adjacent to the existing WSB run workspace.
+    let run_id = format!("operator-{}", nonce());
+    let root = create_evidence_root(evidence_parent, &run_id)?;
+    let project_path = root.join("project.json");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&project_path)?;
+    file.write_all(&serde_json::to_vec_pretty(&project)?)?;
+    file.sync_all()?;
+    drop(file);
+    let prepared = aiw_runner::prepare_windows_sandbox_portable_operator_session(
+        &root,
+        &run_id,
+        &project,
+        guest_agent,
+        agent_sha256,
+        &now_rfc3339(),
+        aiw_runner::WsbPortableOperatorPreparationInput {
+            source: aiw_runner::ApplicationAssessmentPreparationSource::Path(source),
+            scenario_id: "operator-session",
+        },
+    )?;
+    let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
+    aiw_runner::import_windows_sandbox_preparation(
+        &workspace,
+        &project,
+        agent_sha256,
+        &now_rfc3339(),
+    )?;
+    let session = prepared
+        .receipt
+        .portable_operator_session
+        .as_ref()
+        .ok_or_else(|| anyhow!("Prepared operator session missing"))?;
+    let review = ApprovalReview {
+        run_id,
+        workspace,
+        evidence_root: root,
+        recipe: serde_json::json!({
+            "schemaVersion":"aiw.dev/portable-operator-session-review/v0alpha1",
+            "application":project.metadata.display_name,"session":session.compiled,
+            "workerMode":"ordinary visible standard-user session","operatorTask":project.scenarios[0].description,
+            "scope":aiw_provider_wsb::operator_session::OPERATOR_SESSION_SCOPE,
+            "mappings":prepared.wsb_plan.mappings
+        }),
+        proposed_approval: ApprovalRecord::for_plan(
+            &prepared.run_plan,
+            operator.trim(),
+            now_rfc3339(),
+        )?,
+        plan: prepared.run_plan,
+    };
+    Ok(PreparedPortableOperatorSession {
+        review,
+        project,
+        project_path,
+        agent_sha256: agent_sha256.into(),
+    })
 }

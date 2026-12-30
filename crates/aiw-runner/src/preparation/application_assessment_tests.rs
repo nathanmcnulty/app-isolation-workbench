@@ -405,6 +405,7 @@ fn application_assessment_requires_matching_trust_delta_at_preparation_and_appro
             paired_controls: None,
             seven_zip: None,
             application_assessment: receipt.application_assessment.clone(),
+            portable_operator_session: None,
         };
         let approval = ApprovalRecord::for_plan(&artifacts.run_plan, "operator", "now").unwrap();
         ensure_approval(&artifacts.run_plan, &approval, &start).unwrap();
@@ -900,4 +901,79 @@ fn generic_request_cannot_expand_legacy_names_or_pending_file_limits() {
     std::fs::remove_file(&legacy).unwrap();
     std::fs::remove_file(&pending).unwrap();
     std::fs::remove_dir(&directory).unwrap();
+}
+
+#[test]
+fn portable_operator_preparation_is_distinct_and_rejects_review_drift() {
+    use super::portable_operator::*;
+    let (project, assessment, identity) = fixture();
+    let mut artifacts = build(&project, assessment.clone(), &identity).unwrap();
+    let mut value = serde_json::to_value(project).unwrap();
+    value["candidates"].as_array_mut().unwrap().truncate(1);
+    value["scenarios"][0]["steps"] = serde_json::json!([
+        {"type":"install"},
+        {"type":"launch","entrypoint":"main","arguments":[]},
+        {"type":"waitForProcess","image":"tool.exe","timeoutSeconds":30},
+        {"type":"waitForUserClose","timeoutSeconds":120},
+        {"type":"expectExitCode","value":0}
+    ]);
+    let project: Project = serde_json::from_value(value).unwrap();
+    let AssessmentIntakeReceipt::Portable(portable) = &assessment.intake_receipt else {
+        panic!("portable fixture");
+    };
+    let compiled = aiw_provider_wsb::operator_session::compile_operator_session(
+        &project,
+        "workflow",
+        &portable.source_manifest,
+    )
+    .unwrap();
+    let session = WsbPortableOperatorSession {
+        scenario_id: "workflow".into(),
+        compiled,
+        intake_receipt: assessment.intake_receipt,
+        intake_receipt_sha256: assessment.intake_receipt_sha256,
+    };
+    artifacts.receipt.application_assessment = None;
+    artifacts.receipt.portable_operator_session = Some(session.clone());
+    artifacts.receipt.schema_version = PORTABLE_OPERATOR_PREPARATION_SCHEMA.into();
+    artifacts.receipt.project_revision_sha256 = project_revision_hash(&project).unwrap();
+    artifacts.wsb_plan = fixed_operator_wsb_plan(&artifacts.receipt.workspace, &session);
+    artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan).unwrap();
+    artifacts.run_plan = expected_operator_run_plan(&artifacts.receipt).unwrap();
+    artifacts.receipt.run_plan_sha256 = artifacts.run_plan.hash().unwrap();
+    artifacts.validate().unwrap();
+    session.validate_project(&project).unwrap();
+    assert_eq!(
+        artifacts.run_plan.schema,
+        aiw_orchestrator::PORTABLE_OPERATOR_RUN_PLAN_SCHEMA
+    );
+    assert_eq!(artifacts.wsb_plan.mappings.len(), 3);
+    assert_eq!(
+        artifacts.wsb_plan.mappings[1].sandbox_folder,
+        r"C:\AIW\Input\App"
+    );
+    assert!(artifacts.receipt.msi.is_none());
+    let mut wrong_scenario = artifacts.clone();
+    wrong_scenario
+        .receipt
+        .portable_operator_session
+        .as_mut()
+        .unwrap()
+        .scenario_id = "other-reviewed-scenario".into();
+    assert!(wrong_scenario.validate().is_err());
+    let mut wrong = artifacts.clone();
+    wrong.wsb_plan.mappings[1].sandbox_folder = r"C:\AIW\Input\Other".into();
+    wrong.receipt.wsb_plan_sha256 = canonical_hash(&wrong.wsb_plan).unwrap();
+    assert!(wrong.validate().is_err());
+    let mut wrong = artifacts.clone();
+    wrong
+        .receipt
+        .portable_operator_session
+        .as_mut()
+        .unwrap()
+        .intake_receipt_sha256 = "f".repeat(64);
+    assert!(wrong.validate().is_err());
+    let mut wrong = artifacts.clone();
+    wrong.run_plan.trust_deltas[0] = aiw_orchestrator::APPLICATION_ASSESSMENT_TRUST_DELTA.into();
+    assert!(wrong.run_plan.ensure_current().is_err());
 }
