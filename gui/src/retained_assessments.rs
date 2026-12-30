@@ -23,6 +23,10 @@ pub fn load_report(
 pub struct ReviewedMsiSession {
     run_id: String,
     cleanup_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_limit_seconds: Option<u32>,
     #[serde(flatten)]
     observation: ReviewedMsiObservation,
 }
@@ -203,6 +207,9 @@ pub fn load_reviewed_msi_session(
     let (workspace, project) = hold_msi_inputs(workspace, run_id, project, guest_agent_sha256)?;
     let project_document = application_assessment::read_assessment_project(project.resolved_path())
         .map_err(|error| format!("{error:#}"))?;
+    let requested_task =
+        aiw_admin_workflow::msi_replay_package::requested_operator_task(&project_document)
+            .map(str::to_owned);
     let report = aiw_runner::report_windows_sandbox_reviewed_msi_operator_session(
         workspace.resolved_path(),
         run_id,
@@ -214,6 +221,8 @@ pub fn load_reviewed_msi_session(
         WsbMsiRunReport::InteractiveSession(report) => Ok(ReviewedMsiSession {
             run_id: report.run_id,
             cleanup_verified: report.recorded_cleanup_verified,
+            requested_task,
+            session_limit_seconds: Some(report.session_limit_seconds),
             observation: ReviewedMsiObservation::InteractiveSession {
                 launch_exit_code: report.scenario.launch_exit_code,
                 document_edit: report
@@ -242,6 +251,8 @@ pub fn load_reviewed_msi_session(
             Ok(ReviewedMsiSession {
                 run_id: report.run_id,
                 cleanup_verified: report.recorded_cleanup_verified,
+                requested_task,
+                session_limit_seconds: report.interactive_session_seconds,
                 observation: ReviewedMsiObservation::UnsuccessfulAttempt {
                     outcome_recorded: report.outcome,
                     diagnostic,

@@ -1212,6 +1212,16 @@ test("review overview stays inert, preserves expanded details, and resets on a n
     assert.equal(element("exactConfirmation").textContent, "approve exact-hash");
     assert.equal(element("confirmation").value, "");
   }
+  snapshot.review = {...snapshot.review,challengeId:"interactive-msi",recipeJson:JSON.stringify({
+    schemaVersion:"aiw.dev/msi-launch-review/v0alpha1",entryPoint:"Vendor\\app.exe",launchMode:"useItMyself",
+    installTimeoutSeconds:300,processWaitTimeoutSeconds:30,interactiveSessionSeconds:120,operatorTask:"Try <literal> task"}),
+    approvalJson:JSON.stringify({trustDeltas:["Approved mapping"]})};
+  await poll();
+  assert.equal(element("reviewSummary").hidden,false);
+  assert.match(element("reviewExecution").textContent,/fresh disposable Windows Sandbox/);
+  assert.match(element("reviewExecution").textContent,/ordinary user, with no arguments: Vendor\\app.exe/);
+  assert.match(element("reviewExecution").textContent,/within 120 seconds.*not independently measured.*Try <literal> task/);
+  assert.equal(element("reviewExecution").innerHTML,"untouched");
   snapshot.review = { ...snapshot.review, challengeId: "invalid-msi", approvalJson: "{}" };
   await poll();
   assert.equal(element("reviewSummary").hidden, true);
@@ -1455,4 +1465,54 @@ test("guided portable intake binds a deliberate entry to inspected bytes and reu
   assert.match(element("assessmentPreviewStatus").textContent,/changed/i);
   await change("assessmentIntakeMode","authored");assert.equal(element("assessmentSource").value,"");assert.equal(element("previewAssessment").disabled,true);
   assert.ok(!calls.some(({name})=>name.includes("prepare_")||name.includes("approval")||name.includes("start_")));
+});
+
+test("verified MSI discovery prepares a basic or operator-use test with exact source and separate approval", async () => {
+  const pin = "a".repeat(64), receipt = "b".repeat(64), evidence = "c".repeat(64);
+  const candidate = { relativePath: "Vendor\\app.exe", componentCode: "{GUID}", sizeBytes: 3, sha256: pin };
+  const selected = { workspace:"C:\\runs\\source", "assessment-project":"C:\\install.json" };
+  let snapshot = { phase:"idle" }, refuse = false;
+  const {element,calls,poll} = await retainedResultsFixture((name,args) => {
+    if (name === "get_state") return snapshot;
+    if (name === "choose_input") return selected[args.kind];
+    if (name === "load_msi_install_discovery") {
+      if (refuse) throw new Error("Stale result");
+      return {runId:"source",installerSha256:pin,recordedCleanupVerified:true,
+        receiptSha256:receipt,evidenceRootHash:evidence,
+        discovery:{productCode:"{GUID}",beforeInstall:{status:"notRegistered"},afterInstall:{status:"installed"},
+          candidateScanComplete:true,candidates:[candidate]}};
+    }
+    assert.equal(name,"prepare_reviewed_msi_launch");
+  });
+  const click = id => element(id).handlers.click();
+  const set = (id,value) => {element(id).value=value;element(id).handlers.input();};
+  await click("chooseReviewedMsiWorkspace"); await click("chooseReviewedMsiProject");
+  set("reviewedMsiRunId","source"); set("reviewedMsiGuestHash",pin);
+  assert.equal(element("prepareMsiTest").disabled,true);
+  await click("openMsiDiscovery");
+  set("msiExportEntry",candidate.relativePath); set("msiTestOperator","operator");
+  assert.equal(element("msiTestMode").value,"openAndClose");
+  assert.equal(element("prepareMsiTest").disabled,false);
+  await click("prepareMsiTest");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.name==="prepare_reviewed_msi_launch").at(-1).args.inputs)),{
+    workspace:selected.workspace,runId:"source",project:selected["assessment-project"],guestAgentSha256:pin,
+    receiptSha256:receipt,evidenceRootHash:evidence,entryPoint:candidate.relativePath,check:{type:"openAndClose"},operator:"operator"
+  });
+  set("msiTestMode","useItMyself");
+  assert.equal(element("msiTestInteractive").hidden,false);
+  assert.equal(element("prepareMsiTest").disabled,true);
+  set("msiTestTask","Inspect menus <literal>"); set("msiTestMinutes","0.25");
+  assert.equal(element("prepareMsiTest").disabled,true);
+  set("msiTestMinutes","2");
+  assert.equal(element("prepareMsiTest").disabled,false);
+  await click("prepareMsiTest");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.name==="prepare_reviewed_msi_launch").at(-1).args.inputs.check)),
+    {type:"useItMyself",timeoutSeconds:120,task:"Inspect menus <literal>"});
+  assert.equal(calls.filter(c=>["submit_approval","start_approved_workflow","export_reviewed_msi_package"].includes(c.name)).length,0);
+  snapshot={phase:"idle",pairedRecoveryRequired:true}; await poll();
+  assert.equal(element("prepareMsiTest").disabled,true);
+  snapshot={phase:"idle"}; await poll();
+  assert.equal(element("prepareMsiTest").disabled,false);
+  refuse=true; await click("openMsiDiscovery");
+  assert.equal(element("prepareMsiTest").disabled,true);
 });

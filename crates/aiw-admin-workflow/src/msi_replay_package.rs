@@ -58,8 +58,25 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+#[derive(Clone, Copy)]
+enum MsiPreparationKind {
+    NewInstall,
+    Replay,
+    GuidedLaunch,
+}
+
+impl MsiPreparationKind {
+    fn project_leaf(self) -> Option<&'static str> {
+        match self {
+            Self::NewInstall => Some(INSTALL_PROJECT),
+            Self::Replay => None,
+            Self::GuidedLaunch => Some(LAUNCH_PROJECT),
+        }
+    }
+}
+
 fn incomplete_preparation(
-    fresh: bool,
+    kind: MsiPreparationKind,
     run_id: &str,
     inputs: &Path,
     state: &str,
@@ -71,18 +88,22 @@ fn incomplete_preparation(
         inputs.display(),
         intake.display(),
     );
-    let (code, summary, stage) = if fresh {
-        (
+    let (code, summary, stage) = match kind {
+        MsiPreparationKind::NewInstall => (
             "AIW_MSI_PREPARATION_INCOMPLETE",
             "MSI install preparation did not complete",
             "msiPreparation",
-        )
-    } else {
-        (
+        ),
+        MsiPreparationKind::Replay => (
             "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE",
             "MSI replay preparation did not complete",
             "msiReplayPreparation",
-        )
+        ),
+        MsiPreparationKind::GuidedLaunch => (
+            "AIW_MSI_LAUNCH_PREPARATION_INCOMPLETE",
+            "MSI launch preparation did not complete",
+            "msiLaunchPreparation",
+        ),
     };
     AiwError {
         code: code.into(), summary: summary.into(), stage: stage.into(),
@@ -199,7 +220,15 @@ pub fn prepare_new_install(
     )?;
     let id = format!("msi-install-{}", nonce());
     let prepared = stage_install(
-        &id, &installer, &project, "install", None, agent, pin, parent, true,
+        &id,
+        &installer,
+        &project,
+        "install",
+        None,
+        agent,
+        pin,
+        parent,
+        MsiPreparationKind::NewInstall,
     )?;
     Ok((
         prepared,
@@ -218,7 +247,7 @@ fn stage_install(
     guest_agent: &Path,
     guest_agent_sha256: &str,
     evidence_parent: &Path,
-    fresh: bool,
+    kind: MsiPreparationKind,
 ) -> Result<aiw_runner::PreparedWsbArtifacts> {
     aiw_runner::preflight_windows_sandbox_guest_agent(guest_agent, guest_agent_sha256)?;
 
@@ -231,7 +260,7 @@ fn stage_install(
         Ok(parent) => parent,
         Err(WorkspaceError::PartialWorkspace { path, detail }) => {
             return Err(incomplete_preparation(
-                    fresh, run_id,
+                    kind, run_id,
                     Path::new(&path),
                     "The protected inputs directory was created, but validation failed. Installer intake and workspace preparation did not begin.",
                     &detail,
@@ -242,11 +271,11 @@ fn stage_install(
     let intake_parent_path = intake_parent.final_path().to_path_buf();
 
     let retained_inputs = |state: &str, cause: &str| {
-        incomplete_preparation(fresh, run_id, &intake_parent_path, state, cause)
+        incomplete_preparation(kind, run_id, &intake_parent_path, state, cause)
     };
-    if fresh {
+    if let Some(project_leaf) = kind.project_leaf() {
         let write_project = || -> Result<()> {
-            let mut file = intake_parent.create_file_new(INSTALL_PROJECT)?;
+            let mut file = intake_parent.create_file_new(project_leaf)?;
             serde_json::to_writer_pretty(file.as_file_mut(), project)?;
             file.as_file_mut().sync_all()?;
             intake_parent.revalidate()?;
@@ -254,7 +283,7 @@ fn stage_install(
         };
         write_project().map_err(|e| {
             retained_inputs(
-                "Saving the generated install project failed before import.",
+                "Saving the generated project failed before import.",
                 &e.to_string(),
             )
         })?;
@@ -265,7 +294,7 @@ fn stage_install(
         INTAKE,
         ApplicationInspectionKind::Msi,
         installer,
-        fresh,
+        matches!(kind, MsiPreparationKind::NewInstall),
     )
     .map_err(|error| {
         retained_inputs(
@@ -356,7 +385,7 @@ impl VerifiedMsiReplay {
             guest_agent,
             guest_agent_sha256,
             evidence_parent,
-            false,
+            MsiPreparationKind::Replay,
         )
     }
 
@@ -490,6 +519,54 @@ pub fn verify_package(path: &Path, expected_manifest_sha256: &str) -> Result<Ver
 }
 
 pub const BASIC_MSI_LAUNCH_SCENARIO: &str = "open-and-close";
+pub const GUIDED_MSI_LAUNCH_SCENARIO: &str = "operator-use";
+const OPERATOR_TASK_PREFIX: &str = "Requested operator task (not independently measured): ";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MsiLaunchCheck {
+    OpenAndClose {},
+    UseItMyself { timeout_seconds: u32, task: String },
+}
+
+impl MsiLaunchCheck {
+    fn task(&self) -> Result<Option<&str>> {
+        match self {
+            Self::OpenAndClose {} => Ok(None),
+            Self::UseItMyself {
+                timeout_seconds,
+                task,
+            } => {
+                let task = task.trim();
+                if !(30..=600).contains(timeout_seconds) {
+                    bail!("Choose an interactive session between 30 and 600 seconds.");
+                }
+                if task.is_empty()
+                    || task.chars().count() > 256
+                    || task.chars().any(char::is_control)
+                {
+                    bail!("Describe the intended task in one line (up to 256 characters).");
+                }
+                Ok(Some(task))
+            }
+        }
+    }
+}
+
+/// The operator's requested task is project-bound prose, never a measured
+/// action or input argument. Other retained project descriptions are not tasks.
+pub fn requested_operator_task(project: &Project) -> Option<&str> {
+    project
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.id == GUIDED_MSI_LAUNCH_SCENARIO)
+        .and_then(|scenario| scenario.description.strip_prefix(OPERATOR_TASK_PREFIX))
+}
 
 /// Describe a basic launch for the exact executable from retained discovery.
 /// Export still compiles and verifies this project through the normal path.
@@ -504,11 +581,41 @@ fn build_basic_launch_project(
     install: &Project,
     selection: &MsiReviewedEntryPoint,
 ) -> Result<Project> {
+    Ok(build_reviewed_launch_project(install, selection, &MsiLaunchCheck::OpenAndClose {})?.0)
+}
+
+fn build_reviewed_launch_project(
+    install: &Project,
+    selection: &MsiReviewedEntryPoint,
+    check: &MsiLaunchCheck,
+) -> Result<(Project, &'static str)> {
     use aiw_schema::{EntryPoint, Scenario, ScenarioStep};
+    let task = check.task()?;
+    let (scenario_id, display_name, description, close) = match check {
+        MsiLaunchCheck::OpenAndClose {} => (
+            BASIC_MSI_LAUNCH_SCENARIO,
+            "MSI open and close check",
+            "Open the selected executable without arguments and close it.".into(),
+            ScenarioStep::GracefulClose,
+        ),
+        MsiLaunchCheck::UseItMyself {
+            timeout_seconds, ..
+        } => (
+            GUIDED_MSI_LAUNCH_SCENARIO,
+            "MSI guided use check",
+            format!(
+                "{OPERATOR_TASK_PREFIX}{}",
+                task.expect("validated operator task")
+            ),
+            ScenarioStep::WaitForUserClose {
+                timeout_seconds: *timeout_seconds,
+            },
+        ),
+    };
     const ENTRYPOINT: &str = "reviewed-executable";
     let path = &selection.candidate.relative_path;
     let mut launch = install.clone();
-    launch.metadata.display_name = "MSI open and close check".into();
+    launch.metadata.display_name = display_name.into();
     let ApplicationSource::Msi(application) = &mut launch.application else {
         bail!("The basic launch check needs an MSI install project");
     };
@@ -518,8 +625,8 @@ fn build_basic_launch_project(
         arguments: Vec::new(),
     }];
     launch.scenarios = vec![Scenario {
-        id: BASIC_MSI_LAUNCH_SCENARIO.into(),
-        description: "Open the selected executable without arguments and close it.".into(),
+        id: scenario_id.into(),
+        description,
         required: true,
         steps: vec![
             ScenarioStep::Install,
@@ -531,11 +638,63 @@ fn build_basic_launch_project(
                 image: path.rsplit('\\').next().unwrap_or_default().into(),
                 timeout_seconds: 30,
             },
-            ScenarioStep::GracefulClose,
+            close,
             ScenarioStep::ExpectExitCode { value: 0 },
         ],
     }];
-    Ok(launch)
+    Ok((launch, scenario_id))
+}
+
+/// Prepare a new install-and-launch Sandbox from the exact verified discovery
+/// selection and retained installer/agent bytes. This only stages Review.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_reviewed_launch(
+    source: &Path,
+    install: &Project,
+    verified: &aiw_runner::VerifiedWsbMsiEntryPoint,
+    check: &MsiLaunchCheck,
+    agent: &Path,
+    pin: &str,
+    evidence_parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf)> {
+    if !valid_sha256(pin) {
+        bail!("An independently enrolled guest agent SHA-256 is required.");
+    }
+    if aiw_orchestrator::project_revision_hash(install)?
+        != verified.selection().source_project_revision_sha256
+    {
+        bail!("The install project differs from the verified discovery.");
+    }
+    let installer = HeldApplicationFile::open_bounded(source, MAX_GENERIC_MSI_BYTES)?;
+    validate_installer_size(installer.observation().size_bytes)?;
+    if installer.observation().sha256 != verified.selection().installer_sha256 {
+        bail!(
+            "The retained MSI bytes differ from verified discovery. Reopen the original install result."
+        );
+    }
+    let (launch, scenario_id) =
+        build_reviewed_launch_project(install, verified.selection(), check)?;
+    let id = format!("msi-launch-{}", nonce());
+    // Refuse unsupported plans before creating any new inputs.
+    compile_reviewed_msi_launch(&launch, scenario_id, &id, verified.selection())
+        .map_err(|e| anyhow!("MSI launch scenario is unsupported: {e}"))?;
+    let prepared = stage_install(
+        &id,
+        &installer,
+        &launch,
+        scenario_id,
+        Some(verified),
+        agent,
+        pin,
+        evidence_parent,
+        MsiPreparationKind::GuidedLaunch,
+    )?;
+    Ok((
+        prepared,
+        evidence_parent
+            .join(format!("{id}-inputs"))
+            .join(LAUNCH_PROJECT),
+    ))
 }
 
 /// Reuse a verified source observation to export exact, non-authorizing bytes.
@@ -805,6 +964,74 @@ mod tests {
     }
 
     #[test]
+    fn generated_guided_launch_binds_measured_entry_task_and_bounded_operator_wait() {
+        let fixture = Fixture::new();
+        let package = fixture.0.join("package");
+        let pin = write_package_fixture(&package, ScenarioStep::Install, true);
+        let verified = verify_package(&package, &pin).unwrap();
+        let install = &verified.install_project;
+        let selection = &verified.review.manifest.original_selection;
+        let task = "Inspect menus and try a new document; $literal task";
+        let (launch, scenario) = build_reviewed_launch_project(
+            install,
+            selection,
+            &MsiLaunchCheck::UseItMyself {
+                timeout_seconds: 120,
+                task: task.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(scenario, GUIDED_MSI_LAUNCH_SCENARIO);
+        assert_eq!(requested_operator_task(&launch), Some(task));
+        let operation =
+            compile_reviewed_msi_launch(&launch, scenario, "guided-fresh", selection).unwrap();
+        assert!(operation.launch_path.ends_with(r"\Example\Tool.exe"));
+        assert_eq!(operation.interactive_session_seconds, Some(120));
+        assert!(operation.launch_arguments.is_empty());
+        assert_eq!(operation.graceful_close_timeout_seconds, 0);
+        assert!(operation.document_exercise.is_none());
+        assert!(operation.is_reviewed_operator_session());
+        let mut changed = selection.clone();
+        changed.candidate.relative_path = r"Example\Different.exe".into();
+        assert!(compile_reviewed_msi_launch(&launch, scenario, "guided-fresh", &changed).is_err());
+        assert!(
+            compile_reviewed_msi_launch(&launch, scenario, &selection.source_run_id, selection)
+                .is_err()
+        );
+        for (seconds, task) in [
+            (29, "Try it"),
+            (601, "Try it"),
+            (60, ""),
+            (60, "Task\nAnother"),
+        ] {
+            assert!(
+                build_reviewed_launch_project(
+                    install,
+                    selection,
+                    &MsiLaunchCheck::UseItMyself {
+                        timeout_seconds: seconds,
+                        task: task.into(),
+                    }
+                )
+                .is_err()
+            );
+        }
+        let (different_task, _) = build_reviewed_launch_project(
+            install,
+            selection,
+            &MsiLaunchCheck::UseItMyself {
+                timeout_seconds: 120,
+                task: "Different intended task".into(),
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            aiw_orchestrator::project_revision_hash(&launch).unwrap(),
+            aiw_orchestrator::project_revision_hash(&different_task).unwrap()
+        );
+    }
+
+    #[test]
     fn package_review_rejects_a_wrong_pin_and_changed_payloads() {
         let root = Fixture::new();
         let package = root.0.join("package");
@@ -911,7 +1138,7 @@ mod tests {
                 &agent,
                 pin,
                 &evidence,
-                true,
+                MsiPreparationKind::NewInstall,
             )
         };
         assert!(stage(&"0".repeat(64)).is_err());
