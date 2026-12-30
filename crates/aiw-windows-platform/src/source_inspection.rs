@@ -1017,14 +1017,48 @@ fn observe(
     Ok(observation_with_metadata(base, download_metadata.to_vec()))
 }
 
+/// Observe an already-held ordinary native file without reopening its path.
+/// The caller's handle can be mutable while a fixed worker fills it; the
+/// caller must independently bind exact bytes/identity and settle cleanup.
+pub(crate) fn observe_bounded_ordinary_handle(
+    file: &File,
+    maximum_bytes: u64,
+) -> Result<SourceFileObservation, SourceInspectionError> {
+    if file.metadata().map_err(native)?.len() > maximum_bytes {
+        return Err(SourceInspectionError::BoundsExceeded);
+    }
+    verify_local_acl_volume(file).map_err(native)?;
+    let path = final_path(file).map_err(native)?;
+    if !is_fixed_volume(&path).map_err(native)? {
+        return Err(SourceInspectionError::InvalidPath(
+            "opened source is not on a fixed volume".into(),
+        ));
+    }
+    let base = observe_base_with_limit(file, &path, maximum_bytes)?;
+    if base.size_bytes > maximum_bytes {
+        return Err(SourceInspectionError::BoundsExceeded);
+    }
+    verify_stream_policy(file, false, base.size_bytes)
+        .map_err(|error| SourceInspectionError::StreamPolicy(error.to_string()))?;
+    Ok(base)
+}
+
 fn observe_base(file: &File, path: &Path) -> Result<SourceFileObservation, SourceInspectionError> {
+    observe_base_with_limit(file, path, MAX_SOURCE_FILE_BYTES)
+}
+
+fn observe_base_with_limit(
+    file: &File,
+    path: &Path,
+    maximum_bytes: u64,
+) -> Result<SourceFileObservation, SourceInspectionError> {
     let before = basic_info(file).map_err(native)?;
     let standard = standard_info(file).map_err(native)?;
     if before.dwFileAttributes & FORBIDDEN_SOURCE_ATTRIBUTES != 0 || standard.NumberOfLinks != 1 {
         return Err(SourceInspectionError::InvalidShape);
     }
     let size_bytes = file_size(file).map_err(native)?;
-    if size_bytes > MAX_SOURCE_FILE_BYTES {
+    if size_bytes > maximum_bytes.min(MAX_SOURCE_FILE_BYTES) {
         return Err(SourceInspectionError::BoundsExceeded);
     }
     let id = stable_id(file).map_err(native)?;
