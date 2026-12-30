@@ -785,7 +785,12 @@ known exact launch arguments; the default window wait and use time are editable.
 The next review binds the retained installer, its installer arguments, the prior
 capture receipt, selected executable hash/path, and the separate application
 launch arguments and limits. It stages a new offline Sandbox and reuses the
-retained protected installer and guest agent. Approval and Start remain separate;
+retained protected installer and guest agent. If the original enrolled agent is
+older and cannot run the new installed-context operation, optionally choose your
+current enrolled guest agent and independently recorded SHA-256. Review binds
+both the prior agent receipt and the fresh agent pin; the replacement applies
+to this test only, not same-agent parity or changes to the prior capture.
+Approval and Start remain separate;
 the previous capture stays available to export independently.
 
 Install the application inside the new Sandbox (interact with the installer as

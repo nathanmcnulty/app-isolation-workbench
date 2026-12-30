@@ -2013,7 +2013,7 @@ test("verified machine EXE capture can directly review installed-context test an
   const ordinary={userSid:"S-1-5-21-1-2-3-1001",isElevated:false,isAppContainer:false,integrity:{rid:8192}};
   const context={userSid:ordinary.userSid,administratorsEnabled:false};
   const cleanup={environmentDestroyed:true,profileUnloaded:true,accountDeleted:true,errors:[]};
-  const contract={sourceRunId:"capture",sourceReceiptSha256:receipt,sourceEvidenceRootHash:evidence,selected:candidate,task:"Use the installed app",arguments:["--test","one two"],windowWaitSeconds:30,operatorSessionSeconds:120};
+  const contract={sourceRunId:"capture",sourceGuestAgentSha256:pin,sourceReceiptSha256:receipt,sourceEvidenceRootHash:evidence,selected:candidate,task:"Use the installed app",arguments:["--test","one two"],windowWaitSeconds:30,operatorSessionSeconds:120};
   let snapshot={phase:"idle"},currentUser=false,failed=false;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
@@ -2054,7 +2054,7 @@ test("verified machine EXE capture can directly review installed-context test an
   assert.equal(element("exportMsiCapture").disabled,true);
   await click("prepareInstalledExeOperator");
   snapshot={phase:"review",workflowId:"installed-test",review:{challengeId:"r",exactConfirmation:"approve hash",
-    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-installed-operator-review/v0alpha1",capture:{installerSha256:pin,arguments:[],timeoutSeconds:300,rootRelativePath:"Vendor",operator:contract}}),
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-installed-operator-review/v0alpha1",guestAgentSha256:pin,capture:{installerSha256:pin,arguments:[],timeoutSeconds:300,rootRelativePath:"Vendor",operator:contract}}),
     approvalJson:JSON.stringify({trustDeltas:["installed application review"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Reinstall the exact measured machine EXE/);
   assert.match(element("reviewExecution").textContent,/control\.exe/);
@@ -2072,4 +2072,45 @@ test("verified machine EXE capture can directly review installed-context test an
   assert.match(element("msiCaptureSummary").textContent,/incomplete or unverified.*App did not close/);
   assert.equal(element("msiCaptureExportPanel").hidden,true);
   assert.ok(!calls.some(c=>["export_exe_install_capture","submit_approval","start_approved_workflow"].includes(c.name)));
+});
+
+test("installed EXE test may select a newer enrolled agent without changing the original capture pins",async()=>{
+  const previousPin="ab".repeat(32),nextPin="ef".repeat(32),receipt="bc".repeat(32),evidence="cd".repeat(32),agent="C:\\agents\\current.exe";
+  const candidate={relativePath:"app.exe",sha256:previousPin,sizeBytes:3,architecture:"x64"};
+  let snapshot={phase:"idle"}, sent;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state") return snapshot;
+    if(name==="choose_input"){assert.equal(args.kind,"assessment-agent");return agent;}
+    if(name==="load_exe_install_capture") return {runId:"capture",evidenceStatus:"receiptBound",recordedCleanupVerified:true,
+      receiptSha256:receipt,evidenceRootHash:evidence,recordedOutcome:"insufficientEvidence",observation:{sourceStaged:true,rootAbsentBefore:true,
+      process:{token:{isElevated:true}},exitCode:0,jobEmpty:true,candidateScanComplete:true,candidates:[candidate],
+      capturedPayload:{rootRelativePath:"Vendor",archiveSha256:previousPin,manifest:{entries:[{}]}}}};
+    if(name==="prepare_installed_exe_operator"){sent=args.inputs;snapshot={phase:"preparing",workflowId:"replacement"};return null;}
+    throw new Error("Unexpected "+name);
+  });
+  const set=(id,value)=>{element(id).value=value;element(id).handlers.input();};
+  const click=id=>element(id).handlers.click();
+  const prior={phase:"completed",workflowId:"capture",result:{outcome:"verified",runId:"capture",workspace:"C:\\capture",
+    exeInstallCapture:{project:"C:\\capture\\project.json",guestAgentSha256:previousPin,receiptSha256:receipt,evidenceRootHash:evidence}}};
+  snapshot=prior;await poll();await click("viewExeCaptureResults");set("exeInstalledOperator","Lab Admin");
+  assert.equal(element("prepareInstalledExeOperator").disabled,false);
+  await click("chooseExeInstalledNewAgent");
+  assert.equal(element("exeInstalledNewAgent").value,agent);
+  assert.equal(element("prepareInstalledExeOperator").disabled,true);
+  set("exeInstalledNewAgentPin","bad");assert.equal(element("prepareInstalledExeOperator").disabled,true);
+  set("exeInstalledNewAgentPin",nextPin);assert.equal(element("prepareInstalledExeOperator").disabled,false);
+  await click("clearExeInstalledNewAgent");assert.equal(element("exeInstalledNewAgentPin").value,"");assert.equal(element("prepareInstalledExeOperator").disabled,false);
+  await click("chooseExeInstalledNewAgent");set("exeInstalledNewAgentPin",nextPin);await click("prepareInstalledExeOperator");
+  assert.equal(sent.guestAgentSha256,previousPin);assert.equal(sent.currentGuestAgent,agent);assert.equal(sent.currentGuestAgentSha256,nextPin);
+  assert.equal(sent.receiptSha256,receipt);assert.equal(sent.evidenceRootHash,evidence);
+  const operator={sourceRunId:"capture",sourceReceiptSha256:receipt,sourceEvidenceRootHash:evidence,sourceGuestAgentSha256:previousPin,
+    selected:candidate,task:"Use the installed app",arguments:[],windowWaitSeconds:30,operatorSessionSeconds:120};
+  snapshot={phase:"review",workflowId:"replacement",review:{challengeId:"review",exactConfirmation:"approve",
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-installed-operator-review/v0alpha1",guestAgentSha256:nextPin,capture:{installerSha256:previousPin,
+      arguments:[],timeoutSeconds:300,rootRelativePath:"Vendor",operator}}),approvalJson:JSON.stringify({trustDeltas:["replacement agent reviewed"]})}};
+  await poll();
+  const review=element("reviewExecution").textContent;
+  assert.ok(review.includes(previousPin)&&review.includes(nextPin));
+  assert.match(review,/not a same-agent parity claim/);
+  assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow","export_exe_install_capture"].includes(c.name)));
 });

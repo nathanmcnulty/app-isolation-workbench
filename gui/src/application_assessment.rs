@@ -2098,6 +2098,8 @@ mod tests {
         workspace: PathBuf,
         run_id: String,
         project: PathBuf,
+        #[serde(default)]
+        guest_agent_sha256: Option<String>,
         receipt_sha256: String,
         evidence_root_hash: String,
     }
@@ -2136,7 +2138,10 @@ mod tests {
                 retained.run_id.clone(),
                 crate::RetainedInstallerLocator {
                     project: retained.project.clone(),
-                    guest_agent_sha256: fixture.guest_agent_sha256.clone(),
+                    guest_agent_sha256: retained
+                        .guest_agent_sha256
+                        .clone()
+                        .unwrap_or_else(|| fixture.guest_agent_sha256.clone()),
                     receipt_sha256: retained.receipt_sha256.clone(),
                     evidence_root_hash: retained.evidence_root_hash.clone(),
                 },
@@ -2239,12 +2244,20 @@ mod tests {
                 !fixture.scope.is_current_user(),
                 "installed test requires a verified machine capture"
             );
-            let inputs=serde_json::from_value::<crate::exe_install_capture::InstalledExeOperatorInputs>(json!({
+            let mut raw = json!({
                 "workspace":capture_workspace,"runId":capture_run,"project":locator.project,
                 "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,"evidenceRootHash":locator.evidence_root_hash,
                 "entryPoint":fixture.entry_point,"task":check.task,"arguments":check.arguments,
                 "windowWaitSeconds":check.window_wait_seconds,"operatorSessionSeconds":check.operator_session_seconds,"operator":fixture.operator
-            })).unwrap();
+            });
+            if locator.guest_agent_sha256 != fixture.guest_agent_sha256 {
+                raw["currentGuestAgent"] = json!(fixture.guest_agent);
+                raw["currentGuestAgentSha256"] = json!(fixture.guest_agent_sha256);
+            }
+            let inputs = serde_json::from_value::<
+                crate::exe_install_capture::InstalledExeOperatorInputs,
+            >(raw)
+            .unwrap();
             let gate = TestGate {
                 approve: true,
                 start: true,
@@ -2282,6 +2295,11 @@ mod tests {
                 test_locator.evidence_root_hash
             );
             assert_eq!(reopened["installerSha256"], fixture.installer_sha256);
+            assert_eq!(test_locator.guest_agent_sha256, fixture.guest_agent_sha256);
+            assert_eq!(
+                reopened["requestedOperator"]["sourceGuestAgentSha256"],
+                locator.guest_agent_sha256
+            );
             assert_eq!(reopened["requestedOperator"]["sourceRunId"], capture_run);
             assert_eq!(
                 reopened["requestedOperator"]["sourceReceiptSha256"],

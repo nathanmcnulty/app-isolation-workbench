@@ -52,6 +52,10 @@ pub struct InstalledExeOperatorInputs {
     run_id: String,
     project: PathBuf,
     guest_agent_sha256: String,
+    #[serde(default)]
+    current_guest_agent: Option<PathBuf>,
+    #[serde(default)]
+    current_guest_agent_sha256: Option<String>,
     receipt_sha256: String,
     evidence_root_hash: String,
     entry_point: String,
@@ -68,6 +72,17 @@ pub fn run_installed_operator(
 ) -> Result<(Phase, ResultView)> {
     use LocalLocationKind::{Directory, File};
     let pin = inputs.guest_agent_sha256.to_ascii_lowercase();
+    let new_pin = inputs
+        .current_guest_agent_sha256
+        .as_ref()
+        .map(|value| value.to_ascii_lowercase());
+    let current_agent = match (&inputs.current_guest_agent, &new_pin) {
+        (Some(path), Some(_)) => Some(hold("replacement enrolled guest-agent file", path, File)?),
+        (None, None) => None,
+        _ => bail!(
+            "Choose both a replacement enrolled guest agent and its independently recorded SHA-256, or keep the prior agent."
+        ),
+    };
     gate.progress("Rechecking the retained installer, measured executable and exact capture receipts. Nothing has started.");
     let prepared = {
         let workspace = hold(
@@ -91,6 +106,8 @@ pub fn run_installed_operator(
             run_id: &inputs.run_id,
             project: &project,
             guest_agent_sha256: &pin,
+            current_guest_agent: current_agent.as_ref().map(|held| held.resolved_path()),
+            current_guest_agent_sha256: new_pin.as_deref(),
             receipt_sha256: &inputs.receipt_sha256,
             evidence_root_hash: &inputs.evidence_root_hash,
             selected_entrypoint: &inputs.entry_point,
@@ -104,7 +121,7 @@ pub fn run_installed_operator(
     };
     run_prepared(
         prepared,
-        &pin,
+        new_pin.as_deref().unwrap_or(&pin),
         ExeInstallCaptureScope::MachineProgramFiles,
         true,
         gate,
@@ -152,6 +169,9 @@ fn run_prepared(
     )?;
     let project = application_assessment::read_assessment_project(held.resolved_path())?;
     let review = prepared.review;
+    if aiw_orchestrator::project_revision_hash(&project)? != review.plan.project_revision_hash {
+        bail!("The generated installer test project changed before approval.");
+    }
     let dispatch = dispatch_with_gate(gate, &review, || {
         gate.progress(if installed_operator {
             "Reinstall the reviewed machine EXE in the fresh offline Sandbox. Close the installer normally; AIW then opens the verified installed executable as a fresh ordinary user. Perform the requested task and close the app normally."
@@ -216,7 +236,7 @@ fn run_prepared(
         "EXE installed-file capture"
     };
     let limits = if installed_operator {
-        "The installed application was tested in place; manual task functionality, installer and app behavior beyond their owned jobs, dependencies outside the observed scope, and effective isolation were not established. No new portable export is produced."
+        "The review intends an in-place installed application test; manual task functionality, installer and app behavior beyond their owned jobs, dependencies outside the observed scope, and effective isolation were not established. No new portable export is produced."
     } else {
         "AIW does not separately launch installed applications; installer child behavior beyond owned-job completion and compatibility/isolation are unmeasured."
     };
@@ -274,6 +294,11 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
                     .unwrap_or_else(|| "not observed".into()),
                 fact(observed.job_empty)
             ));
+            if let Some(process) = &observed.process {
+                lines.push(format!("Observed installer root token: {:?} integrity, elevated: {}, AppContainer: {}.",process.token.integrity.level,process.token.is_elevated,process.token.is_app_container));
+            } else {
+                lines.push("Installer root token not observed.".into());
+            }
             if let Some(app) = &observed.operator {
                 lines.push(format!("Installed application: selected executable remeasured: {}; visible window: {}; natural exit: {}; owned job empty: {}.",
                     if app.selected.as_ref()==Some(&requested.selected) {"verified"} else {"not verified"},

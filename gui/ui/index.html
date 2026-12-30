@@ -176,6 +176,12 @@
             <label class="field">Wait for window (seconds)<input id="exeInstalledWait" type="number" min="1" max="60" step="1" value="30"></label>
             <label class="field">Time to use app (seconds)<input id="exeInstalledSeconds" type="number" min="30" max="600" step="1" value="120"></label>
             <label class="field">Operator identity<input id="exeInstalledOperator" autocomplete="off"></label>
+            <details class="advanced">
+              <summary>Use a newer enrolled guest agent (optional)</summary>
+              <p>Keep the original capture and its guest-agent pin unchanged. If that agent does not support installed-context testing, choose your current independently enrolled agent for this fresh test only.</p>
+              <label class="field">Current guest agent<div class="input-action"><input id="exeInstalledNewAgent" readonly placeholder="Reuse original agent"><button id="chooseExeInstalledNewAgent" class="secondary" type="button">Choose EXE</button><button id="clearExeInstalledNewAgent" class="secondary" type="button">Clear</button></div></label>
+              <label class="field">Independently recorded current agent SHA-256<input id="exeInstalledNewAgentPin" maxlength="64" spellcheck="false" autocomplete="off"></label>
+            </details>
             <button id="prepareInstalledExeOperator" class="primary" type="button" disabled>Prepare installed app test for review</button>
             <p id="exeInstalledStatus" role="status"></p>
           </details>
