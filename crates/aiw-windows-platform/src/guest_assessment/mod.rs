@@ -7,11 +7,13 @@ mod installed_broker;
 mod operator;
 mod operator_broker;
 pub(crate) use files::{
-    CaptureInstallerStage, Directories, hold_agent, hold_exe_installer,
+    AgentHold, CaptureInstallerStage, Directories, hold_agent, hold_exe_installer,
     protect_current_user_installer_stage,
 };
 pub(crate) use installed_broker::InstalledBroker;
-pub use installed_broker::execute_fixed_installed_operator_launcher;
+pub use installed_broker::{
+    execute_fixed_installed_msi_operator_launcher, execute_fixed_installed_operator_launcher,
+};
 pub use operator::execute_portable_operator_session;
 pub(crate) use operator::{
     VisibleOperatorPlan, observe_held_process, observe_visible_operator, session_ids,
