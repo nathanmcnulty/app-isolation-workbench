@@ -8,9 +8,10 @@ Set-StrictMode -Version Latest
 $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 32
 $request=$inputData.request
 $package=$inputData.package
-$operatorUse=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v2'){$request.operatorUse}else{$null}
+$operatorUse=if($request.schema -cin @('aiw.dev/signed-msix-lifecycle/v2','aiw.dev/signed-msix-lifecycle/v3')){$request.operatorUse}else{$null}
+$operatorArtifact=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v3'){$request.operatorArtifact}else{$null}
 $result=[ordered]@{
- schema=if($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
+ schema=if($null -ne $operatorArtifact){'aiw.dev/signed-msix-lifecycle-result/v3'}elseif($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
  requestSha256=$inputData.requestSha256
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
@@ -28,6 +29,10 @@ if($null -ne $operatorUse){
  $result.activation.windowWaitElapsedMilliseconds=$null
  $result.activation.operatorSessionElapsedMilliseconds=$null
 }
+if($null -ne $operatorArtifact){
+ $result.operatorArtifact=$operatorArtifact
+ $result.verifiedArtifact=$null
+}
 function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function CertHash($Certificate){[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Certificate.RawData)).ToLowerInvariant()}
 function Get-Registration {
@@ -40,6 +45,8 @@ function Test-InstalledIdentity($Registration) {
 $ownedRegistration=$null
 $activation=$null
 $runtimeMatched=$false
+$artifactScope=$null
+$artifactBytes=$null
 try {
  $result.observedWorkerUuid=([string](Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).UUID).ToLowerInvariant()
  if($result.observedWorkerUuid -cne $request.workerUuid){throw 'Wrong test PC.'}
@@ -58,6 +65,12 @@ try {
  $result.signature=[ordered]@{status=[string]$sig.Status;timestampPresent=$true}
  Assert-AiwReviewedSignedArchive $package $request
  $result.archiveVerified=$true
+ if($null -ne $operatorArtifact){
+  if($null -eq $operatorUse -or $inputData.PSObject.Properties.Name -cnotcontains 'operatorCandidatePath' -or $inputData.operatorCandidatePath -isnot [string] -or [string]::IsNullOrEmpty($inputData.operatorCandidatePath)){throw 'Exact reviewed file check handoff required.'}
+  $hasInput=$operatorArtifact.PSObject.Properties.Name -ccontains 'input' -and $null -ne $operatorArtifact.input
+  $hasInputPath=$inputData.PSObject.Properties.Name -ccontains 'operatorInputPath' -and $null -ne $inputData.operatorInputPath
+  if($hasInput -ne $hasInputPath){throw 'Reviewed input handoff presence differs.'}
+ }
  $prior=@(Get-Registration)
  if($prior.Count -ne 0){throw 'A registration with this package name already exists in this user session; no replacement or removal was attempted.'}
  $result.stage='install'
@@ -82,6 +95,15 @@ try {
  $result.installation.payloadVerified=$true
  $manifest=Get-AppxPackageManifest -Package $ownedRegistration.PackageFullName -ErrorAction Stop
  Assert-AiwLifecycleManifest $manifest $request
+ if($null -ne $operatorArtifact){
+  $result.stage='prepareOperatorArtifact'
+  $inputPath=if($hasInput){[string]$inputData.operatorInputPath}else{$null}
+  $inputLeaf=if($hasInput){[string]$operatorArtifact.input.leaf}else{$null}
+  $inputSize=if($hasInput){[long]$operatorArtifact.input.sizeBytes}else{0L}
+  $inputSha=if($hasInput){[string]$operatorArtifact.input.sha256}else{$null}
+  $artifactScope=[AiwPackageLocalArtifact]::Prepare([string]$ownedRegistration.PackageFamilyName,$inputPath,$inputLeaf,$inputSize,$inputSha,[string]$operatorArtifact.output.leaf,[long]$operatorArtifact.output.sizeBytes,[string]$operatorArtifact.output.sha256)
+  $artifactScope.VerifyInitial()
+ }
  $expectedExe='App\'+$request.executable.Replace('/','\')
  $expectedImage=Join-Path $location $expectedExe
  $entryFile=@($request.payload|Where-Object source -CEQ $request.executable)[0]
@@ -137,6 +159,12 @@ try {
  }else{$result.activation.status='runtimeUnobserved'}
  $passed=if($null -ne $operatorUse){Test-AiwOperatorActivationPassed $result $runtimeMatched}else{Test-AiwBasicActivationPassed $result $runtimeMatched}
  if($passed){
+  if($null -ne $artifactScope){
+   # Read the exact declared file after the verified root's natural exit,
+   # before unregistering. This does not measure descendants or other files.
+   $result.stage='observeOperatorArtifact'
+   $artifactBytes=$artifactScope.ObserveOutput()
+  }
   $result.status='passed'
  }elseif($result.activation.status -eq 'runtimeUnobserved'){$result.status='inconclusive'}
  else{$result.status='failed'}
@@ -145,6 +173,11 @@ try {
 } finally {
  # Wait/termination/dispose errors do not prevent exact registration cleanup.
  Complete-AiwBoundActivation $activation $result $runtimeMatched
+ # The namespace lease cannot remain open during registration removal. Keep
+ # only the already measured bounded bytes; no arbitrary guest path is reopened.
+ if($null -ne $artifactScope){
+  try{$artifactScope.Dispose()}catch{$result.error=$_.Exception.Message;$result.status='failed'}
+ }
  if($null -ne $ownedRegistration){
   $result.cleanup.status='attempted'
   try {
@@ -164,5 +197,12 @@ try {
  }
 }
 if($result.status -eq 'passed' -and $result.cleanup.status -ne 'registrationRemoved'){$result.status='failed'}
+if($null -ne $operatorArtifact -and $result.status -eq 'passed'){
+ try {
+  $result.stage='publishOperatorArtifact'
+  [AiwPackageLocalArtifact]::PublishCandidate([string]$inputData.operatorCandidatePath,$artifactBytes,[long]$operatorArtifact.output.sizeBytes,[string]$operatorArtifact.output.sha256)
+  $result.verifiedArtifact=$operatorArtifact
+ }catch {$result.error=$_.Exception.Message;$result.status='failed'}
+}
 $result.completed=$true
 $result|ConvertTo-Json -Depth 16 -Compress
