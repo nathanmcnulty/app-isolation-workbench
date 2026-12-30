@@ -1059,6 +1059,70 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         "same protected guest mapping; scope is the reviewed runtime contract"
     );
     assert_ne!(user.run_plan.hash().unwrap(), machine_plan_hash);
+    let user_operator_project =
+        crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
+            &project,
+            task,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+        )
+        .unwrap();
+    let mut user_operator = user.clone();
+    let operation = user_operator.receipt.exe_install_capture.as_mut().unwrap();
+    operation.compiled = compile_exe_install_capture_operation(
+        &user_operator_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+        installed
+            .receipt
+            .exe_install_capture
+            .as_ref()
+            .unwrap()
+            .compiled
+            .operator
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        user_operator.validate().is_err(),
+        "current-user install-only plan cannot authorize the later installed app test"
+    );
+    let operation = user_operator.receipt.exe_install_capture.as_ref().unwrap();
+    user_operator.receipt.schema_version = operation.preparation_schema().into();
+    user_operator.receipt.project_revision_sha256 =
+        project_revision_hash(&user_operator_project).unwrap();
+    user_operator.run_plan = expected_exe_install_capture_run_plan(&user_operator.receipt).unwrap();
+    user_operator.receipt.run_plan_sha256 = user_operator.run_plan.hash().unwrap();
+    user_operator.validate().unwrap();
+    let operation = user_operator.receipt.exe_install_capture.as_ref().unwrap();
+    operation.validate_project(&user_operator_project).unwrap();
+    assert_eq!(
+        operation.preparation_schema(),
+        CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
+    );
+    assert_eq!(
+        operation.import_schema(),
+        aiw_orchestrator::WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+    );
+    assert_eq!(
+        operation.start_schema(),
+        "aiw.dev/wsb-exe-install-capture-start/v4"
+    );
+    assert_eq!(
+        user_operator.run_plan.schema,
+        aiw_orchestrator::CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+    );
+    assert_eq!(user_operator.wsb_plan, installed.wsb_plan);
+    assert_ne!(
+        user_operator.run_plan.hash().unwrap(),
+        installed.run_plan.hash().unwrap()
+    );
+    assert_ne!(
+        user_operator.run_plan.hash().unwrap(),
+        user.run_plan.hash().unwrap()
+    );
     for (root, timeout) in [(r"Vendor\Other", 300), (r"Vendor\Product", 301)] {
         let mut drift = artifacts.clone();
         drift.receipt.exe_install_capture.as_mut().unwrap().compiled =

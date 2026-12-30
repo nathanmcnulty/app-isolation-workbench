@@ -183,7 +183,9 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: if request.capture.is_installed_operator() {
+        schema_version: if request.capture.is_current_user_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-report/v4"
+        } else if request.capture.is_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-report/v3"
         } else if request.capture.scope.is_current_user() {
             "aiw.dev/wsb-exe-install-capture-report/v2"
@@ -216,7 +218,9 @@ fn with_bound_report<T>(
         evidence_root_hash: None,
         observation: None,
         limitations: vec![
-            if request.capture.is_installed_operator() {
+            if request.capture.is_current_user_installed_operator() {
+                "Requested fresh ordinary current-user installation and subsequent use of the exact previously measured selected image in the reviewed LocalAppData Programs subtree, under the same actual fresh account and logon. Only accepted observations establish which stages occurred; one final account cleanup follows both phases. No captured ZIP is used or published by this workflow.".into()
+            } else if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.scope.is_current_user() {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh subtree in the measured ordinary user's LocalAppData Programs directory is in capture scope; services, registry, drivers and outside-root dependencies are unmeasured.".into()
@@ -361,6 +365,17 @@ pub fn installed_exe_operator_project(
     project: &Project,
     task: &str,
 ) -> Result<Project, RunnerError> {
+    installed_exe_operator_project_with_scope(
+        project,
+        task,
+        ExeInstallCaptureScope::MachineProgramFiles,
+    )
+}
+pub fn installed_exe_operator_project_with_scope(
+    project: &Project,
+    task: &str,
+    scope: ExeInstallCaptureScope,
+) -> Result<Project, RunnerError> {
     if task.trim().is_empty()
         || task.trim() != task
         || task.len() > 512
@@ -380,9 +395,15 @@ pub fn installed_exe_operator_project(
     ) {
         return Err(RunnerError::ApprovalBinding);
     }
-    scenario.description = format!(
-        "Repeat reviewed machine installation, then use the verified installed executable as an ordinary user: {task}"
-    );
+    scenario.description = if scope.is_current_user() {
+        format!(
+            "Repeat reviewed current-user installation, then use the verified installed executable under the same fresh ordinary account: {task}"
+        )
+    } else {
+        format!(
+            "Repeat reviewed machine installation, then use the verified installed executable as an ordinary user: {task}"
+        )
+    };
     scenario
         .steps
         .push(aiw_schema::ScenarioStep::OperatorCheckpoint {
@@ -411,7 +432,7 @@ pub struct WsbInstalledExeOperatorPrepareInput<'a> {
     pub created_at: &'a str,
 }
 
-/// Prepare from the verified retained machine capture, holding its exact
+/// Prepare from the verified retained installation capture, holding its exact
 /// original and separately staged installer, closed output, project and
 /// enrolled guest agent during the fresh preparation. Never launch the ZIP
 /// or treat caller-provided prior pins as evidence.
@@ -425,14 +446,17 @@ pub fn prepare_verified_installed_exe_operator(
         input.project,
         input.expected_agent,
         |report, _, _, capture, agent| {
-            if capture.compiled.scope.is_current_user()
-                || capture.compiled.is_installed_operator()
+            if capture.compiled.is_installed_operator()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
                 || report.evidence_root_hash.as_deref() != Some(input.evidence_root_hash)
                 || report.evidence_status != "receiptBound"
                 || input.new_run_id == input.run_id
-                || &installed_exe_operator_project(input.project, input.task)? != input.new_project
+                || &installed_exe_operator_project_with_scope(
+                    input.project,
+                    input.task,
+                    capture.compiled.scope,
+                )? != input.new_project
             {
                 return Err(RunnerError::ApprovalBinding);
             }

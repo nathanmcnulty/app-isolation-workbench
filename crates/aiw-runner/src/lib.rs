@@ -133,8 +133,8 @@ pub use exe_install_capture_report::WsbExeInstallCaptureReport;
 #[cfg(windows)]
 pub use exe_install_capture_report::{
     WsbInstalledExeOperatorPrepareInput, export_verified_exe_captured_payload,
-    installed_exe_operator_project, prepare_verified_installed_exe_operator,
-    report_windows_sandbox_exe_install_capture,
+    installed_exe_operator_project, installed_exe_operator_project_with_scope,
+    prepare_verified_installed_exe_operator, report_windows_sandbox_exe_install_capture,
 };
 pub use installed_payload::WsbInstalledPayloadSource;
 mod msi_capture;

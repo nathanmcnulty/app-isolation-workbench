@@ -10,6 +10,8 @@ use aiw_provider_wsb::exe_install_capture::{
 
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v4";
 pub const INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v3";
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
@@ -27,7 +29,9 @@ pub struct WsbExeInstallCapture {
 
 impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
-        if self.compiled.is_installed_operator() {
+        if self.compiled.is_current_user_installed_operator() {
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
+        } else if self.compiled.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
         } else if self.compiled.scope.is_current_user() {
             CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
@@ -36,7 +40,9 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn start_schema(&self) -> &'static str {
-        if self.compiled.is_installed_operator() {
+        if self.compiled.is_current_user_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-start/v4"
+        } else if self.compiled.is_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-start/v3"
         } else if self.compiled.scope.is_current_user() {
             "aiw.dev/wsb-exe-install-capture-start/v2"
@@ -45,7 +51,9 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn import_schema(&self) -> &'static str {
-        if self.compiled.is_installed_operator() {
+        if self.compiled.is_current_user_installed_operator() {
+            aiw_orchestrator::WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+        } else if self.compiled.is_installed_operator() {
             aiw_orchestrator::WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
         } else if self.compiled.scope.is_current_user() {
             aiw_orchestrator::WSB_CURRENT_USER_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
