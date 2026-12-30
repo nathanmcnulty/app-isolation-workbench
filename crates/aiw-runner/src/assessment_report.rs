@@ -1180,7 +1180,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
                 .map_err(|_| RunnerError::Drift)?,
         );
     }
-    let verified = verify_completion_receipt(held.output_path(), &expectation)
+    let verified = verify_msi_completion(&held.output_path(), &expectation, &msi.scenario)
         .map_err(|e| RunnerError::Receipt(e.to_string()))?;
     if !verified.successful
         || before.result.evidence_root.as_deref() != Some(&verified.evidence_root_hash)

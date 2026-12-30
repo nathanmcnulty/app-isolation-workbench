@@ -75,7 +75,7 @@ pub use completion::{
     WINDOWS_SANDBOX_COMPLETION_VERIFICATION_SCHEMA_VERSION, WindowsSandboxCompletionError,
     WindowsSandboxCompletionExpectation, WindowsSandboxCompletionReceipt,
     WindowsSandboxCompletionVerification, verify_assessment_channel_completion,
-    verify_completion_receipt,
+    verify_completion_receipt, verify_reviewed_msi_capture_completion,
 };
 pub use failure_snapshots::{
     FailedSnapshotPhase, IMPORTED_MSI_FAILED_SNAPSHOTS_EVENT,

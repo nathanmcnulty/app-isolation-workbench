@@ -973,8 +973,15 @@ fn execute_wsb_golden_probe_with_channel(
     };
     let verification = match authenticated_verification.or(bambu_verified) {
         Some(verified) => Ok(verified),
-        None => verify_completion_receipt(&context.output_root, &context.completion)
-            .map_err(|error| RunnerError::Receipt(error.to_string())),
+        None => match &context.guest_request {
+            ExecutionGuestRequest::ImportedMsi(expected) => verify_msi_completion(
+                &context.output_root,
+                &context.completion,
+                &expected.scenario,
+            ),
+            _ => verify_completion_receipt(&context.output_root, &context.completion),
+        }
+        .map_err(|error| RunnerError::Receipt(error.to_string())),
     };
     let verification = match verification {
         Ok(value)
@@ -3847,6 +3854,23 @@ pub(crate) fn msi_evidence_limit(scenario: &aiw_provider_wsb::CompiledMsiScenari
         aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES
     } else {
         aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64
+    }
+}
+/// A reviewed MSI capture carries private application bytes, not a general
+/// assessment evidence archive. The typed provider verifier checks that exact
+/// closed artifact policy; ordinary MSI workflows retain the generic verifier.
+fn verify_msi_completion(
+    output: &Path,
+    expectation: &WindowsSandboxCompletionExpectation,
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+) -> Result<
+    aiw_provider_wsb::WindowsSandboxCompletionVerification,
+    aiw_provider_wsb::WindowsSandboxCompletionError,
+> {
+    if scenario.is_reviewed_capture() {
+        aiw_provider_wsb::verify_reviewed_msi_capture_completion(output, expectation, scenario)
+    } else {
+        verify_completion_receipt(output, expectation)
     }
 }
 fn add_msi_output_artifact_expectation(

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use aiw_evidence::{
     ArtifactRole, AssessmentBundleError, AssessmentBundleSpec, BundleArtifactSpec, BundlePurpose,
     CanonicalJsonError, ContentDeclaration, DataSensitivity, EvidenceError, EvidenceRecord,
-    build_assessment_bundle, canonical_json_bytes, verify_records,
+    build_assessment_bundle, canonical_json_bytes, measure_ordinary_file, verify_records,
 };
 use aiw_schema::is_safe_relative_path;
 use schemars::JsonSchema;
@@ -166,6 +166,8 @@ pub enum WindowsSandboxCompletionError {
     OutputChangedDuringVerification,
     #[error("assessment channel completion requires its closed three-artifact policy")]
     InvalidAssessmentChannelPolicy,
+    #[error("reviewed MSI capture completion requires its exact closed three-artifact policy")]
+    InvalidReviewedMsiCapturePolicy,
     #[error(transparent)]
     Bundle(#[from] AssessmentBundleError),
     #[error(transparent)]
@@ -178,8 +180,90 @@ pub fn verify_completion_receipt(
     output_root: impl AsRef<Path>,
     expectation: &WindowsSandboxCompletionExpectation,
 ) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    verify_completion_receipt_inner(output_root.as_ref(), expectation, None)
+}
+
+/// A reviewed MSI payload is private captured application content, not an
+/// assessment bundle. Verify its one fixed opaque archive separately from
+/// the ordinary result/evidence manifest. The runner must still independently
+/// verify the captured ZIP's semantic contents against the approved scenario.
+pub fn verify_reviewed_msi_capture_completion(
+    output_root: impl AsRef<Path>,
+    expectation: &WindowsSandboxCompletionExpectation,
+    scenario: &crate::CompiledMsiScenario,
+) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    let roster = [
+        (
+            "scenario-result.json",
+            ArtifactRole::ScenarioResults,
+            "application/json",
+            crate::MAX_MSI_CAPTURE_RESULT_BYTES,
+        ),
+        (
+            "evidence.jsonl",
+            ArtifactRole::EvidenceLog,
+            "application/x-ndjson",
+            crate::MAX_MSI_CAPTURE_EVIDENCE_BYTES,
+        ),
+        (
+            crate::MSI_CAPTURE_ARCHIVE_LEAF,
+            ArtifactRole::ScenarioResults,
+            "application/zip",
+            crate::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+        ),
+    ];
+    if !scenario.is_reviewed_capture()
+        || scenario.validate().is_err()
+        || expectation.receipt_path != "completion.json"
+        || expectation.evidence_log_path != "evidence.jsonl"
+        || expectation.artifacts.len() != roster.len()
+        || !roster.iter().all(|(path, role, media, maximum)| {
+            expectation.artifacts.iter().any(|artifact| {
+                artifact.path == *path
+                    && artifact.role == *role
+                    && artifact.sensitivity == DataSensitivity::Internal
+                    && artifact.media_type == *media
+                    && artifact.maximum_bytes == *maximum
+            })
+        })
+    {
+        return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
+    }
+    let archive = expectation
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.path == crate::MSI_CAPTURE_ARCHIVE_LEAF)
+        .ok_or(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy)?;
+    verify_completion_receipt_inner(output_root.as_ref(), expectation, Some(archive))
+}
+
+fn measure_capture_archive(
+    root: &Path,
+    archive: &CompletionArtifactExpectation,
+) -> Result<aiw_evidence::BundleArtifact, WindowsSandboxCompletionError> {
+    let (size_bytes, sha256) = measure_ordinary_file(root, &archive.path, archive.maximum_bytes)?;
+    if size_bytes == 0 {
+        return Err(WindowsSandboxCompletionError::ArtifactMismatch);
+    }
+    // This is the receipt's measured artifact projection, not a bundle
+    // manifest entry. No export or generic ZIP eligibility is asserted.
+    Ok(aiw_evidence::BundleArtifact {
+        path: archive.path.clone(),
+        role: archive.role,
+        class: aiw_evidence::ArtifactClass::Evidence,
+        sensitivity: archive.sensitivity,
+        media_type: archive.media_type.clone(),
+        size_bytes,
+        sha256,
+    })
+}
+
+fn verify_completion_receipt_inner(
+    output_root: &Path,
+    expectation: &WindowsSandboxCompletionExpectation,
+    capture_archive: Option<&CompletionArtifactExpectation>,
+) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
     validate_expectation(expectation)?;
-    let output_root = output_root.as_ref();
     let mut allowed_paths: BTreeSet<String> = expectation
         .artifacts
         .iter()
@@ -197,6 +281,9 @@ pub fn verify_completion_receipt(
     let receipt: WindowsSandboxCompletionReceipt = serde_json::from_slice(&receipt_bytes)
         .map_err(|error| WindowsSandboxCompletionError::ReceiptJson(error.to_string()))?;
     validate_receipt(expectation, &receipt)?;
+    if capture_archive.is_some() && receipt.status != CompletionStatus::Succeeded {
+        return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
+    }
 
     let bundle_spec = AssessmentBundleSpec {
         schema_version: aiw_evidence::ASSESSMENT_BUNDLE_SPEC_SCHEMA_VERSION.to_owned(),
@@ -206,6 +293,7 @@ pub fn verify_completion_receipt(
         artifacts: expectation
             .artifacts
             .iter()
+            .filter(|artifact| capture_archive.is_none_or(|archive| archive.path != artifact.path))
             .map(|artifact| BundleArtifactSpec {
                 path: artifact.path.clone(),
                 role: artifact.role,
@@ -215,7 +303,15 @@ pub fn verify_completion_receipt(
             .collect(),
     };
     let first_manifest = build_assessment_bundle(output_root, &bundle_spec)?;
-    verify_reported_artifacts(expectation, &receipt, &first_manifest.artifacts)?;
+    let first_capture = capture_archive
+        .map(|archive| measure_capture_archive(output_root, archive))
+        .transpose()?;
+    let mut measured = first_manifest.artifacts.clone();
+    if let Some(archive) = &first_capture {
+        measured.push(archive.clone());
+        measured.sort_by_key(|artifact| normalize_path(&artifact.path));
+    }
+    verify_reported_artifacts(expectation, &receipt, &measured)?;
 
     let evidence_limit = expectation
         .artifacts
@@ -240,7 +336,10 @@ pub fn verify_completion_receipt(
     }
 
     let second_manifest = build_assessment_bundle(output_root, &bundle_spec)?;
-    if first_manifest != second_manifest {
+    let second_capture = capture_archive
+        .map(|archive| measure_capture_archive(output_root, archive))
+        .transpose()?;
+    if first_manifest != second_manifest || first_capture != second_capture {
         return Err(WindowsSandboxCompletionError::OutputChangedDuringVerification);
     }
     validate_output_tree(output_root, &allowed_paths)?;
@@ -264,8 +363,15 @@ pub fn verify_completion_receipt(
         config_sha256: receipt.config_sha256,
         receipt_sha256,
         evidence_root_hash: receipt.evidence_root_hash,
-        artifact_count: first_manifest.artifact_count,
-        total_bytes: first_manifest.total_bytes,
+        artifact_count: measured.len() as u64,
+        total_bytes: first_manifest
+            .total_bytes
+            .checked_add(
+                first_capture
+                    .as_ref()
+                    .map_or(0, |archive| archive.size_bytes),
+            )
+            .ok_or(WindowsSandboxCompletionError::ArtifactMismatch)?,
         status: receipt.status,
         exit_code: receipt.exit_code,
         run_binding_verified: true,
@@ -842,6 +948,168 @@ mod tests {
         )
         .unwrap();
         (root, expectation, receipt)
+    }
+
+    #[test]
+    fn reviewed_msi_capture_completion_measures_only_exact_private_archive() {
+        let (root, mut expectation, mut receipt) = fixture();
+        let project: aiw_schema::Project = serde_json::from_value(serde_json::json!({
+            "schemaVersion": aiw_schema::PROJECT_SCHEMA_VERSION,
+            "kind": aiw_schema::PROJECT_KIND,
+            "metadata": {"name":"capture-control","displayName":"Capture control","owner":"test"},
+            "application": {"type":"msi","path":"inputs/control.msi","sha256":"a".repeat(64),
+                "silentArguments":[],"entryPoints":[{"id":"control","path":r"Vendor\Tool.exe","arguments":[]}],
+                "architecture":"x64","mayReboot":false},
+            "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,
+                "allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
+            "candidates":[{"id":"baseline","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+            "scenarios":[{"id":"capture","description":"Capture reviewed directory","required":true,"steps":[{"type":"install"}]}],
+            "assertions":{"requireEffectiveBackendMatch":false,"requireTargetTokenEvidence":false,
+                "requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":false}
+        })).unwrap();
+        let code = "{A1234567-89AB-CDEF-0123-456789ABCDEF}".to_owned();
+        let reviewed = crate::MsiReviewedEntryPoint {
+            schema_version: crate::MSI_ENTRY_POINT_SELECTION_VERSION.into(),
+            source_run_id: "prior".into(),
+            source_receipt_sha256: "b".repeat(64),
+            source_evidence_root_hash: "c".repeat(64),
+            source_project_revision_sha256: "d".repeat(64),
+            installer_sha256: "a".repeat(64),
+            product_code: code.clone(),
+            candidate: crate::MsiLaunchCandidate {
+                component_code: code,
+                relative_path: r"Vendor\Tool.exe".into(),
+                size_bytes: 1024,
+                sha256: "e".repeat(64),
+            },
+        };
+        let capture = crate::compile_reviewed_msi_capture(
+            &project,
+            "capture",
+            &expectation.run_id,
+            &reviewed,
+            "Vendor",
+        )
+        .unwrap();
+        expectation.artifacts[0].maximum_bytes = crate::MAX_MSI_CAPTURE_EVIDENCE_BYTES;
+        // Completion verifies the opaque, measured receipt only; ZIP
+        // structure and the captured manifest are independently tested by runner.
+        let archive = b"opaque private capture fixture bytes";
+        let result = b"{\"synthetic\":true}";
+        for (path, media, maximum, bytes) in [
+            (
+                "scenario-result.json",
+                "application/json",
+                crate::MAX_MSI_CAPTURE_RESULT_BYTES,
+                result.as_slice(),
+            ),
+            (
+                crate::MSI_CAPTURE_ARCHIVE_LEAF,
+                "application/zip",
+                crate::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+                archive.as_slice(),
+            ),
+        ] {
+            fs::write(root.0.join(path), bytes).unwrap();
+            expectation.artifacts.push(CompletionArtifactExpectation {
+                path: path.into(),
+                role: ArtifactRole::ScenarioResults,
+                sensitivity: DataSensitivity::Internal,
+                media_type: media.into(),
+                maximum_bytes: maximum,
+            });
+            receipt.artifacts.push(CompletionArtifact {
+                path: path.into(),
+                role: ArtifactRole::ScenarioResults,
+                media_type: media.into(),
+                size_bytes: bytes.len() as u64,
+                sha256: hex::encode(Sha256::digest(bytes)),
+            });
+        }
+        fs::write(
+            root.0.join("completion.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_completion_receipt(&root.0, &expectation),
+            Err(WindowsSandboxCompletionError::Bundle(
+                AssessmentBundleError::ForbiddenArtifactType(_)
+            ))
+        ));
+        let verified =
+            verify_reviewed_msi_capture_completion(&root.0, &expectation, &capture).unwrap();
+        assert!(
+            verified.successful
+                && verified.receipt_verified
+                && verified.artifact_hashes_verified
+                && verified.evidence_chain_verified
+        );
+        assert_eq!(verified.artifact_count, 3);
+        assert_eq!(
+            verified.total_bytes,
+            receipt
+                .artifacts
+                .iter()
+                .map(|artifact| artifact.size_bytes)
+                .sum::<u64>()
+        );
+        assert_eq!(verified.evidence_root_hash, receipt.evidence_root_hash);
+        for invalid in [
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].path = "different.zip".into();
+                e
+            },
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].role = ArtifactRole::DiagnosticLog;
+                e
+            },
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].media_type = "application/octet-stream".into();
+                e
+            },
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].maximum_bytes -= 1;
+                e
+            },
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].sensitivity = DataSensitivity::Public;
+                e
+            },
+            {
+                let mut e = expectation.clone();
+                e.artifacts[2].path = "scenario-result.json".into();
+                e
+            },
+        ] {
+            assert!(matches!(
+                verify_reviewed_msi_capture_completion(&root.0, &invalid, &capture),
+                Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy)
+            ));
+        }
+        let mut invalid_scenario = capture.clone();
+        invalid_scenario.capture_root_relative_path = None;
+        assert!(matches!(
+            verify_reviewed_msi_capture_completion(&root.0, &expectation, &invalid_scenario),
+            Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy)
+        ));
+        fs::write(
+            root.0.join(crate::MSI_CAPTURE_ARCHIVE_LEAF),
+            b"changed bytes",
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_reviewed_msi_capture_completion(&root.0, &expectation, &capture),
+            Err(WindowsSandboxCompletionError::ArtifactMismatch)
+        ));
+        fs::write(root.0.join(crate::MSI_CAPTURE_ARCHIVE_LEAF), archive).unwrap();
+        fs::write(root.0.join("unreviewed.zip"), b"extra").unwrap();
+        assert!(verify_reviewed_msi_capture_completion(&root.0, &expectation, &capture).is_err());
     }
 
     #[derive(Clone)]

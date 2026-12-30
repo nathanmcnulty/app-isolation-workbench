@@ -1348,10 +1348,20 @@ mod tests {
         operator: String,
         #[serde(default)]
         build_msix: bool,
+        // Optional prior verified discovery with the exact same enrolled guest.
+        #[serde(default)]
+        retained_discovery: Option<NativeRetainedMsiDiscovery>,
     }
 
-    /// Real development worker control: two fresh, explicitly reviewed MSI
-    /// runs, no application launch, verified capture and ordinary replay
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeRetainedMsiDiscovery {
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+    }
+    /// Real development worker control: verified discovery (fresh or retained)
+    /// and a distinct explicitly reviewed fresh capture; no application launch. Ordinary replay
     /// export. Optional MakeAppx candidate build is unsigned/uninstalled.
     #[test]
     #[ignore = "requires an enrolled measured static guest agent, known harmless x64 MSI and disposable Windows Sandbox; optional SDK for unsigned build"]
@@ -1372,40 +1382,57 @@ mod tests {
             .unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
         drop(installer);
-        let discovery_gate = TestGate {
-            approve: true,
-            start: true,
-            offered_start: Cell::new(false),
-        };
-        let (phase, discovery) = run_new_msi(
-            &fixture.installer,
-            InstallScope::Machine,
-            &fixture.guest_agent,
-            &fixture.guest_agent_sha256,
-            &fixture.evidence_parent,
-            &fixture.operator,
-            &discovery_gate,
-        )
-        .unwrap();
-        assert_eq!(phase, Phase::Completed);
-        assert_eq!(
-            discovery.outcome,
-            ResultOutcome::Verified,
-            "{}",
-            discovery.summary
-        );
-        assert!(discovery_gate.offered_start.get());
-        let source = discovery
-            .msi_discovery
-            .as_ref()
-            .expect("verified machine MSI discovery locator");
+        // A host-only verifier correction can reuse a genuine prior successful
+        // discovery with the same measured agent. Reopening is read-only and
+        // the capture still gets its own fresh Review/approval/Start.
+        let (discovery_workspace, discovery_run_id, discovery_project) =
+            if let Some(retained) = &fixture.retained_discovery {
+                (
+                    retained.workspace.clone(),
+                    retained.run_id.clone(),
+                    retained.project.clone(),
+                )
+            } else {
+                let discovery_gate = TestGate {
+                    approve: true,
+                    start: true,
+                    offered_start: Cell::new(false),
+                };
+                let (phase, discovery) = run_new_msi(
+                    &fixture.installer,
+                    InstallScope::Machine,
+                    &fixture.guest_agent,
+                    &fixture.guest_agent_sha256,
+                    &fixture.evidence_parent,
+                    &fixture.operator,
+                    &discovery_gate,
+                )
+                .unwrap();
+                assert_eq!(phase, Phase::Completed, "{}", discovery.report_markdown);
+                assert_eq!(discovery.outcome, ResultOutcome::Verified);
+                assert!(discovery_gate.offered_start.get());
+                let source = discovery
+                    .msi_discovery
+                    .expect("verified machine MSI discovery locator");
+                assert_eq!(source.guest_agent_sha256, fixture.guest_agent_sha256);
+                (
+                    PathBuf::from(discovery.workspace),
+                    discovery.run_id,
+                    source.project,
+                )
+            };
         let source_report = crate::retained_assessments::load_msi_install_discovery(
-            Path::new(&discovery.workspace),
-            &discovery.run_id,
-            &source.project,
-            &source.guest_agent_sha256,
+            &discovery_workspace,
+            &discovery_run_id,
+            &discovery_project,
+            &fixture.guest_agent_sha256,
         )
         .unwrap();
+        assert!(source_report.report.recorded_cleanup_verified);
+        assert_eq!(
+            source_report.report.installer_sha256,
+            fixture.installer_sha256
+        );
         assert!(
             source_report
                 .report
@@ -1415,9 +1442,9 @@ mod tests {
                 .any(|candidate| candidate.relative_path == fixture.entry_point)
         );
         let capture_inputs=serde_json::from_value::<crate::msi_capture::MsiCaptureInputs>(json!({
-            "workspace":discovery.workspace,"runId":discovery.run_id,"project":source.project,
-            "guestAgentSha256":source.guest_agent_sha256,"receiptSha256":source.receipt_sha256,
-            "evidenceRootHash":source.evidence_root_hash,"entryPoint":fixture.entry_point,
+            "workspace":discovery_workspace,"runId":discovery_run_id,"project":discovery_project,
+            "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":source_report.receipt_sha256,
+            "evidenceRootHash":source_report.evidence_root_hash,"entryPoint":fixture.entry_point,
             "captureRootRelativePath":fixture.capture_root_relative_path,"operator":fixture.operator,
         })).unwrap();
         let capture_gate = TestGate {
@@ -1427,7 +1454,7 @@ mod tests {
         };
         let (phase, captured) = crate::msi_capture::run(capture_inputs, &capture_gate).unwrap();
         assert!(capture_gate.offered_start.get());
-        assert_eq!(phase, Phase::Completed);
+        assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
         assert_eq!(
             captured.outcome,
             ResultOutcome::Verified,
