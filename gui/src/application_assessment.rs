@@ -445,7 +445,7 @@ fn render_operator_result(
             "Actual x86-on-x64 WOW64 root evidence was not verified."
         };
         format!(
-            "{summary} Reviewed architecture: x86. {fact} Retained Results can prepare an unsigned MSIX packaging source. Verify a separately signed copy and use Test Package to measure its packaged runtime; neither is proven by this assessment. x86 unattended/basic assessment and installer capture remain unsupported."
+            "{summary} Reviewed architecture: x86. {fact} Retained Results can prepare an unsigned MSIX packaging source. Verify a separately signed copy and use Test Package to measure its packaged runtime; neither is proven by this assessment. x86 unattended/basic assessment remains unsupported; machine EXE capture has its own reviewed Program Files (x86) scope."
         )
     } else {
         summary
@@ -2230,9 +2230,11 @@ mod tests {
     /// receipt-bound export and ordinary portable replay authoring without
     /// carrying approval or running the captured application.
     #[test]
-    #[ignore = "requires enrolled measured guest agent, known harmless x64 EXE installer and disposable Windows Sandbox; optional SDK for unsigned build"]
+    #[ignore = "requires enrolled measured guest agent, known harmless EXE installer and disposable x64 Windows Sandbox; optional SDK for legacy unsigned build"]
     fn native_exe_install_capture_to_portable_candidate() {
-        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        use aiw_admin_workflow::guided_assessment::{
+            ApplicationArchitecture, AssessmentMode, PortableKind, author_operator_session_for_mode,
+        };
         let fixture_path = PathBuf::from(
             std::env::var_os("AIW_DESKTOP_EXE_INSTALL_CAPTURE_FIXTURE")
                 .expect("set fixture JSON path"),
@@ -2242,6 +2244,7 @@ mod tests {
         assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
         let installer = aiw_runner::hold_exe_install_capture_source(&fixture.installer).unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        let installer_architecture = installer.execution_architecture().unwrap();
         drop(installer);
         let (capture_workspace, capture_run, locator) = if let Some(retained) =
             &fixture.retained_capture
@@ -2323,6 +2326,26 @@ mod tests {
                 assert_eq!(observed["accountCleanup"][key], true);
             }
             assert_eq!(observed["accountCleanup"]["errors"], json!([]));
+        } else if fixture.scope.is_machine_x86() {
+            assert_eq!(report["requestedScope"], json!(fixture.scope));
+            assert_eq!(observed["scope"], json!(fixture.scope));
+            assert_eq!(
+                report["requestedInstallerArchitecture"],
+                json!(installer_architecture)
+            );
+            assert_eq!(observed["process"]["token"]["isElevated"], true);
+            if installer_architecture == ApplicationArchitecture::X86 {
+                assert_eq!(
+                    observed["process"]["wow64Architecture"],
+                    json!({"processMachine":332,"nativeMachine":34404})
+                );
+            } else {
+                assert!(observed["process"]["wow64Architecture"].is_null());
+            }
+            assert!(
+                fixture.installed_operator.is_none(),
+                "new capture-only scope must not test installed context"
+            );
         } else {
             assert!(report["requestedScope"].is_null());
             assert_eq!(observed["process"]["token"]["isElevated"], true);
@@ -2336,9 +2359,13 @@ mod tests {
             .unwrap()
             .iter()
             .find(|item| item["relativePath"] == fixture.entry_point)
-            .expect("measured chosen x64 executable");
+            .expect("measured chosen executable");
         assert_eq!(candidate["sha256"], fixture.entry_point_sha256);
-        assert_eq!(candidate["architecture"], "x64");
+        let candidate_architecture: ApplicationArchitecture =
+            serde_json::from_value(candidate["architecture"].clone()).unwrap();
+        if !fixture.scope.is_machine_x86() {
+            assert_eq!(candidate_architecture, ApplicationArchitecture::X64);
+        }
         let archive_manifest = &observed["capturedPayload"]["manifest"];
         let pin = archive_manifest["manifestSha256"].as_str().unwrap();
         let entries = archive_manifest["entries"].as_array().unwrap();
@@ -2530,6 +2557,49 @@ mod tests {
         let observed = inspect_executables(&source_path, PortableKind::Folder).unwrap();
         assert_eq!(observed.manifest_sha256, pin);
         assert!(observed.executables.contains(&fixture.entry_point));
+        assert_eq!(
+            observed.architectures.get(&fixture.entry_point),
+            Some(&candidate_architecture)
+        );
+        if candidate_architecture == ApplicationArchitecture::X86 {
+            assert!(fixture.scope.is_machine_x86());
+            let project = author_operator_session_for_mode(
+                &source_path,
+                PortableKind::Folder,
+                pin,
+                &fixture.entry_point,
+                120,
+                "Use the measured captured executable",
+                AssessmentMode::Ordinary,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(project).unwrap()["application"]["architecture"],
+                "x86"
+            );
+            assert!(
+                save_basic_check(
+                    &source_path,
+                    PortableKind::Folder,
+                    pin,
+                    &fixture.entry_point,
+                    AssessmentMode::Ordinary,
+                    &fixture.evidence_parent
+                )
+                .is_err(),
+                "x86 capture must not authorize unattended replay"
+            );
+            assert!(
+                !fixture.build_msix,
+                "qualify unsigned packaging separately after interactive assessment"
+            );
+            println!(
+                "EXE capture and remeasured x86 portable interactive preview: {}",
+                serde_json::to_string_pretty(&report).unwrap()
+            );
+            return;
+        }
         let check = save_basic_check(
             &source_path,
             PortableKind::Folder,

@@ -8,6 +8,8 @@ use aiw_provider_wsb::exe_install_capture::{
     ExeInstallCaptureScope, InstalledExeOperatorContract, compile_exe_install_capture_operation,
 };
 
+pub const MACHINE_X86_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v5";
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
 pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
@@ -29,7 +31,9 @@ pub struct WsbExeInstallCapture {
 
 impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
-        if self.compiled.is_current_user_installed_operator() {
+        if self.compiled.scope.is_machine_x86() {
+            MACHINE_X86_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        } else if self.compiled.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
         } else if self.compiled.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
@@ -40,7 +44,9 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn start_schema(&self) -> &'static str {
-        if self.compiled.is_current_user_installed_operator() {
+        if self.compiled.scope.is_machine_x86() {
+            "aiw.dev/wsb-exe-install-capture-start/v5"
+        } else if self.compiled.is_current_user_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-start/v4"
         } else if self.compiled.is_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-start/v3"
@@ -51,7 +57,9 @@ impl WsbExeInstallCapture {
         }
     }
     pub(crate) fn import_schema(&self) -> &'static str {
-        if self.compiled.is_current_user_installed_operator() {
+        if self.compiled.scope.is_machine_x86() {
+            aiw_orchestrator::WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        } else if self.compiled.is_current_user_installed_operator() {
             aiw_orchestrator::WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
         } else if self.compiled.is_installed_operator() {
             aiw_orchestrator::WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
@@ -128,7 +136,13 @@ impl WsbExeInstallCapture {
                 "installer capture intake missing".into(),
             ));
         };
-        exe_capture_intake::HeldExeCaptureIntake::open(workspace, receipt, &self.staged)
+        let intake =
+            exe_capture_intake::HeldExeCaptureIntake::open(workspace, receipt, &self.staged)?;
+        if self.compiled.scope.is_machine_x86() {
+            intake
+                .verify_execution_architecture(self.compiled.installer_execution_architecture())?;
+        }
+        Ok(intake)
     }
 
     pub(crate) fn capture_sha256(&self) -> Result<String, WsbPreparationError> {
@@ -201,6 +215,16 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
             "Selected installer differs from reviewed EXE.".into(),
         ));
     }
+    if compiled.scope.is_machine_x86()
+        && source
+            .execution_architecture()
+            .map_err(WsbPreparationError::Contract)?
+            != compiled.installer_execution_architecture()
+    {
+        return Err(WsbPreparationError::Contract(
+            "Measured installer PE architecture differs from reviewed installer.".into(),
+        ));
+    }
     let mut agent = open_guest_agent_source(agent_source, agent_sha256)?;
     let identity = NativePreparationProviderInspector
         .static_identity()
@@ -228,6 +252,11 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
             staged,
         };
         capture.validate(workspace.evidence())?;
+        if capture.compiled.scope.is_machine_x86() {
+            custody.verify_execution_architecture(
+                capture.compiled.installer_execution_architecture(),
+            )?;
+        }
         capture.validate_project(project)?;
         let mut artifacts = build_preparation_identity(
             run_id,
@@ -318,6 +347,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 current_user: capture.compiled.scope.is_current_user(),
+                machine_x86: capture.compiled.scope.is_machine_x86(),
                 installed_operator: capture.compiled.is_installed_operator(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
@@ -334,6 +364,7 @@ pub(super) fn expected_exe_install_capture_run_plan(
             aiw_orchestrator::exe_install_capture_operation_trust_delta(
                 capture.compiled.scope.is_current_user(),
                 capture.compiled.is_installed_operator(),
+                capture.compiled.scope.is_machine_x86(),
             )
             .into(),
             TRUST_DELTA_MAPPINGS.into(),

@@ -56,6 +56,11 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V3: &str =
     "aiw.dev/run-plan/application-assessment/v3";
 pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
     "aiw.dev/run-plan/application-assessment/v2";
+pub const MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
+    "aiw.dev/run-plan/exe-install-capture/v5";
+pub const WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import/exe-install-capture/v5";
+pub const MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact measured x86 or x64 reviewed EXE installer and explicit arguments elevated in a fresh offline disposable Windows Sandbox, maps only separately staged ordinary bytes and archives download metadata on the host, measures actual I386-on-AMD64 for an x86 installer root, requires natural exit and empty owned job, captures only one reviewed initially absent Program Files (x86) subtree and independently measured x86/x64 PE candidates into bounded retained evidence; no host install, separate installed application test, MSI registration, automatic export, reboot, or compatibility/isolation claim; behavior outside the owned job is unmeasured";
 pub const EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-install-capture/v1";
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
     "aiw.dev/run-plan/exe-install-capture/v2";
@@ -77,8 +82,11 @@ pub const EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact reviewed EXE i
 pub fn exe_install_capture_operation_trust_delta(
     current_user: bool,
     installed_operator: bool,
+    machine_x86: bool,
 ) -> &'static str {
-    if installed_operator && current_user {
+    if machine_x86 {
+        MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA
+    } else if installed_operator && current_user {
         CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA
     } else if installed_operator {
         INSTALLED_EXE_OPERATOR_TRUST_DELTA
@@ -192,6 +200,8 @@ pub enum PlannedAction {
         current_user: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         installed_operator: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        machine_x86: bool,
         provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
         sandbox_plan_sha256: String,
         provider_sha256: String,
@@ -470,6 +480,16 @@ impl RunPlan {
                 matches!(
                     action,
                     PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                        machine_x86: true,
+                        ..
+                    }
+                )
+            }) {
+                MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                         current_user: true,
                         installed_operator: true,
                         ..
@@ -661,6 +681,7 @@ impl RunPlan {
                 | Some(EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
+                | Some(MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
@@ -4349,7 +4370,18 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
-    let expected_schema = if has_installed_exe_operator && has_current_user_exe_capture {
+    let has_machine_x86_exe_capture = plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                machine_x86: true,
+                ..
+            }
+        )
+    });
+    let expected_schema = if has_machine_x86_exe_capture {
+        MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+    } else if has_installed_exe_operator && has_current_user_exe_capture {
         CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
     } else if has_installed_exe_operator {
         INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
@@ -4518,6 +4550,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 current_user,
                 installed_operator,
+                machine_x86,
                 provider_protocol,
                 sandbox_plan_sha256,
                 provider_sha256,
@@ -4548,6 +4581,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                 == exe_install_capture_operation_trust_delta(
                                     *current_user,
                                     *installed_operator,
+                                    *machine_x86,
                                 )
                         })
                         .count()
@@ -4557,14 +4591,17 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                             EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             CURRENT_USER_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             INSTALLED_EXE_OPERATOR_TRUST_DELTA,
+                            MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                         ]
                         .contains(&v.as_str())
                             && v != exe_install_capture_operation_trust_delta(
                                 *current_user,
                                 *installed_operator,
+                                *machine_x86,
                             )
                     })
+                    || (*machine_x86 && (*current_user || *installed_operator))
                 {
                     return Err(run_error(
                         "AIW_EXE_INSTALL_CAPTURE_BINDING_INVALID",
@@ -4930,6 +4967,7 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
         PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
             current_user,
             installed_operator,
+            machine_x86,
             sandbox_plan_sha256,
             provider_sha256,
             guest_agent_sha256,
@@ -4937,7 +4975,9 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
             ..
         } => (
-            if *installed_operator && *current_user {
+            if *machine_x86 {
+                WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+            } else if *installed_operator && *current_user {
                 WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
             } else if *installed_operator {
                 WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
@@ -7192,6 +7232,7 @@ mod tests {
         let action = PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
             current_user: false,
             installed_operator: false,
+            machine_x86: false,
             provider_protocol: aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol(),
             sandbox_plan_sha256: "a".repeat(64),
             provider_sha256: "b".repeat(64),
@@ -7227,6 +7268,7 @@ mod tests {
                 .get("installedOperator")
                 .is_none()
         );
+        assert!(machine_wire["actions"][0].get("machineX86").is_none());
         let legacy_pin = hash_value(&machine_wire).unwrap();
         assert_eq!(plan.hash().unwrap(), legacy_pin);
         assert_eq!(
@@ -7330,6 +7372,70 @@ mod tests {
             )
             .is_err()
         );
+        let mut x86_action = action.clone();
+        let PlannedAction::ExecuteWindowsSandboxExeInstallCapture { machine_x86, .. } =
+            &mut x86_action
+        else {
+            unreachable!()
+        };
+        *machine_x86 = true;
+        let x86_trust = vec![MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA.into()];
+        let x86_plan = make(
+            RunLifecycleKind::Assessment,
+            vec![x86_action.clone()],
+            x86_trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            x86_plan.schema,
+            MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+        );
+        assert_ne!(x86_plan.hash().unwrap(), legacy_pin);
+        let x86_wire = serde_json::to_value(&x86_plan).unwrap();
+        assert_eq!(x86_wire["actions"][0]["machineX86"], true);
+        assert_eq!(
+            RunPlan::from_retained_value(x86_wire)
+                .unwrap()
+                .hash()
+                .unwrap(),
+            x86_plan.hash().unwrap()
+        );
+        let x86_import = wsb_import(&x86_plan);
+        assert_eq!(
+            x86_import.schema_version,
+            WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        );
+        validate_wsb_import(&x86_import, &x86_plan).unwrap();
+        assert!(validate_wsb_import(&x86_import, &plan).is_err());
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![x86_action.clone()],
+                trust.clone()
+            )
+            .is_err()
+        );
+        for (user, installed) in [(true, false), (false, true), (true, true)] {
+            let mut incompatible = x86_action.clone();
+            let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                current_user,
+                installed_operator,
+                ..
+            } = &mut incompatible
+            else {
+                unreachable!()
+            };
+            *current_user = user;
+            *installed_operator = installed;
+            assert!(
+                make(
+                    RunLifecycleKind::Assessment,
+                    vec![incompatible],
+                    x86_trust.clone()
+                )
+                .is_err()
+            );
+        }
         let machine_import = wsb_import(&plan);
         assert_eq!(
             machine_import.schema_version,
@@ -7459,6 +7565,7 @@ mod tests {
             PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                 current_user,
                 installed_operator,
+                machine_x86,
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -7466,7 +7573,9 @@ mod tests {
                 workspace_identity_sha256,
                 ..
             } => (
-                if *installed_operator && *current_user {
+                if *machine_x86 {
+                    WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+                } else if *installed_operator && *current_user {
                     WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
                 } else if *installed_operator {
                     WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA

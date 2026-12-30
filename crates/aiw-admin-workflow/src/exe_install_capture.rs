@@ -28,17 +28,28 @@ pub fn prepare_new_exe_install_capture(
     }
     let source_held = aiw_runner::hold_exe_install_capture_source(source)?;
     let observed = source_held.observation();
+    // New legacy-install destination is an explicit capture profile, not an
+    // architecture guess from the folder or from the installed payload.
+    let installer_architecture = if scope.is_machine_x86() {
+        source_held
+            .execution_architecture()
+            .map_err(anyhow::Error::msg)?
+    } else {
+        aiw_schema::ApplicationArchitecture::X64
+    };
     let identity =
         aiw_windows_platform::inspect_windows_sandbox_static().map_err(anyhow::Error::msg)?;
     let description = if scope.is_current_user() {
         "Install as a fresh ordinary user in an offline Sandbox and capture one new LocalAppData\\Programs directory; no separate AIW application launch."
+    } else if scope.is_machine_x86() {
+        "Install in a fresh Sandbox and capture one new Program Files (x86) directory; measure x86/x64 executable candidates, with no separate installed application test."
     } else {
         "Install in a fresh Sandbox and capture one new Program Files directory; no separate AIW application launch."
     };
     let project: Project = serde_json::from_value(serde_json::json!({
         "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
         "metadata":{"name":"exe-install-capture","displayName":"EXE installed-file capture","owner":"workbench"},
-        "application":{"type":"exe","path":"payload.exe","sha256":observed.sha256,"architecture":"x64","silentArguments":arguments},
+        "application":{"type":"exe","path":"payload.exe","sha256":observed.sha256,"architecture":installer_architecture,"silentArguments":arguments},
         "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","requireDescendantCoverage":false},
         "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":identity.package.version,"executableSha256":identity.provider.sha256}],
         "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],

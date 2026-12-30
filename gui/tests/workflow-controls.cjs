@@ -1834,6 +1834,77 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
+test("measured Program Files (x86) EXE capture selects measured candidates and remeasures the protected export", async()=>{
+  const source="C:\\installer.exe",agent="C:\\agent.exe",parent="C:\\evidence",output="C:\\export";
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
+  const scope="machineProgramFilesX86",entry="bin/legacy.exe",exported={sourcePath:"C:\\export\\candidate",entrypointRelativePath:entry,manifestSha256:manifest};
+  let snapshot={phase:"idle"},sent,installerArch="x86",wow64=true,entryArch="x86",exportArch="x64";
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {"assessment-exe":source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
+    if(name==="prepare_exe_install_capture"){sent=args.inputs;snapshot={phase:"preparing",workflowId:"legacy-capture"};return null;}
+    if(name==="load_exe_install_capture")return {schemaVersion:"aiw.dev/wsb-exe-install-capture-report/v5",runId:"capture",requestedScope:scope,
+      requestedInstallerArchitecture:installerArch,receiptSha256:receipt,evidenceRootHash:evidence,recordedOutcome:"insufficientEvidence",
+      recordedCleanupVerified:true,evidenceStatus:"receiptBound",observation:{scope,sourceStaged:true,rootAbsentBefore:true,exitCode:0,jobEmpty:true,candidateScanComplete:true,
+        process:{token:{isElevated:true,integrity:{level:"high"}},...(wow64?{wow64Architecture:{processMachine:332,nativeMachine:34404}}:{})},
+        candidates:[{relativePath:entry,architecture:"x86",sha256:pin,sizeBytes:3},{relativePath:"bin/helper.exe",architecture:"x64",sha256:pin,sizeBytes:3}],
+        capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{},{}],totalSizeBytes:6}}}};
+    if(name==="export_exe_install_capture"){
+      assert.deepEqual({...args.inputs},{workspace:"C:\\capture",runId:"capture",project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,
+        entryPoint:entry,destinationParent:output,destinationLeaf:"candidate"});return {...exported,entrypointArchitecture:exportArch};
+    }
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[entry],architectures:{[entry]:entryArch}};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  set("assessmentIntakeMode","exeInstaller","change");await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");
+  set("newMsiPin",pin);set("newMsiOperator","Lab Admin");set("exeInstallerRoot","Vendor");set("exeInstallerTimeout","300");
+  set("exeInstallerArguments","[]");set("exeInstallerScope",scope,"change");
+  assert.match(element("exeInstallerRootLabel").textContent,/Program Files \(x86\)/);
+  assert.equal(element("prepareNewMsi").disabled,false);await click("prepareNewMsi");
+  assert.equal(sent.scope,scope);assert.equal(sent.installerArchitecture,undefined);
+  snapshot={phase:"review",workflowId:"legacy-capture",review:{challengeId:"review",exactConfirmation:"approve",recipeJson:JSON.stringify({
+    schemaVersion:"aiw.dev/exe-install-capture-review/v0alpha1",capture:{scope,installerArchitecture:"x86",arguments:[],rootRelativePath:"Vendor",installerSha256:pin,installerSizeBytes:3,timeoutSeconds:300},maxEntries:2048,maxBytes:268435456}),
+    approvalJson:JSON.stringify({trustDeltas:["Reviewed x86 destination and installer"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Measured installer architecture: x86/);
+  assert.match(element("reviewExecution").textContent,/Program Files \(x86\)\\Vendor/);
+  snapshot={phase:"completed",workflowId:"legacy-capture",result:{outcome:"verified",runId:"capture",workspace:"C:\\capture",
+    exeInstallCapture:{project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  wow64=false;await click("viewExeCaptureResults");
+  assert.match(element("msiCaptureSummary").textContent,/No exportable EXE capture.*WOW64 root unverified/);
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  installerArch="x64";await click("viewExeCaptureResults");
+  assert.equal(element("msiCaptureExportPanel").hidden,false);
+  assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  installerArch="x86";wow64=true;await click("viewExeCaptureResults");
+  assert.match(element("msiCaptureSummary").textContent,/1 measured x86, 1 measured x64.*WOW64\) observed/);
+  assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  assert.match(element("exeCaptureEntry").children[0].textContent,/legacy\.exe \(x86\)/);
+  assert.match(element("exeCaptureEntry").children[1].textContent,/helper\.exe \(x64\)/);
+  await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");
+  assert.equal(element("exportMsiCapture").disabled,true);
+  set("exeCaptureEntry","bin/helper.exe");assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  set("exeCaptureEntry",entry);assert.equal(element("exportMsiCapture").disabled,false);await click("exportMsiCapture");
+  assert.equal(element("assessMsiCapture").hidden,true);
+  assert.match(element("reviewedMsiStatus").textContent,/export does not match the measured candidate/);
+  for(const missingArchitecture of [undefined,null]){
+    exportArch=missingArchitecture;await click("exportMsiCapture");
+    assert.equal(element("assessMsiCapture").hidden,true);
+    assert.match(element("reviewedMsiStatus").textContent,/export does not match the measured candidate/);
+  }
+  exportArch="x86";await click("exportMsiCapture");
+  entryArch="x64";await click("assessMsiCapture");
+  assert.match(element("assessmentPreviewStatus").textContent,/exported folder differs/);
+  // Correct retained export reinspection is exact; x86 selects existing
+  // interactive mode with no separate executable-replay or unattended action.
+  entryArch="x86";await click("assessMsiCapture");
+  assert.equal(element("portableEntry").value,entry);
+  assert.equal(element("portableCheckKind").value,"operator");
+  assert.equal(element("savePortableCheck").hidden,true);
+  assert.match(element("portableArchitectureFact").textContent,/Measured x86/);
+  assert.ok(!calls.some(c=>["save_basic_portable_check","prepare_installed_exe_operator","submit_approval","start_approved_workflow"].includes(c.name)));
+});
 test("sampled operator Results and paired comparison show separate latest process samples without gating or stale reuse", async () => {
   const sample=(image,lifetime,restricted) => ({
     schemaVersion:"aiw.dev/sampled-job-members/v0alpha1", attemptedSamples:2,completedSamples:1,truncatedSamples:0,
@@ -1998,7 +2069,7 @@ test("measured x86 portable choice automatically uses interactive mode and opens
     recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"legacy.exe",mode:"classicAppContainer",architecture:"x86",windowWaitSeconds:30,operatorSessionSeconds:120,stateScope:sent.stateScope},operatorTask:"Use the application"}),
     approvalJson:JSON.stringify({trustDeltas:["exact measured x86"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Reviewed executable architecture: x86.*WOW64/);
-  assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment or installer capture/);
+  assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment/);
   assert.match(element("reviewExecution").textContent,/Local AppData\\Vendor\\Legacy/);
   for (const version of ["v7"]) {
     const runId="x86-"+version;

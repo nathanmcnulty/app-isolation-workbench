@@ -357,6 +357,8 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
     }
     let requested_scope = if report.requested_scope.is_current_user() {
         "Requested: for this user, below the fresh ordinary user’s LocalAppData\\Programs."
+    } else if report.requested_scope.is_machine_x86() {
+        "Requested: for everyone, below Program Files (x86). Capture only; no installed-context test."
     } else {
         "Requested: for everyone, below Program Files."
     };
@@ -373,6 +375,34 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
             );
             if let Some(process) = &o.process {
                 result.push_str(&format!("\n\nObserved installer root: {:?} integrity; elevated: {}. Process session: {}.", process.token.integrity.level, process.token.is_elevated, process.process_session_id));
+            }
+            if report.requested_scope.is_machine_x86() {
+                use aiw_admin_workflow::guided_assessment::ApplicationArchitecture;
+                let architecture = match report.requested_installer_architecture {
+                    Some(ApplicationArchitecture::X86) => "x86",
+                    Some(ApplicationArchitecture::X64) => "x64",
+                    _ => "unrecorded",
+                };
+                let actual = if report.requested_installer_architecture
+                    == Some(ApplicationArchitecture::X86)
+                {
+                    if o.process
+                        .as_ref()
+                        .and_then(|process| process.wow64_architecture.as_ref())
+                        .is_some_and(|pair| {
+                            pair.process_machine == 332 && pair.native_machine == 34404
+                        })
+                    {
+                        "Actual x86-on-AMD64 installer root (WOW64) observed."
+                    } else {
+                        "Actual x86 installer WOW64 root was not verified."
+                    }
+                } else {
+                    "Candidate architecture is measured separately."
+                };
+                result.push_str(&format!(
+                    "\n\nReviewed installer architecture: {architecture}. {actual}"
+                ));
             }
             if report.requested_scope.is_current_user() {
                 if let Some(context) = &o.standard_context {
@@ -398,8 +428,29 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
                 }
             }
             if let Some(payload) = &o.captured_payload {
+                let by_architecture =
+                    if report.requested_scope.is_machine_x86() {
+                        use aiw_admin_workflow::guided_assessment::ApplicationArchitecture;
+                        format!(
+                            " {} measured x86; {} measured x64.",
+                            o.candidates
+                                .iter()
+                                .filter(|candidate| candidate.architecture
+                                    == ApplicationArchitecture::X86)
+                                .count(),
+                            o.candidates
+                                .iter()
+                                .filter(|candidate| candidate.architecture
+                                    == ApplicationArchitecture::X64)
+                                .count()
+                        )
+                    } else {
+                        String::new()
+                    };
                 format!(
-                    "{result}\n\nCaptured {} entries ({} bytes). Archive: {} bytes, SHA-256 {}. {} measured executable candidates.",
+                    "{result}
+
+Captured {} entries ({} bytes). Archive: {} bytes, SHA-256 {}. {} measured executable candidates.{by_architecture}",
                     payload.manifest.entries.len(),
                     payload.manifest.total_size_bytes,
                     payload.archive_size_bytes,
