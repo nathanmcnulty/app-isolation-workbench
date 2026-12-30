@@ -78,7 +78,9 @@ hashes and bounded archive, or the retained unsuccessful observations. The
 administrator chooses a measured candidate from the completed result and
 exports the verified closed subtree to a fresh protected directory. From there
 the normal **portable application** Assess, Compare and unsigned MSIX paths
-apply; no application launches merely because a candidate was found or exported.
+apply; AIW does not launch a captured candidate merely because it was found or
+exported. The installer's child behavior beyond owned-job completion is not
+independently assessed.
 The files are not an installer conversion. MSI ProductCode/registration,
 registry and services, drivers, external dependencies and actual application
 behavior are not inferred. Output evidence is receipt-correlated rather than

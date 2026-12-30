@@ -109,7 +109,7 @@ pub fn run(
         }
     };
     let report_markdown = format!(
-        "# EXE installed-file capture\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. No application launch or compatibility/isolation claim.",
+        "# EXE installed-file capture\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion and compatibility/isolation are unmeasured.",
         held.resolved_path().display()
     );
     Ok((

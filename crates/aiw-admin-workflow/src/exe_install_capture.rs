@@ -34,7 +34,7 @@ pub fn prepare_new_exe_install_capture(
         "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","requireDescendantCoverage":false},
         "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":identity.package.version,"executableSha256":identity.provider.sha256}],
         "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
-        "scenarios":[{"id":"capture","description":"Install in a fresh Sandbox and capture one new Program Files directory without launching installed applications.","required":true,"steps":[{"type":"install"}]}]
+        "scenarios":[{"id":"capture","description":"Install in a fresh Sandbox and capture one new Program Files directory; no separate AIW application launch.","required":true,"steps":[{"type":"install"}]}]
     }))?;
     compile_exe_install_capture(
         &project,
@@ -87,6 +87,7 @@ pub fn prepare_new_exe_install_capture(
     let recipe = serde_json::json!({
         "schemaVersion":"aiw.dev/exe-install-capture-review/v0alpha1",
         "capture":capture,"guestAgentSha256":agent_sha256,
+        "downloadMetadataArchived":!source_held.observation().download_metadata.is_empty(),
         "maxEntries":aiw_provider_wsb::MAX_INSTALLED_CAPTURE_ENTRIES,
         "maxBytes":aiw_provider_wsb::MAX_INSTALLED_CAPTURE_BYTES,
         "mappings":prepared.wsb_plan.mappings,

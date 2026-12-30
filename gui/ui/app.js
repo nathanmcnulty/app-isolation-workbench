@@ -965,7 +965,7 @@
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
       text("msiCaptureSummary","Program Files\\"+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
-        observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. No installed app launched.");
+        observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app.");
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
     },"exeInstallCapture");
     $("viewExeCaptureResults").addEventListener("click",()=>{
@@ -1264,7 +1264,8 @@
       return {execution:["Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
         "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
         "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new Program Files\\"+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
-        "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible x64 executable candidates. No installed application launches."].join("\n"),
+        "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible x64 executable candidates. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion is unmeasured.",
+        recipe.downloadMetadataArchived===true?"Allowlisted original download metadata is archived on this computer, not mapped into the guest.":"Only a separately staged ordinary EXE file is mapped into the guest."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};
     }
     if (recipe?.schemaVersion === "aiw.dev/msi-capture-review/v0alpha1") {

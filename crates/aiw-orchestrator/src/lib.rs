@@ -59,7 +59,7 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
 pub const EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-install-capture/v1";
 pub const WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import/exe-install-capture/v1";
-pub const EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact reviewed EXE installer and explicit arguments elevated in one fresh offline disposable Windows Sandbox, requires successful natural exit and empty owned job, captures only one reviewed initially absent Program Files subtree into bounded retained evidence; no host install, application launch, MSI registration, automatic export, reboot, or compatibility/isolation claim";
+pub const EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact reviewed EXE installer and explicit arguments elevated in one fresh offline disposable Windows Sandbox, maps only its separately staged ordinary bytes and keeps archived download metadata on the host, requires successful natural root exit and empty owned job, captures only one reviewed initially absent Program Files subtree into bounded retained evidence; no host install, separate AIW application launch, MSI registration, automatic export, reboot, or compatibility/isolation claim; installer child behavior beyond owned-job completion is unmeasured";
 pub const PORTABLE_OPERATOR_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/portable-operator-session/v1";
 pub const WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import-receipt/portable-operator-session/v1";
