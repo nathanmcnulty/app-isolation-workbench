@@ -385,7 +385,7 @@ pub fn execute_exe_install_capture(
         let header = installer
             .read_execution_header()
             .map_err(|e| e.to_string())?;
-        if capture.scope.is_machine_x86() {
+        if capture.scope.allows_mixed_pe() {
             let architecture =
                 guest_assessment::execution_architecture(&header, capture.installer_size_bytes)?;
             if architecture != capture.installer_execution_architecture() {
@@ -618,14 +618,14 @@ pub fn execute_exe_install_capture(
             }
             let (held, manifest) = hold_installed_payload_at(anchor, &capture.root_relative_path)
                 .map_err(|e| e.to_string())?;
-            let candidates = if capture.scope.is_machine_x86() {
+            let candidates = if capture.scope.allows_mixed_pe() {
                 measured_candidates_for_scope(&held, &manifest, capture.scope)?
             } else {
                 measured_candidates(&held, &manifest)?
             };
             report.candidate_scan_complete = true;
             if candidates.is_empty() {
-                return Err(if capture.scope.is_machine_x86() {
+                return Err(if capture.scope.allows_mixed_pe() {
                     "captured subtree has no measured x86 or x64 executable candidates"
                 } else {
                     "captured subtree has no measured x64 executable candidates"
@@ -633,9 +633,9 @@ pub fn execute_exe_install_capture(
                 .into());
             }
             if let Some(contract) = capture.operator.as_ref() {
-                if capture.scope.is_machine_x86() {
+                if capture.scope.allows_mixed_pe() {
                     return Err(
-                        "x86 machine capture has no installed-context operator authority".into(),
+                        "mixed-PE capture has no installed-context operator authority".into(),
                     );
                 }
                 let root = match user.as_ref() {
@@ -790,7 +790,7 @@ mod tests {
     use aiw_schema::ApplicationArchitecture;
     use std::fs::OpenOptions;
     #[test]
-    fn only_measured_x64_executable_headers_are_candidates() {
+    fn measured_executable_headers_follow_the_explicit_capture_profile() {
         let root = std::env::temp_dir().join(format!(
             "aiw-exe-capture-candidates-{}-{}",
             std::process::id(),
@@ -857,6 +857,20 @@ mod tests {
             .unwrap(),
             candidates
         );
+        // The explicit V5 ordinary scope uses the same mixed roster without
+        // changing the legacy current-user scope's x64-only behavior.
+        assert_eq!(
+            measured_candidates_for_scope(
+                &held,
+                held.manifest(),
+                ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+            )
+            .unwrap(),
+            both
+        );
+        // The existing installed-use image helper still refuses a measured
+        // x86 executable even if passed the wider capture roster directly.
+        assert!(hold_reviewed_installed_entry(&held, &both, &root, &both[1]).is_err());
         // A selected path is accepted only as an exact measured x64 candidate.
         let mut changed = candidates[0].clone();
         changed.sha256 = "a".repeat(64);
