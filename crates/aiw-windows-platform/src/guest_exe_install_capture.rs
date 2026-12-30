@@ -316,18 +316,17 @@ pub fn execute_exe_install_capture(
                     None,
                 )
             };
-            if let Some(token) = standard_token {
-                if !report.process.as_ref().is_some_and(|observed| {
+            if let Some(token) = standard_token
+                && !report.process.as_ref().is_some_and(|observed| {
                     observed.token == token && observed.process_id == child.process_id()
-                }) {
-                    let cleanup = child.cleanup();
-                    report.job_empty = observed_job_empty(&child, &cleanup);
-                    launch_unsettled = cleanup.is_err();
-                    return Err(
-                        "launched ordinary installer differs from held pre-resume observation"
-                            .into(),
-                    );
-                }
+                })
+            {
+                let cleanup = child.cleanup();
+                report.job_empty = observed_job_empty(&child, &cleanup);
+                launch_unsettled = cleanup.is_err();
+                return Err(
+                    "launched ordinary installer differs from held pre-resume observation".into(),
+                );
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let exit = child.wait_for_exit(remaining);
