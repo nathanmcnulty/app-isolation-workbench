@@ -4,11 +4,27 @@
 # Only the machine SDK registration (or its standard installed path) can select
 # the tool for production. The root parameter below is for isolated tests.
 function Get-AiwPortableMsixSdkRoot {
-    $root = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue
-    if ([string]::IsNullOrWhiteSpace($root)) {
-        $root = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10'
-    }
-    $root
+    # A missing registration is normal, but a failed lookup must not silently
+    # choose a different SDK location. Read only the machine's 64-bit view.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $machine.OpenSubKey('SOFTWARE\Microsoft\Windows Kits\Installed Roots',$false)
+        if ($null -ne $key) {
+            try {
+                if ($key.GetValueNames() -contains 'KitsRoot10') {
+                    if ($key.GetValueKind('KitsRoot10') -ne [Microsoft.Win32.RegistryValueKind]::String) {
+                        throw 'The registered Windows Kits root must be a local directory string.'
+                    }
+                    $root = $key.GetValue('KitsRoot10',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                    if ($root -isnot [string] -or [string]::IsNullOrWhiteSpace($root)) {
+                        throw 'The registered Windows Kits root is empty or invalid.'
+                    }
+                    return $root
+                }
+            } finally { $key.Dispose() }
+        }
+    } finally { $machine.Dispose() }
+    Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10'
 }
 function Get-AiwPortableMsixTool([string]$SdkRoot = (Get-AiwPortableMsixSdkRoot)) {
     Assert-AiwBuildLocalDirectory $SdkRoot
