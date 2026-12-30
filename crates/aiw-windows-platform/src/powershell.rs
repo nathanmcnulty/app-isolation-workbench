@@ -554,11 +554,11 @@ $body = ($in | ConvertFrom-Json).body
                 .open(&fixture)
                 .unwrap(),
         );
-        let command =
+        let script =
             "$PID | Set-Content -LiteralPath $env:AIW_CAPTURE_PID; Start-Sleep -Seconds 30";
         let mut command = Command::new(test_executable());
         command
-            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AIW_CAPTURE_PID", &fixture);
         let mut policy = CaptureProfile::LifecycleWorker.policy();
         policy.deadline = Some(Duration::from_secs(7));
