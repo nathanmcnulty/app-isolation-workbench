@@ -303,7 +303,12 @@ mod tests {
     use super::*;
     #[test]
     fn materialized_script_refuses_overwrite_and_drift_then_removes_owned_identity() {
-        let root = std::env::temp_dir().join(format!(
+        // Parallel workspace tests hold TEMP with directory-add authority.
+        // This test deliberately holds every ancestor without write sharing;
+        // use its own fixture beside the writable test binary instead of
+        // contending with unrelated tests on the shared TEMP directory.
+        let executable = std::env::current_exe().unwrap();
+        let root = executable.parent().unwrap().join(format!(
             "aiw-materialized-lifecycle-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
