@@ -286,7 +286,12 @@ fn render_operator_result(
     } else {
         Phase::Completed
     };
-    let (outcome, summary) = if verified {
+    let (outcome, summary) = if report.evidence_status == "notRun" {
+        (
+            ResultOutcome::NotRun,
+            "No operator session execution was recorded. The requested task was not measured.",
+        )
+    } else if verified {
         (
             ResultOutcome::Verified,
             "Visible application window, ordinary-user token, natural exit and cleanup observed. Your requested task was not independently measured. This is not an isolation verdict.",
@@ -298,7 +303,7 @@ fn render_operator_result(
         )
     };
     let summary = format!(
-        "{summary} Requested: {} (up to {} seconds). Task: {}. The staged application was read-only.",
+        "{summary} Requested: {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
         report.requested_executable, report.requested_use_seconds, report.requested_task
     );
     Ok((
@@ -1205,6 +1210,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn operator_report_context_does_not_turn_a_requested_task_into_a_verified_result() {
+        for (status, outcome) in [
+            ("notRun", ResultOutcome::NotRun),
+            ("incompletePublication", ResultOutcome::Incomplete),
+        ] {
+            let report = aiw_runner::WsbPortableOperatorSessionReport {
+                schema_version: "aiw.dev/wsb-portable-operator-session-report/v1".into(),
+                run_id: "synthetic".into(),
+                project_revision_sha256: "a".repeat(64),
+                source_manifest_sha256: "b".repeat(64),
+                semantic_sha256: "c".repeat(64),
+                requested_executable: "tool.exe".into(),
+                requested_task: "Open and save a harmless file".into(),
+                requested_use_seconds: 60,
+                requested_window_wait_seconds: 30,
+                evidence_status: status.into(),
+                recorded_cleanup_verified: None,
+                recorded_outcome: None,
+                receipt_sha256: None,
+                evidence_root_hash: None,
+                observation: None,
+                gaps: vec![],
+            };
+            let (_, result) =
+                render_operator_result(Path::new("workspace"), Path::new("evidence"), report)
+                    .unwrap();
+            assert_eq!(result.outcome, outcome);
+            assert!(
+                result
+                    .summary
+                    .contains("Requested: tool.exe (up to 60 seconds)")
+            );
+            assert!(
+                result
+                    .summary
+                    .contains("Task: Open and save a harmless file")
+            );
+            assert!(result.summary.contains("was not"));
+            assert!(result.summary.contains("reviewed plan uses"));
+            assert!(!result.can_export_document);
+        }
+    }
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct NativeOperatorFixture {
