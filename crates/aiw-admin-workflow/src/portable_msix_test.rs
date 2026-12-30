@@ -150,6 +150,36 @@ fn recorded_pass_matches(request: &SignedMsixLifecycleRequest, result: &Value) -
     else {
         return false;
     };
+    let Some((family_name, publisher_id)) = family.split_once('_') else {
+        return false;
+    };
+    let expected_full_name = format!(
+        "{}_{}_{}__{publisher_id}",
+        request.package_name, request.version, request.architecture
+    );
+    let Some(install_location) = installation["installLocation"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+    else {
+        return false;
+    };
+    let Some(image_path) = observation["imagePath"].as_str() else {
+        return false;
+    };
+    let expected_image = Path::new(install_location)
+        .join("App")
+        .join(request.executable.replace('/', "\\"));
+    let registration_and_image_match = family_name.eq_ignore_ascii_case(&request.package_name)
+        && !publisher_id.is_empty()
+        && publisher_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        && package_name.eq_ignore_ascii_case(&expected_full_name)
+        && crate::portable_msix_receipts::is_local_dos(Path::new(install_location))
+        && expected_image
+            .to_str()
+            .is_some_and(|path| path.to_lowercase() == image_path.to_lowercase())
+        && observation["creationFileTime"]
+            .as_u64()
+            .is_some_and(|time| time > 0);
     let same_user = token["UserSid"].as_str().is_some_and(|sid| !sid.is_empty())
         && token["UserSid"] == operator["UserSid"];
     let same_session = token["TokenSessionId"]
@@ -169,6 +199,7 @@ fn recorded_pass_matches(request: &SignedMsixLifecycleRequest, result: &Value) -
         && token["IntegritySid"] == expected_integrity
         && (request.full_trust || recorded_restricted_capabilities(activation, token));
     worker_matches
+        && registration_and_image_match
         && result["completed"] == true
         && result["signature"]["status"] == "Valid"
         && result["signature"]["timestampPresent"] == true
@@ -251,7 +282,7 @@ mod tests {
             serde_json::from_slice::<SignedMsixLifecycleRequest>(&bytes).unwrap(),
             request
         );
-        let token = json!({"PackageFullName":"Test_1.0.0.0_x64__id","IsElevated":false,"AdministratorsEnabled":false,
+        let token = json!({"PackageFullName":"AIW.Test_1.0.0.0_x64__q1fhfzcjv9wt6","IsElevated":false,"AdministratorsEnabled":false,
             "IsAppContainer":true,"IntegritySid":"S-1-16-4096","UserSid":"S-1-5-21-1","TokenSessionId":1,
             "TokenType":1,"AppContainerSid":"S-1-15-2-1-2-3-4-5-6-7",
             "Capabilities":[{"Sid":"S-1-15-3-1-2-3-4-5-6-7","Attributes":4}]});
@@ -260,9 +291,11 @@ mod tests {
             "expectedPackageCapabilitySid":"S-1-15-3-1-2-3-4-5-6-7"});
         let activation = json!({"status":"runtimeObserved","observedRootTokenMode":"appContainer",
             "ownedProcessStopped":true,"processExitObserved":true,"method":"IApplicationActivationManager",
-            "aumid":"Test_id!App","processId":321,"exitCode":0,"deadlineExceeded":false,"forcedTermination":false,
+            "aumid":"AIW.Test_q1fhfzcjv9wt6!App","processId":321,"exitCode":0,"deadlineExceeded":false,"forcedTermination":false,
             "expectedAppContainerSid":"S-1-15-2-1-2-3-4-5-6-7","restrictedCapabilityEvidence":capabilities,
-            "observation":{"imageSha256":"3".repeat(64),"applicationUserModelId":"Test_id!App","token":token}});
+            "observation":{"imageSha256":"3".repeat(64),"creationFileTime":123456,
+                "imagePath":r"c:\program files\windowsapps\AIW.Test_1.0.0.0_x64__q1fhfzcjv9wt6\App\tool.exe",
+                "applicationUserModelId":"AIW.Test_q1fhfzcjv9wt6!App","token":token}});
         let operator = json!({"UserSid":"S-1-5-21-1","TokenSessionId":1,"IsElevated":false,
             "AdministratorsEnabled":false,"IsAppContainer":false,"IntegritySid":"S-1-16-8192"});
         let report = json!({
@@ -271,7 +304,8 @@ mod tests {
             "observedWorkerUuid":request.worker_uuid,"status":"passed","expectedRuntime":"lowIntegrityAppContainer",
             "isolationTested":false,"archiveVerified":true,"installationTested":true,"completed":true,
             "signature":{"status":"Valid","timestampPresent":true},
-            "installation":{"status":"registered","payloadVerified":true,"packageFullName":"Test_1.0.0.0_x64__id","packageFamilyName":"Test_id"},
+            "installation":{"status":"registered","payloadVerified":true,"packageFullName":"AIW.Test_1.0.0.0_x64__q1fhfzcjv9wt6","packageFamilyName":"AIW.Test_q1fhfzcjv9wt6",
+                "installLocation":r"C:\Program Files\WindowsApps\AIW.Test_1.0.0.0_x64__q1fhfzcjv9wt6"},
             "operator":operator,"activation":activation,"cleanup":{"status":"registrationRemoved","registrationAbsent":true}
         });
         validate_report(&request, &pin, &report).unwrap();
@@ -300,6 +334,21 @@ mod tests {
             bad["activation"][field] = value;
             assert!(validate_report(&request, &pin, &bad).is_err(), "{field}");
         }
+        let mut bad = report.clone();
+        bad["installation"]["packageFamilyName"] = json!("Other_q1fhfzcjv9wt6");
+        bad["installation"]["packageFullName"] = json!("Other_1.0.0.0_x64__q1fhfzcjv9wt6");
+        bad["activation"]["aumid"] = json!("Other_q1fhfzcjv9wt6!App");
+        bad["activation"]["observation"]["applicationUserModelId"] =
+            json!("Other_q1fhfzcjv9wt6!App");
+        bad["activation"]["observation"]["token"]["PackageFullName"] =
+            bad["installation"]["packageFullName"].clone();
+        assert!(validate_report(&request, &pin, &bad).is_err());
+        let mut bad = report.clone();
+        bad["activation"]["observation"]["imagePath"] = json!(r"C:\Other\App\tool.exe");
+        assert!(validate_report(&request, &pin, &bad).is_err());
+        let mut bad = report.clone();
+        bad["activation"]["observation"]["creationFileTime"] = Value::Null;
+        assert!(validate_report(&request, &pin, &bad).is_err());
         let mut bad = report.clone();
         bad["activation"]["observation"]["token"]["Capabilities"] =
             json!([{"Sid":"S-1-15-3-1","Attributes":4}]);
