@@ -221,6 +221,31 @@ impl HeldVerifiedPortableDirectoryImport {
     pub fn payload_path(&self) -> &Path {
         self.directories[""].final_path()
     }
+    /// Measure only the exact selected, receipt-bound held executable child.
+    pub fn execution_architecture(
+        &self,
+        relative_path: &str,
+    ) -> Result<aiw_schema::ApplicationArchitecture, String> {
+        self.revalidate().map_err(|error| error.to_string())?;
+        let entry = self
+            .receipt
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.relative_path == relative_path && entry.kind == PortableContentEntryKind::File
+            })
+            .ok_or("selected executable absent from held import receipt")?;
+        let file = self
+            .files
+            .get(relative_path)
+            .ok_or("selected executable handle absent")?;
+        let architecture = crate::source_inspection::execution_architecture_for_file(
+            file.as_file(),
+            entry.size_bytes,
+        );
+        self.revalidate().map_err(|error| error.to_string())?;
+        architecture
+    }
     pub fn revalidate(&self) -> Result<(), PortableImportError> {
         self.root.revalidate()?;
         self.source_directory.revalidate()?;

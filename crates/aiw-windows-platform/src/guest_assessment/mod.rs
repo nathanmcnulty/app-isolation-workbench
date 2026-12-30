@@ -11,7 +11,7 @@ pub(crate) use files::{
 pub use operator::execute_portable_operator_session;
 pub(crate) use operator::{observe_held_process, session_ids};
 pub use operator_broker::execute_fixed_restricted_operator_launcher;
-pub(crate) use process::pe_machine;
+pub(crate) use process::{execution_architecture, pe_machine};
 mod launch_context;
 mod process;
 mod progress;

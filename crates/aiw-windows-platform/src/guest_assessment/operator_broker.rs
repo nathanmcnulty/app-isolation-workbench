@@ -4,7 +4,7 @@
 //! exact child process/thread handles, independently admits the actual root,
 //! and alone resumes it. No cross-user CreateProcessAsUser or desktop ACL grant.
 use super::{
-    APP, Profile, ProfileSid, Result, files, fixed_image, guard_no_impersonation, operator, process,
+    APP, Profile, ProfileSid, Result, files, fixed_image, guard_no_impersonation, operator,
 };
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile, guest_msi::GuestProcess,
@@ -447,7 +447,7 @@ pub fn execute_fixed_restricted_operator_launcher() -> Result<()> {
         .map_err(|e| e.to_string())?;
     if image.observation().sha256 != request.request.session.sha256
         || image.observation().size_bytes != request.request.session.size_bytes
-        || process::observe_image(&image)?.architecture_error.is_some()
+        || image.execution_architecture()? != request.request.session.architecture
     {
         return Err("fixed restricted launcher reviewed image differs".into());
     }
