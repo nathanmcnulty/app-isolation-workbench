@@ -333,6 +333,7 @@ mod tests {
             hold_exe_install_capture_source(Path::new(r"\\?\UNC\unreachable\share\file.exe"))
                 .is_err()
         );
+        assert!(hold_exe_install_capture_source(Path::new(r"\\.\C:\file.exe")).is_err());
         fs::create_dir(root.join("child")).unwrap();
         // Build the raw spelling, not PathBuf::join on a verbatim path
         // (which can itself normalize ..). The normalized target exists.
@@ -340,6 +341,26 @@ mod tests {
         assert!(hold_exe_install_capture_source(Path::new(&traversal)).is_err());
         let trailing_dot = format!(r"{}\downloaded.exe.", root.display());
         assert!(hold_exe_install_capture_source(Path::new(&trailing_dot)).is_err());
+        // A real intermediate junction is not made safe by a local verbatim
+        // prefix. Its ordinary target exists; refuse before opening it.
+        let child = fixture.0.join("child");
+        fs::write(child.join("downloaded.exe"), binary).unwrap();
+        let junction = fixture.0.join("redirect");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&child)
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let redirected = format!(r"{}\redirect\downloaded.exe", root.display());
+        let refused = hold_exe_install_capture_source(Path::new(&redirected)).is_err();
+        fs::remove_dir(&junction).unwrap();
+        assert!(refused);
         let workspace = HeldRunWorkspace::create(&root, "capture-run").unwrap();
         let receipt = import_installer(&workspace, &held).unwrap();
         // The same ordinary/metadata receipt validator is shared, but only
