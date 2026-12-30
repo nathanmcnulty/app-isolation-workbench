@@ -226,6 +226,16 @@ struct PackageArgs {
 
 #[derive(Debug, Subcommand)]
 enum PackageCommand {
+    /// Reverify a signed portable candidate and prepare a standalone disposable MSIX test handoff.
+    PrepareSignedMsixTest {
+        #[arg(long)]
+        receipts: PathBuf,
+        #[arg(long)]
+        unsigned: PathBuf,
+        #[arg(long)]
+        signed_copy: PathBuf,
+    },
+
     /// Create a replay profile from three reverified local-settings trials.
     CreateWsbLaunchProfile {
         #[arg(long)]
@@ -1924,6 +1934,30 @@ fn run_general(command: Command) -> Result<()> {
             }
         },
         Command::Package(args) => match args.command {
+            PackageCommand::PrepareSignedMsixTest {
+                receipts,
+                unsigned,
+                signed_copy,
+            } => {
+                #[cfg(windows)]
+                {
+                    use admin_workflow::portable_msix_receipts::{
+                        SignedCopyRequest, load, prepare_lifecycle,
+                    };
+                    let prepared = prepare_lifecycle(SignedCopyRequest {
+                        receipts: load(&receipts)?,
+                        unsigned,
+                        signed_copy,
+                    })?;
+                    write_json(&prepared)
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = (receipts, unsigned, signed_copy);
+                    bail!("Signed MSIX lifecycle preparation requires Windows")
+                }
+            }
+
             PackageCommand::CreateWsbLaunchProfile { input, format } => {
                 #[cfg(windows)]
                 {

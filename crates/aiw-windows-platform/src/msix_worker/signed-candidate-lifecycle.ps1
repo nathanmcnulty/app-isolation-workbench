@@ -1,0 +1,154 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Set-StrictMode -Version Latest
+[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 32
+$request=$inputData.request
+$package=$inputData.package
+$result=[ordered]@{
+ schema='aiw.dev/signed-msix-lifecycle-result/v1'
+ requestSha256=$inputData.requestSha256
+ planSha256=$request.planSha256
+ signedSha256=$request.signedSha256
+ workerUuid=$request.workerUuid
+ status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
+ installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
+ activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
+ cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
+ isolationTested=$false; expectedRuntime='mediumIntegrityFullTrust'; installationTested=$false
+}
+function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+function CertHash($Certificate){[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Certificate.RawData)).ToLowerInvariant()}
+function Get-Registration {
+ @(Get-AppxPackage -Name $request.packageName -PackageTypeFilter Main,Framework,Resource,Bundle -ErrorAction Stop | Where-Object Name -EQ $request.packageName)
+}
+function Test-InstalledIdentity($Registration) {
+ $Registration.Name -ieq $request.packageName -and $Registration.Publisher -ceq $request.publisher -and
+ $Registration.Version.ToString() -ceq $request.version -and $Registration.Architecture.ToString() -ieq $request.architecture
+}
+$ownedRegistration=$null
+$activation=$null
+$runtimeMatched=$false
+try {
+ if((Get-CimInstance Win32_ComputerSystemProduct).UUID -ine $request.workerUuid){throw 'Wrong disposable worker.'}
+ $current=[Diagnostics.Process]::GetCurrentProcess()
+ try {
+  $operator=[AiwMsixNative]::Observe($current.Handle)
+  $session=$current.SessionId
+  $result.operator=$operator
+  if($session -eq 0 -or $operator.TokenSessionId -ne $session -or $operator.IsElevated -or $operator.AdministratorsEnabled -or $operator.IsAppContainer -or $operator.IntegritySid -cne 'S-1-16-8192'){throw 'An interactive, unelevated ordinary-user session is required.'}
+ }finally{$current.Dispose()}
+ if((Hash $package) -cne $request.signedSha256){throw 'Exact reviewed signed archive required.'}
+ $sig=Get-AuthenticodeSignature -LiteralPath $package -ErrorAction Stop
+ if($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $null -eq $sig.TimeStamperCertificate -or
+    $sig.SignerCertificate.Subject -cne $request.publisher -or (CertHash $sig.SignerCertificate) -cne $request.signerCertificateSha256 -or
+    (CertHash $sig.TimeStamperCertificate) -cne $request.timestampCertificateSha256){throw 'Worker did not observe the approved trusted publisher and timestamp.'}
+ $result.signature=[ordered]@{status=[string]$sig.Status;timestampPresent=$true}
+ Assert-AiwReviewedSignedArchive $package $request
+ $result.archiveVerified=$true
+ $prior=@(Get-Registration)
+ if($prior.Count -ne 0){throw 'A registration with this package name already exists in this user session; no replacement or removal was attempted.'}
+ $result.stage='install'
+ $result.installation.status='attempted'
+ Add-AppxPackage -Path $package -ErrorAction Stop
+ $installed=@(Get-Registration)
+ if($installed.Count -ne 1 -or !(Test-InstalledIdentity $installed[0])){throw 'Exact new package registration was not observed; do not remove an unbound registration.'}
+ $ownedRegistration=$installed[0]
+ $result.installation.packageFullName=[string]$ownedRegistration.PackageFullName
+ $result.installation.packageFamilyName=[string]$ownedRegistration.PackageFamilyName
+ $result.installation.installLocation=[string]$ownedRegistration.InstallLocation
+ $result.installation.status='registered'
+ $result.installationTested=$true
+ $location=$ownedRegistration.InstallLocation
+ if([string]::IsNullOrEmpty($location) -or $ownedRegistration.Status.ToString() -ne 'Ok'){throw 'Installed package location or status differs.'}
+ if((Hash (Join-Path $location 'AppxManifest.xml')) -cne $request.manifestSha256 -or (Hash (Join-Path $location 'Logo.png')) -cne $request.logoSha256){throw 'Installed manifest or logo differs.'}
+ foreach($file in $request.payload){
+  $path=Join-Path $location $file.destination.Replace('/','\')
+  $entry=Get-Item -LiteralPath $path -ErrorAction Stop
+  if($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.Length -ne $file.size -or (Hash $path) -cne $file.sha256){throw 'Installed payload differs from approved bytes.'}
+ }
+ $result.installation.payloadVerified=$true
+ $manifest=Get-AppxPackageManifest -Package $ownedRegistration.PackageFullName -ErrorAction Stop
+ $apps=@($manifest.Package.Applications.Application)
+ $expectedExe='App\'+$request.executable.Replace('/','\')
+ if($apps.Count -ne 1 -or $apps[0].Id -cne 'App' -or $apps[0].Executable -cne $expectedExe -or $apps[0].EntryPoint -cne 'Windows.FullTrustApplication'){throw 'Installed AUMID manifest entry differs.'}
+ $expectedImage=Join-Path $location $expectedExe
+ $entryFile=@($request.payload|Where-Object source -CEQ $request.executable)[0]
+ $aumid=$ownedRegistration.PackageFamilyName+'!App'
+ $result.stage='activation'
+ $result.activation.aumid=$aumid
+ $result.activation.status='attempted'
+ $activation=[AiwPackagedActivation]::Activate($aumid)
+ $result.activation.processId=$activation.Pid
+ $result.activation.openError=$activation.OpenError
+ $result.activation.status='returned'
+ if($activation.Handle -ne [IntPtr]::Zero){
+  try {
+   $observation=[ordered]@{creationFileTime=$null;imagePath=$null;imageSha256=$null;applicationUserModelId=$null;applicationIdError=$null;token=$null}
+   $result.activation.observation=$observation
+   $created=$activation.CreationTime();$observation.creationFileTime=$created
+   $image=[AiwMsixNative]::ImagePath($activation.Handle);$observation.imagePath=$image
+   $observed=[AiwMsixNative]::Observe($activation.Handle);$observation.token=$observed
+   try{$observation.applicationUserModelId=[AiwMsixNative]::ApplicationId($activation.Handle)}catch{$observation.applicationIdError=$_.Exception.Message}
+   $imageHash=Hash $image;$observation.imageSha256=$imageHash
+   # The OS activation returns this PID for the reviewed AUMID. Native process
+   # package, image and token remain required; process AUMID may be unavailable
+   # for a full-trust process, but a contradictory observed AUMID fails.
+   $runtimeMatched=$created -ge $activation.ActivationStarted -and $image -ieq $expectedImage -and
+       $imageHash -ceq $entryFile.sha256 -and $observed.PackageFullName -ceq $ownedRegistration.PackageFullName -and
+       ($null -eq $observation.applicationUserModelId -or $observation.applicationUserModelId -ceq $aumid) -and
+       $observed.UserSid -ceq $operator.UserSid -and $observed.TokenSessionId -eq $session -and
+       !$observed.IsElevated -and !$observed.AdministratorsEnabled -and !$observed.IsAppContainer -and $observed.IntegritySid -ceq 'S-1-16-8192'
+   if(!$runtimeMatched){$result.activation.status='runtimeMismatch';throw 'Actual activated process does not match the reviewed package and ordinary-user runtime.'}
+   $result.activation.status='runtimeObserved'
+  }catch {
+   $result.activation.error=$_.Exception.Message
+   if($result.activation.status -ne 'runtimeMismatch'){$result.activation.status='runtimeUnobserved'}
+  }
+  if($activation.Wait(0)){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true;if($runtimeMatched){$result.activation.ownedProcessStopped=$true}}
+  elseif($runtimeMatched){
+   if(!$activation.Wait(10000)){
+    $result.activation.closeRequested=$activation.CloseOwnedWindow()
+    if(!$activation.Wait(10000)){
+     $result.activation.deadlineExceeded=$true
+     $result.activation.status='boundedExitFailed'
+     Stop-AiwBoundActivation $activation $result
+    }
+   }
+   $result.activation.ownedProcessStopped=$activation.Wait(0)
+   if($result.activation.ownedProcessStopped){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true}
+  }
+ }else{$result.activation.status='runtimeUnobserved'}
+ if(Test-AiwBasicActivationPassed $result $runtimeMatched){
+  $result.status='passed'
+ }elseif($result.activation.status -eq 'runtimeUnobserved'){$result.status='inconclusive'}
+ else{$result.status='failed'}
+} catch {
+ $result.error=$_.Exception.Message
+} finally {
+ # Wait/termination/dispose errors do not prevent exact registration cleanup.
+ Complete-AiwBoundActivation $activation $result $runtimeMatched
+ if($null -ne $ownedRegistration){
+  $result.cleanup.status='attempted'
+  try {
+   $remainingBefore=@(Get-Registration)
+   # The AppX object is live; freeze identity/location into the receipt before
+   # removal, since Windows can clear those properties after unregistering.
+   $fullName=$result.installation.packageFullName
+   $installedPath=$result.installation.installLocation
+   if($remainingBefore.Count -ne 1 -or $remainingBefore[0].PackageFullName -cne $fullName -or !(Test-InstalledIdentity $remainingBefore[0])){throw 'Registration changed before uninstall; no unrelated package was removed.'}
+   Remove-AppxPackage -Package $fullName -ErrorAction Stop
+   $remaining=@(Get-Registration)
+   Complete-AiwRegistrationReadback $result $remaining.Count $installedPath
+  }catch {$result.cleanup.status='unverified';$result.cleanup.error=$_.Exception.Message;$result.status='failed'}
+ }elseif($result.installation.status -eq 'attempted'){
+  $result.cleanup.status='unverified'
+  try{$result.cleanup.registrationAfterUnboundFailure=@(Get-Registration | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version)}catch{$result.cleanup.error=$_.Exception.Message}
+ }
+}
+if($result.status -eq 'passed' -and $result.cleanup.status -ne 'registrationRemoved'){$result.status='failed'}
+$result.completed=$true
+$result|ConvertTo-Json -Depth 16 -Compress

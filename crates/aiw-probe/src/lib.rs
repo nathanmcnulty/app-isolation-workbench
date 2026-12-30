@@ -4,6 +4,10 @@ pub mod powershell;
 pub mod sevenzip;
 pub use sevenzip::{SevenZipPolicy, SevenZipProfile, seven_zip_source_sha256};
 
+mod signed_msix_lifecycle;
+pub use signed_msix_lifecycle::{
+    SIGNED_MSIX_LIFECYCLE_SCHEMA, SignedMsixLifecycleRequest, SignedMsixPayload,
+};
 mod msix_worker;
 pub use msix_worker::safe_run_id as valid_msix_run_id;
 pub use msix_worker::{

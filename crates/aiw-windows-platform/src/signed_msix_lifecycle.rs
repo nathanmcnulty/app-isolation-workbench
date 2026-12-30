@@ -1,0 +1,258 @@
+//! Standalone generic signed-candidate worker. This is not the legacy fixed
+//! Notepad dispatcher. It executes only the explicitly transferred, pinned
+//! handoff in the existing disposable interactive worker.
+use aiw_probe::SignedMsixLifecycleRequest;
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const REQUEST_LIMIT: u64 = 4 * 1024 * 1024;
+const RECEIPT_LIMIT: u64 = 256 * 1024;
+const POWERSHELL: &str = aiw_probe::powershell::POWERSHELL_EXECUTABLE;
+
+fn worker_fragment(source: &str) -> &str {
+    // Standalone files declare the repository's exact Core baseline. The
+    // combined command asserts that runtime once, preserving fragment bodies.
+    source
+        .strip_prefix("#Requires -Version 7.6\n#Requires -PSEdition Core\n")
+        .or_else(|| source.strip_prefix("#Requires -Version 7.6\r\n#Requires -PSEdition Core\r\n"))
+        .expect("stable Core fragment header")
+}
+
+fn program() -> String {
+    // Reuse the existing native observation helpers, not their historical
+    // fixed direct-executable launch class.
+    let native = include_str!("research_msix_native.cs")
+        .split_once("// Research-only fixed launch")
+        .expect("fixed native helper boundary")
+        .0;
+    let activation = include_str!("msix_worker/packaged-activation.cs");
+    // C# using directives belong at the compilation unit's beginning.
+    let activation = activation
+        .lines()
+        .filter(|line| !line.starts_with("using "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    const RUNTIME: &str = include_str!("../../../scripts/powershell-runtime.ps1");
+    let runtime = RUNTIME
+        .lines()
+        .filter(|line| {
+            !line
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("#requires ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let imports = r#"
+$null = Assert-AiwPowerShellRuntime
+$env:PSModulePath=$PSHOME+'\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules'
+foreach ($module in @('CimCmdlets','Appx')) { Import-Module $module -SkipEditionCheck -ErrorAction Stop }
+if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count -ne 0) { throw 'Native AppX module required' }
+"#;
+    format!(
+        "$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n{}\n{}\n",
+        native,
+        activation,
+        worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
+        worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
+        worker_fragment(include_str!("msix_worker/signed-candidate-lifecycle.ps1")),
+    )
+}
+
+fn bounded_program(program: &str) -> bool {
+    program.encode_utf16().count()
+        + program.matches('"').count()
+        + program.matches('\\').count()
+        + 512
+        < 32_000
+}
+
+fn execute(input: Vec<u8>) -> Result<Value> {
+    let script = program();
+    if !bounded_program(&script) {
+        return Err("Compiled lifecycle program too large".into());
+    }
+    let runtime = crate::powershell::HeldPowerShell::observe()?;
+    runtime.revalidate()?;
+    let mut child = Command::new(POWERSHELL)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("Worker request pipe missing")?;
+    let stdout = child.stdout.take().ok_or("Worker result pipe missing")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Worker diagnostic pipe missing")?;
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let (send_out, recv_out) = std::sync::mpsc::channel();
+    let (send_err, recv_err) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout
+            .take(RECEIPT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = send_out.send(result);
+    });
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stderr
+            .take(RECEIPT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = send_err.send(result);
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Worker deadline reached; inspect the started record and exact registration before retrying".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = recv_out.recv_timeout(Duration::from_secs(2))??;
+    let errors = recv_err.recv_timeout(Duration::from_secs(2))??;
+    writer.join().map_err(|_| "Request writer failed")??;
+    if !status.success()
+        || output.len() as u64 > RECEIPT_LIMIT
+        || errors.len() as u64 > RECEIPT_LIMIT
+    {
+        return Err(format!(
+            "Lifecycle worker did not return a bounded result: {}",
+            String::from_utf8_lossy(&errors)
+        )
+        .into());
+    }
+    runtime.revalidate()?;
+    Ok(serde_json::from_slice(&output)?)
+}
+
+pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
+    // All paths must be ordinary fixed local files. Hold every ancestor and
+    // both exact byte identities until the operation is complete.
+    let request_location = crate::hold_existing_fixed_file(request_path)?;
+    let package_location = crate::hold_existing_fixed_file(signed_path)?;
+    let held_request =
+        crate::HeldApplicationFile::open_bounded(request_location.path(), REQUEST_LIMIT)?;
+    if held_request.observation().sha256 != pin {
+        return Err("Review handoff SHA-256 differs".into());
+    }
+    let request: SignedMsixLifecycleRequest =
+        serde_json::from_slice(&held_request.read_bounded(REQUEST_LIMIT)?)?;
+    request.validate()?;
+    let package = crate::HeldApplicationFile::open(package_location.path())?;
+    if package.observation().sha256 != request.signed_sha256 {
+        return Err("Reviewed signed archive SHA-256 differs".into());
+    }
+    let token = aiw_token::collect_current_process_token()?;
+    if token.is_elevated || token.is_app_container || token.integrity.rid != 8192 {
+        return Err("An interactive unelevated ordinary-user worker is required".into());
+    }
+    let input = serde_json::to_vec(&json!({
+        "request":request, "requestSha256":pin, "package":package_location.path()
+    }))?;
+    held_request.revalidate()?;
+    package.revalidate()?;
+    request_location.revalidate()?;
+    package_location.revalidate()?;
+    // Reserve both evidence paths without overwriting anything. The handle
+    // remains held while the application executes; a crash cannot invent a
+    // terminal success, and the started marker prohibits accidental replay.
+    let mut started =
+        request_location.create_new_sibling_file("signed-msix-lifecycle-started.json")?;
+    let mut result_file =
+        request_location.create_new_sibling_file("signed-msix-lifecycle-result.json")?;
+    started.write_all(&serde_json::to_vec_pretty(&json!({
+        "schema":"aiw.dev/signed-msix-lifecycle-started/v1",
+        "requestSha256":pin,"signedSha256":request.signed_sha256,
+        "status":"started","installationTested":false,"isolationTested":false
+    }))?)?;
+    started.sync_all()?;
+    let result = execute(input);
+    held_request.revalidate()?;
+    package.revalidate()?;
+    request_location.revalidate()?;
+    package_location.revalidate()?;
+    let result = match result {
+        Ok(value) => value,
+        Err(error) => json!({"schema":"aiw.dev/signed-msix-lifecycle-result/v1",
+            "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
+            "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
+            "cleanup":{"status":"unverified"}}),
+    };
+    if result["requestSha256"] != pin
+        || result["signedSha256"] != request.signed_sha256
+        || result["planSha256"] != request.plan_sha256
+        || result["isolationTested"] != false
+    {
+        return Err("Worker returned an unbound lifecycle result".into());
+    }
+    result_file.write_all(&serde_json::to_vec_pretty(&result)?)?;
+    result_file.sync_all()?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    if result["status"] == "passed" {
+        Ok(())
+    } else {
+        Err("Lifecycle did not pass; inspect retained result".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn archive_intent_and_owned_exit_regressions() {
+        let script = format!(
+            "{}\n{}\n{}",
+            worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
+            worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
+            worker_fragment(include_str!(
+                "msix_worker/tests/signed-candidate-lifecycle.ps1"
+            ))
+        );
+        let mut command = std::process::Command::new(crate::powershell::test_executable());
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ]);
+        let output = crate::powershell::inert_test_output(&mut command).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    use super::*;
+    #[test]
+    fn fixed_generic_source_uses_packaged_activation_and_bounded_transport() {
+        let script = program();
+        assert!(bounded_program(&script));
+        assert!(script.contains("manager.ActivateApplication(aumid,null,0,out pid)"));
+        assert!(script.contains("AiwMsixNative]::Observe"));
+        assert!(!script.contains("AiwSuspendedNotepad"));
+        assert!(!script.contains("AIWResearch.NotepadPP"));
+        assert!(script.contains("Remove-AppxPackage -Package $fullName"));
+    }
+}

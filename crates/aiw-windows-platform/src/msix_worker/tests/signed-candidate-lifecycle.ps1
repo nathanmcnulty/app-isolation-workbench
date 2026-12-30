@@ -1,0 +1,66 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+function Assert-Fails([scriptblock]$Action) {
+ $failed=$false
+ try{& $Action}catch{$failed=$true}
+ if(!$failed){throw 'Expected refusal'}
+}
+function HashBytes([byte[]]$Bytes){[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()}
+function WritePart($Archive,[string]$Name,[byte[]]$Bytes){
+ $part=$Archive.CreateEntry($Name);$stream=$part.Open()
+ try{$stream.Write($Bytes,0,$Bytes.Length)}finally{$stream.Dispose()}
+}
+$manifest=[Text.Encoding]::UTF8.GetBytes("<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'><Identity Name='AIW.Test' Publisher='CN=Test' Version='1.0.0.0' ProcessorArchitecture='x64'/><Applications><Application Id='App' Executable='App\bin\tool.exe' EntryPoint='Windows.FullTrustApplication'/></Applications><Capabilities><rescap:Capability Name='runFullTrust'/></Capabilities></Package>")
+$image=[byte[]](1,2,3);$logo=[byte[]](4,5)
+$request=[ordered]@{packageName='AIW.Test';publisher='CN=Test';version='1.0.0.0';architecture='x64';executable='bin/tool.exe';manifestSha256=(HashBytes $manifest);logoSha256=(HashBytes $logo);payload=@(@{destination='App/bin/tool.exe';size=$image.Length;sha256=(HashBytes $image)});contentSha256=$null}
+$entries=[ordered]@{'App/bin/tool.exe'=(HashBytes $image);'AppxManifest.xml'=$request.manifestSha256;'Logo.png'=$request.logoSha256}
+$names=[string[]]$entries.Keys;[Array]::Sort($names,[StringComparer]::Ordinal)
+$records=foreach($name in $names){$name+':'+$entries[$name]}
+$request.contentSha256=HashBytes ([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))
+$archivePath=Join-Path ([IO.Path]::GetTempPath()) ("aiw-signed-lifecycle-test-"+[guid]::NewGuid().ToString('N')+'.zip')
+try {
+ $stream=[IO.File]::Open($archivePath,'CreateNew','Write','None')
+ try{$zip=[IO.Compression.ZipArchive]::new($stream,'Create',$true)
+  try{WritePart $zip 'AppxManifest.xml' $manifest;WritePart $zip 'Logo.png' $logo;WritePart $zip 'App/bin/tool.exe' $image
+   foreach($name in '[Content_Types].xml','AppxBlockMap.xml','AppxSignature.p7x'){WritePart $zip $name ([byte[]](8))}
+  }finally{$zip.Dispose()}
+ }finally{$stream.Dispose()}
+ Assert-AiwReviewedSignedArchive $archivePath $request
+ $request.packageName='AIW.Wrong'
+ Assert-Fails {Assert-AiwReviewedSignedArchive $archivePath $request}
+ $request.packageName='AIW.Test';$request.executable='other.exe'
+ Assert-Fails {Assert-AiwReviewedSignedArchive $archivePath $request}
+ $request.executable='bin/tool.exe';$request.contentSha256='0'*64
+ Assert-Fails {Assert-AiwReviewedSignedArchive $archivePath $request}
+}finally{if([IO.File]::Exists($archivePath)){[IO.File]::Delete($archivePath)}}
+$result=[ordered]@{status='passed';activation=[ordered]@{status='runtimeObserved';deadlineExceeded=$false;ownedProcessStopped=$true;exitCode=0;forcedTermination=$false;terminationOutcome=$null;error=$null}}
+if(!(Test-AiwBasicActivationPassed $result $true)){throw 'Valid natural exit should pass'}
+$result.activation.deadlineExceeded=$true
+if(Test-AiwBasicActivationPassed $result $true){throw 'Late zero exit cannot pass'}
+$result.activation.deadlineExceeded=$false;$result.activation.status='runtimeUnobserved'
+if(Test-AiwBasicActivationPassed $result $true){throw 'Unobserved runtime cannot pass'}
+$result.activation.status='runtimeObserved'
+$fake=[pscustomobject]@{disposed=$false;stops=0}
+$fake|Add-Member ScriptMethod Wait {param($ms) throw 'synthetic wait failure'}
+$fake|Add-Member ScriptMethod TerminateOwned {$this.stops++;'alreadyExited'}
+$fake|Add-Member ScriptMethod Dispose {$this.disposed=$true;throw 'synthetic dispose failure'}
+Complete-AiwBoundActivation $fake $result $true
+if(!$fake.disposed -or $result.status -ne 'failed' -or $fake.stops -ne 0){throw 'Wait/Dispose failure escaped guarded cleanup or stopped unverified handle'}
+$alreadyExited=[pscustomobject]@{}
+$alreadyExited|Add-Member ScriptMethod TerminateOwned {'alreadyExited'}
+$alreadyExited|Add-Member ScriptMethod Wait {param($ms) $true}
+Stop-AiwBoundActivation $alreadyExited $result
+if($result.activation.forcedTermination -or !$result.activation.ownedProcessStopped -or $result.activation.terminationOutcome -ne 'alreadyExited'){throw 'Already-exited process misreported as forced termination'}
+'Archive mismatch, late exit, incomplete runtime and wait/dispose negative controls passed'
+
+
+# An inaccessible/invalid optional install-location check must not undo
+# independently verified registration absence.
+$cleanupResult=[ordered]@{status='passed';cleanup=[ordered]@{status='attempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null}}
+function Test-Path {throw 'synthetic install location query error'}
+Complete-AiwRegistrationReadback $cleanupResult 0 'C:\Synthetic'
+if(!$cleanupResult.cleanup.registrationAbsent -or $cleanupResult.cleanup.status -ne 'registrationRemoved' -or $cleanupResult.status -ne 'passed' -or $null -ne $cleanupResult.cleanup.installLocationPresent -or !$cleanupResult.cleanup.installLocationProbeError){throw 'Optional path probe overrode verified registration removal'}
+Assert-Fails {Complete-AiwRegistrationReadback $cleanupResult 1 'C:\Synthetic'}
+Remove-Item Function:\Test-Path

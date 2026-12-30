@@ -39,6 +39,8 @@ pub use powershell::{HeldPowerShell, observe_machine_powershell};
 #[cfg(windows)]
 mod msix_vm_worker;
 #[cfg(windows)]
+mod signed_msix_lifecycle;
+#[cfg(windows)]
 pub use msix_vm_worker::run as run_msix_vm_worker;
 
 #[cfg(all(windows, feature = "research-msix-control"))]
