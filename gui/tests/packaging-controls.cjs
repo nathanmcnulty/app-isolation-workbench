@@ -28,7 +28,7 @@ for (const profile of ["localSettingsAssessment", "interactiveDocument", "bambuS
   };
   const context = {
     document: { getElementById: element, querySelector: () => ({ value: "assessment" }), querySelectorAll: () => [] },
-    window: { AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
       if (name === "choose_input") return selected;
       if (name === "analyze_package") return analysisGate;

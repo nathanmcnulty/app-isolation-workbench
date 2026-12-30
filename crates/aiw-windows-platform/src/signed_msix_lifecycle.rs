@@ -1,9 +1,17 @@
 //! Standalone generic signed-candidate worker. This is not the legacy fixed
 //! Notepad dispatcher. It executes only the explicitly transferred, pinned
 //! handoff in the existing disposable interactive worker.
-use aiw_probe::SignedMsixLifecycleRequest;
+use aiw_probe::{
+    SIGNED_MSIX_OPERATOR_CANDIDATE_FILE, SIGNED_MSIX_OPERATOR_INPUT_FILE,
+    SIGNED_MSIX_OPERATOR_OUTPUT_FILE, SignedMsixLifecycleRequest, WindowsFileIdentity,
+};
 use serde_json::{Value, json};
-use std::{io::Write, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const REQUEST_LIMIT: u64 = 4 * 1024 * 1024;
@@ -145,6 +153,262 @@ fn execute_compiled_script(
     }
 }
 
+fn sibling(request: &crate::HeldExistingFixedFile, leaf: &str) -> Result<PathBuf> {
+    Ok(request
+        .path()
+        .parent()
+        .ok_or("Request parent missing")?
+        .join(leaf))
+}
+
+fn refuse_existing_sibling(request: &crate::HeldExistingFixedFile, leaf: &str) -> Result<()> {
+    match fs::symlink_metadata(sibling(request, leaf)?) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err(format!("Refusing preexisting worker file: {leaf}").into()),
+    }
+}
+
+struct HeldOperatorInput {
+    location: crate::HeldExistingFixedFile,
+    held: crate::HeldApplicationFile,
+}
+
+impl HeldOperatorInput {
+    fn open(
+        request: &crate::HeldExistingFixedFile,
+        expected: &aiw_schema::OperatorArtifactFile,
+    ) -> Result<Self> {
+        let location =
+            crate::hold_existing_fixed_file(&sibling(request, SIGNED_MSIX_OPERATOR_INPUT_FILE)?)?;
+        let held = crate::HeldApplicationFile::open_bounded(
+            location.path(),
+            aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+        )?;
+        let value = Self { location, held };
+        value.revalidate()?;
+        let observed = value.held.observation();
+        if observed.sha256 != expected.sha256 || observed.size_bytes != expected.size_bytes {
+            return Err("Transferred operator input differs from the reviewed hash or size".into());
+        }
+        Ok(value)
+    }
+
+    fn revalidate(&self) -> Result<()> {
+        self.location.revalidate()?;
+        self.held.revalidate()?;
+        if self.location.identity()? != self.held.observation().identity {
+            return Err("Transferred operator input identity changed".into());
+        }
+        Ok(())
+    }
+}
+
+/// Exactly one create-new, initially empty candidate. Share writes, not
+/// deletion, while the verified fixed script fills this same object.
+struct OwnedOperatorCandidate {
+    file: File,
+    identity: WindowsFileIdentity,
+    path: PathBuf,
+}
+
+impl OwnedOperatorCandidate {
+    fn create(request: &crate::HeldExistingFixedFile) -> Result<Self> {
+        let path = sibling(request, SIGNED_MSIX_OPERATOR_CANDIDATE_FILE)?;
+        let file =
+            request.create_owned_mutable_sibling_file(SIGNED_MSIX_OPERATOR_CANDIDATE_FILE)?;
+        let identity = crate::workspace::file_identity(&file)?;
+        Ok(Self {
+            file,
+            identity,
+            path,
+        })
+    }
+
+    fn read_expected(&mut self, expected: &aiw_schema::OperatorArtifactFile) -> Result<Vec<u8>> {
+        let maximum = aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES;
+        let before =
+            crate::source_inspection::observe_bounded_ordinary_handle(&self.file, maximum)?;
+        if before.identity != self.identity
+            || before.sha256 != expected.sha256
+            || before.size_bytes != expected.size_bytes
+        {
+            return Err("Worker candidate identity, reviewed hash or extent differs".into());
+        }
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::with_capacity(usize::try_from(before.size_bytes)?);
+        (&mut self.file).take(maximum + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != expected.size_bytes
+            || hex::encode(Sha256::digest(&bytes)) != expected.sha256
+            || crate::source_inspection::observe_bounded_ordinary_handle(&self.file, maximum)?
+                != before
+        {
+            return Err("Worker candidate changed during independent copy verification".into());
+        }
+        Ok(bytes)
+    }
+
+    fn remove(self, request: &crate::HeldExistingFixedFile) -> Result<()> {
+        let Self { file, identity, .. } = self;
+        drop(file);
+        request.remove_owned_sibling_file(SIGNED_MSIX_OPERATOR_CANDIDATE_FILE, &identity)?;
+        refuse_existing_sibling(request, SIGNED_MSIX_OPERATOR_CANDIDATE_FILE)?;
+        Ok(())
+    }
+}
+
+struct PublishedOperatorArtifact {
+    held: crate::HeldApplicationFile,
+    identity: WindowsFileIdentity,
+}
+
+impl PublishedOperatorArtifact {
+    fn publish(
+        request: &crate::HeldExistingFixedFile,
+        bytes: &[u8],
+        expected: &aiw_schema::OperatorArtifactFile,
+    ) -> Result<Self> {
+        let path = sibling(request, SIGNED_MSIX_OPERATOR_OUTPUT_FILE)?;
+        let mut file = request.create_owned_sibling_file(SIGNED_MSIX_OPERATOR_OUTPUT_FILE)?;
+        let identity = crate::workspace::file_identity(&file)?;
+        let operation = (|| -> Result<crate::HeldApplicationFile> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            let held = crate::HeldApplicationFile::open_bounded(
+                &path,
+                aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+            )?;
+            let observed = held.observation();
+            if observed.identity != identity
+                || observed.size_bytes != expected.size_bytes
+                || observed.sha256 != expected.sha256
+            {
+                return Err("Published operator output differs from the measured candidate".into());
+            }
+            held.revalidate()?;
+            Ok(held)
+        })();
+        match operation {
+            Ok(held) => Ok(Self { held, identity }),
+            Err(error) => {
+                match request.remove_owned_sibling_file(SIGNED_MSIX_OPERATOR_OUTPUT_FILE, &identity)
+                {
+                    Ok(()) => Err(error),
+                    Err(cleanup) => Err(format!(
+                        "{error}; exact incomplete output cleanup unverified: {cleanup}"
+                    )
+                    .into()),
+                }
+            }
+        }
+    }
+
+    fn remove(self, request: &crate::HeldExistingFixedFile) -> Result<()> {
+        let Self { held, identity } = self;
+        drop(held);
+        request.remove_owned_sibling_file(SIGNED_MSIX_OPERATOR_OUTPUT_FILE, &identity)?;
+        Ok(())
+    }
+}
+
+fn artifact_failed(result: &mut Value, detail: impl std::fmt::Display) {
+    if result["status"] == "passed" {
+        result["status"] = json!("failed");
+    }
+    result["verifiedArtifact"] = Value::Null;
+    result["artifactError"] = json!(detail.to_string());
+}
+
+fn settle_operator_artifact(
+    request_location: &crate::HeldExistingFixedFile,
+    request: &SignedMsixLifecycleRequest,
+    result: &mut Value,
+    candidate: OwnedOperatorCandidate,
+) -> Result<Option<PublishedOperatorArtifact>> {
+    let Some(contract) = request.operator_artifact.as_ref() else {
+        candidate.remove(request_location)?;
+        return Err("Measured file contract missing".into());
+    };
+    let claimed = result["status"] == "passed"
+        && serde_json::to_value(contract)
+            .is_ok_and(|expected| result["verifiedArtifact"] == expected);
+    let mut candidate = candidate;
+    let read = if claimed {
+        candidate.read_expected(&contract.output).map(Some)
+    } else {
+        Ok(None)
+    };
+    let cleanup = candidate.remove(request_location);
+    result["candidateCleanup"] = json!(if cleanup.is_ok() {
+        "removed"
+    } else {
+        "unverified"
+    });
+    if let Err(error) = cleanup {
+        result["candidateCleanupError"] = json!(error.to_string());
+        artifact_failed(
+            result,
+            "Exact worker candidate cleanup could not be verified",
+        );
+        return Ok(None);
+    }
+    let bytes = match read {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            if result["status"] == "passed" {
+                artifact_failed(
+                    result,
+                    "Worker did not report the exact reviewed file check",
+                );
+            } else {
+                result["verifiedArtifact"] = Value::Null;
+            }
+            return Ok(None);
+        }
+        Err(error) => {
+            artifact_failed(result, error);
+            return Ok(None);
+        }
+    };
+    // The shared retained-result predicate verifies the same complete
+    // reviewed activation, natural close, token and cleanup facts before
+    // the worker can publish any matching bytes.
+    if !aiw_probe::signed_msix_recorded_pass_matches(request, result) {
+        artifact_failed(
+            result,
+            "Recorded lifecycle pass is inconsistent; no output was published",
+        );
+        return Ok(None);
+    }
+    match PublishedOperatorArtifact::publish(request_location, &bytes, &contract.output) {
+        Ok(output) => Ok(Some(output)),
+        Err(error) => {
+            artifact_failed(result, error);
+            Ok(None)
+        }
+    }
+}
+
+fn incomplete_result(
+    request: &SignedMsixLifecycleRequest,
+    pin: &str,
+    error: impl std::fmt::Display,
+) -> Result<Value> {
+    let mut result = json!({"schema":request.result_schema(),
+        "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
+        "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
+        "cleanup":{"status":"unverified"}});
+    if let Some(operator) = request.operator_use.as_ref() {
+        result["operatorUse"] = serde_json::to_value(operator)?;
+    }
+    if let Some(contract) = request.operator_artifact.as_ref() {
+        result["operatorArtifact"] = serde_json::to_value(contract)?;
+        result["verifiedArtifact"] = Value::Null;
+    }
+    Ok(result)
+}
+
 pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
     // All paths must be ordinary fixed local files. Hold every ancestor and
     // both exact byte identities until the operation is complete.
@@ -166,73 +430,319 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
     if token.is_elevated || token.is_app_container || token.integrity.rid != 8192 {
         return Err("An interactive unelevated ordinary-user worker is required".into());
     }
-    let input = serde_json::to_vec(&json!({
-        "request":request, "requestSha256":pin, "package":package_location.path()
-    }))?;
+    let artifact_input = request
+        .operator_artifact
+        .as_ref()
+        .and_then(|contract| contract.input.as_ref())
+        .map(|expected| HeldOperatorInput::open(&request_location, expected))
+        .transpose()?;
     held_request.revalidate()?;
     package.revalidate()?;
     request_location.revalidate()?;
     package_location.revalidate()?;
-    // Reserve both evidence paths without overwriting anything. The handle
-    // remains held while the application executes; a crash cannot invent a
-    // terminal success, and the started marker prohibits accidental replay.
-    let mut started =
-        request_location.create_new_sibling_file("signed-msix-lifecycle-started.json")?;
-    let mut result_file =
-        request_location.create_new_sibling_file("signed-msix-lifecycle-result.json")?;
-    started.write_all(&serde_json::to_vec_pretty(&json!({
-        "schema":"aiw.dev/signed-msix-lifecycle-started/v1",
-        "requestSha256":pin,"signedSha256":request.signed_sha256,
-        "status":"started","installationTested":false,"isolationTested":false
-    }))?)?;
-    started.sync_all()?;
-    if let Some(operator) = request.operator_use.as_ref() {
-        eprintln!(
-            "After the reviewed app window appears, use it for up to {} seconds and close it normally. Requested task (not independently measured): {}",
-            operator.timeout_seconds, operator.task
-        );
+    if let Some(input) = &artifact_input {
+        input.revalidate()?;
     }
-    let result = execute_compiled_script(&request_location, input, request.operator_use.as_ref());
-    held_request.revalidate()?;
-    package.revalidate()?;
-    request_location.revalidate()?;
-    package_location.revalidate()?;
-    let result = match result {
-        Ok(value) => value,
-        Err(error) => {
-            let mut result = json!({"schema":request.result_schema(),
-                "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
-                "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
-                "cleanup":{"status":"unverified"}});
-            if let Some(operator) = request.operator_use.as_ref() {
-                result["operatorUse"] = serde_json::to_value(operator)?;
-            }
-            result
+    let mut candidate = if request.operator_artifact.is_some() {
+        for leaf in [
+            SIGNED_MSIX_OPERATOR_CANDIDATE_FILE,
+            SIGNED_MSIX_OPERATOR_OUTPUT_FILE,
+            "signed-msix-lifecycle-started.json",
+            "signed-msix-lifecycle-result.json",
+        ] {
+            refuse_existing_sibling(&request_location, leaf)?;
         }
-    };
-    if result["schema"] != request.result_schema()
-        || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
-        || result["requestSha256"] != pin
-        || result["signedSha256"] != request.signed_sha256
-        || result["planSha256"] != request.plan_sha256
-        || (result["status"] != "incomplete" && result["workerUuid"] != request.worker_uuid)
-        || (result["status"] == "passed" && result["observedWorkerUuid"] != request.worker_uuid)
-        || result["isolationTested"] != false
-    {
-        return Err("Worker returned an unbound lifecycle result".into());
-    }
-    result_file.write_all(&serde_json::to_vec_pretty(&result)?)?;
-    result_file.sync_all()?;
-    println!("{}", serde_json::to_string_pretty(&result)?);
-    if result["status"] == "passed" {
-        Ok(())
+        Some(OwnedOperatorCandidate::create(&request_location)?)
     } else {
-        Err("Lifecycle did not pass; inspect retained result".into())
+        None
+    };
+    let mut published = None;
+    let operation = (|| -> Result<()> {
+        let mut input_data = json!({
+            "request":request, "requestSha256":pin, "package":package_location.path()
+        });
+        if let Some(candidate) = candidate.as_ref() {
+            input_data["operatorCandidatePath"] = serde_json::to_value(&candidate.path)?;
+            if let Some(input) = &artifact_input {
+                input_data["operatorInputPath"] = serde_json::to_value(input.location.path())?;
+            }
+        }
+        let input = serde_json::to_vec(&input_data)?;
+        // Reserve both evidence paths without overwriting anything. The handle
+        // remains held while the application executes; a crash cannot invent a
+        // terminal success, and the started marker prohibits accidental replay.
+        let mut started =
+            request_location.create_new_sibling_file("signed-msix-lifecycle-started.json")?;
+        let mut result_file =
+            request_location.create_new_sibling_file("signed-msix-lifecycle-result.json")?;
+        started.write_all(&serde_json::to_vec_pretty(&json!({
+            "schema":"aiw.dev/signed-msix-lifecycle-started/v1",
+            "requestSha256":pin,"signedSha256":request.signed_sha256,
+            "status":"started","installationTested":false,"isolationTested":false
+        }))?)?;
+        started.sync_all()?;
+        if let Some(operator) = request.operator_use.as_ref() {
+            eprintln!(
+                "After the reviewed app window appears, use it for up to {} seconds and close it normally. Requested task (not independently measured): {}",
+                operator.timeout_seconds, operator.task
+            );
+        }
+        let result =
+            execute_compiled_script(&request_location, input, request.operator_use.as_ref());
+        let post_run = (|| -> Result<()> {
+            held_request.revalidate()?;
+            package.revalidate()?;
+            request_location.revalidate()?;
+            package_location.revalidate()?;
+            if let Some(input) = &artifact_input {
+                input.revalidate()?;
+            }
+            Ok(())
+        })();
+        let mut result = match post_run {
+            Err(error) if request.operator_artifact.is_some() => {
+                incomplete_result(&request, pin, error)?
+            }
+            Err(error) => return Err(error),
+            Ok(()) => match result {
+                Ok(value) => value,
+                Err(error) => incomplete_result(&request, pin, error)?,
+            },
+        };
+        if result["schema"] != request.result_schema()
+            || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
+            || result["requestSha256"] != pin
+            || result["signedSha256"] != request.signed_sha256
+            || result["planSha256"] != request.plan_sha256
+            || (result["status"] != "incomplete" && result["workerUuid"] != request.worker_uuid)
+            || (result["status"] == "passed" && result["observedWorkerUuid"] != request.worker_uuid)
+            || result["isolationTested"] != false
+            || (request.operator_artifact.is_some()
+                && (result["operatorArtifact"]
+                    != serde_json::to_value(&request.operator_artifact)?
+                    || !matches!(
+                        result["status"].as_str(),
+                        Some("passed" | "failed" | "inconclusive" | "incomplete")
+                    )))
+        {
+            if request.operator_artifact.is_some() {
+                result = incomplete_result(
+                    &request,
+                    pin,
+                    "Worker returned an unbound lifecycle result",
+                )?;
+            } else {
+                return Err("Worker returned an unbound lifecycle result".into());
+            }
+        }
+        if let Some(owned) = candidate.take() {
+            published = settle_operator_artifact(&request_location, &request, &mut result, owned)?;
+            if let Some(output) = &published {
+                output.held.revalidate()?;
+            }
+        }
+        result_file.write_all(&serde_json::to_vec_pretty(&result)?)?;
+        result_file.sync_all()?;
+        if let Some(output) = &published {
+            output.held.revalidate()?;
+        }
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        if result["status"] == "passed" {
+            Ok(())
+        } else {
+            Err("Lifecycle did not pass; inspect retained result".into())
+        }
+    })();
+    // Before execution or publication exceptions, retire only the exact
+    // create-new candidate/output identity. Never delete a replacement.
+    let mut cleanup_errors = Vec::new();
+    if let Some(candidate) = candidate
+        && let Err(error) = candidate.remove(&request_location)
+    {
+        cleanup_errors.push(format!("candidate cleanup unverified: {error}"));
+    }
+    if operation.is_err()
+        && let Some(output) = published
+        && let Err(error) = output.remove(&request_location)
+    {
+        cleanup_errors.push(format!("output cleanup unverified: {error}"));
+    }
+    if cleanup_errors.is_empty() {
+        operation
+    } else {
+        let reason = operation
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "Worker cleanup failed".into());
+        Err(format!("{reason}; {}", cleanup_errors.join("; ")).into())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    struct OwnedArtifactTestRoot(PathBuf);
+    impl OwnedArtifactTestRoot {
+        fn new() -> Self {
+            let executable = std::env::current_exe().unwrap();
+            let root = executable.parent().unwrap().join(format!(
+                "aiw-file-custody-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn request(&self) -> crate::HeldExistingFixedFile {
+            let path = self.0.join("request.json");
+            fs::write(&path, b"{}").unwrap();
+            let canonical = path.canonicalize().unwrap();
+            crate::hold_existing_fixed_file(Path::new(
+                canonical.to_str().unwrap().trim_start_matches(r"\\?\"),
+            ))
+            .unwrap()
+        }
+    }
+    impl Drop for OwnedArtifactTestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn measured(leaf: &str, bytes: &[u8]) -> aiw_schema::OperatorArtifactFile {
+        aiw_schema::OperatorArtifactFile {
+            leaf: leaf.into(),
+            sha256: hex::encode(Sha256::digest(bytes)),
+            size_bytes: bytes.len() as u64,
+        }
+    }
+
+    fn fill_candidate(candidate: &OwnedOperatorCandidate, bytes: &[u8]) {
+        use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(&candidate.path)
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+        writer.sync_all().unwrap();
+    }
+
+    #[test]
+    fn operator_candidate_and_output_preserve_exact_owned_custody() {
+        let root = OwnedArtifactTestRoot::new();
+        let owner = root.request();
+        let expected = measured("saved.txt", b"measured output");
+        let candidate_path = root.0.join(SIGNED_MSIX_OPERATOR_CANDIDATE_FILE);
+        fs::write(&candidate_path, b"stale").unwrap();
+        assert!(OwnedOperatorCandidate::create(&owner).is_err());
+        assert_eq!(fs::read(&candidate_path).unwrap(), b"stale");
+        fs::remove_file(&candidate_path).unwrap();
+        let mut candidate = OwnedOperatorCandidate::create(&owner).unwrap();
+        assert_eq!(candidate.file.metadata().unwrap().len(), 0);
+        assert!(OwnedOperatorCandidate::create(&owner).is_err());
+        assert!(fs::rename(&candidate.path, root.0.join("other.bin")).is_err());
+        assert!(fs::remove_file(&candidate.path).is_err());
+        fill_candidate(&candidate, b"measured output");
+        assert_eq!(
+            candidate.read_expected(&expected).unwrap(),
+            b"measured output"
+        );
+        assert!(
+            candidate
+                .read_expected(&measured("saved.txt", b"changed output!"))
+                .is_err()
+        );
+        candidate.remove(&owner).unwrap();
+        assert!(!candidate_path.exists());
+
+        let output_path = root.0.join(SIGNED_MSIX_OPERATOR_OUTPUT_FILE);
+        let output =
+            PublishedOperatorArtifact::publish(&owner, b"measured output", &expected).unwrap();
+        assert_eq!(output.held.read_bounded(64).unwrap(), b"measured output");
+        assert!(PublishedOperatorArtifact::publish(&owner, b"measured output", &expected).is_err());
+        assert!(fs::write(&output_path, b"changed").is_err());
+        output.remove(&owner).unwrap();
+        assert!(!output_path.exists());
+        assert!(PublishedOperatorArtifact::publish(&owner, b"wrong", &expected).is_err());
+        assert!(!output_path.exists());
+
+        let input_path = root.0.join(SIGNED_MSIX_OPERATOR_INPUT_FILE);
+        fs::write(&input_path, b"reviewed input").unwrap();
+        assert!(HeldOperatorInput::open(&owner, &measured("source.txt", b"wrong")).is_err());
+        let input =
+            HeldOperatorInput::open(&owner, &measured("source.txt", b"reviewed input")).unwrap();
+        input.revalidate().unwrap();
+        assert!(fs::write(&input_path, b"changed").is_err());
+    }
+
+    #[test]
+    fn inconsistent_operator_lifecycle_cannot_publish_matching_candidate_bytes() {
+        let root = OwnedArtifactTestRoot::new();
+        let owner = root.request();
+        let contract = aiw_schema::OperatorArtifactContract {
+            input: None,
+            output: measured("saved.txt", b"measured output"),
+        };
+        let request = SignedMsixLifecycleRequest {
+            schema: aiw_probe::SIGNED_MSIX_LIFECYCLE_SCHEMA.into(),
+            worker_uuid: aiw_probe::MSIX_WORKER_UUID.into(),
+            plan_sha256: "a".repeat(64),
+            unsigned_sha256: "b".repeat(64),
+            signed_sha256: "c".repeat(64),
+            content_sha256: "d".repeat(64),
+            package_name: "AIW.Test".into(),
+            publisher: "CN=Test".into(),
+            version: "1.0.0.0".into(),
+            architecture: "x64".into(),
+            full_trust: true,
+            executable: "bin/tool.exe".into(),
+            manifest_sha256: "e".repeat(64),
+            logo_sha256: "f".repeat(64),
+            signer_certificate_sha256: "1".repeat(64),
+            timestamp_certificate_sha256: "2".repeat(64),
+            payload: vec![aiw_probe::SignedMsixPayload {
+                source: "bin/tool.exe".into(),
+                destination: "App/bin/tool.exe".into(),
+                size: 12,
+                sha256: "3".repeat(64),
+            }],
+            operator_use: None,
+            operator_artifact: None,
+        }
+        .with_operator_use(aiw_probe::SignedMsixOperatorUse {
+            timeout_seconds: 60,
+            task: "Save and close normally.".into(),
+        })
+        .unwrap()
+        .with_operator_artifact(contract.clone())
+        .unwrap();
+        for status in ["passed", "failed", "incomplete"] {
+            let candidate = OwnedOperatorCandidate::create(&owner).unwrap();
+            fill_candidate(&candidate, b"measured output");
+            let mut result = json!({
+                "status": status, "operatorArtifact":contract, "verifiedArtifact":contract,
+                "cleanup":{"status":"unverified"}, "workerScriptCleanup":"removed",
+            });
+            assert!(
+                settle_operator_artifact(&owner, &request, &mut result, candidate)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_ne!(result["status"], "passed");
+            assert_eq!(result["candidateCleanup"], "removed");
+            assert!(result["verifiedArtifact"].is_null());
+            assert!(!root.0.join(SIGNED_MSIX_OPERATOR_OUTPUT_FILE).exists());
+            assert!(!root.0.join(SIGNED_MSIX_OPERATOR_CANDIDATE_FILE).exists());
+        }
+    }
+
     #[test]
     fn archive_intent_and_owned_exit_regressions() {
         let script = format!(
@@ -260,7 +770,23 @@ mod tests {
         );
     }
 
-    use super::*;
+    #[test]
+    fn signed_candidate_native_artifact_regressions() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/msix_worker/tests/signed-candidate-artifact.ps1");
+        let mut command = std::process::Command::new(crate::powershell::test_executable());
+        command
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(path);
+        let output = crate::powershell::inert_test_output(&mut command).unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn materialized_script_refuses_overwrite_and_drift_then_removes_owned_identity() {
         // Parallel workspace tests hold TEMP with directory-add authority.

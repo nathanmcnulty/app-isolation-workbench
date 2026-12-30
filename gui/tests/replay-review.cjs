@@ -25,7 +25,7 @@ test("Results packaging handoff independently verifies the pin, opens the matchi
   let mode = "classicAppContainer", actualPin = pin;
   const calls = [];
   const context = { document: {getElementById: element, createElement: tag => ({tag})},
-    window: {AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix,
+    window: {AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix,
       __TAURI__: {core: {invoke: async (name, args) => {
         calls.push({name, args});
         assert.equal(name, "review_replay_packages");
@@ -217,11 +217,11 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
   let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false, wrongMode = false;
   const workerId = "12345678-1234-4321-8765-012345abcdef", testFolder = "C:\\out\\test-folder";
-  let testExportCancelled = false, testReportRefused = false, recordedFailure = false, exportedOperatorUse = null;
+  let testExportCancelled = false, testReportRefused = false, recordedFailure = false, exportedOperatorUse = null, exportedArtifact = null;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
-    window: { AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix, __TAURI__: { core: { invoke: async (name, args) => {
+    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix, __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({name, args});
       if (name === "choose_input") return selected;
       if (["prepare_portable_replay", "prepare_msi_replay"].includes(name)) {
@@ -244,12 +244,13 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       if (name === "export_signed_msix_test") {
         if (testExportCancelled) return null;
         exportedOperatorUse = args.operatorUse ?? null;
-        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool",operatorUse:exportedOperatorUse};
+        exportedArtifact = args.artifact ? { input: args.artifact.input ? {leaf:"source.txt",sizeBytes:18,sha256:"a".repeat(64)} : undefined, output:{leaf:args.artifact.outputLeaf,sizeBytes:29,sha256:"b".repeat(64)} } : null;
+        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool",operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact,operatorArtifactDataSubpath:exportedArtifact ? "LocalState\\AIW\\Scenario" : undefined};
       }
       if (name === "open_signed_msix_test_report") {
         if (testReportRefused) throw new Error("report does not belong");
-        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false,operatorUse:exportedOperatorUse},
-          result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:recordedFailure ? "failed" : "passed",observedWorkerUuid:workerId,stage:"activation",error:recordedFailure ? "<literal failure>" : null,
+        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false,operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact},
+          result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:recordedFailure ? "failed" : "passed",verifiedArtifact:recordedFailure ? null : exportedArtifact,observedWorkerUuid:workerId,stage:"activation",error:recordedFailure ? "<literal failure>" : null,
             activation:{observedRootTokenMode:"appContainer",status:"runtimeObserved",exitCode:0,deadlineExceeded:false,
               operatorWindowObserved:!!exportedOperatorUse,processExitObserved:true,closeRequested:false,forcedTermination:false},cleanup:{registrationAbsent:true}}};
       }
@@ -408,6 +409,27 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   await click("openMsixTestResult");
   assert.match(element("msixTestResultTask").textContent, /not independently measured.*<example>.*240s.*Visible owned window observed.*Natural exit observed/);
   assert.equal(element("msixTestResultTask").innerHTML, "untouched");
+  element("msixTestArtifactEnabled").checked = true;
+  element("msixTestArtifactEnabled").handlers.input();
+  assert.equal(element("msixTestArtifactPanel").hidden, false);
+  assert.equal(element("prepareMsixTestPackage").disabled, true);
+  selected = "C:\\private\\source.txt"; await click("chooseMsixTestArtifactInput");
+  selected = "C:\\private\\expected.txt"; await click("chooseMsixTestArtifactReference");
+  assert.equal(element("msixTestArtifactLeaf").value, "expected.txt");
+  assert.equal(element("prepareMsixTestPackage").disabled, false);
+  element("msixTestArtifactLeaf").value = "result.txt"; element("msixTestArtifactLeaf").handlers.input();
+  await click("prepareMsixTestPackage");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.artifact)),
+    {input:"C:\\private\\source.txt",expectedReference:"C:\\private\\expected.txt",outputLeaf:"result.txt"});
+  assert.match(element("msixTestPackageTask").textContent, /LocalState.*AIW.*Scenario.*Open source.txt.*Save result.txt.*29 bytes.*operator-output.bin/);
+  assert.doesNotMatch(element("msixTestPackageTask").textContent, /private.*expected.txt/);
+  selected = "C:\\out\\measured-result.json"; await click("chooseMsixTestResult");
+  await click("openMsixTestResult");
+  assert.match(element("msixTestResultTask").textContent, /Saved file matched: result.txt.*29 bytes/);
+  recordedFailure = true; await click("openMsixTestResult");
+  assert.match(element("msixTestResultTask").textContent, /No verified saved file was accepted/);
+  assert.doesNotMatch(element("msixTestResultTask").textContent, /Saved file matched/);
+  recordedFailure = false;
   element("msixTestMode").value = "basic";
   element("msixTestMode").handlers.change();
   assert.equal(element("msixTestPackageHandoff").hidden, true);

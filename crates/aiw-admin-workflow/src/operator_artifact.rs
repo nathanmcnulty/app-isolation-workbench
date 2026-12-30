@@ -30,6 +30,48 @@ fn measure_operator_file(path: &Path, leaf: String) -> Result<aiw_schema::Operat
     Ok(result)
 }
 
+/// Retain exact reviewed ordinary bytes while another workflow copies or
+/// verifies a fixed transport file. The approved leaf describes its guest
+/// filename; the local transport file need not have that same name.
+pub struct HeldReviewedOperatorFile {
+    location: aiw_windows_platform::HeldExistingFixedFile,
+    file: HeldApplicationFile,
+}
+
+impl HeldReviewedOperatorFile {
+    pub fn file(&self) -> &HeldApplicationFile {
+        &self.file
+    }
+
+    pub fn revalidate(&self) -> Result<()> {
+        self.file.revalidate()?;
+        self.location.revalidate()?;
+        if self.location.identity()? != self.file.observation().identity {
+            bail!("Reviewed file identity changed.");
+        }
+        Ok(())
+    }
+}
+
+pub fn hold_reviewed_operator_file(
+    path: &Path,
+    expected: &aiw_schema::OperatorArtifactFile,
+) -> Result<HeldReviewedOperatorFile> {
+    if !expected.valid() {
+        bail!("Invalid reviewed operator file.");
+    }
+    let location = aiw_windows_platform::hold_existing_fixed_file(path)?;
+    let file = HeldApplicationFile::open_bounded(location.path(), MAX_OPERATOR_ARTIFACT_BYTES)?;
+    if file.observation().sha256 != expected.sha256
+        || file.observation().size_bytes != expected.size_bytes
+    {
+        bail!("Operator file bytes differ from the reviewed hash or size.");
+    }
+    let held = HeldReviewedOperatorFile { location, file };
+    held.revalidate()?;
+    Ok(held)
+}
+
 pub fn measure_operator_selection(
     selection: &OperatorArtifactSelection,
 ) -> Result<aiw_schema::OperatorArtifactContract> {

@@ -1,12 +1,19 @@
 //! A portable candidate's closed, app-neutral lifecycle test handoff.
 //! A request is reviewed data and does not itself prove execution or isolation.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::{collections::BTreeSet, path::Path};
 
 pub const SIGNED_MSIX_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v1";
 pub const SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v2";
+pub const SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v3";
 pub const SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v1";
 pub const SIGNED_MSIX_OPERATOR_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v2";
+pub const SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v3";
+pub const SIGNED_MSIX_OPERATOR_INPUT_FILE: &str = "operator-input.bin";
+pub const SIGNED_MSIX_OPERATOR_OUTPUT_FILE: &str = "operator-output.bin";
+pub const SIGNED_MSIX_OPERATOR_CANDIDATE_FILE: &str = "operator-output-candidate.bin";
+pub const SIGNED_MSIX_ARTIFACT_DATA_SUBPATH: &str = r"LocalState\AIW\Scenario";
 pub const SIGNED_MSIX_WINDOW_WAIT_SECONDS: u32 = 30;
 
 /// An explicit bounded operator task; text is descriptive, never executed.
@@ -111,6 +118,8 @@ pub struct SignedMsixLifecycleRequest {
     pub payload: Vec<SignedMsixPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_use: Option<SignedMsixOperatorUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
 }
 
 fn hash(value: &str) -> bool {
@@ -193,8 +202,20 @@ impl SignedMsixLifecycleRequest {
         Ok(self)
     }
 
+    pub fn with_operator_artifact(
+        mut self,
+        contract: aiw_schema::OperatorArtifactContract,
+    ) -> Result<Self, String> {
+        self.schema = SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA.into();
+        self.operator_artifact = Some(contract);
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn result_schema(&self) -> &'static str {
-        if self.operator_use.is_some() {
+        if self.operator_artifact.is_some() {
+            SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA
+        } else if self.operator_use.is_some() {
             SIGNED_MSIX_OPERATOR_RESULT_SCHEMA
         } else {
             SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA
@@ -202,17 +223,26 @@ impl SignedMsixLifecycleRequest {
     }
 
     pub fn is_basic(&self) -> bool {
-        self.operator_use.is_none() && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
+        self.operator_use.is_none()
+            && self.operator_artifact.is_none()
+            && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        match self.operator_use.as_ref() {
-            None if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
-            Some(operator) if self.schema == SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA => {
+        match (self.operator_use.as_ref(), self.operator_artifact.as_ref()) {
+            (None, None) if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
+            (Some(operator), None) if self.schema == SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA => {
+                operator.validate()?
+            }
+            (Some(operator), Some(contract))
+                if self.schema == SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA && contract.valid() =>
+            {
                 operator.validate()?
             }
             _ => {
-                return Err("Signed MSIX test mode does not match its schema.".into());
+                return Err(
+                    "Signed MSIX test mode or reviewed artifact does not match its schema.".into(),
+                );
             }
         }
         let hashes = [
@@ -271,6 +301,229 @@ impl SignedMsixLifecycleRequest {
     }
 }
 
+/// Validate local DOS spelling before opening a path. A saved receipt is not
+/// authority to contact a UNC server or open a device path.
+pub fn signed_msix_is_local_dos(path: &Path) -> bool {
+    path.to_str().is_some_and(|s| {
+        let bytes = s.as_bytes();
+        bytes.len() >= 4
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !s[2..].contains(':')
+            && !s.contains('/')
+            && !s.chars().any(char::is_control)
+            && !path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+    })
+}
+
+/// Receipt interpretation shared by the worker and retained controller. This
+/// remains a consistency check, not independent cryptographic attestation.
+pub fn signed_msix_legacy_full_trust_mode_missing(
+    request: &SignedMsixLifecycleRequest,
+    result: &Value,
+) -> bool {
+    request.is_basic()
+        && request.full_trust
+        && request.worker_uuid == crate::MSIX_WORKER_UUID
+        && result["activation"]["observedRootTokenMode"].is_null()
+}
+
+pub fn signed_msix_recorded_pass_matches(
+    request: &SignedMsixLifecycleRequest,
+    result: &Value,
+) -> bool {
+    // The fixed earlier lab worker verified its PC before registration but
+    // did not publish a separate observed UUID. No new target gets that exception.
+    let worker_matches = result["observedWorkerUuid"] == request.worker_uuid
+        || (request.is_basic()
+            && request.worker_uuid == crate::MSIX_WORKER_UUID
+            && result["observedWorkerUuid"].is_null());
+    let installation = &result["installation"];
+    let activation = &result["activation"];
+    let observation = &activation["observation"];
+    let token = &observation["token"];
+    let operator = &result["operator"];
+    let expected_mode = if request.full_trust {
+        "nonAppContainer"
+    } else {
+        "appContainer"
+    };
+    let expected_integrity = if request.full_trust {
+        "S-1-16-8192"
+    } else {
+        "S-1-16-4096"
+    };
+    let Some(executable) = request
+        .payload
+        .iter()
+        .find(|file| file.source == request.executable)
+    else {
+        return false;
+    };
+    let Some(family) = installation["packageFamilyName"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+    else {
+        return false;
+    };
+    let aumid = format!("{family}!App");
+    let Some(package_name) = installation["packageFullName"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+    else {
+        return false;
+    };
+    let Some((family_name, publisher_id)) = family.split_once('_') else {
+        return false;
+    };
+    let expected_full_name = format!(
+        "{}_{}_{}__{publisher_id}",
+        request.package_name, request.version, request.architecture
+    );
+    let Some(install_location) = installation["installLocation"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+    else {
+        return false;
+    };
+    let Some(image_path) = observation["imagePath"].as_str() else {
+        return false;
+    };
+    let expected_image = Path::new(install_location)
+        .join("App")
+        .join(request.executable.replace('/', "\\"));
+    let registration_and_image_match = family_name.eq_ignore_ascii_case(&request.package_name)
+        && !publisher_id.is_empty()
+        && publisher_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        && package_name.eq_ignore_ascii_case(&expected_full_name)
+        && signed_msix_is_local_dos(Path::new(install_location))
+        && expected_image
+            .to_str()
+            .is_some_and(|path| path.to_lowercase() == image_path.to_lowercase())
+        && observation["creationFileTime"]
+            .as_u64()
+            .is_some_and(|time| time > 0);
+    let same_user = token["UserSid"].as_str().is_some_and(|sid| !sid.is_empty())
+        && token["UserSid"] == operator["UserSid"];
+    let same_session = token["TokenSessionId"]
+        .as_u64()
+        .is_some_and(|session| session > 0)
+        && token["TokenSessionId"] == operator["TokenSessionId"];
+    let root_matches = same_user
+        && same_session
+        && operator["IsElevated"] == false
+        && operator["AdministratorsEnabled"] == false
+        && operator["IsAppContainer"] == false
+        && operator["IntegritySid"] == "S-1-16-8192"
+        && token["PackageFullName"] == package_name
+        && token["IsElevated"] == false
+        && token["AdministratorsEnabled"] == false
+        && token["IsAppContainer"] == !request.full_trust
+        && token["IntegritySid"] == expected_integrity
+        && (request.full_trust || recorded_restricted_capabilities(activation, token));
+    worker_matches
+        && registration_and_image_match
+        && result["completed"] == true
+        && result["signature"]["status"] == "Valid"
+        && result["signature"]["timestampPresent"] == true
+        && result["archiveVerified"] == true
+        && result["installationTested"] == true
+        && installation["status"] == "registered"
+        && installation["payloadVerified"] == true
+        && activation["status"] == "runtimeObserved"
+        && activation["method"] == "IApplicationActivationManager"
+        && activation["aumid"] == aumid
+        && activation["processId"].as_u64().is_some_and(|pid| pid > 0)
+        && (activation["observedRootTokenMode"] == expected_mode
+            || signed_msix_legacy_full_trust_mode_missing(request, result))
+        && observation["imageSha256"] == executable.sha256
+        && (observation["applicationUserModelId"].is_null()
+            || observation["applicationUserModelId"] == aumid)
+        && root_matches
+        && activation["processExitObserved"] == true
+        && activation["ownedProcessStopped"] == true
+        && activation["exitCode"] == 0
+        && activation["deadlineExceeded"] == false
+        && activation["forcedTermination"] == false
+        && recorded_operator_use_matches(request, activation)
+        && result["cleanup"]["status"] == "registrationRemoved"
+        && result["cleanup"]["registrationAbsent"] == true
+        && request.operator_artifact.as_ref().is_none_or(|contract| {
+            let runtime = if request.full_trust {
+                "mediumIntegrityFullTrust"
+            } else {
+                "lowIntegrityAppContainer"
+            };
+            result["expectedRuntime"] == runtime
+                && result["error"].is_null()
+                && result["activation"]["error"].is_null()
+                && result["cleanup"]["error"].is_null()
+                && result["artifactError"].is_null()
+                && result["workerScriptCleanupError"].is_null()
+                && result["candidateCleanupError"].is_null()
+                && result["workerScriptCleanup"] == "removed"
+                && result["candidateCleanup"] == "removed"
+                && serde_json::to_value(contract).is_ok_and(|expected| {
+                    result["operatorArtifact"] == expected && result["verifiedArtifact"] == expected
+                })
+        })
+}
+
+fn recorded_operator_use_matches(request: &SignedMsixLifecycleRequest, activation: &Value) -> bool {
+    let Some(operator) = request.operator_use.as_ref() else {
+        return true;
+    };
+    activation["operatorWindowObserved"] == true
+        && activation["windowOwnerProcessId"] == activation["processId"]
+        && activation["windowWaitElapsedMilliseconds"]
+            .as_u64()
+            .is_some_and(|elapsed| {
+                elapsed <= u64::from(crate::SIGNED_MSIX_WINDOW_WAIT_SECONDS) * 1000
+            })
+        && activation["operatorSessionElapsedMilliseconds"]
+            .as_u64()
+            .is_some_and(|elapsed| elapsed <= u64::from(operator.timeout_seconds) * 1000)
+        && activation["closeRequested"] == false
+}
+
+fn recorded_restricted_capabilities(activation: &Value, token: &Value) -> bool {
+    let Some(sid) = activation["expectedAppContainerSid"].as_str() else {
+        return false;
+    };
+    let Some(hash) = sid.strip_prefix("S-1-15-2-") else {
+        return false;
+    };
+    if hash.split('-').count() != 7
+        || hash
+            .split('-')
+            .any(|part| part.parse::<u32>().map_or(true, |n| n.to_string() != part))
+        || token["AppContainerSid"] != sid
+        || token["TokenType"] != 1
+    {
+        return false;
+    }
+    let capability_sid = format!("S-1-15-3-{hash}");
+    let Some(raw) = token["Capabilities"].as_array() else {
+        return false;
+    };
+    let evidence = &activation["restrictedCapabilityEvidence"];
+    let intrinsic = raw.len();
+    (raw.is_empty()
+        || (raw.len() == 1 && raw[0]["Sid"] == capability_sid && raw[0]["Attributes"] == 4))
+        && evidence["rosterObserved"] == true
+        && evidence["matches"] == true
+        && evidence["expectedPackageCapabilitySid"] == capability_sid
+        && evidence["rawCapabilityCount"] == intrinsic
+        && evidence["intrinsicPackageCapabilityCount"] == intrinsic
+        && evidence["additionalCapabilityCount"] == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +552,7 @@ mod tests {
                 sha256: "3".repeat(64),
             }],
             operator_use: None,
+            operator_artifact: None,
         }
     }
     #[test]
@@ -336,6 +590,59 @@ mod tests {
             assert!(wrong.validate().is_err());
         }
         assert!(basic.is_basic());
+    }
+
+    #[test]
+    fn artifact_request_requires_an_explicit_operator_and_preserves_old_wire_bytes() {
+        let basic = request();
+        let operator = basic
+            .clone()
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 60,
+                task: "Save and close the selected application.".into(),
+            })
+            .unwrap();
+        for historical in [&basic, &operator] {
+            assert!(
+                serde_json::to_value(historical)
+                    .unwrap()
+                    .get("operatorArtifact")
+                    .is_none()
+            );
+            let reread: SignedMsixLifecycleRequest =
+                serde_json::from_slice(&serde_json::to_vec(historical).unwrap()).unwrap();
+            assert_eq!(&reread, historical);
+        }
+        let contract = aiw_schema::OperatorArtifactContract {
+            input: Some(aiw_schema::OperatorArtifactFile {
+                leaf: "input.txt".into(),
+                sha256: "a".repeat(64),
+                size_bytes: 8,
+            }),
+            output: aiw_schema::OperatorArtifactFile {
+                leaf: "saved.txt".into(),
+                sha256: "b".repeat(64),
+                size_bytes: 9,
+            },
+        };
+        assert!(basic.with_operator_artifact(contract.clone()).is_err());
+        let measured = operator.with_operator_artifact(contract.clone()).unwrap();
+        assert_eq!(measured.schema, SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA);
+        assert_eq!(measured.result_schema(), SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA);
+        assert_eq!(measured.operator_artifact, Some(contract));
+        assert!(!measured.is_basic());
+        let mut drift = measured.clone();
+        drift.schema = SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA.into();
+        assert!(drift.validate().is_err());
+        let mut drift = measured.clone();
+        drift.operator_artifact = None;
+        assert!(drift.validate().is_err());
+        let mut drift = measured.clone();
+        drift.operator_use = None;
+        assert!(drift.validate().is_err());
+        let mut drift = measured;
+        drift.operator_artifact.as_mut().unwrap().output.leaf = "../outside.txt".into();
+        assert!(drift.validate().is_err());
     }
 
     #[test]

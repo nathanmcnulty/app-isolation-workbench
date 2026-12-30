@@ -61,26 +61,7 @@ fn invalid_pair() -> anyhow::Error {
     anyhow::anyhow!("Select matching trusted Workbench Review and pre-sign Build receipts.")
 }
 
-/// Validate local DOS spelling before opening a path. A saved receipt is not
-/// authority to contact a UNC server or open a device path.
-pub fn is_local_dos(path: &Path) -> bool {
-    path.to_str().is_some_and(|s| {
-        let bytes = s.as_bytes();
-        bytes.len() >= 4
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !s[2..].contains(':')
-            && !s.contains('/')
-            && !s.chars().any(char::is_control)
-            && !path.components().any(|c| {
-                matches!(
-                    c,
-                    std::path::Component::ParentDir | std::path::Component::CurDir
-                )
-            })
-    })
-}
+pub use aiw_probe::signed_msix_is_local_dos as is_local_dos;
 
 impl ReceiptPair {
     /// Basic pair shape; this is *not* canonical plan or signature verification.
@@ -284,6 +265,7 @@ fn project_verified_lifecycle(
         timestamp_certificate_sha256: certificates.timestamp_certificate_sha256,
         payload: plan.payload,
         operator_use: None,
+        operator_artifact: None,
     };
     prepared.validate().map_err(anyhow::Error::msg)?;
     Ok(prepared)

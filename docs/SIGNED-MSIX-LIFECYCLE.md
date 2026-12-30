@@ -26,6 +26,21 @@ generic worker does not use the old fixed application recipes.
    30–600 second window. The task is instructions for you, not an automated
    assertion. The request pin binds that choice; changing it requires a
    fresh test folder. The request pin and ready-to-use worker command are displayed.
+   For an exact saved-file check, choose **Verify a file I produce**, an
+   optional input file, a local expected reference, and the output filename.
+   Workbench measures the reference on the controller and sends only its
+   expected extent and SHA-256; no separate reference file is transferred.
+   The v3 request binds the task, input, output and expected bytes. The worker
+   uses a new `%LOCALAPPDATA%\Packages\<package family>\LocalState\AIW\Scenario` folder
+   in the verified package's data directory. Open the optional named input
+   there, save the chosen output filename there, and close normally. The
+   worker matches the exact bytes after natural root-process exit, removes
+   its registration, verifies its fixed candidate transport, and publishes
+   a matching `operator-output.bin` only on successful recorded completion.
+   Return this file alongside the returned JSON report; Workbench checks its
+   exact size and SHA-256 before accepting a saved-file result. This does not
+   independently measure other task actions, descendants, all package data
+   deletion, or broader isolation.
    Keep this controller folder
    and copy it to the disposable test PC. No installation or start occurs
    during preparation.
@@ -51,7 +66,7 @@ generic worker does not use the old fixed application recipes.
    transfer. Preparation repeats the trusted signed-copy verification and
    performs no application execution.
 
-2. Transfer the exact `request.json` and `signed.msix` to a new ordinary
+2. Transfer the exact `request.json`, `signed.msix` and optional `operator-input.bin` to a new ordinary
    local folder on the chosen disposable worker and place your current trusted
    `aiw-msix-worker.exe` alongside them. Use a folder only trusted operators
    can write. Select the interactive test user's ordinary unelevated session.

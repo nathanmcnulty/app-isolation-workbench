@@ -1787,7 +1787,34 @@ impl HeldExistingFixedFile {
         )
     }
 
-    pub(crate) fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
+    /// Create the fixed empty worker candidate, retaining a read/write handle.
+    /// The worker may fill the same ordinary object, but neither replacement
+    /// nor deletion is shared while this exact handle remains alive.
+    pub(crate) fn create_owned_mutable_sibling_file(
+        &self,
+        leaf: &str,
+    ) -> Result<File, WorkspaceError> {
+        validate_ordinary_component(leaf)?;
+        open_child_handle(
+            self.sibling_parent()?,
+            leaf,
+            None,
+            FILE_READ_DATA.0
+                | FILE_READ_ATTRIBUTES.0
+                | FILE_READ_EA.0
+                | READ_CONTROL.0
+                | FILE_GENERIC_WRITE.0,
+            FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0,
+            FILE_CREATE_DISPOSITION,
+            FILE_NON_DIRECTORY_CREATE_OPTION
+                | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
+                | FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )
+    }
+
+    /// Identity of the exact held ordinary file, for binding an independently
+    /// measured read handle without releasing this retained native path.
+    pub fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
         self.revalidate()?;
         file_identity(
             self.location
@@ -1825,7 +1852,7 @@ impl HeldExistingFixedFile {
             return Err(WorkspaceError::IdentityRejected);
         }
         crate::exact_dispose::mark_delete(&opened).map_err(|error| WorkspaceError::Native {
-            operation: "remove exact compiled lifecycle script",
+            operation: "remove exact owned worker sibling",
             detail: error.to_string(),
         })?;
         Ok(())
