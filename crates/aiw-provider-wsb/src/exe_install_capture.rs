@@ -401,6 +401,43 @@ pub struct InstalledExeCandidate {
     pub architecture: ApplicationArchitecture,
 }
 
+/// Validate a bounded complete source-neutral roster of measured x64 PE
+/// candidates against the exact captured archive manifest. Native guest still
+/// measures headers and holds files; host independently verifies ZIP bytes.
+pub fn validate_installed_exe_candidates(
+    payload: &InstalledCapturedPayload,
+    candidates: &[InstalledExeCandidate],
+) -> Result<(), String> {
+    if candidates.is_empty() || candidates.len() > crate::MAX_INSTALLED_CAPTURE_ENTRIES {
+        return Err("Captured executable candidate count differs.".into());
+    }
+    let mut previous: Option<&str> = None;
+    for candidate in candidates {
+        if previous.is_some_and(|p| p >= candidate.relative_path.as_str())
+            || !crate::assessment::safe_assessment_relative_path(&candidate.relative_path)
+            || !candidate
+                .relative_path
+                .to_ascii_lowercase()
+                .ends_with(".exe")
+            || !hash_ok(&candidate.sha256)
+            || candidate.size_bytes == 0
+            || candidate.architecture != ApplicationArchitecture::X64
+            || !payload.manifest.entries.iter().any(|entry| {
+                entry.relative_path == candidate.relative_path
+                    && entry.kind == PortableContentEntryKind::File
+                    && entry.size_bytes == candidate.size_bytes
+                    && entry.sha256.as_deref() == Some(candidate.sha256.as_str())
+            })
+        {
+            return Err(
+                "Candidate roster is unsorted, malformed or differs from captured bytes.".into(),
+            );
+        }
+        previous = Some(&candidate.relative_path);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExeInstallCaptureObservation {
@@ -499,31 +536,7 @@ impl ExeInstallCaptureObservation {
             {
                 return Err("Captured root or candidate count differs.".into());
             }
-            let mut previous: Option<&str> = None;
-            for candidate in &self.candidates {
-                if previous.is_some_and(|p| p >= candidate.relative_path.as_str())
-                    || !crate::assessment::safe_assessment_relative_path(&candidate.relative_path)
-                    || !candidate
-                        .relative_path
-                        .to_ascii_lowercase()
-                        .ends_with(".exe")
-                    || !hash_ok(&candidate.sha256)
-                    || candidate.size_bytes == 0
-                    || candidate.architecture != ApplicationArchitecture::X64
-                    || !payload.manifest.entries.iter().any(|entry| {
-                        entry.relative_path == candidate.relative_path
-                            && entry.kind == PortableContentEntryKind::File
-                            && entry.size_bytes == candidate.size_bytes
-                            && entry.sha256.as_deref() == Some(candidate.sha256.as_str())
-                    })
-                {
-                    return Err(
-                        "Candidate roster is unsorted, malformed or differs from captured bytes."
-                            .into(),
-                    );
-                }
-                previous = Some(&candidate.relative_path);
-            }
+            validate_installed_exe_candidates(payload, &self.candidates)?;
         } else if self.error.is_none()
             || self.captured_payload.is_some()
             || !self.candidates.is_empty()

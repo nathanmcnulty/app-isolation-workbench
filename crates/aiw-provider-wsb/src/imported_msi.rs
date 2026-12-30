@@ -33,6 +33,10 @@ pub const REVIEWED_MSI_CAPTURE_REQUEST_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha5";
 pub const REVIEWED_MSI_CAPTURE_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha9";
+pub const CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION: &str =
+    "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha6";
+pub const CURRENT_USER_MSI_CAPTURE_RESULT_VERSION: &str =
+    "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha10";
 const REVIEWED_MSI_ARTIFACT_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha8";
 pub const MAX_MSI_LAUNCH_CANDIDATES: usize = 32;
@@ -155,7 +159,7 @@ pub fn verify_msi_install_discovery(
         .map_err(|error| error.to_string())?;
     if !(request.scenario.is_generic_install_only()
         || request.scenario.is_reviewed_launch()
-        || request.scenario.is_reviewed_capture())
+        || request.scenario.is_capture())
     {
         return Ok(());
     }
@@ -393,7 +397,9 @@ impl ImportedMsiGuestRequest {
             .canonical_sha256()
             .map_err(ImportedMsiRequestError::Scenario)?;
         let mut value = Self {
-            schema_version: if scenario.is_reviewed_capture() {
+            schema_version: if scenario.is_current_user_capture() {
+                CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+            } else if scenario.is_reviewed_capture() {
                 REVIEWED_MSI_CAPTURE_REQUEST_VERSION
             } else if scenario.is_reviewed_launch() {
                 REVIEWED_MSI_LAUNCH_REQUEST_VERSION
@@ -432,7 +438,9 @@ impl ImportedMsiGuestRequest {
     ) -> Result<Self, ImportedMsiRequestError> {
         self.validate()?;
         self.required_observations = required;
-        self.schema_version = if self.scenario.is_reviewed_capture() {
+        self.schema_version = if self.scenario.is_current_user_capture() {
+            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+        } else if self.scenario.is_reviewed_capture() {
             REVIEWED_MSI_CAPTURE_REQUEST_VERSION
         } else if self.scenario.is_reviewed_launch() {
             REVIEWED_MSI_LAUNCH_REQUEST_VERSION
@@ -473,34 +481,38 @@ impl ImportedMsiGuestRequest {
     }
 
     fn validate_unbound(&self) -> Result<(), ImportedMsiRequestError> {
-        let expected_schema =
-            if self.scenario.is_reviewed_capture() || self.scenario.is_reviewed_launch() {
-                if self.required_observations.is_some() {
-                    return Err(ImportedMsiRequestError::InvalidRequest);
-                }
-                self.scenario
-                    .reviewed_entry_point
-                    .as_ref()
-                    .ok_or(ImportedMsiRequestError::InvalidRequest)?
-                    .validate_for_fresh_run(&self.run_id, &self.installer_sha256)?;
-                if self.scenario.is_reviewed_capture() {
-                    REVIEWED_MSI_CAPTURE_REQUEST_VERSION
-                } else {
-                    REVIEWED_MSI_LAUNCH_REQUEST_VERSION
-                }
-            } else if self.scenario.is_generic_install_only() {
-                if self.required_observations.is_some() {
-                    return Err(ImportedMsiRequestError::InvalidRequest);
-                }
-                GENERIC_INSTALL_REQUEST_VERSION
-            } else if let Some(required) = self.required_observations {
-                required
-                    .validate_for(&self.scenario)
-                    .map_err(|_| ImportedMsiRequestError::InvalidRequest)?;
-                IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION
+        let expected_schema = if self.scenario.is_current_user_capture() {
+            if self.required_observations.is_some() {
+                return Err(ImportedMsiRequestError::InvalidRequest);
+            }
+            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+        } else if self.scenario.is_reviewed_capture() || self.scenario.is_reviewed_launch() {
+            if self.required_observations.is_some() {
+                return Err(ImportedMsiRequestError::InvalidRequest);
+            }
+            self.scenario
+                .reviewed_entry_point
+                .as_ref()
+                .ok_or(ImportedMsiRequestError::InvalidRequest)?
+                .validate_for_fresh_run(&self.run_id, &self.installer_sha256)?;
+            if self.scenario.is_reviewed_capture() {
+                REVIEWED_MSI_CAPTURE_REQUEST_VERSION
             } else {
-                IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION
-            };
+                REVIEWED_MSI_LAUNCH_REQUEST_VERSION
+            }
+        } else if self.scenario.is_generic_install_only() {
+            if self.required_observations.is_some() {
+                return Err(ImportedMsiRequestError::InvalidRequest);
+            }
+            GENERIC_INSTALL_REQUEST_VERSION
+        } else if let Some(required) = self.required_observations {
+            required
+                .validate_for(&self.scenario)
+                .map_err(|_| ImportedMsiRequestError::InvalidRequest)?;
+            IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION
+        } else {
+            IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION
+        };
         if self.schema_version != expected_schema
             || !valid_id(&self.run_id)
             || !canonical_sandbox_id(&self.sandbox_id)
@@ -569,6 +581,35 @@ pub struct ImportedMsiScenarioResult {
     pub install_discovery: Option<MsiInstallDiscovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_payload: Option<MsiCapturedPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_user_capture: Option<CurrentUserMsiCaptureObservation>,
+}
+
+/// New-profile facts only. The exact ordinary-user context and installer
+/// token remain in the existing discovery.current_user, independent from
+/// the captured file roster (which is not an MSI component key-path scan).
+#[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CurrentUserMsiCaptureObservation {
+    pub root_absent_before: bool,
+    pub candidate_scan_complete: bool,
+    pub candidates: Vec<crate::InstalledExeCandidate>,
+    pub account_cleanup: crate::assessment_observation::AssessmentAccountCleanup,
+}
+impl CurrentUserMsiCaptureObservation {
+    fn validate(&self, payload: &MsiCapturedPayload) -> Result<(), ImportedMsiRequestError> {
+        if !self.root_absent_before
+            || !self.candidate_scan_complete
+            || self.account_cleanup.environment_destroyed != Some(true)
+            || self.account_cleanup.profile_unloaded != Some(true)
+            || self.account_cleanup.account_deleted != Some(true)
+            || !self.account_cleanup.errors.is_empty()
+        {
+            return Err(ImportedMsiRequestError::InvalidResult);
+        }
+        crate::validate_installed_exe_candidates(payload, &self.candidates)
+            .map_err(|_| ImportedMsiRequestError::InvalidResult)
+    }
 }
 
 pub const MSI_CAPTURE_ARCHIVE_LEAF: &str = "captured-payload.zip";
@@ -623,6 +664,15 @@ impl MsiCapturedPayload {
         scenario
             .validate()
             .map_err(ImportedMsiRequestError::Scenario)?;
+        if scenario.is_current_user_capture() {
+            return if scenario.capture_root_relative_path.as_deref()
+                == Some(self.root_relative_path.as_str())
+            {
+                Ok(())
+            } else {
+                Err(ImportedMsiRequestError::ResultBindingMismatch)
+            };
+        }
         let reviewed = scenario
             .reviewed_entry_point
             .as_ref()
@@ -719,6 +769,7 @@ impl ImportedMsiScenarioResult {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -735,6 +786,7 @@ impl ImportedMsiScenarioResult {
             None,
             None,
             Some(discovery),
+            None,
             None,
         )
     }
@@ -757,11 +809,36 @@ impl ImportedMsiScenarioResult {
             None,
             Some(discovery),
             Some(payload),
+            None,
         )?;
         result.validate_for_request(request)?;
         Ok(result)
     }
 
+    pub fn current_user_captured(
+        request: &ImportedMsiGuestRequest,
+        discovery: MsiInstallDiscovery,
+        payload: MsiCapturedPayload,
+        observation: CurrentUserMsiCaptureObservation,
+    ) -> Result<Self, ImportedMsiRequestError> {
+        if !request.scenario.is_current_user_capture() {
+            return Err(ImportedMsiRequestError::InvalidRequest);
+        }
+        let result = Self::complete(
+            request,
+            0,
+            (0, 0),
+            false,
+            None,
+            None,
+            None,
+            Some(discovery),
+            Some(payload),
+            Some(observation),
+        )?;
+        result.validate_for_request(request)?;
+        Ok(result)
+    }
     pub fn reviewed_launch(
         request: &ImportedMsiGuestRequest,
         discovery: MsiInstallDiscovery,
@@ -800,6 +877,7 @@ impl ImportedMsiScenarioResult {
             None,
             Some(discovery),
             None,
+            None,
         )?;
         result.validate_for_request(request)?;
         Ok(result)
@@ -826,6 +904,7 @@ impl ImportedMsiScenarioResult {
             Some(observed),
             Some(discovery),
             None,
+            None,
         )?;
         result.validate_for_request(request)?;
         Ok(result)
@@ -842,11 +921,14 @@ impl ImportedMsiScenarioResult {
         operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
         install_discovery: Option<MsiInstallDiscovery>,
         captured_payload: Option<MsiCapturedPayload>,
+        current_user_capture: Option<CurrentUserMsiCaptureObservation>,
     ) -> Result<Self, ImportedMsiRequestError> {
         let install_only =
-            request.scenario.is_generic_install_only() || request.scenario.is_reviewed_capture();
+            request.scenario.is_generic_install_only() || request.scenario.is_capture();
         let value = Self {
-            schema_version: if request.scenario.is_reviewed_capture() {
+            schema_version: if request.scenario.is_current_user_capture() {
+                CURRENT_USER_MSI_CAPTURE_RESULT_VERSION.to_owned()
+            } else if request.scenario.is_reviewed_capture() {
                 REVIEWED_MSI_CAPTURE_RESULT_VERSION.to_owned()
             } else if request.scenario.is_reviewed_operator_artifact() {
                 REVIEWED_MSI_ARTIFACT_RESULT_VERSION.to_owned()
@@ -885,6 +967,7 @@ impl ImportedMsiScenarioResult {
             operator_artifact,
             install_discovery,
             captured_payload,
+            current_user_capture,
         };
         value.validate()?;
         Ok(value)
@@ -895,13 +978,20 @@ impl ImportedMsiScenarioResult {
             self.schema_version == "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha2";
         let interactive_document =
             self.schema_version == IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION;
-        let capture = self.schema_version == REVIEWED_MSI_CAPTURE_RESULT_VERSION;
+        let current_user_capture = self.schema_version == CURRENT_USER_MSI_CAPTURE_RESULT_VERSION;
+        let capture =
+            self.schema_version == REVIEWED_MSI_CAPTURE_RESULT_VERSION || current_user_capture;
         let install_only = self.schema_version == GENERIC_INSTALL_RESULT_VERSION || capture;
-        if capture != self.captured_payload.is_some() {
+        if capture != self.captured_payload.is_some()
+            || current_user_capture != self.current_user_capture.is_some()
+        {
             return Err(ImportedMsiRequestError::InvalidResult);
         }
         if let Some(payload) = &self.captured_payload {
             payload.validate()?;
+            if let Some(observed) = &self.current_user_capture {
+                observed.validate(payload)?;
+            }
         }
         let reviewed_launch = self.schema_version == REVIEWED_MSI_LAUNCH_RESULT_VERSION;
         let reviewed_document = self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION;
@@ -955,6 +1045,9 @@ impl ImportedMsiScenarioResult {
         }
         if let Some(discovery) = &self.install_discovery {
             discovery.validate()?;
+            if current_user_capture && discovery.current_user.is_none() {
+                return Err(ImportedMsiRequestError::InvalidResult);
+            }
         }
         if interactive_document {
             self.document_transfer
@@ -981,6 +1074,8 @@ impl ImportedMsiScenarioResult {
             || self.schema_version == REVIEWED_MSI_DOCUMENT_RESULT_VERSION
             || self.schema_version == REVIEWED_MSI_ARTIFACT_RESULT_VERSION;
         if self.run_id != request.run_id
+            || (self.schema_version == CURRENT_USER_MSI_CAPTURE_RESULT_VERSION)
+                != request.scenario.is_current_user_capture()
             || (self.schema_version == REVIEWED_MSI_CAPTURE_RESULT_VERSION)
                 != request.scenario.is_reviewed_capture()
             || (self.schema_version == GENERIC_INSTALL_RESULT_VERSION)
@@ -1015,7 +1110,7 @@ impl ImportedMsiScenarioResult {
             .install_discovery
             .as_ref()
             .is_some_and(|item| item.current_user.is_some())
-            != request.scenario.is_current_user_msi()
+            != request.scenario.uses_current_user_install()
         {
             return Err(ImportedMsiRequestError::ResultBindingMismatch);
         }
