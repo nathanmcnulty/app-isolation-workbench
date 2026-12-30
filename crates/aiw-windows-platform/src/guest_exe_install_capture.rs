@@ -292,16 +292,16 @@ fn execute_installed_operator_in_session(
             // On an error/forced cleanup, independently confirm the exact
             // held root stopped before unloading the shared user profile;
             // don't invent a natural exit code from forced termination.
-            if observation.exit_code.is_none() {
-                if let Err(error) = application.verify_held_root_signaled() {
-                    let prior = measured
-                        .outcome
-                        .as_ref()
-                        .err()
-                        .map(String::as_str)
-                        .unwrap_or("installed execution did not report a natural exit");
-                    return Err(format!("{prior}; held installed root cleanup: {error}"));
-                }
+            if observation.exit_code.is_none()
+                && let Err(error) = application.verify_held_root_signaled()
+            {
+                let prior = measured
+                    .outcome
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .unwrap_or("installed execution did not report a natural exit");
+                return Err(format!("{prior}; held installed root cleanup: {error}"));
             }
             *child_unsettled = false;
         }
