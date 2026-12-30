@@ -71,6 +71,27 @@ receipt's actual checkout revision (the merge revision for a pull request),
 source tree and all three file sizes/hashes before using them. CI success and
 artifact integrity do not qualify a Sandbox lifecycle or application outcome.
 
+**Use the measured static-CRT guest agent for live Sandbox tests.** A normal
+`cargo build` can produce an agent that imports `VCRUNTIME140.dll`; a fresh
+Windows Sandbox was observed without that exact DLL. An open Sandbox with
+mapped tools but no guest receipt may indicate an agent-loader prerequisite,
+not an application failure. From a clean checkout with the existing shared
+`CARGO_TARGET_DIR` and cached dependencies, run:
+
+```powershell
+$revision = (git rev-parse HEAD).Trim()
+$report = Join-Path $env:TEMP "aiw-assessment-tools-$([guid]::NewGuid())"
+./scripts/build-assessment-tools.ps1 -SourceRevision $revision -ReportDirectory $report
+```
+
+The builder uses `-C target-feature=+crt-static`, rejects unexpected dynamic
+Visual C++ runtime imports in the release tools, and records their identities in
+`measurement.json`. Use the `aiw-guest-agent.exe` path and SHA-256 from that
+receipt's `artifacts` entry, normally under
+`$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release`. Alternatively, use the
+exact-revision measured CI tools artifact described above. Do not substitute an
+unmeasured local build or modify the guest to accommodate a development agent.
+
 Inspect cache usage at milestones and before moving to another revision. Rust incremental directories and compiled
 dependencies can be rebuilt; retained evidence, source, protected intake and
 pinned trial binaries have a different retention requirement. Before cleanup,
