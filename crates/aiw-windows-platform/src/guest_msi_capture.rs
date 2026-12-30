@@ -6,11 +6,13 @@ use crate::{
     guest_msi::GuestMsiExecutionError,
 };
 use aiw_probe::{PortableContentEntryKind, PortableContentManifest};
+use aiw_provider_wsb::exe_install_capture::InstalledExeCandidate;
 use aiw_provider_wsb::{
     CompiledMsiScenario, GENERIC_MSI_LOCAL_ROOT, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
     MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES, MSI_CAPTURE_ARCHIVE_LEAF, MsiCapturedPayload,
     MsiInstallDiscovery, assessment::safe_assessment_relative_path,
 };
+use aiw_schema::ApplicationArchitecture;
 use std::{
     fs::File,
     io::{self, Seek, SeekFrom, Write},
@@ -167,6 +169,51 @@ pub(crate) fn hold_installed_payload_at(
     Ok((held, manifest))
 }
 
+/// Classify every captured .exe using the same bounded AMD64 PE parser used by
+/// the existing portable executor. File suffix alone never admits a candidate.
+pub(crate) fn measured_candidates(
+    held: &HeldPortableDirectory,
+    manifest: &PortableContentManifest,
+) -> Result<Vec<InstalledExeCandidate>, String> {
+    held.revalidate().map_err(|e| e.to_string())?;
+    let mut candidates = Vec::new();
+    for object in held.copy_plan() {
+        if object.kind() != PortableContentEntryKind::File
+            || !Path::new(object.relative_path())
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            continue;
+        }
+        let header = object.read_execution_header().map_err(|e| e.to_string())?;
+        if crate::guest_assessment::pe_machine(&header, object.size_bytes()).is_err() {
+            continue;
+        }
+        let entry = manifest
+            .entries
+            .iter()
+            .find(|e| {
+                e.relative_path == object.relative_path()
+                    && e.kind == PortableContentEntryKind::File
+                    && e.size_bytes == object.size_bytes()
+            })
+            .ok_or("measured executable absent from captured manifest")?;
+        candidates.push(InstalledExeCandidate {
+            relative_path: entry.relative_path.clone(),
+            sha256: entry
+                .sha256
+                .clone()
+                .ok_or("measured executable hash absent")?,
+            size_bytes: entry.size_bytes,
+            architecture: ApplicationArchitecture::X64,
+        });
+    }
+    held.revalidate().map_err(|e| e.to_string())?;
+    candidates.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(candidates)
+}
+
 pub(crate) fn finish_installed_capture(
     held: &HeldPortableDirectory,
     manifest: PortableContentManifest,
@@ -271,6 +318,8 @@ pub fn execute_reviewed_msi_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aiw_provider_wsb::exe_install_capture::InstalledExeCandidate;
+    use aiw_schema::ApplicationArchitecture;
     use std::{
         fs,
         io::Read,

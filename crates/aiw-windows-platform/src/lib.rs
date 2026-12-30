@@ -256,7 +256,8 @@ mod guest_msi_product;
 pub use guest_msi_capture::{ReviewedMsiCaptureOutcome, execute_reviewed_msi_capture};
 #[cfg(windows)]
 pub use guest_msi_product::{
-    ReviewedMsiNativeOutcome, execute_generic_msi_install, execute_reviewed_msi_launch,
+    CurrentUserMsiCaptureOutcome, ReviewedMsiNativeOutcome, execute_current_user_msi_capture,
+    execute_generic_msi_install, execute_reviewed_msi_launch,
 };
 #[cfg(windows)]
 mod guest_registry;

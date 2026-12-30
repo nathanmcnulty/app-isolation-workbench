@@ -519,17 +519,37 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
         );
     }
 
-    if request.scenario.is_reviewed_capture() {
-        let outcome = aiw_windows_platform::execute_reviewed_msi_capture(
-            &request.scenario,
-            request.installer_size_bytes,
-        )?;
-        installer.revalidate()?;
-        let result = ImportedMsiScenarioResult::captured(
-            request,
-            outcome.discovery,
-            outcome.captured_payload,
-        )?;
+    if request.scenario.is_capture() {
+        let (result, archive) = if request.scenario.is_current_user_capture() {
+            let outcome = aiw_windows_platform::execute_current_user_msi_capture(
+                &request.scenario,
+                request.installer_size_bytes,
+            )?;
+            installer.revalidate()?;
+            (
+                ImportedMsiScenarioResult::current_user_captured(
+                    request,
+                    outcome.discovery,
+                    outcome.captured_payload,
+                    outcome.observation,
+                )?,
+                outcome.archive,
+            )
+        } else {
+            let outcome = aiw_windows_platform::execute_reviewed_msi_capture(
+                &request.scenario,
+                request.installer_size_bytes,
+            )?;
+            installer.revalidate()?;
+            (
+                ImportedMsiScenarioResult::captured(
+                    request,
+                    outcome.discovery,
+                    outcome.captured_payload,
+                )?,
+                outcome.archive,
+            )
+        };
         result.validate_for_request(request)?;
         let mut evidence = EvidenceLog::new();
         evidence.append(EvidenceEvent {
@@ -538,7 +558,7 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
             source: "aiw-guest-agent".into(),
             payload: serde_json::to_value(&result)?,
         })?;
-        return publish_msi_capture_result(request, &result, evidence, &outcome.archive);
+        return publish_msi_capture_result(request, &result, evidence, &archive);
     }
     if request.scenario.is_generic_install_only() {
         let discovery = aiw_windows_platform::execute_generic_msi_install(
@@ -1101,6 +1121,24 @@ fn publish_msi_capture_result(
         .captured_payload
         .as_ref()
         .context("missing reviewed captured content")?;
+    // The new current-user roster can contain many measured PE candidates.
+    // Refuse oversized evidence before copying even an otherwise valid ZIP;
+    // no failed current-user attempt should publish a partial capture.
+    if request.scenario.is_current_user_capture() {
+        if serde_json::to_vec(result)?.len() as u64
+            >= aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
+        {
+            bail!("captured current-user payload result exceeds bound");
+        }
+        let mut bytes = Vec::new();
+        for record in evidence.records() {
+            serde_json::to_writer(&mut bytes, record)?;
+            bytes.push(b'\n');
+            if bytes.len() as u64 >= aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES {
+                bail!("captured current-user payload evidence exceeds bound");
+            }
+        }
+    }
     let source = archive.observation();
     if source.size_bytes != captured.archive_size_bytes || source.sha256 != captured.archive_sha256
     {
@@ -1203,7 +1241,7 @@ fn publish_msi_result_with_output(
     let result_path = output_path(&root, &request.scenario_result_path)?;
     let evidence_path = output_path(&root, &request.evidence_log_path)?;
     let receipt_path = output_path(&root, &request.receipt_path)?;
-    if request.scenario.is_reviewed_capture()
+    if request.scenario.is_capture()
         && serde_json::to_vec(result)?.len() as u64
             >= aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
     {
@@ -1215,7 +1253,7 @@ fn publish_msi_result_with_output(
         serde_json::to_writer(&mut bytes, record)?;
         bytes.push(b'\n');
     }
-    if request.scenario.is_reviewed_capture()
+    if request.scenario.is_capture()
         && bytes.len() as u64 >= aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES
     {
         bail!("captured payload evidence exceeds bound");
