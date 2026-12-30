@@ -26,6 +26,8 @@ pub mod packaging;
 pub mod paired;
 #[cfg(windows)]
 pub mod portable_msix;
+#[cfg(windows)]
+pub mod portable_msix_receipts;
 pub mod sevenzip;
 
 const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;

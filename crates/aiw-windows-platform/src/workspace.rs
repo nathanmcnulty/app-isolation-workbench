@@ -1707,10 +1707,8 @@ fn validate_new_child_leaf(leaf: &str, allow_at_sign: bool) -> Result<(), Worksp
     Ok(())
 }
 
-/// Create a new regular file under a caller-held ordinary directory. The
-/// file inherits the directory's permissions and is held against replacement
-/// or competing writers. Only one ordinary Unicode filename is accepted.
-pub fn create_new_file_relative(parent: &File, leaf: &str) -> Result<File, WorkspaceError> {
+/// Validate an ordinary single Windows path component before an open.
+fn validate_ordinary_component(leaf: &str) -> Result<(), WorkspaceError> {
     let stem = leaf
         .split('.')
         .next()
@@ -1739,6 +1737,118 @@ pub fn create_new_file_relative(parent: &File, leaf: &str) -> Result<File, Works
     {
         return Err(WorkspaceError::InvalidLeaf);
     }
+    Ok(())
+}
+
+/// Retain every ordinary ancestor and the selected regular file. Check the
+/// drive itself before opening any pathname; walk children relative to their
+/// held local directory handles, never through a junction or mapped drive.
+pub struct HeldExistingFixedFile {
+    path: PathBuf,
+    chain: Vec<File>,
+}
+
+impl HeldExistingFixedFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn revalidate(&self) -> Result<(), WorkspaceError> {
+        for (index, file) in self.chain.iter().enumerate() {
+            if index + 1 == self.chain.len() {
+                if basic_attributes(file)?
+                    & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
+                    != 0
+                    || !same_path(final_path(file)?, &self.path)
+                {
+                    return Err(WorkspaceError::IdentityRejected);
+                }
+            } else {
+                ensure_directory_handle(file)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn hold_existing_fixed_file(path: &Path) -> Result<HeldExistingFixedFile, WorkspaceError> {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(WorkspaceError::InvalidParent);
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_)) || parts.next() != Some(Component::RootDir) {
+        return Err(WorkspaceError::InvalidParent);
+    }
+    let components = parts
+        .map(|part| match part {
+            Component::Normal(name) => {
+                let name = name.to_str().ok_or(WorkspaceError::InvalidLeaf)?;
+                validate_ordinary_component(name)?;
+                Ok(name)
+            }
+            _ => Err(WorkspaceError::InvalidLeaf),
+        })
+        .collect::<Result<Vec<_>, WorkspaceError>>()?;
+    if components.is_empty() {
+        return Err(WorkspaceError::InvalidLeaf);
+    }
+    let root = PathBuf::from(format!("{}\\", prefix.as_os_str().to_string_lossy()));
+    let wide = wide_path(&root)?;
+    // SAFETY: this is a NUL-terminated DOS drive root, before any file open.
+    if unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } != DRIVE_FIXED {
+        return Err(WorkspaceError::InvalidParent);
+    }
+    let root_handle = open_held_parent_readonly(&root)?;
+    verify_local_acl_volume(&root_handle)?;
+    if !same_path(final_path(&root_handle)?, &root) {
+        return Err(WorkspaceError::IdentityRejected);
+    }
+    let mut chain = vec![root_handle];
+    for (index, component) in components.iter().enumerate() {
+        let leaf = index + 1 == components.len();
+        let access = if leaf {
+            FILE_READ_DATA.0 | FILE_READ_EA.0
+        } else {
+            FILE_LIST_DIRECTORY.0
+        };
+        let kind = if leaf {
+            FILE_NON_DIRECTORY_CREATE_OPTION
+        } else {
+            FILE_DIRECTORY_CREATE_OPTION
+        };
+        let file = open_child_handle(
+            chain.last().ok_or(WorkspaceError::InvalidParent)?,
+            component,
+            None,
+            access | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0,
+            FILE_SHARE_READ.0,
+            FILE_OPEN_DISPOSITION,
+            kind | FILE_SYNCHRONOUS_IO_NONALERT_OPTION | FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )?;
+        if basic_attributes(&file)? & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(WorkspaceError::IdentityRejected);
+        }
+        verify_local_acl_volume(&file)?;
+        chain.push(file);
+    }
+    let held_path = final_path(chain.last().ok_or(WorkspaceError::InvalidParent)?)?;
+    if !same_path(&held_path, path) {
+        return Err(WorkspaceError::IdentityRejected);
+    }
+    let held = HeldExistingFixedFile {
+        path: held_path,
+        chain,
+    };
+    held.revalidate()?;
+    Ok(held)
+}
+
+/// Create a new regular file under a caller-held ordinary directory. The
+/// file inherits the directory's permissions and is held against replacement
+/// or competing writers. Only one ordinary Unicode filename is accepted.
+pub fn create_new_file_relative(parent: &File, leaf: &str) -> Result<File, WorkspaceError> {
+    validate_ordinary_component(leaf)?;
     ensure_directory_handle(parent)?;
     open_child_handle(
         parent,

@@ -254,6 +254,12 @@ mod desktop {
                     .blocking_pick_file(),
                 "assessment-input" => builder.blocking_pick_file(),
                 "msix-cli" => builder.add_filter("AIW CLI", &["exe"]).blocking_pick_file(),
+                "msix-file" => builder
+                    .add_filter("MSIX package", &["msix"])
+                    .blocking_pick_file(),
+                "msix-receipts" => builder
+                    .add_filter("Workbench receipt pair", &["json"])
+                    .blocking_pick_file(),
                 "msix-output" => builder
                     .add_filter("Unsigned MSIX", &["msix"])
                     .blocking_save_file(),
@@ -658,6 +664,56 @@ mod desktop {
         .map_err(|_| {
             "Package assembly did not finish. Inspect the chosen output before retrying.".to_owned()
         })?
+        .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tauri::command]
+    async fn save_portable_msix_receipts(
+        app: tauri::AppHandle,
+        receipts: service::portable_msix_receipts::ReceiptPair,
+    ) -> Result<Option<String>, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            receipts.validate().map_err(|error| format!("{error:#}"))?;
+            let Some(path) = app
+                .dialog()
+                .file()
+                .add_filter("Workbench receipt pair", &["json"])
+                .set_file_name("portable-msix-receipts.json")
+                .blocking_save_file()
+            else {
+                return Ok(None);
+            };
+            let destination = path
+                .into_path()
+                .map_err(|_| "Export must be a local file.")?;
+            aiw_desktop::portable_msix_receipts::save(&receipts, &destination)?;
+            Ok(Some(
+                path_text(&destination).map_err(|error| error.to_string())?,
+            ))
+        })
+        .await
+        .map_err(|_| "Receipt export did not finish.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn load_portable_msix_receipts(
+        path: PathBuf,
+    ) -> Result<service::portable_msix_receipts::ReceiptPair, String> {
+        tauri::async_runtime::spawn_blocking(move || service::portable_msix_receipts::load(&path))
+            .await
+            .map_err(|_| "Receipt loading did not finish.".to_owned())?
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tauri::command]
+    async fn verify_signed_portable_msix(
+        request: service::portable_msix_receipts::SignedCopyRequest,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            service::portable_msix_receipts::verify(request)
+        })
+        .await
+        .map_err(|_| "Signed-copy verification did not finish.".to_owned())?
         .map_err(|error| format!("{error:#}"))
     }
 
@@ -1521,6 +1577,9 @@ mod desktop {
                 review_replay_packages,
                 review_portable_msix,
                 build_portable_msix,
+                save_portable_msix_receipts,
+                load_portable_msix_receipts,
+                verify_signed_portable_msix,
                 review_msi_replay_package,
                 analyze_package,
                 create_package,

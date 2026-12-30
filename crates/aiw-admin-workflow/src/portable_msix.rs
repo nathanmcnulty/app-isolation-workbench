@@ -31,12 +31,12 @@ pub struct CandidateRequest {
     pub output: PathBuf,
 }
 
-fn fixed_program() -> String {
+pub(super) fn assemble_fixed_program(fragments: &[&str], trailer: &str) -> String {
     // Only compile-time repository code becomes PowerShell source. No operator
     // path, package metadata or UI string is interpolated into this program.
     let mut program =
         String::from("$ErrorActionPreference='Stop'; Set-StrictMode -Version Latest\n");
-    for fragment in FRAGMENTS {
+    for fragment in fragments {
         for line in fragment.lines() {
             if !line
                 .trim_start()
@@ -48,7 +48,13 @@ fn fixed_program() -> String {
             }
         }
     }
-    program.push_str(
+    program.push_str(trailer);
+    program
+}
+
+fn fixed_program() -> String {
+    assemble_fixed_program(
+        &FRAGMENTS,
         r#"
 $null = Assert-AiwPowerShellRuntime
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
@@ -64,8 +70,7 @@ $params = @{
 if ($null -ne $request.approval) { $params.ApprovePlanSha256 = $request.approval }
 Invoke-AiwPortableMsixCandidate @params | ConvertTo-Json -Depth 12 -Compress
 "#,
-    );
-    program
+    )
 }
 
 pub fn review(request: CandidateRequest) -> Result<Value> {
@@ -124,8 +129,6 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
     // This native executable already contains the same replay verifier used by
     // the CLI, the assembler and artwork. Do not execute a sibling aiw.exe.
     let verifier = aiw_windows_platform::HeldApplicationFile::open(&std::env::current_exe()?)?;
-    let runtime = aiw_windows_platform::observe_machine_powershell()
-        .map_err(|error| anyhow::anyhow!("Stable machine PowerShell 7.6+ is required: {error}"))?;
     let input = serde_json::to_vec(&json!({
         "package": package, "manifestSha256": request.manifest_sha256,
         "executable": request.executable, "name": request.name, "publisher": request.publisher,
@@ -133,14 +136,51 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
         "verifiedSource": source.package, "logo": LOGO,
         "verifierSha256": verifier.observation().sha256,
     }))?;
-    let program = fixed_program();
-    // The fragments are small, fixed code. Reject changes that outgrow the
-    // Windows command-line bound rather than falling back to an external file.
-    if program.encode_utf16().count() + program.matches('"').count() + 256 > 32_000 {
-        bail!("The embedded package assembler exceeds the Windows command-line limit.");
-    }
+    let result = run_fixed_package_program(&fixed_program(), input, "Package assembly", || {
+        source.revalidate()?;
+        verifier.revalidate()?;
+        Ok(())
+    })?;
     source.revalidate()?;
     verifier.revalidate()?;
+    Ok(result)
+}
+
+// Shared private transport: callers supply only statically compiled programs.
+// UI parameters enter the child solely as JSON data on stdin.
+pub(super) fn fixed_program_fits(program: &str) -> bool {
+    // Windows quotes the command argument. Quote characters need an escape,
+    // and preceding (or final) backslashes are doubled. The fixed executable,
+    // switches, enclosing quotes and terminator fit comfortably in 256 units.
+    let mut backslashes = 0;
+    let mut escapes = 0;
+    for character in program.chars() {
+        if character == '\\' {
+            backslashes += 1;
+        } else {
+            if character == '"' {
+                escapes += backslashes + 1;
+            }
+            backslashes = 0;
+        }
+    }
+    program.encode_utf16().count() + escapes + backslashes + 256 <= 32_000
+}
+
+pub(super) fn run_fixed_package_program(
+    program: &str,
+    input: Vec<u8>,
+    operation: &str,
+    preflight: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
+    let runtime = aiw_windows_platform::observe_machine_powershell()
+        .map_err(|error| anyhow::anyhow!("Stable machine PowerShell 7.6+ is required: {error}"))?;
+    // The fragments are small, fixed code. Reject changes that outgrow the
+    // Windows command-line bound rather than falling back to an external file.
+    if !fixed_program_fits(program) {
+        bail!("The embedded package assembler exceeds the Windows command-line limit.");
+    }
+    preflight()?;
     runtime
         .revalidate()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -150,14 +190,14 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            &program,
+            program,
         ])
         .creation_flags(0x0800_0000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("The fixed Workbench package assembler could not start")?;
+        .with_context(|| format!("{operation} could not start"))?;
     let mut stdin = child.stdin.take().context("Assembler input unavailable")?;
     // Concurrently drain stdout and stderr; the full reviewed manifest can
     // exceed the pipe capacity. There is no UI-authored script or environment.
@@ -168,17 +208,16 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
         .map_err(|_| anyhow::anyhow!("Assembler input failed"))?;
     if !outcome.status.success() {
         bail!(
-            "Package assembly refused: {}",
+            "{operation} refused: {}",
             String::from_utf8_lossy(&outcome.stderr)
         );
     }
     written?;
-    source.revalidate()?;
-    verifier.revalidate()?;
     runtime
         .revalidate()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    serde_json::from_slice(&outcome.stdout).context("Package assembler returned no valid receipt")
+    serde_json::from_slice(&outcome.stdout)
+        .with_context(|| format!("{operation} returned no valid receipt"))
 }
 
 #[cfg(test)]
@@ -195,7 +234,9 @@ mod tests {
         assert!(typed.package.to_string_lossy().contains("$(literal)"));
         assert!(!fixed_program().contains("$(literal)"));
         assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
-        assert!(fixed_program().encode_utf16().count() < 24_000);
+        assert!(fixed_program_fits(&fixed_program()));
+        assert!(!fixed_program_fits(&"x".repeat(32_000)));
+        assert!(!fixed_program_fits(&"\\\"".repeat(16_000)));
         let mut hostile = request;
         hostile["script"] = json!("arbitrary program");
         assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());
