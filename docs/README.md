@@ -14,6 +14,7 @@ Current direction was reconciled on 2026-11-08. Use these documents together:
 - [Release gates](RELEASE-GATES.md): generic-engine, operator and AIW-only
   distribution acceptance. Optional packaging is a separate gate.
 - [Repository scope](REPOSITORY-SCOPE.md): first-party distribution and license limits.
+- [Dependency notices](THIRD-PARTY-NOTICES.md): reproduce the release dependency inventory and understand outstanding publication review.
 - [Working state](WORKING-STATE.md) and [execution plan](EXECUTION-PLAN.md):
   current source pointers and next bounded implementation slice.
 - [Installer corpus](INSTALLER-CORPUS.md): representative generic regression inputs,
