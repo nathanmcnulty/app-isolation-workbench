@@ -342,6 +342,7 @@ fn run_prepared_capture(
             msi_discovery: None,
             msi_capture: locator,
             exe_install_capture: None,
+            exe_installed_operator: None,
             assessment_report_run: None,
             run_id: review.run_id,
             workspace: review.workspace.display().to_string(),

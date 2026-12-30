@@ -43,6 +43,7 @@
         <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
         <button id="viewCaptureResults" class="secondary hidden" type="button">View capture</button>
         <button id="viewExeCaptureResults" class="secondary hidden" type="button">View EXE capture</button>
+        <button id="viewExeInstalledOperatorResults" class="secondary hidden" type="button">View installed app test</button>
         <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
         <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
           <h3 id="retainedAssessmentTitle">Retained assessment evidence</h3>
@@ -102,7 +103,7 @@
         <button id="openMsiDiscovery" class="primary" type="button" disabled>Open install discovery</button>
         <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open application test</button>
         <button id="openMsiCapture" class="secondary" type="button" disabled>Open MSI capture</button>
-        <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE capture</button>
+        <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE capture or installed app test</button>
         <p id="reviewedMsiStatus" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
@@ -164,14 +165,25 @@
           <p class="helper">The scan covers registered executable file key paths under Program Files. Shortcuts and other installed files fall outside its scope.</p>
         </div>
         <div id="msiCaptureResult" class="hidden">
-          <h4>Installed-file capture</h4>
+          <h4 id="msiCaptureTitle">Installed-file capture</h4>
           <p id="msiCaptureSummary"></p>
+          <label id="exeCaptureEntryField" class="field hidden">Measured x64 executable<select id="exeCaptureEntry"></select></label>
+          <details id="exeInstalledOperatorPanel" class="advanced hidden">
+            <summary>Test installed app</summary>
+            <p>Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.</p>
+            <label class="field">Task (requested)<input id="exeInstalledTask" maxlength="512" value="Use the installed app and close it normally." autocomplete="off"></label>
+            <label class="field">Launch arguments (JSON list, optional)<textarea id="exeInstalledArgs" rows="2" spellcheck="false">[]</textarea></label>
+            <label class="field">Wait for window (seconds)<input id="exeInstalledWait" type="number" min="1" max="60" step="1" value="30"></label>
+            <label class="field">Time to use app (seconds)<input id="exeInstalledSeconds" type="number" min="30" max="600" step="1" value="120"></label>
+            <label class="field">Operator identity<input id="exeInstalledOperator" autocomplete="off"></label>
+            <button id="prepareInstalledExeOperator" class="primary" type="button" disabled>Prepare installed app test for review</button>
+            <p id="exeInstalledStatus" role="status"></p>
+          </details>
           <div id="msiCaptureExportPanel" class="hidden">
             <p class="helper">Export the measured directory as a candidate portable source. This is not installer conversion or evidence of application compatibility.</p>
             <div class="field-grid">
               <label class="field">Save under<div class="input-action"><input id="msiCaptureParent" readonly><button id="chooseMsiCaptureParent" class="secondary" type="button">Choose folder</button></div></label>
               <label class="field">New folder name<input id="msiCaptureName" autocomplete="off"></label>
-              <label id="exeCaptureEntryField" class="field hidden">Measured x64 executable<select id="exeCaptureEntry"></select></label>
             </div>
             <button id="exportMsiCapture" class="primary" type="button" disabled>Export captured files</button>
             <p id="msiCaptureExportStatus" role="status"></p>

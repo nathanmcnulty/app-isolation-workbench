@@ -777,6 +777,34 @@ backend, generic MSIX authoring, W4/W5 or production acceptance. Preserve legacy
 receipts and readers; retire superseded execution after equivalent generic
 coverage transfers.
 
+### Test an application in its installed context
+
+From a verified **machine EXE capture** result, select the measured x64
+executable and choose **Test installed app**. Enter the intended task and any
+known exact launch arguments; the default window wait and use time are editable.
+The next review binds the retained installer, its installer arguments, the prior
+capture receipt, selected executable hash/path, and the separate application
+launch arguments and limits. It stages a new offline Sandbox and reuses the
+retained protected installer and guest agent. Approval and Start remain separate;
+the previous capture stays available to export independently.
+
+Install the application inside the new Sandbox (interact with the installer as
+needed), then close the installer normally. The worker rechecks the selected
+installed executable against the prior measured candidate and launches that
+exact executable in place as a fresh ordinary user, not as the installer
+administrator and not from a portable export. Use the application's window and
+close normally. The result distinguishes installer exit/job observations from
+the installed application's root token, window, natural exit and owned-job
+completion, and requires temporary ordinary-user and Sandbox cleanup. Reopen
+**View installed app test** or the retained EXE installer result later.
+
+No new capture archive or portable export is produced by the test. The current-user
+EXE capture path continues to support exporting measured files into the portable
+workflow; this installed-context test is limited to a verified machine capture.
+Manual task completion, dependencies outside the measured scope, installer or
+application activity outside each owned job, broader compatibility and effective
+isolation are not established.
+
 ## Review a standalone EXE
 
 Supply the absolute `.exe` path to both `application plan-assessment` and

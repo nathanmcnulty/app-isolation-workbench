@@ -7,7 +7,10 @@ use crate::{
 };
 use aiw_admin_workflow::{
     ApprovalGate, application_assessment,
-    exe_install_capture::{ExeInstallCaptureScope, prepare_new_exe_install_capture},
+    exe_install_capture::{
+        ExeInstallCaptureScope, InstalledExeOperatorPrepareInput, PreparedExeInstallCapture,
+        prepare_installed_exe_operator, prepare_new_exe_install_capture,
+    },
 };
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -42,6 +45,71 @@ pub struct ExeInstallCaptureExportInputs {
     destination_leaf: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledExeOperatorInputs {
+    workspace: PathBuf,
+    run_id: String,
+    project: PathBuf,
+    guest_agent_sha256: String,
+    receipt_sha256: String,
+    evidence_root_hash: String,
+    entry_point: String,
+    task: String,
+    arguments: Vec<String>,
+    window_wait_seconds: u32,
+    operator_session_seconds: u32,
+    operator: String,
+}
+
+pub fn run_installed_operator(
+    inputs: InstalledExeOperatorInputs,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    let pin = inputs.guest_agent_sha256.to_ascii_lowercase();
+    gate.progress("Rechecking the retained installer, measured executable and exact capture receipts. Nothing has started.");
+    let prepared = {
+        let workspace = hold(
+            "retained EXE capture workspace",
+            &inputs.workspace,
+            Directory,
+        )?;
+        let project = hold("retained EXE capture project", &inputs.project, File)?;
+        let project = application_assessment::read_assessment_project(project.resolved_path())?;
+        let parent = workspace
+            .resolved_path()
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("The retained workspace has no evidence parent."))?;
+        let parent = hold(
+            "evidence parent for the fresh installed-app test",
+            parent,
+            Directory,
+        )?;
+        prepare_installed_exe_operator(InstalledExeOperatorPrepareInput {
+            workspace: workspace.resolved_path(),
+            run_id: &inputs.run_id,
+            project: &project,
+            guest_agent_sha256: &pin,
+            receipt_sha256: &inputs.receipt_sha256,
+            evidence_root_hash: &inputs.evidence_root_hash,
+            selected_entrypoint: &inputs.entry_point,
+            task: &inputs.task,
+            arguments: &inputs.arguments,
+            window_wait_seconds: inputs.window_wait_seconds,
+            operator_session_seconds: inputs.operator_session_seconds,
+            evidence_parent: parent.resolved_path(),
+            operator: &inputs.operator,
+        })?
+    };
+    run_prepared(
+        prepared,
+        &pin,
+        ExeInstallCaptureScope::MachineProgramFiles,
+        true,
+        gate,
+    )
+}
 pub fn run(
     inputs: ExeInstallCaptureInputs,
     gate: &dyn ApprovalGate,
@@ -67,11 +135,27 @@ pub fn run(
             &inputs.operator,
         )?
     };
-    let held = hold("generated capture project", &prepared.project, File)?;
+    run_prepared(prepared, &pin, inputs.scope, false, gate)
+}
+
+fn run_prepared(
+    prepared: PreparedExeInstallCapture,
+    pin: &str,
+    scope: ExeInstallCaptureScope,
+    installed_operator: bool,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    let held = hold(
+        "generated capture project",
+        &prepared.project,
+        LocalLocationKind::File,
+    )?;
     let project = application_assessment::read_assessment_project(held.resolved_path())?;
     let review = prepared.review;
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress(if inputs.scope.is_current_user() {
+        gate.progress(if installed_operator {
+            "Reinstall the reviewed machine EXE in the fresh offline Sandbox. Close the installer normally; AIW then opens the verified installed executable as a fresh ordinary user. Perform the requested task and close the app normally."
+        } else if scope.is_current_user() {
             "Install the reviewed EXE as the fresh ordinary user in the disposable Sandbox. Use its UI if needed; do not elevate or open the installed app. Close normally before the deadline."
         } else {
             "Install the reviewed EXE in the disposable Sandbox; use the installer if interactive, and close it normally before the deadline. Do not open the installed app."
@@ -80,14 +164,14 @@ pub fn run(
             &review.workspace,
             held.resolved_path(),
             &project,
-            &pin,
-            1200,
+            pin,
+            if installed_operator { 1800 } else { 1200 },
         )?;
         let aiw_runner::WsbApprovedExecution::ExeInstallCapture(result) = result else {
             bail!("Start returned another workflow kind.");
         };
         if !result.lifecycle.cleanup_complete || !result.observation.passed() {
-            bail!("Installer capture or cleanup did not complete.");
+            bail!("Reviewed installer workflow or cleanup did not complete.");
         }
         Ok(())
     })?;
@@ -95,29 +179,49 @@ pub fn run(
         AssessmentDispatch::ApprovalDeclined=>(Phase::Cancelled,ResultOutcome::NotRun,"Approval was not recorded. No installer ran.".into(),String::new(),None),
         AssessmentDispatch::StartDeclined=>(Phase::Cancelled,ResultOutcome::NotRun,"Start was not requested. No installer ran.".into(),String::new(),None),
         AssessmentDispatch::Attempted(start)=>{
-            match aiw_runner::report_windows_sandbox_exe_install_capture(&review.workspace,&review.run_id,&project,&pin){
+            match aiw_runner::report_windows_sandbox_exe_install_capture(&review.workspace,&review.run_id,&project,pin){
                 Ok(report)=>{
-                    let verified=start.is_ok() && report.recorded_cleanup_verified==Some(true) && report.observation.as_ref().is_some_and(|o|o.passed());
+                    let verified=start.is_ok() && report.requested_operator.is_some()==installed_operator && report.recorded_cleanup_verified==Some(true) && report.observation.as_ref().is_some_and(|o|o.passed());
                     let locator=match (&report.receipt_sha256,&report.evidence_root_hash){
-                        (Some(receipt),Some(root))=>Some(RetainedInstallerLocator{project:held.resolved_path().to_path_buf(),guest_agent_sha256:pin.clone(),
+                        (Some(receipt),Some(root))=>Some(RetainedInstallerLocator{project:held.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
                             receipt_sha256:receipt.clone(),evidence_root_hash:root.clone()}),
                         _=>None,
                     };
                     let observed = capture_summary(&report);
                     if verified && locator.is_some(){
-                        (Phase::Completed,ResultOutcome::Verified,"Installed files captured and cleanup verified. Choose a measured executable to export the portable candidate.".into(),observed,locator)
+                        let summary = if installed_operator {
+                            "Installer and ordinary installed-app window, natural exit and cleanup observed. The requested manual task is not independently measured."
+                        } else {
+                            "Installed files captured and cleanup verified. Choose a measured executable to export the portable candidate."
+                        };
+                        (Phase::Completed,ResultOutcome::Verified,summary.into(),observed,locator)
                     }else {
                         let phase=if report.recorded_outcome==Some(aiw_orchestrator::RunOutcome::Cancelled){Phase::Cancelled}else{Phase::Failed};
-                        (phase,ResultOutcome::Incomplete,"Installer capture did not complete with verified cleanup. No exportable capture accepted.".into(),observed,None)
+                        let summary = if installed_operator {
+                            "Installed-app test did not produce fully verified installer, application and cleanup observations. Review the retained facts and diagnostic."
+                        } else {
+                            "Installer capture did not complete with verified cleanup. No exportable capture accepted."
+                        };
+                        (phase,ResultOutcome::Incomplete,summary.into(),observed,if installed_operator {locator} else {None})
                     }
                 }
-                Err(error)=>(Phase::Failed,ResultOutcome::Incomplete,"No completed capture with verified cleanup was accepted. Inspect the retained run.".into(),
+                Err(error)=>(Phase::Failed,ResultOutcome::Incomplete,"No completed reviewed installer workflow with verified cleanup was accepted. Inspect the retained run.".into(),
                     format!("Start detail: {}\n\nReport detail: {error}",start.err().map(|e|format!("{e:#}")).unwrap_or_else(||"No start error.".into())),None),
             }
         }
     };
+    let heading = if installed_operator {
+        "EXE installed application test"
+    } else {
+        "EXE installed-file capture"
+    };
+    let limits = if installed_operator {
+        "The installed application was tested in place; manual task functionality, installer and app behavior beyond their owned jobs, dependencies outside the observed scope, and effective isolation were not established. No new portable export is produced."
+    } else {
+        "AIW does not separately launch installed applications; installer child behavior beyond owned-job completion and compatibility/isolation are unmeasured."
+    };
     let report_markdown = format!(
-        "# EXE installed-file capture\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion and compatibility/isolation are unmeasured.",
+        "# {heading}\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. {limits}",
         held.resolved_path().display()
     );
     Ok((
@@ -127,7 +231,12 @@ pub fn run(
             portable_operator_mode: None,
             msi_discovery: None,
             msi_capture: None,
-            exe_install_capture: locator,
+            exe_install_capture: if installed_operator {
+                None
+            } else {
+                locator.clone()
+            },
+            exe_installed_operator: if installed_operator { locator } else { None },
             live_generic_assessment: false,
             assessment_report_run: None,
             run_id: review.run_id,
@@ -146,6 +255,58 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
     } else {
         "Not verified"
     };
+    if let Some(requested) = &report.requested_operator {
+        let fact = |value: Option<bool>| match value {
+            Some(true) => "verified",
+            Some(false) => "not verified",
+            None => "not observed",
+        };
+        let mut lines = vec![format!(
+            "Requested installed executable: {}. Task (not independently measured): {}. Historical Sandbox cleanup: {cleanup}.",
+            requested.selected.relative_path, requested.task
+        )];
+        if let Some(observed) = &report.observation {
+            lines.push(format!(
+                "Installer root exit: {}. Installer owned job empty: {}.",
+                observed
+                    .exit_code
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "not observed".into()),
+                fact(observed.job_empty)
+            ));
+            if let Some(app) = &observed.operator {
+                lines.push(format!("Installed application: selected executable remeasured: {}; visible window: {}; natural exit: {}; owned job empty: {}.",
+                    if app.selected.as_ref()==Some(&requested.selected) {"verified"} else {"not verified"},
+                    if app.window_observed {"observed"} else {"not observed"},
+                    app.exit_code.map(|value|value.to_string()).unwrap_or_else(||"not observed".into()),fact(app.job_empty)));
+                if let Some(process) = &app.process {
+                    lines.push(format!("Observed application root token: {:?} integrity, elevated: {}, AppContainer: {}.",process.token.integrity.level,process.token.is_elevated,process.token.is_app_container));
+                } else {
+                    lines.push("Application root token not observed.".into());
+                }
+                lines.push(format!("Temporary ordinary user cleanup: environment destroyed {}; profile unloaded {}; account deleted {}.",
+                    fact(app.account_cleanup.environment_destroyed),fact(app.account_cleanup.profile_unloaded),fact(app.account_cleanup.account_deleted)));
+                if !app.account_cleanup.errors.is_empty() {
+                    lines.push(format!(
+                        "Account cleanup diagnostics: {}",
+                        app.account_cleanup.errors.join("; ")
+                    ));
+                }
+            } else {
+                lines.push("No accepted installed application observation.".into());
+            }
+            if let Some(error) = &observed.error {
+                lines.push(format!("Recorded diagnostic: {error}"));
+            }
+        } else {
+            lines.push(format!(
+                "No accepted installer or application observation. Evidence: {}.",
+                report.evidence_status
+            ));
+        }
+        lines.extend(report.limitations.iter().cloned());
+        return lines.join("\n\n");
+    }
     let requested_scope = if report.requested_scope.is_current_user() {
         "Requested: for this user, below the fresh ordinary user’s LocalAppData\\Programs."
     } else {

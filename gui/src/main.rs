@@ -766,6 +766,24 @@ mod desktop {
         Ok(())
     }
     #[tauri::command]
+    fn prepare_installed_exe_operator(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        inputs: aiw_desktop::exe_install_capture::InstalledExeOperatorInputs,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Installed EXE application test".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::exe_install_capture::run_installed_operator(inputs, &gate)
+        });
+        Ok(())
+    }
+    #[tauri::command]
     async fn load_exe_install_capture(
         workspace: PathBuf,
         run_id: String,
@@ -1202,6 +1220,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -1250,6 +1269,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: if result.start_requested {
                             ResultOutcome::Incomplete
@@ -1299,6 +1319,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: if verified {
                             ResultOutcome::Verified
@@ -1384,6 +1405,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: bambu_report_outcome(&report),
                         run_id: result.run_id.clone(),
@@ -1413,6 +1435,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::NotRun,
                         run_id: result.run_id.clone(),
@@ -1433,6 +1456,7 @@ mod desktop {
                     msi_discovery: None,
                     msi_capture: None,
                     exe_install_capture: None,
+                    exe_installed_operator: None,
                     assessment_report_run: None,
                     outcome: report_outcome(&report),
                     run_id: result.run_id.clone(),
@@ -1571,6 +1595,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id: run.run_id.clone(),
@@ -1601,6 +1626,7 @@ mod desktop {
                     msi_discovery: None,
                     msi_capture: None,
                     exe_install_capture: None,
+                    exe_installed_operator: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id: run.run_id.clone(),
@@ -1692,6 +1718,7 @@ mod desktop {
                     msi_discovery: None,
                     msi_capture: None,
                     exe_install_capture: None,
+                    exe_installed_operator: None,
                     assessment_report_run: None,
                     outcome: ResultOutcome::Incomplete,
                     run_id,
@@ -1764,6 +1791,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: Some(run),
                         outcome,
                         run_id,
@@ -1795,6 +1823,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1826,6 +1855,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: ResultOutcome::Incomplete,
                         run_id,
@@ -1851,6 +1881,7 @@ mod desktop {
                         msi_discovery: None,
                         msi_capture: None,
                         exe_install_capture: None,
+                        exe_installed_operator: None,
                         assessment_report_run: None,
                         outcome: if report["workflowVerified"] == true {
                             ResultOutcome::Verified
@@ -1928,6 +1959,7 @@ mod desktop {
                 prepare_new_msi,
                 prepare_reviewed_msi_launch,
                 prepare_exe_install_capture,
+                prepare_installed_exe_operator,
                 load_exe_install_capture,
                 export_exe_install_capture,
                 prepare_reviewed_msi_capture,
