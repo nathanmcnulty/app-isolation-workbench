@@ -318,8 +318,6 @@ pub fn execute_reviewed_msi_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aiw_provider_wsb::exe_install_capture::InstalledExeCandidate;
-    use aiw_schema::ApplicationArchitecture;
     use std::{
         fs,
         io::Read,

@@ -1733,7 +1733,7 @@ mod tests {
     }
     #[test]
     fn current_user_msi_evidence_rejects_scope_sid_and_candidate_drift() {
-        use crate::MsiMachineProductState::{Installed, NotRegistered};
+        use crate::MsiMachineProductState::Installed;
         let mut input = project();
         input.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
             timeout_seconds: 300,
