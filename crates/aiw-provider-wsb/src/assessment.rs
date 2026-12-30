@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 
 pub const ASSESSMENT_SETTINGS_SCHEMA: &str = "aiw.dev/assessment-settings/v0alpha1";
 pub const COMPILED_ASSESSMENT_SCHEMA: &str = "aiw.dev/compiled-assessment/v0alpha1";
+/// Data-only packaging projection, explicitly not accepted by guest validation.
+pub const COMPILED_X86_PACKAGING_SOURCE_SCHEMA: &str =
+    "aiw.dev/compiled-x86-packaging-source/v0alpha1";
 pub const ASSESSMENT_SCOPE: &str = "Portable offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
 pub(crate) const EXE_ASSESSMENT_SCOPE: &str = "Standalone EXE offline CLI operations in a disposable Windows worker; standard-user roots, bounded captures, exit and declared work-file assertions. Descendant policy, DLL/memory, registry, network denial controls, brokers and all-host coverage are unmeasured.";
 const MAX_ENTRIES: usize = 4096;
@@ -337,6 +340,96 @@ pub fn compile_assessment(
     compile(project, settings, manifest, true).map_err(|error| vec![error])
 }
 
+/// Describe exact measured x86 application payload and one no-argument
+/// executable for unsigned packaging. The portable staging/launch-shaped
+/// projection identifies bytes only; it is not execution, an exit check,
+/// an assessment result, or authorization for an unattended guest.
+pub fn compile_x86_packaging_source(
+    project: &Project,
+    settings: &AssessmentSettings,
+    manifest: &PortableContentManifest,
+) -> Result<CompiledAssessment, Vec<AssessmentBlocker>> {
+    compile_x86_packaging_projection(project, settings, manifest).map_err(|error| vec![error])
+}
+
+fn compile_x86_packaging_projection(
+    project: &Project,
+    settings: &AssessmentSettings,
+    manifest: &PortableContentManifest,
+) -> CompileResult<CompiledAssessment> {
+    use AssessmentBlockerCode as B;
+    let ApplicationSource::PortableDirectory(source) = &project.application else {
+        return reject(
+            B::UnsupportedSource,
+            "application",
+            "x86 packaging requires the normalized portable payload",
+        );
+    };
+    let [entry] = source.entry_points.as_slice() else {
+        return reject(
+            B::MissingEntryPoint,
+            "application.entryPoints",
+            "x86 packaging describes exactly one reviewed application entrypoint",
+        );
+    };
+    if source.architecture != aiw_schema::ApplicationArchitecture::X86 {
+        return reject(
+            B::UnsupportedSource,
+            "application.architecture",
+            "x86 packaging source must declare its independently measured x86 architecture",
+        );
+    }
+    if !entry.arguments.is_empty() {
+        return reject(
+            B::InvalidArguments,
+            "application.entryPoints",
+            "x86 packaging supports one no-argument executable",
+        );
+    }
+    let [scenario] = project.scenarios.as_slice() else {
+        return reject(
+            B::InvalidSettings,
+            "scenarios",
+            "x86 packaging describes one selected payload only",
+        );
+    };
+    if project.candidates.len() != 1
+        || !matches!(scenario.steps.as_slice(), [ScenarioStep::Install, ScenarioStep::Launch { entrypoint, arguments }] if entrypoint == &entry.id && arguments.is_empty())
+        || settings.working_directory != "."
+        || !settings.inputs.is_empty()
+        || !settings.assertions.is_empty()
+    {
+        return reject(
+            B::InvalidSettings,
+            "project/settings",
+            "x86 packaging describes staging and one no-argument executable only, without test inputs, assertions, operator tasks, or exit expectations",
+        );
+    }
+    let mut compiled = compile(project, settings, manifest, false)?;
+    if !matches!(compiled.steps.as_slice(), [CompiledAssessmentStep::StagePortable, CompiledAssessmentStep::Launch { arguments, .. }] if arguments.is_empty())
+    {
+        return reject(
+            B::UnsupportedStep,
+            "compiled.steps",
+            "x86 packaging source is not a closed data-only payload projection",
+        );
+    }
+    // Domain separation preserves the existing executable assessment hash
+    // verbatim: no packaging projection can masquerade as an existing plan.
+    let semantic = serde_json::json!({
+        "schemaVersion": COMPILED_X86_PACKAGING_SOURCE_SCHEMA,
+        "architecture": aiw_schema::ApplicationArchitecture::X86,
+        "projectionSha256": compiled.semantic_sha256,
+    });
+    let bytes = aiw_evidence::canonical_json_bytes(&semantic).map_err(|_| AssessmentBlocker {
+        code: B::InvalidSettings,
+        field: "settings".into(),
+        message: "x86 packaging identity encoding failed".into(),
+    })?;
+    compiled.schema_version = COMPILED_X86_PACKAGING_SOURCE_SCHEMA.into();
+    compiled.semantic_sha256 = hex::encode(Sha256::digest(bytes));
+    Ok(compiled)
+}
 /// Internal source/entry validation only. The returned projection is never a
 /// CLI plan or execution authority: operator sessions have their own contract.
 pub(crate) struct OperatorIntakeFacts {
@@ -937,7 +1030,9 @@ impl CompiledAssessment {
     }
 
     pub fn scope(&self) -> &'static str {
-        if self.is_standalone_exe() {
+        if self.schema_version == COMPILED_X86_PACKAGING_SOURCE_SCHEMA {
+            "Data-only x86 payload source for unsigned MSIX packaging; no application execution, runtime compatibility, signing, installation or isolation claim."
+        } else if self.is_standalone_exe() {
             EXE_ASSESSMENT_SCOPE
         } else {
             ASSESSMENT_SCOPE
@@ -1141,6 +1236,82 @@ pub(crate) mod tests {
         (project, settings, assessment_exe_manifest(&hash, 3))
     }
 
+    #[test]
+    fn x86_packaging_source_is_data_only_and_never_an_executable_assessment() {
+        let (mut project, mut settings, manifest) = fixture();
+        let original = compile_assessment(&project, &settings, &manifest).unwrap();
+        original.validate().unwrap();
+        let ApplicationSource::PortableDirectory(source) = &mut project.application else {
+            unreachable!()
+        };
+        source.architecture = aiw_schema::ApplicationArchitecture::X86;
+        source.entry_points[0].arguments.clear();
+        project.candidates.truncate(1);
+        project.scenarios[0].steps = vec![
+            ScenarioStep::Install,
+            ScenarioStep::Launch {
+                entrypoint: "main".into(),
+                arguments: vec![],
+            },
+        ];
+        settings.inputs.clear();
+        settings.assertions.clear();
+
+        let projection = compile_x86_packaging_source(&project, &settings, &manifest).unwrap();
+        assert_eq!(
+            projection.schema_version,
+            COMPILED_X86_PACKAGING_SOURCE_SCHEMA
+        );
+        assert_ne!(projection.semantic_sha256, original.semantic_sha256);
+        assert_ne!(
+            projection.semantic_sha256,
+            compile(&project, &settings, &manifest, false)
+                .unwrap()
+                .semantic_sha256
+        );
+        assert!(projection.scope().contains("Data-only x86"));
+        assert!(
+            matches!(projection.steps.as_slice(), [CompiledAssessmentStep::StagePortable, CompiledAssessmentStep::Launch { arguments, .. }] if arguments.is_empty())
+        );
+        assert!(projection.settings.inputs.is_empty() && projection.settings.assertions.is_empty());
+        assert_eq!(
+            projection.validate().unwrap_err().code,
+            AssessmentBlockerCode::UnsupportedVersion
+        );
+        assert!(compile_assessment(&project, &settings, &manifest).is_err());
+        let roundtrip: CompiledAssessment =
+            serde_json::from_slice(&serde_json::to_vec(&projection).unwrap()).unwrap();
+        assert_eq!(roundtrip, projection);
+        let mut forged_execution = projection.clone();
+        forged_execution.schema_version = COMPILED_ASSESSMENT_SCHEMA.into();
+        assert!(forged_execution.validate().is_err());
+        assert_eq!(
+            compile_x86_packaging_source(&project, &settings, &manifest).unwrap(),
+            projection
+        );
+
+        let mut drift = project.clone();
+        drift.scenarios[0]
+            .steps
+            .push(ScenarioStep::ExpectExitCode { value: 0 });
+        assert!(compile_x86_packaging_source(&drift, &settings, &manifest).is_err());
+        let mut drift = project.clone();
+        drift.scenarios[0].steps[1] = ScenarioStep::Launch {
+            entrypoint: "main".into(),
+            arguments: vec!["--extra".into()],
+        };
+        assert!(compile_x86_packaging_source(&drift, &settings, &manifest).is_err());
+        let mut drift = project.clone();
+        if let ApplicationSource::PortableDirectory(source) = &mut drift.application {
+            source.architecture = aiw_schema::ApplicationArchitecture::X64;
+        }
+        assert!(compile_x86_packaging_source(&drift, &settings, &manifest).is_err());
+        let (_, original_settings, _) = fixture();
+        assert!(compile_x86_packaging_source(&project, &original_settings, &manifest).is_err());
+        let mut bad_manifest = manifest.clone();
+        bad_manifest.entries[0].sha256 = Some("f".repeat(64));
+        assert!(compile_x86_packaging_source(&project, &settings, &bad_manifest).is_err());
+    }
     #[test]
     fn standalone_exe_wire_roundtrip_keeps_only_reviewed_payload_and_arguments() {
         let (mut project, mut settings, manifest) = exe_fixture();
