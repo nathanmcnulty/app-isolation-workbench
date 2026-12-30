@@ -38,14 +38,42 @@ pub(crate) fn require_absent_capture_root(
     require_absent_installed_root(relative)
 }
 
-/// Both installer profiles bind one non-root, ordinary Program Files subtree.
-/// Native callers must have validated their own exact reviewed contract first.
-pub(crate) fn require_absent_installed_root(relative: &str) -> Result<(), GuestMsiExecutionError> {
-    if relative.contains('/') || !safe_assessment_relative_path(&relative.replace('\\', "/")) {
-        return Err(failure("invalid Program Files-relative capture root"));
+/// Machine captures retain the existing Program Files anchor. A current-user
+/// capture derives Programs from the measured user's existing LocalAppData;
+/// Programs itself may not exist before installation.
+#[derive(Clone, Copy)]
+pub(crate) enum InstalledCaptureAnchor<'a> {
+    MachineProgramFiles,
+    CurrentUserPrograms(&'a Path),
+}
+
+impl<'a> InstalledCaptureAnchor<'a> {
+    fn relative_to_anchor(self, root: &str) -> Result<(&'a Path, String), GuestMsiExecutionError> {
+        if root.contains('/') || !safe_assessment_relative_path(&root.replace('\\', "/")) {
+            return Err(failure(match self {
+                Self::MachineProgramFiles => "invalid Program Files-relative capture root",
+                Self::CurrentUserPrograms(_) => {
+                    "invalid LocalAppData Programs-relative capture root"
+                }
+            }));
+        }
+        Ok(match self {
+            Self::MachineProgramFiles => (Path::new(r"C:\Program Files"), root.into()),
+            Self::CurrentUserPrograms(local) => (local, format!(r"Programs\{root}")),
+        })
     }
-    Directories::require_absent_descendant(Path::new(r"C:\Program Files"), relative)
-        .map_err(failure)
+
+    /// Hold and check existing ordinary ancestry before declaring the
+    /// reviewed new subtree absent. Missing Programs is an absent descendant,
+    /// not a reason to create or assume it.
+    pub(crate) fn require_absent(self, relative: &str) -> Result<(), GuestMsiExecutionError> {
+        let (anchor, relative) = self.relative_to_anchor(relative)?;
+        Directories::require_absent_descendant(anchor, &relative).map_err(failure)
+    }
+}
+
+pub(crate) fn require_absent_installed_root(relative: &str) -> Result<(), GuestMsiExecutionError> {
+    InstalledCaptureAnchor::MachineProgramFiles.require_absent(relative)
 }
 
 struct BoundedArchive(File);
@@ -115,10 +143,15 @@ fn write_held_archive(
 pub(crate) fn hold_installed_payload(
     root: &str,
 ) -> Result<(HeldPortableDirectory, PortableContentManifest), GuestMsiExecutionError> {
-    if root.contains('/') || !safe_assessment_relative_path(&root.replace('\\', "/")) {
-        return Err(failure("invalid Program Files-relative capture root"));
-    }
-    let held_root = Path::new(r"C:\Program Files").join(root);
+    hold_installed_payload_at(InstalledCaptureAnchor::MachineProgramFiles, root)
+}
+
+pub(crate) fn hold_installed_payload_at(
+    anchor: InstalledCaptureAnchor<'_>,
+    root: &str,
+) -> Result<(HeldPortableDirectory, PortableContentManifest), GuestMsiExecutionError> {
+    let (anchor, relative) = anchor.relative_to_anchor(root)?;
+    let held_root = anchor.join(relative);
     let held = HeldPortableDirectory::open_installed_payload(&held_root).map_err(failure)?;
     let mut manifest = held.manifest().clone();
     manifest.root_path.clear();
@@ -274,6 +307,33 @@ mod tests {
         assert!(Directories::require_absent_descendant(&scratch.0, r"Missing\App").is_ok());
         assert!(Directories::require_absent_descendant(&scratch.0, "Vendor").is_err());
         assert!(Directories::require_absent_descendant(&scratch.0, r"occupied-file\App").is_err());
+    }
+
+    #[test]
+    fn current_user_anchor_allows_missing_programs_but_never_an_occupied_subtree() {
+        // Inert temporary LocalAppData analogue, not a real user profile.
+        let scratch = Scratch::new();
+        let anchor = InstalledCaptureAnchor::CurrentUserPrograms(&scratch.0);
+        assert!(anchor.require_absent("Vendor").is_ok());
+        assert!(!scratch.0.join("Programs").exists());
+        assert!(anchor.require_absent(r"..\Escape").is_err());
+        fs::write(scratch.0.join("Programs"), b"not a directory").unwrap();
+        assert!(anchor.require_absent("Vendor").is_err());
+        fs::remove_file(scratch.0.join("Programs")).unwrap();
+        let source = scratch.0.join(r"Programs\Vendor");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("control.exe"), b"synthetic payload").unwrap();
+        fs::write(scratch.0.join(r"Programs\unrelated.txt"), b"not captured").unwrap();
+        assert!(anchor.require_absent("Vendor").is_err());
+        let (held, manifest) = hold_installed_payload_at(anchor, "Vendor").unwrap();
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.entries[0].relative_path, "control.exe");
+        assert!(manifest.root_path.is_empty());
+        let (payload, archive) =
+            finish_installed_capture(&held, manifest, "Vendor", &scratch.0).unwrap();
+        assert_eq!(payload.root_relative_path, "Vendor");
+        let zip = zip::ZipArchive::new(archive.duplicate_readonly_handle().unwrap()).unwrap();
+        assert_eq!(zip.len(), 1);
     }
 
     #[test]
