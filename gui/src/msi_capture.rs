@@ -1,4 +1,4 @@
-//! Reviewed machine MSI capture: reuse the normal MSI preparation and Review/Start.
+//! Reviewed MSI capture: reuse the normal MSI preparation and Review/Start.
 use crate::{
     MsiDiscoveryLocator, Phase, ResultOutcome, ResultView,
     application_assessment::{AssessmentDispatch, dispatch_with_gate},
@@ -40,6 +40,8 @@ pub struct MsiCaptureExportInputs {
     evidence_root_hash: String,
     destination_parent: PathBuf,
     destination_leaf: String,
+    #[serde(default)]
+    entry_point: Option<String>,
 }
 
 pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result<Value> {
@@ -62,13 +64,24 @@ pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result
             value["reportKind"] = json!("completedCapture");
             Ok(value)
         }
-        WsbMsiCaptureRunReport::UnsuccessfulAttempt(report) => Ok(json!({
-            "reportKind": "unsuccessfulAttempt",
-            "runId": report.run_id,
-            "outcomeRecorded": report.outcome,
-            "recordedCleanupVerified": report.recorded_cleanup_verified,
-            "diagnostic": crate::retained_assessments::reviewed_msi_diagnostic(&report),
-        })),
+        WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report) => {
+            let mut value = serde_json::to_value(report)?;
+            value["reportKind"] = json!("completedCurrentUserCapture");
+            Ok(value)
+        }
+        WsbMsiCaptureRunReport::UnsuccessfulAttempt(report) => {
+            let mut value = json!({
+                "reportKind": "unsuccessfulAttempt",
+                "runId": report.run_id,
+                "outcomeRecorded": report.outcome,
+                "recordedCleanupVerified": report.recorded_cleanup_verified,
+                "diagnostic": crate::retained_assessments::reviewed_msi_diagnostic(&report),
+            });
+            if let Some(root) = &report.current_user_capture_root_relative_path {
+                value["currentUserCaptureRootRelativePath"] = json!(root);
+            }
+            Ok(value)
+        }
     }
 }
 
@@ -84,16 +97,30 @@ pub fn export(inputs: MsiCaptureExportInputs) -> Result<Value> {
         LocalLocationKind::File,
     )?;
     let project = application_assessment::read_assessment_project(project.resolved_path())?;
-    let source = aiw_runner::export_verified_msi_captured_payload(
-        workspace.resolved_path(),
-        &inputs.run_id,
-        &project,
-        &inputs.guest_agent_sha256.to_ascii_lowercase(),
-        &inputs.receipt_sha256,
-        &inputs.evidence_root_hash,
-        &inputs.destination_parent,
-        &inputs.destination_leaf,
-    )?;
+    let source = if let Some(entry) = &inputs.entry_point {
+        aiw_runner::export_verified_current_user_msi_captured_payload(
+            workspace.resolved_path(),
+            &inputs.run_id,
+            &project,
+            &inputs.guest_agent_sha256.to_ascii_lowercase(),
+            &inputs.receipt_sha256,
+            &inputs.evidence_root_hash,
+            entry,
+            &inputs.destination_parent,
+            &inputs.destination_leaf,
+        )?
+    } else {
+        aiw_runner::export_verified_msi_captured_payload(
+            workspace.resolved_path(),
+            &inputs.run_id,
+            &project,
+            &inputs.guest_agent_sha256.to_ascii_lowercase(),
+            &inputs.receipt_sha256,
+            &inputs.evidence_root_hash,
+            &inputs.destination_parent,
+            &inputs.destination_leaf,
+        )?
+    };
     Ok(serde_json::to_value(source)?)
 }
 
@@ -123,9 +150,49 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
             )
         },
     )?;
+    run_prepared_capture(prepared, &project_path, &pin, &inputs.operator, gate)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_new_current_user(
+    source: &Path,
+    root: &str,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    if operator.trim().is_empty() {
+        bail!("Enter the operator identity.");
+    }
+    let pin = pin.to_ascii_lowercase();
+    let parent = hold("evidence folder", parent, LocalLocationKind::Directory)?;
+    let agent = hold("enrolled guest agent", agent, LocalLocationKind::File)?;
+    gate.progress("Measuring the MSI and preparing one current-user installed-file capture.");
+    let (prepared, project_path, _) = {
+        let source = hold("selected MSI", source, LocalLocationKind::File)?;
+        aiw_admin_workflow::msi_replay_package::prepare_new_current_user_capture(
+            source.resolved_path(),
+            root,
+            agent.resolved_path(),
+            &pin,
+            parent.resolved_path(),
+        )?
+    };
+    run_prepared_capture(prepared, &project_path, &pin, operator, gate)
+}
+
+fn run_prepared_capture(
+    prepared: aiw_runner::PreparedWsbArtifacts,
+    project_path: &Path,
+    pin: &str,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
     let held_project = hold(
         "generated capture project",
-        &project_path,
+        project_path,
         LocalLocationKind::File,
     )?;
     let project = application_assessment::read_assessment_project(held_project.resolved_path())?;
@@ -140,24 +207,38 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
         .as_ref()
         .ok_or_else(|| anyhow!("Prepared capture is missing."))?
         .scenario;
-    let selection = scenario
-        .reviewed_entry_point
-        .as_ref()
-        .ok_or_else(|| anyhow!("Prepared review has no measured executable."))?;
-    if !scenario.is_reviewed_capture() {
-        bail!("Prepared workflow is not a capture.");
-    }
-    let recipe = json!({
-        "schemaVersion":"aiw.dev/msi-capture-review/v0alpha1",
-        "entryPoint":selection.candidate.relative_path,
-        "sourceSelection":selection,
-        "captureRoot":scenario.capture_root_relative_path,
-        "guestAgentSha256":pin,
-        "mappings":prepared.wsb_plan.mappings,
-        "installTimeoutSeconds":scenario.install_timeout_seconds,
-        "maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,
-        "maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES,
-    });
+    let current_user = scenario.is_current_user_capture();
+    let recipe = if current_user {
+        json!({
+            "schemaVersion":"aiw.dev/msi-current-user-capture-review/v0alpha1",
+            "installerSha256":scenario.application_sha256,
+            "captureRoot":scenario.capture_root_relative_path,
+            "guestAgentSha256":pin,
+            "mappings":prepared.wsb_plan.mappings,
+            "installTimeoutSeconds":scenario.install_timeout_seconds,
+            "maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,
+            "maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES,
+        })
+    } else {
+        let selection = scenario
+            .reviewed_entry_point
+            .as_ref()
+            .ok_or_else(|| anyhow!("Prepared review has no measured executable."))?;
+        if !scenario.is_reviewed_capture() {
+            bail!("Prepared workflow is not a capture.");
+        }
+        json!({
+            "schemaVersion":"aiw.dev/msi-capture-review/v0alpha1",
+            "entryPoint":selection.candidate.relative_path,
+            "sourceSelection":selection,
+            "captureRoot":scenario.capture_root_relative_path,
+            "guestAgentSha256":pin,
+            "mappings":prepared.wsb_plan.mappings,
+            "installTimeoutSeconds":scenario.install_timeout_seconds,
+            "maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,
+            "maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES,
+        })
+    };
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
     let review = ApprovalReview {
         run_id: prepared.receipt.run_id,
@@ -166,18 +247,22 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
         recipe,
         proposed_approval: aiw_orchestrator::ApprovalRecord::for_plan(
             &prepared.run_plan,
-            inputs.operator.trim(),
+            operator.trim(),
             prepared.receipt.created_at,
         )?,
         plan: prepared.run_plan,
     };
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress("Reinstalling the measured MSI in a fresh Sandbox and capturing the reviewed directory. No application will be launched.");
+        gate.progress(if current_user {
+            "Installing the reviewed MSI as a fresh ordinary user, without elevation, and capturing the reviewed LocalAppData Programs directory. No application will be launched."
+        } else {
+            "Reinstalling the measured MSI in a fresh Sandbox and capturing the reviewed directory. No application will be launched."
+        });
         let result = aiw_runner::start_approved_windows_sandbox(
             &review.workspace,
             held_project.resolved_path(),
             &project,
-            &pin,
+            pin,
             1200,
         )?;
         let aiw_runner::WsbApprovedExecution::ImportedMsi(result) = result else {
@@ -208,15 +293,22 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
                 &review.workspace,
                 &review.run_id,
                 &project,
-                &pin,
+                pin,
             );
             match (start,report) {
-                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCapture(report))) if report.recorded_cleanup_verified=>{
-                    let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.clone(),
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCapture(report))) if !current_user && report.recorded_cleanup_verified=>{
+                    let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
                         receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
                     (Phase::Completed,ResultOutcome::Verified,"Installed files captured and cleanup verified. No application launched.".into(),
                     format!("Captured directory: {}. Selected executable: {}. Verified archive SHA-256: {}.\n\n{}",
                         report.captured_payload.root_relative_path,report.entrypoint_relative_path,report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
+                }
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report))) if current_user && report.recorded_cleanup_verified=>{
+                    let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
+                        receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
+                    (Phase::Completed,ResultOutcome::Verified,"Current-user MSI installation, captured files and cleanup verified. No application launched.".into(),
+                    format!("Captured LocalAppData Programs directory: {}. {} measured x64 executable candidate(s); choose one in Results. Verified archive SHA-256: {}.\n\n{}",
+                        report.captured_payload.root_relative_path,report.current_user_capture.candidates.len(),report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
                 }
                 (start, Ok(WsbMsiCaptureRunReport::UnsuccessfulAttempt(report))) => {
                     let diagnostic = crate::retained_assessments::reviewed_msi_diagnostic(&report)

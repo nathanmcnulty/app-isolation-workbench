@@ -204,6 +204,28 @@ under `installDiscovery.currentUser`. Machine registration is checked
 separately. It does not verify LocalAppData file placement or expose an eligible
 executable, and cannot be used to prepare a reviewed launch or replay package.
 
+### Capture installed files from a current-user MSI
+
+In **Assess a Windows installer**, choose the MSI, **Current user (no elevation)**,
+then **Capture installed files for packaging**. Enter one known new installer-created
+directory relative to the fresh ordinary user's `LocalAppData\Programs`, such as
+`Vendor\Application`. Registration-only assessment remains the default.
+
+Review the exact MSI, fresh relative root, timeout, offline scope and capture
+limits before Approval and Start. This is one fresh installation, not a prior
+machine discovery and reinstall. AIW requires the same ordinary user's unmanaged
+MSI registration, a previously absent root, bounded complete file capture,
+measured x64 executable candidates, and verified account/profile/environment
+teardown. No installed application is separately launched; Windows Installer
+component registry key paths are not treated as executable paths.
+
+Open **View capture results** or reopen the retained MSI capture in Results.
+Choose one measured executable and export the verified files to a fresh portable
+candidate. Continue with the existing portable assessment/replay and optional
+unsigned MSIX build. This does not carry prior approval or prove compatibility,
+effective isolation, installer conversion, or dependencies outside the selected
+tree (including registry, services and drivers).
+
 ### Launch a reviewed MSI entry point
 
 For the next run, use the same installer and a new scenario. Declare these

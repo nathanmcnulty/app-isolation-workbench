@@ -64,12 +64,13 @@ enum MsiPreparationKind {
     Replay,
     GuidedLaunch,
     Capture,
+    CurrentUserCapture,
 }
 
 impl MsiPreparationKind {
     fn project_leaf(self) -> Option<&'static str> {
         match self {
-            Self::NewInstall => Some(INSTALL_PROJECT),
+            Self::NewInstall | Self::CurrentUserCapture => Some(INSTALL_PROJECT),
             Self::Replay => None,
             Self::GuidedLaunch | Self::Capture => Some(LAUNCH_PROJECT),
         }
@@ -100,7 +101,7 @@ fn incomplete_preparation(
             "MSI replay preparation did not complete",
             "msiReplayPreparation",
         ),
-        MsiPreparationKind::Capture => (
+        MsiPreparationKind::Capture | MsiPreparationKind::CurrentUserCapture => (
             "AIW_MSI_CAPTURE_PREPARATION_INCOMPLETE",
             "MSI capture preparation did not complete",
             "msiCapturePreparation",
@@ -201,6 +202,35 @@ pub fn prepare_new_install(
     pin: &str,
     parent: &Path,
 ) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
+    prepare_new_install_inner(source, scope, agent, pin, parent, None)
+}
+
+/// Prepare one fresh ordinary-user MSI install and bounded installed-file capture.
+pub fn prepare_new_current_user_capture(
+    source: &Path,
+    root_relative_path: &str,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
+    prepare_new_install_inner(
+        source,
+        InstallScope::CurrentUser,
+        agent,
+        pin,
+        parent,
+        Some(root_relative_path),
+    )
+}
+
+fn prepare_new_install_inner(
+    source: &Path,
+    scope: InstallScope,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    capture_root: Option<&str>,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
     if !source
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
@@ -224,7 +254,18 @@ pub fn prepare_new_install(
         &identity.provider.sha256,
         scope,
     )?;
-    let id = format!("msi-install-{}", nonce());
+    let (id, kind) = if let Some(root) = capture_root {
+        aiw_provider_wsb::compile_current_user_msi_capture(&project, "install", root)?;
+        (
+            format!("msi-user-capture-{}", nonce()),
+            MsiPreparationKind::CurrentUserCapture,
+        )
+    } else {
+        (
+            format!("msi-install-{}", nonce()),
+            MsiPreparationKind::NewInstall,
+        )
+    };
     let prepared = stage_install(
         &id,
         &installer,
@@ -234,9 +275,9 @@ pub fn prepare_new_install(
         agent,
         pin,
         parent,
-        MsiPreparationKind::NewInstall,
+        kind,
         None,
-        None,
+        capture_root,
     )?;
     Ok((
         prepared,
@@ -304,7 +345,10 @@ fn stage_install(
         INTAKE,
         ApplicationInspectionKind::Msi,
         installer,
-        matches!(kind, MsiPreparationKind::NewInstall),
+        matches!(
+            kind,
+            MsiPreparationKind::NewInstall | MsiPreparationKind::CurrentUserCapture
+        ),
     )
     .map_err(|error| {
         retained_inputs(
@@ -312,7 +356,15 @@ fn stage_install(
             &error.to_string(),
         )
     })?;
-    let prepared = if let Some(capture_root_relative_path) = capture_root {
+    let prepared = if matches!(kind, MsiPreparationKind::CurrentUserCapture) {
+        aiw_runner::prepare_windows_sandbox_current_user_msi_capture(
+            run_id, project, guest_agent, guest_agent_sha256, evidence_parent, &now_rfc3339(),
+            aiw_runner::WsbCurrentUserMsiCapturePreparationInput {
+                import_receipt: &intake, scenario_id,
+                capture_root_relative_path: capture_root.ok_or_else(|| anyhow!("Current-user capture requires a relative root."))?,
+            },
+        )
+    } else if let Some(capture_root_relative_path) = capture_root {
         aiw_runner::prepare_windows_sandbox_msi_capture(
             run_id, project, guest_agent, guest_agent_sha256, evidence_parent, &now_rfc3339(),
             aiw_runner::WsbMsiCapturePreparationInput {

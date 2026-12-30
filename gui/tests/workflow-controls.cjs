@@ -1888,3 +1888,61 @@ test("sampled operator Results and paired comparison show separate latest proces
   assert.equal(calls.filter(call=>call.name==="compare_retained_assessments").length,2);
   assert.equal(calls.some(call=>/prepare|start|approve/i.test(call.name)),false);
 });
+
+test("direct current-user MSI capture keeps install-only default, then selects a measured candidate from retained results",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
+  let snapshot={phase:"idle"}, incomplete=false;
+  const selected={installer:"C:\\app.msi","assessment-agent":"C:\\agent.exe",workspace:"C:\\runs","package-output":"C:\\export"};
+  const exported={sourcePath:"C:\\export\\candidate",manifestSha256:manifest,entrypointRelativePath:"control.exe"};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return selected[args.kind];
+    if(name==="prepare_new_msi")return null;
+    if(name==="load_msi_capture")return {runId:"user-capture",reportKind:"completedCurrentUserCapture",
+      recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
+      discovery:{currentUser:{before:{status:"notRegistered"},after:{status:"installed"},
+        context:{userSid:"S-1-5-21-1-2-3-1001",administratorsEnabled:false},
+        installerToken:{userSid:"S-1-5-21-1-2-3-1001",isElevated:false,isAppContainer:false,integrity:{rid:8192}}}},
+      currentUserCapture:{rootAbsentBefore:true,jobEmpty:true,processSessionId:1,tokenSessionId:1,agentSessionId:1,candidateScanComplete:true,candidates:[
+        {relativePath:"control.exe",sha256:pin,architecture:"x64"},{relativePath:"other.exe",sha256:manifest,architecture:"x64"}],
+        accountCleanup:{environmentDestroyed:true,profileUnloaded:!incomplete,accountDeleted:true,errors:[]}},
+      capturedPayload:{rootRelativePath:"AIW-PerUserMsiCapture",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:42}}};
+    if(name==="export_msi_capture")return exported;
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();
+  const set=(id,value)=>{element(id).value=value;element(id).handlers.input();};
+  await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");
+  set("newMsiPin",pin);set("newMsiOperator","operator");
+  element("newMsiScope").value="currentUser";element("newMsiScope").handlers.change();
+  assert.equal(element("msiCurrentUserCaptureFields").hidden,false);
+  assert.equal(element("msiCurrentUserRootField").hidden,true);
+  await click("prepareNewMsi");
+  assert.equal(calls.find(c=>c.name==="prepare_new_msi").args.captureRootRelativePath,undefined);
+  set("msiCurrentUserTask","capture");
+  assert.equal(element("msiCurrentUserRootField").hidden,false);
+  assert.equal(element("prepareNewMsi").disabled,true);
+  set("msiCurrentUserRoot","AIW-PerUserMsiCapture");
+  assert.equal(element("prepareNewMsi").disabled,false);
+  await click("prepareNewMsi");
+  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.captureRootRelativePath,"AIW-PerUserMsiCapture");
+  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.scope,"currentUser");
+  snapshot={phase:"completed",workflowId:"user-capture-workflow",result:{outcome:"verified",runId:"user-capture",workspace:"C:\\capture",
+    msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};
+  await poll();await click("viewCaptureResults");
+  assert.equal(element("exeCaptureEntryField").hidden,false);
+  assert.match(element("msiCaptureSummary").textContent,/LocalAppData\\Programs.*same-user unmanaged MSI registration verified/);
+  await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");
+  assert.equal(element("exportMsiCapture").disabled,true);
+  set("exeCaptureEntry","control.exe");await click("exportMsiCapture");
+  assert.equal(calls.find(c=>c.name==="export_msi_capture").args.inputs.entryPoint,"control.exe");
+  await click("assessMsiCapture");
+  assert.equal(element("assessmentSource").value,exported.sourcePath);
+  assert.equal(element("portableEntry").value,exported.entrypointRelativePath);
+  incomplete=true;await click("openMsiCapture");
+  assert.equal(element("msiCaptureResult").hidden,true);
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  assert.equal(element("assessMsiCapture").hidden,true);
+  assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
+});

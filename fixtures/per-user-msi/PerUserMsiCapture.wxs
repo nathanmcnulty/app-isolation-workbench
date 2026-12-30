@@ -1,0 +1,25 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AIW Per-user MSI Capture Control" Manufacturer="AIW Test Fixtures"
+           Version="1.0.0" UpgradeCode="C06833F5-C743-4EE2-9F46-130DF56857CF"
+           Scope="perUser" Language="1033">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="CaptureFolder" Name="AIW-PerUserMsiCapture">
+          <Component Id="CapturePayload" Guid="EAAA97E2-C20D-42BB-BD6D-589EF1A6E0B8">
+            <File Id="ControlExecutable" Name="control.exe" Source="$(var.ControlExecutable)" />
+            <File Id="ControlCompanion" Name="companion.txt" Source="$(var.CompanionFile)" />
+            <RegistryValue Id="UserKeyPath" Root="HKCU"
+                           Key="Software\AiwTestFixtures\PerUserMsiCapture"
+                           Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveCaptureFolder" Directory="CaptureFolder" On="uninstall" />
+            <RemoveFolder Id="RemoveProgramsFolderIfEmpty" Directory="ProgramsFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="AIW Per-user MSI Capture Control">
+      <ComponentRef Id="CapturePayload" />
+    </Feature>
+  </Package>
+</Wix>
