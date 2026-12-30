@@ -287,6 +287,24 @@ fn execute_installed_operator_in_session(
         observation.window_observed = measured.window_observed;
         observation.exit_code = measured.exit_code;
         observation.job_empty = measured.job_empty;
+        if primary.is_some() && observation.job_empty == Some(true) {
+            // A natural exit already proves the held process object signaled.
+            // On an error/forced cleanup, independently confirm the exact
+            // held root stopped before unloading the shared user profile;
+            // don't invent a natural exit code from forced termination.
+            if observation.exit_code.is_none() {
+                if let Err(error) = application.verify_held_root_signaled() {
+                    let prior = measured
+                        .outcome
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .unwrap_or("installed execution did not report a natural exit");
+                    return Err(format!("{prior}; held installed root cleanup: {error}"));
+                }
+            }
+            *child_unsettled = false;
+        }
         if let Some(error) = measured.cleanup_error {
             return Err(match measured.outcome {
                 Ok(()) => format!("installed application owned job cleanup: {error}"),
@@ -590,7 +608,7 @@ pub fn execute_exe_install_capture(
                         },
                         &mut child_unsettled,
                     );
-                    launch_unsettled = child_unsettled && observation.job_empty != Some(true);
+                    launch_unsettled = child_unsettled;
                     used?;
                 } else {
                     execute_installed_operator(

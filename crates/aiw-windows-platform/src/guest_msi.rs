@@ -1624,7 +1624,9 @@ impl GuestProcess {
         )?;
         // Checked before resume; never infer it from an earlier setup token.
         let Some(held_token) = held_token else {
-            let cleanup = child.cleanup();
+            let cleanup = child
+                .cleanup()
+                .and_then(|()| child.verify_held_root_signaled());
             *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "missing installed primary token observation; cleanup={cleanup:?}"
@@ -1771,7 +1773,13 @@ impl GuestProcess {
         // SAFETY: retained initial thread is still suspended exactly once.
         let previous = unsafe { ResumeThread(raw_handle(&thread)) };
         if previous != 1 {
-            let cleanup = job.terminate_and_verify_empty();
+            let cleanup = job.terminate_and_verify_empty().and_then(|()| {
+                if matches!(user.mode, PrimaryLaunchMode::SameInstallerToken) {
+                    verify_suspended_process_exit(&process)
+                } else {
+                    Ok(())
+                }
+            });
             *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "Primary resume count {previous}; cleanup={cleanup:?}"
@@ -2386,6 +2394,12 @@ impl GuestProcess {
 
     pub(crate) fn cleanup(&self) -> Result<(), GuestMsiExecutionError> {
         self.job.terminate_and_verify_empty()
+    }
+    /// Job accounting can reach zero before the retained root is actually
+    /// signaled. Same-account teardown may require both facts, without
+    /// treating a forced termination as a naturally observed exit.
+    pub(crate) fn verify_held_root_signaled(&self) -> Result<(), GuestMsiExecutionError> {
+        verify_suspended_process_exit(&self.process)
     }
 
     pub(crate) fn verify_empty_after_success(&self) -> Result<(), GuestMsiExecutionError> {
