@@ -1,4 +1,4 @@
-//! Read-only snapshots of the fixed application's registry settings.
+//! Bounded read-only snapshots of reviewed application registry subtrees.
 //! Handles and metadata checks detect some drift; enumeration is not atomic.
 
 use std::collections::BTreeSet;
@@ -204,10 +204,29 @@ fn scopes() -> [RegistryScope; 4] {
     ]
 }
 
+#[derive(Clone, Copy)]
+struct CaptureLimits {
+    maximum_keys: usize,
+    maximum_values: usize,
+    maximum_path: usize,
+}
+
+const LEGACY_LIMITS: CaptureLimits = CaptureLimits {
+    maximum_keys: MAX_KEYS,
+    maximum_values: MAX_VALUES,
+    maximum_path: MAX_PATH,
+};
+const OPERATOR_LIMITS: CaptureLimits = CaptureLimits {
+    maximum_keys: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_REGISTRY_KEYS,
+    maximum_values: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_REGISTRY_VALUES,
+    maximum_path: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_METADATA_PATH,
+};
+
 struct Capture {
     snapshot: ApplicationRegistrySnapshot,
     started: Instant,
     bytes: u64,
+    limits: CaptureLimits,
 }
 
 impl Capture {
@@ -221,13 +240,13 @@ impl Capture {
 
     fn walk(&mut self, key: &Key, scope: RegistryScope, path: &str) -> Result<(), Issue> {
         self.check_time()?;
-        if self.snapshot.keys.len() >= MAX_KEYS {
+        if self.snapshot.keys.len() >= self.limits.maximum_keys {
             return Err(Issue::LimitExceeded);
         }
         reject_link(key)?;
         let before = metadata(key)?;
-        if before.subkeys as usize > MAX_KEYS
-            || before.values as usize > MAX_VALUES
+        if before.subkeys as usize > self.limits.maximum_keys
+            || before.values as usize > self.limits.maximum_values
             || before.max_subkey as usize > MAX_NAME
             || before.max_value_name as usize > MAX_NAME
             || before.max_value_len as usize > MAX_VALUE
@@ -242,7 +261,7 @@ impl Capture {
         let mut value_names = BTreeSet::new();
         for index in 0..before.values {
             self.check_time()?;
-            if self.snapshot.values.len() >= MAX_VALUES {
+            if self.snapshot.values.len() >= self.limits.maximum_values {
                 return Err(Issue::LimitExceeded);
             }
             let mut name = [0u16; MAX_NAME + 1];
@@ -318,6 +337,9 @@ impl Capture {
                 return Err(Issue::ChangedDuringRead);
             }
             let child_path = relative_child(path, &name)?;
+            if child_path.len() > self.limits.maximum_path {
+                return Err(Issue::LimitExceeded);
+            }
             let child = open(key.0, &name, scope.view)?.ok_or(Issue::ChangedDuringRead)?;
             self.walk(&child, scope, &child_path)?;
         }
@@ -333,14 +355,15 @@ impl Capture {
         &mut self,
         scope: RegistryScope,
         context: &StandardUserRuntimeContext,
+        application_subtree: &str,
     ) -> Result<bool, Issue> {
-        let (mut parent, components) = match scope.root {
-            ApplicationRegistryRoot::MachineApplication => (HKLM, vec!["Software", "Notepad++"]),
-            ApplicationRegistryRoot::UserApplication => (
-                HKU,
-                vec![context.user_sid.as_str(), "Software", "Notepad++"],
-            ),
+        let (mut parent, mut components) = match scope.root {
+            ApplicationRegistryRoot::MachineApplication => (HKLM, vec!["Software"]),
+            ApplicationRegistryRoot::UserApplication => {
+                (HKU, vec![context.user_sid.as_str(), "Software"])
+            }
         };
+        components.extend(application_subtree.split('\\'));
         // Open one component at a time so an ancestor link cannot redirect capture.
         // Keep ancestors and compare metadata even when the requested root is absent.
         let mut ancestors = Vec::new();
@@ -417,6 +440,46 @@ fn relative_child(parent: &str, name: &str) -> Result<String, Issue> {
 pub(crate) fn snapshot_fixed_notepad_registry(
     context: &StandardUserRuntimeContext,
 ) -> ApplicationRegistrySnapshot {
+    snapshot_registry_scopes(context, "Notepad++", &scopes(), LEGACY_LIMITS)
+}
+
+/// The observed roots are the actual runtime user's ordinary Software subtree
+/// in both explicitly enumerated views. This does not discover the restricted
+/// profile's redirected state or access registry stores outside this hive.
+pub(crate) fn snapshot_operator_registry(
+    context: &StandardUserRuntimeContext,
+    relative_subtree: &str,
+) -> ApplicationRegistrySnapshot {
+    snapshot_registry_scopes(
+        context,
+        relative_subtree,
+        &aiw_provider_wsb::operator_state::OPERATOR_USER_REGISTRY_SCOPES,
+        OPERATOR_LIMITS,
+    )
+}
+
+pub(crate) fn unavailable_operator_registry() -> ApplicationRegistrySnapshot {
+    ApplicationRegistrySnapshot {
+        keys: Vec::new(),
+        values: Vec::new(),
+        absent_roots: Vec::new(),
+        issues: aiw_provider_wsb::operator_state::OPERATOR_USER_REGISTRY_SCOPES
+            .into_iter()
+            .map(|scope| RegistryCaptureIssue {
+                root: scope.root,
+                view: scope.view,
+                reason: Issue::Unreadable,
+            })
+            .collect(),
+    }
+}
+
+fn snapshot_registry_scopes(
+    context: &StandardUserRuntimeContext,
+    relative_subtree: &str,
+    selected_scopes: &[RegistryScope],
+    limits: CaptureLimits,
+) -> ApplicationRegistrySnapshot {
     let mut capture = Capture {
         snapshot: ApplicationRegistrySnapshot {
             keys: vec![],
@@ -426,12 +489,15 @@ pub(crate) fn snapshot_fixed_notepad_registry(
         },
         started: Instant::now(),
         bytes: 0,
+        limits,
     };
-    for scope in scopes() {
+    for &scope in selected_scopes {
         let keys = capture.snapshot.keys.len();
         let values = capture.snapshot.values.len();
-        let result = if context.validate().is_ok() {
-            capture.scope(scope, context)
+        let result = if context.validate().is_ok()
+            && aiw_schema::valid_operator_state_relative_path(relative_subtree)
+        {
+            capture.scope(scope, context, relative_subtree)
         } else {
             Err(Issue::Unreadable)
         };
@@ -468,6 +534,44 @@ pub(crate) fn snapshot_fixed_notepad_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_registry_unknown_is_exactly_the_two_reviewed_user_views() {
+        let invalid = StandardUserRuntimeContext {
+            user_sid: "invalid".into(),
+            profile_path: String::new(),
+            roaming_app_data: String::new(),
+            local_app_data: String::new(),
+            administrators_enabled: true,
+        };
+        let expected = unavailable_operator_registry();
+        assert_eq!(
+            snapshot_operator_registry(&invalid, r"AIW-State-Control"),
+            expected
+        );
+        assert_eq!(
+            snapshot_operator_registry(&invalid, r"..\outside"),
+            expected
+        );
+        assert!(
+            expected.keys.is_empty()
+                && expected.values.is_empty()
+                && expected.absent_roots.is_empty()
+        );
+        assert_eq!(expected.issues.len(), 2);
+        assert!(expected.issues.iter().all(|issue| issue.root
+            == ApplicationRegistryRoot::UserApplication
+            && issue.reason == Issue::Unreadable));
+        aiw_provider_wsb::OperatorStatePhase {
+            filesystem: None,
+            registry: Some(expected),
+        }
+        .validate(&aiw_schema::OperatorStateScope {
+            filesystem: None,
+            registry_software_subtree: Some("AIW-State-Control".into()),
+        })
+        .expect("unknown operator views are explicitly classified");
+    }
 
     #[test]
     fn unsupported_names_and_paths_are_incomplete_not_normalized() {

@@ -28,6 +28,23 @@ pub const X86_OPERATOR_SESSION_REQUEST_SCHEMA: &str =
     "aiw.dev/portable-operator-session-request/v0alpha7";
 pub const X86_OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha7";
+pub const OPERATOR_STATE_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha5";
+pub const RESTRICTED_OPERATOR_STATE_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha6";
+pub const OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha5";
+pub const RESTRICTED_OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha6";
+
+pub fn operator_result_max_bytes(session: &CompiledOperatorSession) -> u64 {
+    if session.state_scope.is_some() {
+        1024 * 1024
+    } else {
+        64 * 1024
+    }
+}
+
 pub const OPERATOR_SESSION_REQUEST_PATH: &str = r"C:\AIW\Tools\operator-session-request.json";
 pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-result.json";
 pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
@@ -35,6 +52,13 @@ pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
 fn request_schema(session: &CompiledOperatorSession) -> &'static str {
     if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
         return X86_OPERATOR_SESSION_REQUEST_SCHEMA;
+    }
+    if session.state_scope.is_some() {
+        return if session.is_restricted() {
+            RESTRICTED_OPERATOR_STATE_SESSION_REQUEST_SCHEMA
+        } else {
+            OPERATOR_STATE_SESSION_REQUEST_SCHEMA
+        };
     }
     match (session.is_restricted(), session.operator_artifact.is_some()) {
         (false, false) => OPERATOR_SESSION_REQUEST_SCHEMA,
@@ -46,6 +70,13 @@ fn request_schema(session: &CompiledOperatorSession) -> &'static str {
 fn observation_schema(session: &CompiledOperatorSession) -> &'static str {
     if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
         return X86_OPERATOR_SESSION_OBSERVATION_SCHEMA;
+    }
+    if session.state_scope.is_some() {
+        return if session.is_restricted() {
+            RESTRICTED_OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA
+        } else {
+            OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA
+        };
     }
     match (session.is_restricted(), session.operator_artifact.is_some()) {
         (false, false) => OPERATOR_SESSION_OBSERVATION_SCHEMA,
@@ -215,12 +246,14 @@ pub struct OperatorProcessObservation {
 pub struct OperatorObservationProfile {
     pub mode: AssessmentMode,
     pub artifact_required: bool,
+    pub state_requested: bool,
 }
 impl OperatorObservationProfile {
     fn for_session(session: &CompiledOperatorSession) -> Option<Self> {
         (session.architecture == aiw_schema::ApplicationArchitecture::X86).then_some(Self {
             mode: session.mode,
             artifact_required: session.operator_artifact.is_some(),
+            state_requested: session.state_scope.is_some(),
         })
     }
 }
@@ -252,6 +285,9 @@ pub struct OperatorSessionObservation {
     /// Bounded sampled job-member evidence; omitted by historical collectors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_job_members: Option<crate::SampledJobMembers>,
+    /// Optional diagnostic snapshots only, bound to the reviewed user scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<crate::OperatorStateObservation>,
     pub error: Option<String>,
 }
 impl OperatorSessionObservation {
@@ -274,6 +310,11 @@ impl OperatorSessionObservation {
             profile_cleanup: None,
             operator_artifact: None,
             sampled_job_members: None,
+            state: request
+                .session
+                .state_scope
+                .clone()
+                .map(crate::OperatorStateObservation::new),
             error: None,
         }
     }
@@ -298,6 +339,12 @@ impl OperatorSessionObservation {
                                 self.operator_artifact.as_ref().is_some_and(|a| a.valid())
                             } else {
                                 self.operator_artifact.is_none()
+                            }) && (if profile.state_requested {
+                                self.state.as_ref().is_some_and(|state| {
+                                    state.before.is_some() && state.after.is_some()
+                                })
+                            } else {
+                                self.state.is_none()
                             }) && match profile.mode {
                                 AssessmentMode::Ordinary => {
                                     self.profile_sid.is_none() && self.profile_cleanup.is_none()
@@ -320,6 +367,16 @@ impl OperatorSessionObservation {
                 }
                 RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA => {
                     self.operator_artifact.as_ref().is_some_and(|a| a.valid())
+                        && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                        && self.profile_cleanup == Some(true)
+                }
+                OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA => {
+                    self.state.is_some()
+                        && self.operator_artifact.as_ref().is_none_or(|a| a.valid())
+                }
+                RESTRICTED_OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA => {
+                    self.state.is_some()
+                        && self.operator_artifact.as_ref().is_none_or(|a| a.valid())
                         && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
                         && self.profile_cleanup == Some(true)
                 }
@@ -354,6 +411,8 @@ impl OperatorSessionObservation {
             || self.operator_artifact.as_ref().is_some_and(|artifact| {
                 Some(artifact) != request.session.operator_artifact.as_ref() || !self.passed()
             })
+            || self.passed()
+                && self.operator_artifact.as_ref() != request.session.operator_artifact.as_ref()
             || self.agent_session_id == Some(0)
             || (self.exit_code.is_some() && !self.window_observed)
             || ((self.window_observed || self.job_empty.is_some()) && self.process.is_none())
@@ -411,6 +470,24 @@ impl OperatorSessionObservation {
                 .as_ref()
                 .ok_or("sampled job members lack an admitted root process")?;
             members.validate_for(root, request)?;
+        }
+        match (&self.state, &request.session.state_scope) {
+            (Some(state), Some(scope)) => {
+                state.validate(scope)?;
+                if self.passed() && (state.before.is_none() || state.after.is_none())
+                    || state.before.is_some()
+                        && (!self.source_staged || self.standard_context.is_none())
+                    || state.after.is_some()
+                        && (!self.window_observed
+                            || self.exit_code != Some(0)
+                            || self.job_empty != Some(true)
+                            || self.process.is_none())
+                {
+                    return Err("operator state phases lack their measured lifecycle facts".into());
+                }
+            }
+            (None, None) => {}
+            _ => return Err("operator state observation differs from reviewed scope".into()),
         }
         if !self.passed() && self.error.is_none() {
             return Err("incomplete operator observation lacks a diagnostic".into());

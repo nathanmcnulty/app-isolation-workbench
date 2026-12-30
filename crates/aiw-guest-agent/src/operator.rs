@@ -193,8 +193,9 @@ mod tests {
         };
         let hash = "a".repeat(64);
         let manifest = assessment_exe_manifest(&hash, 3);
-        for architecture in ["x64", "x86"] {
-            let project = serde_json::from_value(serde_json::json!({
+        for (architecture, state) in [("x64", false), ("x86", false), ("x64", true), ("x86", true)]
+        {
+            let mut document = serde_json::json!({
                 "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
                 "metadata":{"name":"wire-control","displayName":"Fixed decoder control","owner":"local"},
                 "application":{"type":"exe","path":"payload.exe","sha256":hash,"architecture":architecture,
@@ -209,7 +210,13 @@ mod tests {
                     {"type":"expectExitCode","value":0}]}],
                 "assertions":{"requireEffectiveBackendMatch":true,"requireTargetTokenEvidence":true,
                     "requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":true}
-            })).unwrap();
+            });
+            if state {
+                document["scenarios"][0]["steps"].as_array_mut().unwrap().insert(3, serde_json::json!({
+                    "type":"observeOperatorState", "scope":{"registrySoftwareSubtree":"AIW-X86-Decoder"}
+                }));
+            }
+            let project = serde_json::from_value(document).unwrap();
             let session = compile_operator_session(&project, "operator", &manifest).unwrap();
             let request = OperatorSessionGuestRequest::new(
                 "operator",
@@ -220,10 +227,21 @@ mod tests {
                 session,
             )
             .unwrap();
+            assert_eq!(request.session.state_scope.is_some(), state);
             if architecture == "x86" {
                 assert_eq!(
                     request.schema_version,
                     "aiw.dev/portable-operator-session-request/v0alpha7"
+                );
+            } else if state {
+                assert_eq!(
+                    request.schema_version,
+                    "aiw.dev/portable-operator-session-request/v0alpha5"
+                );
+            } else {
+                assert_eq!(
+                    request.schema_version,
+                    "aiw.dev/portable-operator-session-request/v0alpha1"
                 );
             }
             let bytes = serde_json::to_vec(&request).unwrap();

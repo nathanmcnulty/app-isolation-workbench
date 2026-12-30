@@ -56,6 +56,11 @@
           <div id="retainedAssessmentCoverage"><h4>Scope and coverage gaps</h4><ul id="retainedAssessmentGaps"></ul></div>
           <p id="retainedAssessmentNextStep"></p>
         </section>
+        <section id="portableOperatorState" class="hidden" aria-labelledby="portableOperatorStateTitle">
+          <h3 id="portableOperatorStateTitle">Observed settings changes</h3>
+          <p class="helper">Only the reviewed user-relative scopes are compared. Missing snapshots or incomplete coverage remain unknown. This is not a complete dependency inventory or an isolation verdict.</p>
+          <div id="portableOperatorStateContent"></div>
+        </section>
         <section id="portableOperatorJobSamples" class="hidden" aria-labelledby="portableOperatorJobSamplesTitle">
           <h3 id="portableOperatorJobSamplesTitle">Sampled application processes</h3>
           <p class="helper">These are sampled members of the owned application job other than the measured root. Short-lived processes and changes between samples may be missed; this is not complete descendant coverage or an isolation verdict.</p>
@@ -215,6 +220,14 @@
               <div id="comparisonCandidateJobSamples" class="sampled-job-panel"></div>
             </div>
           </section>
+          <section id="assessmentComparisonState" class="hidden">
+            <h4>Observed settings changes</h4>
+            <p class="helper">Each run shows its own reviewed before/after metadata observations. No inference about changes outside the selected user scopes.</p>
+            <div class="field-grid">
+              <div id="comparisonBaselineState"></div>
+              <div id="comparisonCandidateState"></div>
+            </div>
+          </section>
           <h4>Scope and comparison gaps</h4><ul id="assessmentComparisonGaps"></ul>
         </div>
       </section>
@@ -300,6 +313,13 @@
           <p>Open a read-only staged copy in a fresh offline Windows Sandbox as an ordinary user. Use it in the Sandbox, then close the app normally. AIW measures the window, user and exit. Optionally verify the exact bytes of one saved file.</p>
           <label class="field">Time to use the app (seconds)<input id="portableOperatorSeconds" type="number" min="30" max="600" step="1" value="300"></label>
           <label class="field">What you intend to test (optional)<input id="portableOperatorTask" maxlength="1024" placeholder="e.g. Open an example file"></label>
+          <label class="field"><span><input id="portableStateEnabled" type="checkbox"> Observe settings changes (optional)</span></label>
+          <div id="portableStateFields" class="hidden">
+            <label class="field">Observe one user folder<select id="portableStateFileRoot"><option value="">None</option><option value="localAppData">Local AppData</option><option value="roamingAppData">Roaming AppData</option></select></label>
+            <label id="portableStateFilePathField" class="field hidden">Known relative folder<input id="portableStateFilePath" maxlength="240" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+            <label class="field">Registry subtree below the same user's HKCU\Software (optional)<input id="portableStateRegistryPath" maxlength="240" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+            <p class="helper">Choose at least one known scope. AIW records bounded before/after metadata only, not file contents or registry values. Names and digests can still be sensitive; use synthetic or non-sensitive test data. Other paths and redirected AppContainer state are not observed; snapshots are not a trace or a dependency list.</p>
+          </div>
           <label class="field"><span><input id="portableArtifactEnabled" type="checkbox"> Verify a file I produce</span></label>
           <div id="portableArtifactPanel" class="hidden">
             <label class="field">Input file (optional)<div class="input-action"><input id="portableArtifactInput" readonly placeholder="No input file"><button id="choosePortableArtifactInput" type="button" class="secondary">Choose file</button><button id="clearPortableArtifactInput" type="button" class="secondary">Clear</button></div></label>

@@ -6,7 +6,10 @@ use aiw_provider_wsb::assessment::{
     self, AssessmentAssertion, AssessmentAssertionTarget, AssessmentSettings,
 };
 pub use aiw_provider_wsb::assessment::{AssessmentMode, safe_assessment_relative_path};
-pub use aiw_schema::{ApplicationArchitecture, Project};
+pub use aiw_schema::{
+    ApplicationArchitecture, OperatorStateFileRoot, OperatorStateFileScope, OperatorStateScope,
+    Project,
+};
 use aiw_schema::{
     Assertions, Candidate, CandidateConfiguration, CandidateType, EntryPoint,
     FileApplicationSource, IsolationIntent, NetworkIntent, PortableDirectoryApplicationSource,
@@ -367,6 +370,33 @@ pub fn author_operator_session_for_mode(
     mode: AssessmentMode,
     artifact: Option<aiw_schema::OperatorArtifactContract>,
 ) -> Result<Project> {
+    author_operator_session_with_state(
+        source,
+        kind,
+        manifest_sha256,
+        entry,
+        seconds,
+        task,
+        mode,
+        artifact,
+        None,
+    )
+}
+
+/// Opt-in bounded metadata-only observation is part of the authored scenario,
+/// not a separately executed command or an automatic dependency claim.
+#[allow(clippy::too_many_arguments)]
+pub fn author_operator_session_with_state(
+    source: &Path,
+    kind: PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    seconds: u32,
+    task: &str,
+    mode: AssessmentMode,
+    artifact: Option<aiw_schema::OperatorArtifactContract>,
+    state_scope: Option<OperatorStateScope>,
+) -> Result<Project> {
     let (manifest, architectures) = inspect(source, kind, ArchitectureInspection::Selected(entry))?;
     if manifest.manifest_sha256 != manifest_sha256 {
         bail!("The application changed. Inspect it again before selecting an executable.");
@@ -403,6 +433,11 @@ pub fn author_operator_session_for_mode(
             timeout_seconds: seconds,
         },
     ]);
+    if let Some(scope) = state_scope {
+        scenario
+            .steps
+            .push(ScenarioStep::ObserveOperatorState { scope });
+    }
     if let Some(contract) = artifact {
         scenario
             .steps

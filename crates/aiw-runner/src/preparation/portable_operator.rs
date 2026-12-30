@@ -331,6 +331,9 @@ pub(super) fn expected_operator_run_plan(
     if session.compiled.operator_artifact.is_some() {
         trust_deltas.push(aiw_orchestrator::PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA.into());
     }
+    if session.compiled.state_scope.is_some() {
+        trust_deltas.push(aiw_orchestrator::PORTABLE_OPERATOR_STATE_TRUST_DELTA.into());
+    }
     RunPlan::new(
         &receipt.run_id,
         &receipt.project_id,

@@ -1918,26 +1918,91 @@ test("measured x86 portable choice automatically uses interactive mode and keeps
   await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
   change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
   assert.equal(element("prepareAssessment").disabled,false);
+  assert.equal(element("portableStateFields").hidden,true);
+  element("portableStateEnabled").checked=true;element("portableStateEnabled").handlers.change();
+  change("portableStateFileRoot","localAppData");change("portableStateFilePath","Vendor\\Legacy","input");
+  assert.equal(element("prepareAssessment").disabled,false);
   await click("prepareAssessment");
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.stateScope)),{filesystem:{root:"localAppData",relativePath:"Vendor\\Legacy"}});
   assert.equal(sent.entry,"legacy.exe");
   assert.equal(sent.mode,"classicAppContainer");
   assert.equal(sent.architecture,undefined);
   snapshot={phase:"review",workflowId:"x86",review:{challengeId:"review",exactConfirmation:"approve",
-    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"legacy.exe",mode:"classicAppContainer",architecture:"x86",windowWaitSeconds:30,operatorSessionSeconds:120},operatorTask:"Use the application"}),
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"legacy.exe",mode:"classicAppContainer",architecture:"x86",windowWaitSeconds:30,operatorSessionSeconds:120,stateScope:sent.stateScope},operatorTask:"Use the application"}),
     approvalJson:JSON.stringify({trustDeltas:["exact measured x86"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Reviewed executable architecture: x86.*WOW64/);
   assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment, capture or packaging/);
+  assert.match(element("reviewExecution").textContent,/Local AppData\\Vendor\\Legacy/);
   for (const version of ["v7"]) {
     const runId="x86-"+version;
     snapshot={phase:"completed",workflowId:runId,result:{outcome:"verified",runId,workspace:"C:\\evidence\\run",liveGenericAssessment:true,portableOperatorMode:"classicAppContainer",
       reportMarkdown:JSON.stringify({schemaVersion:"aiw.dev/wsb-portable-operator-session-report/"+version,runId,requestedArchitecture:"x86",
-      observation:{process:{wow64Architecture:{processMachine:332,nativeMachine:34404}}}})}};await poll();
+      requestedStateScope:sent.stateScope,stateChanges:null,observation:{state:{before:null,after:null},process:{wow64Architecture:{processMachine:332,nativeMachine:34404}}}})}};await poll();
     assert.equal(element("result-title").textContent,"Operator session observed");
     assert.equal(element("portableOperatorRepeat").hidden,false);
     assert.equal(element("portableOperatorPackaging").hidden,true);
+    assert.equal(element("portableOperatorState").hidden,false);
     assert.equal(element("exportOperatorPackagingSource").disabled,true);
     element("portableOperatorPackageId").value="unsupported";element("portableOperatorPackageId").handlers.input();
     await click("exportOperatorPackagingSource");
   }
   assert.ok(!calls.some(c=>["save_basic_portable_check","export_operator_packaging_source","submit_approval","start_approved_workflow"].includes(c.name)));
+});
+
+test("optional portable operator state scope is default off, validated and review-bound without new execution", async () => {
+  const source="C:\\apps\\portable",pin="ab".repeat(32),agent="C:\\tools\\agent.exe",evidence="C:\\evidence";
+  let snapshot={phase:"idle"}, sent=null;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"],architectures:{"app.exe":"x64"}};
+    assert.equal(name,"prepare_portable_operator_session");
+    sent=args;snapshot={phase:"preparing",workflowId:"state-reviewed"};return null;
+  });
+  const change=(id,v,event="change")=>{element(id).value=v;element(id).handlers[event]();};
+  const click=id=>element(id).handlers.click();
+  change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
+  change("portableEntry","app.exe");change("portableMode","classicAppContainer");change("portableCheckKind","operator");
+  change("portableOperatorSeconds","120","input");change("portableOperatorTask","Use the application","input");
+  await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
+  change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
+  assert.equal(element("portableStateFields").hidden,true);
+  assert.equal(element("prepareAssessment").disabled,false);
+  element("portableStateEnabled").checked=true;element("portableStateEnabled").handlers.change();
+  assert.equal(element("portableStateFields").hidden,false);
+  assert.equal(element("prepareAssessment").disabled,true);
+  change("portableStateFileRoot","localAppData");
+  change("portableStateFilePath","..\\Other","input");
+  assert.equal(element("prepareAssessment").disabled,true);
+  change("portableStateFilePath","Vendor\\Tool","input");
+  change("portableStateRegistryPath","Vendor\\Tool","input");
+  assert.equal(element("prepareAssessment").disabled,false);
+  await click("prepareAssessment");
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.stateScope)),{filesystem:{root:"localAppData",relativePath:"Vendor\\Tool"},registrySoftwareSubtree:"Vendor\\Tool"});
+  snapshot={phase:"review",workflowId:"state-reviewed",review:{challengeId:"review",exactConfirmation:"approve hash",
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"app.exe",mode:"classicAppContainer",windowWaitSeconds:30,operatorSessionSeconds:120,stateScope:sent.stateScope},operatorTask:"Use the application"}),
+    approvalJson:JSON.stringify({trustDeltas:["exact measured metadata scope"]})}};
+  await poll();
+  assert.match(element("reviewExecution").textContent,/Local AppData\\Vendor\\Tool/);
+  assert.match(element("reviewExecution").textContent,/HKCU\\Software\\Vendor\\Tool/);
+  assert.match(element("reviewExecution").textContent,/Incomplete snapshots remain unknown/);
+  assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow","save_basic_portable_check"].includes(c.name)));
+});
+
+test("state report versions retain operator Results and repeat/package affordances",async()=>{
+  let snapshot={phase:"idle"};
+  const {element,poll}=await retainedResultsFixture(name=>{assert.equal(name,"get_state");return snapshot;});
+  for(const [version,mode] of [["v5","ordinary"],["v6","classicAppContainer"]]){
+    const runId="state-"+version;
+    const report={schemaVersion:"aiw.dev/wsb-portable-operator-session-report/"+version,runId,
+      requestedStateScope:{filesystem:{root:"localAppData",relativePath:"Vendor"}},
+      observation:{state:{before:null,after:null}},stateChanges:null};
+    snapshot={phase:"completed",workflowId:runId,result:{outcome:"verified",runId,workspace:"C:\\owned\\state-"+version,
+      liveGenericAssessment:true,portableOperatorMode:mode,reportMarkdown:JSON.stringify(report)}};
+    await poll();
+    assert.equal(element("result-title").textContent,"Operator session observed");
+    assert.equal(element("portableOperatorRepeat").hidden,false);
+    assert.equal(element("portableOperatorPackaging").hidden,false);
+    assert.equal(element("portableOperatorState").hidden,false);
+  }
 });

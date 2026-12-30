@@ -62,6 +62,8 @@
     "aiw.dev/wsb-portable-operator-session-report/v2",
     "aiw.dev/wsb-portable-operator-session-report/v3",
     "aiw.dev/wsb-portable-operator-session-report/v4",
+    "aiw.dev/wsb-portable-operator-session-report/v5",
+    "aiw.dev/wsb-portable-operator-session-report/v6",
     "aiw.dev/wsb-portable-operator-session-report/v7",
   ]);
   const sampledJobIntegrity = new Map([
@@ -155,6 +157,88 @@
       appContainerSid:token.appContainerSid, profileSid:observation.profileSid,
     } : null);
   }
+  // The backend verifies scope and derives differences from complete roots
+  // only; UI does not compare raw contents, attribute writes or infer absence.
+  function operatorStateSummary(scope, observed, changes) {
+    if (scope == null) return null;
+    const blocks = [];
+    const missing = phase => !(phase != null && typeof phase === "object");
+    const before=observed?.before, after=observed?.after;
+    const knownKinds=new Set(["added","removed","modified"]);
+    const names=(entries, name) => {
+      if (!Array.isArray(entries)) return null;
+      const result=[];
+      for (const entry of entries) {
+        if (!entry || !knownKinds.has(entry.kind)) return null;
+        const selected=name(entry);
+        if (typeof selected!=="string") return null;
+        result.push({kind:entry.kind,name:selected});
+      }
+      return result;
+    };
+    const describe=(items, noun) => {
+      const n=kind=>items.filter(x=>x.kind===kind).length;
+      return n("added")+" added, "+n("removed")+" removed, "+n("modified")+" changed "+noun+".";
+    };
+    const absent=(phase,view)=>phase?.absentRoots?.some(root=>root.root==="userApplication" && root.view===view);
+    const incomplete=(phase, view)=>phase?.issues?.some(issue=>issue.root==="userApplication" && issue.view===view);
+    if (scope.filesystem) {
+      const label = {localAppData:"Local AppData",roamingAppData:"Roaming AppData"}[scope.filesystem.root];
+      const root = scope.filesystem.relativePath;
+      if (!label || typeof root!=="string") return [{title:"State observation unavailable",summary:"Unknown or malformed reviewed scope.",details:[]}];
+      const fileState = phase => {
+        if (missing(phase?.filesystem)) return "not recorded";
+        if (phase.filesystem.rootPresent===true) return phase.filesystem.snapshot?.issues?.length?"present (incomplete)":"present";
+        if (phase.filesystem.rootPresent===false && phase.filesystem.snapshot?.issues?.length===0) return "absent";
+        return "unknown";
+      };
+      const b=fileState(before),a=fileState(after);
+      let details=[], summary="Before: "+b+". After: "+a+". ";
+      const diff=changes?.filesystem;
+      if (!diff || !Array.isArray(diff.incompleteRoots) || diff.incompleteRoots.length || !["present","absent"].includes(b) || !["present","absent"].includes(a)) {
+        summary+="File changes are incomplete or not measured; no unchanged-state claim.";
+      } else {
+        const files=names(diff.diffs,d=> (d.after??d.before)?.path);
+        if (files) {summary+=describe(files,"file metadata entries"); details=files;}
+        else summary+="File change summary unavailable.";
+      }
+      blocks.push({title:label+"\\"+root,summary,details});
+    }
+    if (scope.registrySoftwareSubtree) {
+      const title="HKCU\\Software\\"+scope.registrySoftwareSubtree;
+      const diff=changes?.registry;
+      const keys=diff && Array.isArray(diff.keyChanges)?diff.keyChanges:null;
+      const values=diff && Array.isArray(diff.valueChanges)?diff.valueChanges:null;
+      const incompleteScopes=diff && Array.isArray(diff.incompleteScopes)?diff.incompleteScopes:null;
+      for (const view of ["registry64","registry32"]) {
+        const b=before?.registry,a=after?.registry;
+        const fact=phase=>missing(phase)?"not recorded":(!Array.isArray(phase.issues)||!Array.isArray(phase.absentRoots)||!Array.isArray(phase.keys)||!Array.isArray(phase.values))?"unknown":incomplete(phase,view)?"incomplete":absent(phase,view)?"absent":"present";
+        const bf=fact(b),af=fact(a);
+        let summary="Before: "+bf+". After: "+af+". ", details=[];
+        if (!keys || !values || !incompleteScopes || !["present","absent"].includes(bf) || !["present","absent"].includes(af) ||
+            incompleteScopes.some(item=>item.root==="userApplication" && item.view===view)) summary+="Registry changes are incomplete or not measured in this view; no unchanged-state claim.";
+        else {
+          const k=names(keys.filter(d=>d.entry?.view===view),d=>d.entry?.path===""?"(selected key)":d.entry?.path);
+          const v=names(values.filter(d=>(d.after??d.before)?.view===view),d=>{
+            const item=d.after??d.before;
+            if (typeof item?.path!=="string" || typeof item.name!=="string") return null;
+            return (item.path||"(selected key)")+" : "+(item.name||"(Default)");
+          });
+          if (k&&v) {summary+=describe(k,"keys")+" "+describe(v,"value metadata entries");details=[...k.map(d=>({...d,name:"Key: "+d.name})),...v.map(d=>({...d,name:"Value: "+d.name}))];}
+          else summary+="Registry change summary unavailable.";
+        }
+        blocks.push({title:title+" ("+(view==="registry64"?"64-bit":"32-bit")+" view)",summary,details});
+      }
+    }
+    return blocks.length?blocks:[{title:"State observation unavailable",summary:"No valid reviewed scope.",details:[]}];
+  }
+  function retainedOperatorStateSummary(input, runId) {
+    if (typeof input !== "string" || !runId) return null;
+    let report;
+    try { report=JSON.parse(input); } catch (_) { return null; }
+    if (!report || report.runId!==runId || !portableOperatorReportSchemas.has(report.schemaVersion)) return null;
+    return operatorStateSummary(report.requestedStateScope,report.observation?.state,report.stateChanges);
+  }
   function assessmentComparisonFailure(run) {
     if (run?.workflowStatus !== "failed" || !run.failure) return "";
     const { step, assertionIndex, exitCode, timedOut } = run.failure;
@@ -198,7 +282,7 @@
     }
     return null;
   }
-  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary, assessmentComparisonFailure, sampledJobMembersSummary, retainedOperatorJobSummary });
+  const api = Object.freeze({ clean, reviewSummary, retainedAssessmentSummary, assessmentComparisonFailure, sampledJobMembersSummary, retainedOperatorJobSummary, operatorStateSummary, retainedOperatorStateSummary });
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AiwDisplay = api;
 }(globalThis));

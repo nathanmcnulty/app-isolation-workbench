@@ -88,9 +88,24 @@
       pick:(_button, apply) => withControls("assessmentPreparationStatus", async () => apply(await call("choose_input", {kind:"assessment-input"}))),
       changed:() => editPreparation()
     });
+    const stateFields = ["portableStateEnabled","portableStateFileRoot","portableStateFilePath","portableStateRegistryPath"];
+    const statePath = path => path.length>0 && path.length<=240 && /^[\x20-\x7e]+$/.test(path) &&
+      path.split("\\").every(part=>part && part!=="." && part!==".." && !part.startsWith(" ") && !/[<>:"/|?*]/.test(part) &&
+        !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+    const stateEnabled = () => operatorMode() && $("portableStateEnabled").checked===true;
+    const stateScope = () => {
+      if (!stateEnabled()) return null;
+      const root=value("portableStateFileRoot"), file=value("portableStateFilePath"), registry=value("portableStateRegistryPath");
+      if ((!root && !registry) || (root && (!["localAppData","roamingAppData"].includes(root) || !statePath(file))) || (registry && !statePath(registry))) return null;
+      return {...(root?{filesystem:{root,relativePath:file}}:{}),...(registry?{registrySoftwareSubtree:registry}:{})};
+    };
+    const resetState = () => {
+      $("portableStateEnabled").checked=false;
+      for (const id of stateFields.slice(1)) $(id).value="";
+    };
     const operatorReady = () => operatorSelected() &&
       /^\d+$/.test(value("portableOperatorSeconds")) && Number(value("portableOperatorSeconds")) >= 30 &&
-      Number(value("portableOperatorSeconds")) <= 600 && artifactForm.ready();
+      Number(value("portableOperatorSeconds")) <= 600 && artifactForm.ready() && (!stateEnabled() || !!stateScope());
     let observed = null;
     let previewReady = false;
     let exported = null;
@@ -149,6 +164,8 @@
       show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
       artifactForm.update(operatorMode(), disabled);
+      show("portableStateFields",stateEnabled());show("portableStateFilePathField",stateEnabled()&&!!value("portableStateFileRoot"));
+      for(const id of stateFields) $(id).disabled=disabled;
       show("savePortableCheck", !operatorMode());
       show("assessmentPreparation", previewReady || operatorSelected());
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
@@ -203,7 +220,7 @@
       show("previewAssessment", !guided());
     };
     $("assessmentIntakeMode").addEventListener("change", () => {
-      forgetDraft(); forgetInspection(); artifactForm.reset();
+      forgetDraft(); forgetInspection(); artifactForm.reset(); resetState();
       paths.source = ""; $("assessmentSource").value = "";
       visibleIntake(); updateControls();
       text("assessmentPreviewStatus", guided() ? "Choose a portable folder or standalone executable." : "Choose the project, settings, and application source.");
@@ -260,7 +277,7 @@
         paths[key] = selected;
         if (key === "source") {
           portableSource = kind === "workspace";
-          if (guided()) { forgetInspection(); forgetDraft(); artifactForm.reset(); }
+          if (guided()) { forgetInspection(); forgetDraft(); artifactForm.reset(); resetState(); }
         }
         $(input).value = clean(selected);
         reset();
@@ -324,7 +341,7 @@
     $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
     window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
       $("assessmentIntakeMode").value="portable"; visibleIntake();
-      forgetDraft(); forgetInspection(); artifactForm.reset(); paths.source=exported.sourcePath; portableSource=true;
+      forgetDraft(); forgetInspection(); artifactForm.reset(); resetState(); paths.source=exported.sourcePath; portableSource=true;
       $("assessmentSource").value=clean(paths.source);
       $("workflowView").click();
       await inspectCurrent(exported);
@@ -335,6 +352,7 @@
       updateControls();
     });
     for (const id of ["portableOperatorSeconds","portableOperatorTask"]) $(id).addEventListener("input", updateControls);
+    for (const id of stateFields) { $(id).addEventListener("input",editPreparation); $(id).addEventListener("change",editPreparation); }
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
       if (!guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;
@@ -376,7 +394,7 @@
       const accepted = operatorMode() ? await action("prepare_portable_operator_session", {
         ...common, source:paths.source, kind:portableSource?"folder":"exe", manifestSha256:observed.manifestSha256,entry:value("portableEntry"),
         seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask"),mode:value("portableMode"),
-        ...(artifact ? {artifact} : {})
+        ...(artifact ? {artifact} : {}), ...(stateScope() ? {stateScope:stateScope()} : {})
       }, "assessmentPreparationStatus") : await action("prepare_application_assessment", {
         ...paths, ...common, inputs:Object.fromEntries(fixtures.map(({ id,path })=>[id,path]))
       }, "assessmentPreparationStatus");
@@ -493,6 +511,7 @@
       show("assessmentComparisonJobSamples", false);
       renderJobSamplePanel("comparisonBaselineJobSamples", null);
       renderJobSamplePanel("comparisonCandidateJobSamples", null);
+      show("assessmentComparisonState",false); renderStateObservationPanel("comparisonBaselineState",null);renderStateObservationPanel("comparisonCandidateState",null);
     };
     const edit = () => {
       reset();
@@ -612,6 +631,13 @@
         window.AiwDisplay.sampledJobMembersSummary(comparison.baseline.sampledJobMembers, comparison.baseline.sampledJobRootContext) : null, "Ordinary baseline");
       renderJobSamplePanel("comparisonCandidateJobSamples", operatorComparison ?
         window.AiwDisplay.sampledJobMembersSummary(comparison.candidate.sampledJobMembers, comparison.candidate.sampledJobRootContext) : null, "AppContainer candidate");
+      const baselineState=operatorComparison?window.AiwDisplay.operatorStateSummary(comparison.baseline.requestedStateScope,comparison.baseline.stateObservation,comparison.baseline.stateChanges):null;
+      const candidateState=operatorComparison?window.AiwDisplay.operatorStateSummary(comparison.candidate.requestedStateScope,comparison.candidate.stateObservation,comparison.candidate.stateChanges):null;
+      show("assessmentComparisonState",!!(baselineState||candidateState));
+      if(baselineState||candidateState){
+        renderStateObservationPanel("comparisonBaselineState",baselineState??[{title:"State observation",summary:"Not requested or not recorded.",details:[]}],"Ordinary baseline");
+        renderStateObservationPanel("comparisonCandidateState",candidateState??[{title:"State observation",summary:"Not requested or not recorded.",details:[]}],"AppContainer candidate");
+      }
       show("assessmentComparisonResult", true);
       text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? comparison.measuredFileCheck ? "Comparable for the same reviewed saved-file check. Other task details are not independently measured." : "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
     }));
@@ -1269,11 +1295,27 @@
       if (session.mode !== undefined && !["ordinary","classicAppContainer"].includes(session.mode)) return null;
       const architecture=session.architecture??"x64";
       if(!["x64","x86"].includes(architecture))return null;
-      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment, capture or packaging."]:["Reviewed executable architecture: x64."];      const artifactInstructions = reviewedArtifactInstructions(session.operatorArtifact, recipe.artifactGuestRoot);
+      const architectureInstructions=architecture==="x86"?["Reviewed executable architecture: x86. Verify actual x86-on-x64 WOW64 root evidence in the guest. Interactive assessment only; no x86 unattended/basic assessment, capture or packaging."]:["Reviewed executable architecture: x64."];
+      const state = session.stateScope;
+      const stateInstructions = [];
+      if (state != null) {
+        if (!state.filesystem && !state.registrySoftwareSubtree) return null;
+        if (state.filesystem) {
+          const labels={localAppData:"Local AppData",roamingAppData:"Roaming AppData"};
+          if (!labels[state.filesystem.root] || typeof state.filesystem.relativePath!=="string" || !state.filesystem.relativePath) return null;
+          stateInstructions.push("Observe metadata before and after under the measured fresh user's "+labels[state.filesystem.root]+"\\"+state.filesystem.relativePath+".");
+        }
+        if (state.registrySoftwareSubtree) {
+          if (typeof state.registrySoftwareSubtree!=="string") return null;
+          stateInstructions.push("Observe registry metadata before and after under the measured fresh user's HKCU\\Software\\"+state.registrySoftwareSubtree+" (both user registry views).");
+        }
+        stateInstructions.push("Only the selected scopes are sampled. No file contents or raw registry values, redirected or outside paths, complete dependency inventory, or isolation verdict. Incomplete snapshots remain unknown.");
+      }
+      const artifactInstructions = reviewedArtifactInstructions(session.operatorArtifact, recipe.artifactGuestRoot);
       if (artifactInstructions == null) return null;
       return { execution:[ session.mode === "classicAppContainer" ? "Open the measured application in a fresh offline Windows Sandbox as a standard user in a Classic AppContainer (Low integrity, no capabilities). No ordinary-user fallback." : "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
         `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
-        `Operator task (requested): ${recipe.operatorTask}`, ...architectureInstructions, ...artifactInstructions,
+        `Operator task (requested): ${recipe.operatorTask}`, ...architectureInstructions, ...artifactInstructions, ...stateInstructions,
         session.operatorArtifact ? "Selected application source files and the optional input remain available in the Sandbox. AIW measures the saved file, not the remaining task details." : "Operator task is not independently measured."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),
         lifetime:"The Sandbox is temporary. Source and recorded evidence stay local; no automatic host export or isolation verdict." };
@@ -1411,6 +1453,23 @@
     container.replaceChildren(...children);
   }
 
+  function renderStateObservationPanel(id, blocks, heading=null) {
+    const container=$(id);
+    if(!blocks){container.replaceChildren();return;}
+    const make=(tag,content="")=>{const node=document.createElement(tag);node.textContent=clean(content);return node;};
+    const children=heading?[make("h5",heading)]:[];
+    for(const block of blocks){
+      children.push(make("h5",block.title),make("p",block.summary));
+      if(block.details.length){
+        const list=make("ul");
+        list.replaceChildren(...block.details.map(item=>make("li",({added:"Added",removed:"Removed",modified:"Changed"}[item.kind]??"Observed")+": "+item.name)));
+        const details=make("details");details.className="advanced";
+        details.replaceChildren(make("summary","Observed metadata changes ("+block.details.length+")"),list);
+        children.push(details);
+      }
+    }
+    container.replaceChildren(...children);
+  }
   function renderRetainedAssessment(result, workflowId) {
     const selection = state.retainedSelection;
     const matches = result && workflowId && (result.liveGenericAssessment === true ||
@@ -1423,6 +1482,8 @@
     const sample = report ? window.AiwDisplay.retainedOperatorJobSummary(report, runId) : null;
     show("portableOperatorJobSamples", !!sample);
     renderJobSamplePanel("portableOperatorJobSampleContent", sample);
+    const observedState=report?window.AiwDisplay.retainedOperatorStateSummary(report,runId):null;
+    show("portableOperatorState",!!observedState);renderStateObservationPanel("portableOperatorStateContent",observedState);
     renderedAssessment = { report, runId, visible: !!overview };
     show("retainedAssessmentOverview", !!overview);
     text("retainedAssessmentEvidence", overview?.evidence);
@@ -1457,7 +1518,7 @@
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
     let operatorReport = false;
-    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4","aiw.dev/wsb-portable-operator-session-report/v7"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
+    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4","aiw.dev/wsb-portable-operator-session-report/v5","aiw.dev/wsb-portable-operator-session-report/v6","aiw.dev/wsb-portable-operator-session-report/v7"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
     text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);

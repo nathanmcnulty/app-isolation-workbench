@@ -454,6 +454,7 @@ mod desktop {
         task: String,
         mode: service::guided_assessment::AssessmentMode,
         artifact: Option<service::operator_artifact::OperatorArtifactSelection>,
+        state_scope: Option<service::guided_assessment::OperatorStateScope>,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
@@ -467,7 +468,7 @@ mod desktop {
             workflow_name: "Portable application operator session".into(),
         };
         spawn_work(app, c, id, move || {
-            aiw_desktop::application_assessment::run_guided_portable_operator(
+            aiw_desktop::application_assessment::run_guided_portable_operator_with_state(
                 &source,
                 kind,
                 &manifest_sha256,
@@ -480,6 +481,7 @@ mod desktop {
                 &evidence_parent,
                 &operator,
                 artifact,
+                state_scope,
                 &gate,
             )
         });

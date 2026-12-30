@@ -113,6 +113,18 @@ pub struct ApplicationRegistrySnapshot {
 
 impl ApplicationRegistrySnapshot {
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_scopes(&all_scopes())
+    }
+
+    pub(crate) fn validate_scopes(&self, expected: &[RegistryScope]) -> Result<(), String> {
+        let allowed = |root, view| expected.contains(&RegistryScope { root, view });
+        if self.keys.iter().any(|e| !allowed(e.root, e.view))
+            || self.values.iter().any(|e| !allowed(e.root, e.view))
+            || self.absent_roots.iter().any(|e| !allowed(e.root, e.view))
+            || self.issues.iter().any(|e| !allowed(e.root, e.view))
+        {
+            return Err("registry snapshot contains an unreviewed scope".into());
+        }
         if self.keys.len() > MAX_KEYS || self.values.len() > MAX_VALUES {
             return Err("registry snapshot count exceeds its bound".into());
         }
@@ -207,7 +219,7 @@ impl ApplicationRegistrySnapshot {
                 return Err("duplicate registry issue".into());
             }
         }
-        for scope in all_scopes() {
+        for &scope in expected {
             let has_key = key_ids.contains(&id(scope.root, scope.view, ""));
             if absent.contains(&scope) && (has_key || issues.contains(&(scope.root, scope.view))) {
                 return Err("registry scope has contradictory status".into());
@@ -356,8 +368,16 @@ pub fn diff_registry_snapshots(
     before: &ApplicationRegistrySnapshot,
     after: &ApplicationRegistrySnapshot,
 ) -> Result<RegistrySnapshotDiff, String> {
-    before.validate()?;
-    after.validate()?;
+    diff_registry_scoped_snapshots(before, after, &all_scopes())
+}
+
+pub(crate) fn diff_registry_scoped_snapshots(
+    before: &ApplicationRegistrySnapshot,
+    after: &ApplicationRegistrySnapshot,
+    scopes: &[RegistryScope],
+) -> Result<RegistrySnapshotDiff, String> {
+    before.validate_scopes(scopes)?;
+    after.validate_scopes(scopes)?;
     let incomplete: BTreeSet<_> = before
         .issues
         .iter()
