@@ -68,27 +68,6 @@ Invoke-AiwPortableMsixCandidate @params | ConvertTo-Json -Depth 12 -Compress
     program
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn replay_identity_and_operator_parameters_are_data_only() {
-        let request = json!({
-            "package": r"C:\Replay\O'Neil & $(literal)", "manifestSha256": "a".repeat(64),
-            "executable": "bin/tool.exe", "name": "AIW.Test", "publisher": "CN=Test",
-            "version": "1.0.0.0", "output": r"C:\Output\example.msix",
-        });
-        let typed: CandidateRequest = serde_json::from_value(request.clone()).unwrap();
-        assert!(typed.package.to_string_lossy().contains("$(literal)"));
-        assert!(!fixed_program().contains("$(literal)"));
-        assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
-        assert!(fixed_program().encode_utf16().count() < 24_000);
-        let mut hostile = request;
-        hostile["script"] = json!("arbitrary program");
-        assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());
-    }
-}
-
 pub fn review(request: CandidateRequest) -> Result<Value> {
     execute(request, None)
 }
@@ -200,4 +179,25 @@ fn execute(request: CandidateRequest, approval: Option<String>) -> Result<Value>
         .revalidate()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     serde_json::from_slice(&outcome.stdout).context("Package assembler returned no valid receipt")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replay_identity_and_operator_parameters_are_data_only() {
+        let request = json!({
+            "package": r"C:\Replay\O'Neil & $(literal)", "manifestSha256": "a".repeat(64),
+            "executable": "bin/tool.exe", "name": "AIW.Test", "publisher": "CN=Test",
+            "version": "1.0.0.0", "output": r"C:\Output\example.msix",
+        });
+        let typed: CandidateRequest = serde_json::from_value(request.clone()).unwrap();
+        assert!(typed.package.to_string_lossy().contains("$(literal)"));
+        assert!(!fixed_program().contains("$(literal)"));
+        assert!(fixed_program().contains("Invoke-AiwPortableMsixCandidate @params"));
+        assert!(fixed_program().encode_utf16().count() < 24_000);
+        let mut hostile = request;
+        hostile["script"] = json!("arbitrary program");
+        assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());
+    }
 }
