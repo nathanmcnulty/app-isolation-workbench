@@ -60,7 +60,10 @@ struct GoldenProbeRequest {
     receipt_path: String,
 }
 
+mod operator;
+
 enum GuestRequest {
+    PortableOperator(Box<aiw_provider_wsb::operator_execution::OperatorSessionGuestRequest>),
     ApplicationAssessment(
         Box<aiw_provider_wsb::assessment_request::ApplicationAssessmentGuestRequest>,
     ),
@@ -310,6 +313,7 @@ fn run() -> Result<()> {
         bail!("SYSTEM collector role is limited to the versioned assessment request");
     }
     match request {
+        GuestRequest::PortableOperator(request) => operator::execute(&request),
         GuestRequest::ApplicationAssessment(request) => {
             assessment::execute(&request, cli.system_assessment)
         }
@@ -1224,6 +1228,11 @@ fn open_installer_read_held(path: &Path) -> Result<File> {
 }
 
 fn read_request(path: &Path) -> Result<GuestRequest> {
+    if operator::request_path_allowed(path) {
+        return operator::read_request(path)
+            .map(Box::new)
+            .map(GuestRequest::PortableOperator);
+    }
     if assessment::request_path_allowed(path) {
         let metadata = fs::symlink_metadata(path).context("inspect fixed assessment request")?;
         if !metadata.is_file() || metadata.file_type().is_symlink() || has_reparse_point(&metadata)

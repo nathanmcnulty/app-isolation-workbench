@@ -6,6 +6,8 @@ pub mod assessment;
 pub mod assessment_channel;
 pub mod assessment_evidence;
 pub mod assessment_observation;
+pub mod operator_execution;
+pub mod operator_session;
 
 pub mod sevenzip;
 pub use sevenzip::{SevenZipComparison, SevenZipRequest, SevenZipResult};

@@ -80,6 +80,11 @@
     ];
     let busy = false;
     const guided = () => value("assessmentIntakeMode") === "portable";
+    const operatorMode = () => guided() && value("portableCheckKind") === "operator";
+    const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry"));
+    const operatorReady = () => operatorSelected() &&
+      /^\d+$/.test(value("portableOperatorSeconds")) && Number(value("portableOperatorSeconds")) >= 30 &&
+      Number(value("portableOperatorSeconds")) <= 600;
     let observed = null;
     let previewReady = false;
     let exported = null;
@@ -96,7 +101,7 @@
     const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
       !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
     const exportReady = () => previewReady && portableSource && /^[a-f0-9]{64}$/.test(previewSemanticSha256) && !!value("assessmentPackageId") && fixtures.every(fixture => fixture.path);
-    const preparationReady = () => previewReady && !!preparation.guestAgent && !!preparation.evidenceParent &&
+    const preparationReady = () => (previewReady || operatorReady()) && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
     const readinessMessage = () => preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.";
@@ -126,8 +131,14 @@
       $("assessmentIntakeMode").disabled = disabled;
       $("inspectPortable").disabled = disabled || !guided() || !paths.source;
       $("portableEntry").disabled = disabled || !observed;
-      $("portableMode").disabled = disabled;
-      $("savePortableCheck").disabled = disabled || !guided() || !observed?.executables.includes(value("portableEntry"));
+      $("portableMode").disabled = disabled || operatorMode();
+      $("portableCheckKind").disabled = disabled;
+      $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
+      $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || !observed?.executables.includes(value("portableEntry"));
+      show("portableRunAs", !operatorMode());
+      show("portableOperatorFields", operatorMode());
+      show("savePortableCheck", !operatorMode());
+      show("assessmentPreparation", previewReady || operatorSelected());
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
       for (const fixture of fixtures) fixture.button.disabled = disabled;
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
@@ -136,7 +147,7 @@
       $("assessmentPackageId").disabled = disabled;
       $("exportAssessmentPackage").disabled = disabled || !exportReady();
       $("assessmentPackageReview").disabled = disabled || !exported;
-      show("assessmentReplayExport", previewReady && portableSource);
+      show("assessmentReplayExport", previewReady && portableSource && !operatorMode());
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
       const item = document.createElement("li");
@@ -293,14 +304,15 @@
       }));
       text("assessmentPreviewStatus", observed.executables.length ? "Select the executable you intend to assess." : "No supported executable was found. No check was created.");
     }));
-    for (const id of ["portableEntry", "portableMode"]) $(id).addEventListener("change", () => {
+    for (const id of ["portableEntry", "portableMode", "portableCheckKind"]) $(id).addEventListener("change", () => {
       forgetDraft();
-      text("assessmentPreviewStatus", "Save and preview the selected check before preparing it.");
+      text("assessmentPreviewStatus", operatorMode() ? "Choose the measured executable and how long you want to use it; then prepare for review." : "Save and preview the selected check before preparing it.");
       updateControls();
     });
+    for (const id of ["portableOperatorSeconds","portableOperatorTask"]) $(id).addEventListener("input", updateControls);
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
-      if (!guided() || !observed?.executables.includes(entry)) return;
+      if (!guided() || operatorMode() || !observed?.executables.includes(entry)) return;
       const destination = await call("choose_input", { kind: "evidence" });
       if (!destination) return;
       forgetDraft();
@@ -334,12 +346,14 @@
       preparationStatus = null;
       const previousId = state.current?.workflowId;
       text("assessmentPreparationStatus", "Preparing the assessment…");
-      if (await action("prepare_application_assessment", {
-        ...paths, ...preparation,
-        inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
-        guestAgentSha256: value("assessmentAgentSha256").toLowerCase(),
-        operator: value("assessmentOperator"),
-      }, "assessmentPreparationStatus")) {
+      const common = {...preparation, guestAgentSha256:value("assessmentAgentSha256").toLowerCase(),operator:value("assessmentOperator")};
+      const accepted = operatorMode() ? await action("prepare_portable_operator_session", {
+        ...common, source:paths.source, kind:portableSource?"folder":"exe", manifestSha256:observed.manifestSha256,entry:value("portableEntry"),
+        seconds:Number(value("portableOperatorSeconds")),task:value("portableOperatorTask")
+      }, "assessmentPreparationStatus") : await action("prepare_application_assessment", {
+        ...paths, ...common, inputs:Object.fromEntries(fixtures.map(({ id,path })=>[id,path]))
+      }, "assessmentPreparationStatus");
+      if (accepted) {
         preparationStatus = { previousId, workflowId: null };
       }
     }));
@@ -996,6 +1010,17 @@
     let recipe, approval;
     try { recipe = JSON.parse(review.recipeJson); approval = JSON.parse(review.approvalJson); } catch (_) { return null; }
     if (!Array.isArray(approval?.trustDeltas) || !approval.trustDeltas.every(delta => typeof delta === "string")) return null;
+    if (recipe?.schemaVersion === "aiw.dev/portable-operator-session-review/v0alpha1") {
+      const session=recipe.session;
+      if (!approval.trustDeltas.length || typeof session?.path!=="string" || !session.path ||
+        !Number.isSafeInteger(session.windowWaitSeconds) || !Number.isSafeInteger(session.operatorSessionSeconds) ||
+        typeof recipe.operatorTask!=="string") return null;
+      return { execution:[ "Open the measured application in a fresh offline Windows Sandbox as an ordinary user (not elevated).",
+        `Executable: ${session.path}. Wait up to ${session.windowWaitSeconds} seconds for its window; use it and close normally within ${session.operatorSessionSeconds} seconds.`,
+        `Operator task (not independently measured): ${recipe.operatorTask}`].join("\n"),
+        changes:approval.trustDeltas.join("\n\n"),
+        lifetime:"The Sandbox is temporary. Source and recorded evidence stay local; no automatic host export or isolation verdict." };
+    }
     if (recipe?.schemaVersion === "aiw.dev/msi-install-review/v0alpha1") {
       const { installScope, installTimeoutSeconds } = recipe;
       if (approval.trustDeltas.length === 0 ||
@@ -1114,7 +1139,9 @@
     const verified = result.outcome === "verified";
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
-    text("result-title", verified ? "Supported workflow verified" : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
+    let operatorReport = false;
+    try { operatorReport = JSON.parse(result.reportMarkdown)?.schemaVersion === "aiw.dev/wsb-portable-operator-session-report/v1"; } catch (_) {}
+    text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);
     text("resultRun", result.runId); text("resultWorkspace", result.workspace); text("resultEvidence", result.evidenceRoot); text("resultSummary", result.summary); text("reportMarkdown", result.reportMarkdown || "(report not included in this state)");

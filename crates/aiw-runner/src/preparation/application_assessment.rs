@@ -57,12 +57,99 @@ pub enum AssessmentIntakeReceipt {
 }
 
 impl AssessmentIntakeReceipt {
-    fn mapped_directory(&self) -> &WindowsFileIdentity {
+    pub(super) fn mapped_directory(&self) -> &WindowsFileIdentity {
         match self {
             Self::Portable(receipt) => &receipt.payload_directory,
             Self::Exe(receipt) => &receipt.source_directory,
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn validate_intake(
+    intake_receipt: &AssessmentIntakeReceipt,
+    intake_receipt_sha256: &str,
+    workspace: &WorkspaceBindingEvidence,
+    standalone_exe: bool,
+    manifest_sha256: &str,
+    entries: &[aiw_probe::PortableContentEntry],
+    total_size_bytes: u64,
+) -> Result<(), WsbPreparationError> {
+    require_hash(intake_receipt_sha256)?;
+    let intake_bytes = serde_json::to_vec(intake_receipt)
+        .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
+    let root = normalized_windows_path(&workspace.root.final_path);
+    let intake_root = format!(r"{root}\{APPLICATION_INTAKE_LEAF}");
+    let intake_valid = match intake_receipt {
+        AssessmentIntakeReceipt::Portable(intake) => {
+            !standalone_exe
+                && intake.schema_version == aiw_probe::PORTABLE_DIRECTORY_IMPORT_RECEIPT_SCHEMA
+                && intake.intake_id == APPLICATION_INTAKE_LEAF
+                && intake.source_kind == ApplicationInspectionKind::PortableDirectory
+                && intake.manifest_sha256 == manifest_sha256
+                && intake.source_manifest.manifest_sha256 == manifest_sha256
+                && intake.source_manifest.entries == entries
+                && intake.source_manifest.total_size_bytes == total_size_bytes
+                && intake.total_size_bytes == total_size_bytes
+                && intake.entries.len() == entries.len()
+                && intake.entry_count as usize == entries.len()
+                && normalized_windows_path(&intake.intake_root.final_path) == intake_root
+                && normalized_windows_path(&intake.source_directory.final_path)
+                    == format!(r"{intake_root}\source")
+                && normalized_windows_path(&intake.payload_directory.final_path)
+                    == format!(r"{intake_root}\source\payload")
+                && normalized_windows_path(&intake.receipt.final_path)
+                    == format!(r"{intake_root}\intake.json")
+        }
+        AssessmentIntakeReceipt::Exe(intake) => {
+            let manifest = assessment_exe_manifest(&intake.sha256, intake.size_bytes);
+            standalone_exe
+                && intake.schema_version == aiw_probe::APPLICATION_FILE_IMPORT_RECEIPT_SCHEMA
+                && intake.intake_id == APPLICATION_INTAKE_LEAF
+                && intake.source_kind == ApplicationInspectionKind::Exe
+                && intake.download_metadata_archive.is_none()
+                && intake.source.schema_version == aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA
+                && intake.source.only_unnamed_data_stream
+                && intake.source.link_count == 1
+                && intake.source.download_metadata.is_empty()
+                && intake.source.sha256 == intake.sha256
+                && intake.source.size_bytes == intake.size_bytes
+                && intake.payload_relative_path
+                    == format!(
+                        "source/{}",
+                        aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF
+                    )
+                && normalized_windows_path(&intake.intake_root.final_path) == intake_root
+                && normalized_windows_path(&intake.source_directory.final_path)
+                    == format!(r"{intake_root}\source")
+                && normalized_windows_path(&intake.payload.final_path)
+                    == format!(
+                        r"{intake_root}\source\{}",
+                        aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF
+                    )
+                && normalized_windows_path(&intake.receipt.final_path)
+                    == format!(r"{intake_root}\intake.json")
+                && [
+                    &intake.intake_root,
+                    &intake.source_directory,
+                    &intake.payload,
+                    &intake.receipt,
+                ]
+                .iter()
+                .all(|identity| {
+                    identity.volume_serial_number == workspace.root.volume_serial_number
+                })
+                && manifest.manifest_sha256 == manifest_sha256
+                && manifest.total_size_bytes == total_size_bytes
+                && manifest.entries == entries
+        }
+    };
+    if !intake_valid || hex::encode(Sha256::digest(intake_bytes)) != intake_receipt_sha256 {
+        return Err(WsbPreparationError::Contract(
+            "protected application intake differs from reviewed plan".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl WsbApplicationAssessment {
@@ -81,86 +168,23 @@ impl WsbApplicationAssessment {
         self.compiled
             .validate()
             .map_err(|error| WsbPreparationError::Contract(format!("{error:?}")))?;
-        require_hash(&self.intake_receipt_sha256)?;
-        let intake_bytes = serde_json::to_vec(&self.intake_receipt)
-            .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
+        validate_intake(
+            &self.intake_receipt,
+            &self.intake_receipt_sha256,
+            workspace,
+            self.compiled.is_standalone_exe(),
+            &self.compiled.portable_manifest_sha256,
+            &self.compiled.portable_entries,
+            self.compiled.portable_total_size_bytes,
+        )?;
         let root = normalized_windows_path(&workspace.root.final_path);
-        let intake_root = format!(r"{root}\{APPLICATION_INTAKE_LEAF}");
-        let intake_valid = match &self.intake_receipt {
-            AssessmentIntakeReceipt::Portable(intake) => {
-                !self.compiled.is_standalone_exe()
-                    && intake.schema_version == aiw_probe::PORTABLE_DIRECTORY_IMPORT_RECEIPT_SCHEMA
-                    && intake.intake_id == APPLICATION_INTAKE_LEAF
-                    && intake.source_kind == ApplicationInspectionKind::PortableDirectory
-                    && intake.manifest_sha256 == self.compiled.portable_manifest_sha256
-                    && intake.source_manifest.manifest_sha256
-                        == self.compiled.portable_manifest_sha256
-                    && intake.source_manifest.entries == self.compiled.portable_entries
-                    && intake.source_manifest.total_size_bytes
-                        == self.compiled.portable_total_size_bytes
-                    && intake.total_size_bytes == self.compiled.portable_total_size_bytes
-                    && intake.entries.len() == self.compiled.portable_entries.len()
-                    && intake.entry_count as usize == self.compiled.portable_entries.len()
-                    && normalized_windows_path(&intake.intake_root.final_path) == intake_root
-                    && normalized_windows_path(&intake.source_directory.final_path)
-                        == format!(r"{intake_root}\source")
-                    && normalized_windows_path(&intake.payload_directory.final_path)
-                        == format!(r"{intake_root}\source\payload")
-                    && normalized_windows_path(&intake.receipt.final_path)
-                        == format!(r"{intake_root}\intake.json")
-            }
-            AssessmentIntakeReceipt::Exe(intake) => {
-                let manifest = assessment_exe_manifest(&intake.sha256, intake.size_bytes);
-                self.compiled.is_standalone_exe()
-                    && intake.schema_version == aiw_probe::APPLICATION_FILE_IMPORT_RECEIPT_SCHEMA
-                    && intake.intake_id == APPLICATION_INTAKE_LEAF
-                    && intake.source_kind == ApplicationInspectionKind::Exe
-                    && intake.download_metadata_archive.is_none()
-                    && intake.source.schema_version == aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA
-                    && intake.source.only_unnamed_data_stream
-                    && intake.source.link_count == 1
-                    && intake.source.download_metadata.is_empty()
-                    && intake.source.sha256 == intake.sha256
-                    && intake.source.size_bytes == intake.size_bytes
-                    && intake.payload_relative_path
-                        == format!(
-                            "source/{}",
-                            aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF
-                        )
-                    && normalized_windows_path(&intake.intake_root.final_path) == intake_root
-                    && normalized_windows_path(&intake.source_directory.final_path)
-                        == format!(r"{intake_root}\source")
-                    && normalized_windows_path(&intake.payload.final_path)
-                        == format!(
-                            r"{intake_root}\source\{}",
-                            aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF
-                        )
-                    && normalized_windows_path(&intake.receipt.final_path)
-                        == format!(r"{intake_root}\intake.json")
-                    && [
-                        &intake.intake_root,
-                        &intake.source_directory,
-                        &intake.payload,
-                        &intake.receipt,
-                    ]
-                    .iter()
-                    .all(|identity| {
-                        identity.volume_serial_number == workspace.root.volume_serial_number
-                    })
-                    && manifest.manifest_sha256 == self.compiled.portable_manifest_sha256
-                    && manifest.total_size_bytes == self.compiled.portable_total_size_bytes
-                    && manifest.entries == self.compiled.portable_entries
-            }
-        };
-        if !intake_valid
-            || hex::encode(Sha256::digest(intake_bytes)) != self.intake_receipt_sha256
-            || normalized_windows_path(&self.fixtures_directory.final_path)
-                != format!(r"{root}\{APPLICATION_FIXTURES_LEAF}")
+        if normalized_windows_path(&self.fixtures_directory.final_path)
+            != format!(r"{root}\{APPLICATION_FIXTURES_LEAF}")
             || self.fixtures_directory.volume_serial_number != workspace.root.volume_serial_number
             || self.inputs.len() != self.compiled.settings.inputs.len()
         {
             return Err(WsbPreparationError::Contract(
-                "assessment protected intake or fixture root differs from its plan".into(),
+                "assessment fixture root differs from its plan".into(),
             ));
         }
         for (actual, expected) in self.inputs.iter().zip(&self.compiled.settings.inputs) {
@@ -297,14 +321,14 @@ fn native_error(error: impl std::fmt::Display) -> WsbPreparationError {
 }
 
 #[cfg(windows)]
-enum HeldAssessmentSource {
+pub(super) enum HeldAssessmentSource {
     Portable(Box<aiw_windows_platform::HeldPortableDirectory>),
     Exe(Box<aiw_windows_platform::HeldApplicationFile>),
 }
 
 #[cfg(windows)]
 impl HeldAssessmentSource {
-    fn manifest(&self) -> aiw_probe::PortableContentManifest {
+    pub(super) fn manifest(&self) -> aiw_probe::PortableContentManifest {
         match self {
             Self::Portable(source) => source.manifest().clone(),
             Self::Exe(source) => {
@@ -314,7 +338,10 @@ impl HeldAssessmentSource {
         }
     }
 
-    fn import(&self, parent: &Path) -> Result<AssessmentIntakeReceipt, WsbPreparationError> {
+    pub(super) fn import(
+        &self,
+        parent: &Path,
+    ) -> Result<AssessmentIntakeReceipt, WsbPreparationError> {
         match self {
             Self::Portable(source) => aiw_windows_platform::import_portable_directory(
                 parent,
@@ -335,7 +362,7 @@ impl HeldAssessmentSource {
         }
     }
 
-    fn revalidate(&self) -> Result<(), WsbPreparationError> {
+    pub(crate) fn revalidate(&self) -> Result<(), WsbPreparationError> {
         match self {
             Self::Portable(source) => source.revalidate().map_err(native_error),
             Self::Exe(source) => source.revalidate().map_err(native_error),
@@ -344,44 +371,13 @@ impl HeldAssessmentSource {
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_windows_sandbox_application_assessment(
-    workspace_parent: &Path,
-    run_id: &str,
+pub(super) fn open_assessment_source(
     project: &Project,
-    agent_source: &Path,
-    agent_sha256: &str,
-    created_at: &str,
-    input: ApplicationAssessmentPreparationInput<'_>,
-) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
-    prepare_assessment_with_inspector(
-        workspace_parent,
-        run_id,
-        project,
-        agent_source,
-        agent_sha256,
-        created_at,
-        input,
-        &NativePreparationProviderInspector,
-    )
-}
-
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn prepare_assessment_with_inspector(
-    workspace_parent: &Path,
-    run_id: &str,
-    project: &Project,
-    agent_source: &Path,
-    agent_sha256: &str,
-    created_at: &str,
-    input: ApplicationAssessmentPreparationInput<'_>,
-    inspector: &dyn PreparationProviderInspector,
-) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
-    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, HeldRunWorkspace};
-    validate_request_contract(run_id, project, created_at)?;
+    source: ApplicationAssessmentPreparationSource<'_>,
+) -> Result<HeldAssessmentSource, WsbPreparationError> {
     use ApplicationAssessmentPreparationSource as Source;
-    let source = match (&project.application, input.source) {
+    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory};
+    let source = match (&project.application, source) {
         (ApplicationSource::PortableDirectory(_), Source::Path(path)) => {
             HeldAssessmentSource::Portable(Box::new(
                 HeldPortableDirectory::open(path).map_err(native_error)?,
@@ -426,6 +422,47 @@ pub(super) fn prepare_assessment_with_inspector(
             ));
         }
     };
+    Ok(source)
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_windows_sandbox_application_assessment(
+    workspace_parent: &Path,
+    run_id: &str,
+    project: &Project,
+    agent_source: &Path,
+    agent_sha256: &str,
+    created_at: &str,
+    input: ApplicationAssessmentPreparationInput<'_>,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_assessment_with_inspector(
+        workspace_parent,
+        run_id,
+        project,
+        agent_source,
+        agent_sha256,
+        created_at,
+        input,
+        &NativePreparationProviderInspector,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_assessment_with_inspector(
+    workspace_parent: &Path,
+    run_id: &str,
+    project: &Project,
+    agent_source: &Path,
+    agent_sha256: &str,
+    created_at: &str,
+    input: ApplicationAssessmentPreparationInput<'_>,
+    inspector: &dyn PreparationProviderInspector,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    use aiw_windows_platform::{HeldApplicationFile, HeldRunWorkspace};
+    validate_request_contract(run_id, project, created_at)?;
+    let source = open_assessment_source(project, input.source)?;
     let compiled = aiw_provider_wsb::assessment::compile_assessment(
         project,
         input.settings,
@@ -729,18 +766,38 @@ pub(crate) struct HeldApplicationAssessmentFiles {
 }
 
 #[cfg(windows)]
-enum HeldAssessmentIntake {
+pub(crate) enum HeldAssessmentIntake {
     Portable(Box<aiw_windows_platform::HeldVerifiedPortableDirectoryImport>),
     Exe(Box<aiw_windows_platform::HeldVerifiedApplicationFileImport>),
 }
 
 #[cfg(windows)]
+impl HeldAssessmentIntake {
+    pub(crate) fn open(receipt: &AssessmentIntakeReceipt) -> Result<Self, WsbPreparationError> {
+        let intake = match receipt {
+            AssessmentIntakeReceipt::Portable(receipt) => HeldAssessmentIntake::Portable(Box::new(
+                aiw_windows_platform::open_verified_portable_directory_import(receipt)
+                    .map_err(native_error)?,
+            )),
+            AssessmentIntakeReceipt::Exe(receipt) => HeldAssessmentIntake::Exe(Box::new(
+                aiw_windows_platform::open_verified_application_file_import(receipt)
+                    .map_err(native_error)?,
+            )),
+        };
+        Ok(intake)
+    }
+    pub(crate) fn revalidate(&self) -> Result<(), WsbPreparationError> {
+        match self {
+            Self::Portable(intake) => intake.revalidate().map_err(native_error),
+            Self::Exe(intake) => intake.revalidate().map_err(native_error),
+        }
+    }
+}
+
+#[cfg(windows)]
 impl HeldApplicationAssessmentFiles {
     pub(crate) fn revalidate(&self) -> Result<(), WsbPreparationError> {
-        match &self.intake {
-            HeldAssessmentIntake::Portable(intake) => intake.revalidate().map_err(native_error)?,
-            HeldAssessmentIntake::Exe(intake) => intake.revalidate().map_err(native_error)?,
-        }
+        self.intake.revalidate()?;
         for directory in self.directories.values() {
             directory.revalidate().map_err(native_error)?;
         }
@@ -762,16 +819,7 @@ pub(crate) fn open_application_files(
         WsbPreparationError::Contract("generic application custody is absent".into())
     })?;
     assessment.validate(workspace.evidence())?;
-    let intake = match &assessment.intake_receipt {
-        AssessmentIntakeReceipt::Portable(receipt) => HeldAssessmentIntake::Portable(Box::new(
-            aiw_windows_platform::open_verified_portable_directory_import(receipt)
-                .map_err(native_error)?,
-        )),
-        AssessmentIntakeReceipt::Exe(receipt) => HeldAssessmentIntake::Exe(Box::new(
-            aiw_windows_platform::open_verified_application_file_import(receipt)
-                .map_err(native_error)?,
-        )),
-    };
+    let intake = HeldAssessmentIntake::open(&assessment.intake_receipt)?;
     let fixtures = BoundWorkspaceDirectory::reopen_protected(&assessment.fixtures_directory)
         .map_err(native_error)?;
     let mut directories = std::collections::BTreeMap::from([(String::new(), fixtures)]);
@@ -862,7 +910,10 @@ fn require_fixture_inventory(
 }
 
 #[cfg(windows)]
-fn require_exact_names(path: &Path, mut expected: Vec<String>) -> Result<(), WsbPreparationError> {
+pub(super) fn require_exact_names(
+    path: &Path,
+    mut expected: Vec<String>,
+) -> Result<(), WsbPreparationError> {
     let mut names = std::fs::read_dir(path)
         .map_err(native_error)?
         .map(|entry| {

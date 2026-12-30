@@ -3,7 +3,9 @@
 //! pipe readers, held images and journals never run in that user's process.
 mod authenticated;
 mod files;
+mod operator;
 pub(crate) use files::Directories;
+pub use operator::execute_portable_operator_session;
 mod launch_context;
 mod process;
 mod progress;

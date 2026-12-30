@@ -1,0 +1,224 @@
+//! Receipt-bound interactive operator observations. This is not the signed
+//! SYSTEM0 application-assessment transport or an application-function verdict.
+use crate::{
+    StandardUserRuntimeContext, assessment_observation::AssessmentAccountCleanup,
+    operator_session::CompiledOperatorSession,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const OPERATOR_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha1";
+pub const OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha1";
+pub const OPERATOR_SESSION_REQUEST_PATH: &str = r"C:\AIW\Tools\operator-session-request.json";
+pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-result.json";
+pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorSessionGuestRequest {
+    pub schema_version: String,
+    pub run_id: String,
+    pub sandbox_id: String,
+    pub config_sha256: String,
+    pub agent_sha256: String,
+    pub project_revision_sha256: String,
+    pub session: CompiledOperatorSession,
+    pub request_sha256: String,
+}
+impl OperatorSessionGuestRequest {
+    pub fn new(
+        run_id: &str,
+        sandbox_id: &str,
+        config_sha256: &str,
+        agent_sha256: &str,
+        project_revision_sha256: &str,
+        session: CompiledOperatorSession,
+    ) -> Result<Self, String> {
+        let mut result = Self {
+            schema_version: OPERATOR_SESSION_REQUEST_SCHEMA.into(),
+            run_id: run_id.into(),
+            sandbox_id: sandbox_id.into(),
+            config_sha256: config_sha256.into(),
+            agent_sha256: agent_sha256.into(),
+            project_revision_sha256: project_revision_sha256.into(),
+            session,
+            request_sha256: String::new(),
+        };
+        result.request_sha256 = result.hash()?;
+        result.validate()?;
+        Ok(result)
+    }
+    fn hash(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        value["requestSha256"] = serde_json::Value::String(String::new());
+        let bytes = aiw_evidence::canonical_json_bytes(&value).map_err(|e| e.to_string())?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != OPERATOR_SESSION_REQUEST_SCHEMA
+            || !valid_id(&self.run_id)
+            || !crate::is_canonical_uuid(&self.sandbox_id)
+            || ![
+                &self.config_sha256,
+                &self.agent_sha256,
+                &self.project_revision_sha256,
+                &self.request_sha256,
+            ]
+            .into_iter()
+            .all(|h| valid_hash(h))
+            || self.hash()? != self.request_sha256
+        {
+            return Err("operator session request binding differs".into());
+        }
+        self.session
+            .validate()
+            .map_err(|e| format!("operator session plan refused: {e:?}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorProcessObservation {
+    pub process_id: u32,
+    pub creation_time_100ns: String,
+    pub process_session_id: u32,
+    pub token_session_id: u32,
+    pub image_sha256: String,
+    pub image_size_bytes: u64,
+    pub token: aiw_token::TokenEvidence,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorSessionObservation {
+    pub schema_version: String,
+    pub request_sha256: String,
+    pub source_manifest_sha256: String,
+    pub semantic_sha256: String,
+    pub source_staged: bool,
+    pub agent_session_id: Option<u32>,
+    pub standard_context: Option<StandardUserRuntimeContext>,
+    pub process: Option<OperatorProcessObservation>,
+    pub window_observed: bool,
+    /// Natural root exit after observing the owned visible application window.
+    pub exit_code: Option<i32>,
+    pub job_empty: Option<bool>,
+    pub account_cleanup: AssessmentAccountCleanup,
+    pub error: Option<String>,
+}
+impl OperatorSessionObservation {
+    pub fn empty(request: &OperatorSessionGuestRequest) -> Self {
+        Self {
+            schema_version: OPERATOR_SESSION_OBSERVATION_SCHEMA.into(),
+            request_sha256: request.request_sha256.clone(),
+            source_manifest_sha256: request.session.portable_manifest_sha256.clone(),
+            semantic_sha256: request.session.semantic_sha256.clone(),
+            source_staged: false,
+            agent_session_id: None,
+            standard_context: None,
+            process: None,
+            window_observed: false,
+            exit_code: None,
+            job_empty: None,
+            account_cleanup: Default::default(),
+            error: None,
+        }
+    }
+    pub fn passed(&self) -> bool {
+        self.error.is_none()
+            && self.source_staged
+            && self.agent_session_id.is_some_and(|id| id != 0)
+            && self.standard_context.is_some()
+            && self.process.is_some()
+            && self.window_observed
+            && self.exit_code == Some(0)
+            && self.job_empty == Some(true)
+            && self.account_cleanup.environment_destroyed == Some(true)
+            && self.account_cleanup.profile_unloaded == Some(true)
+            && self.account_cleanup.account_deleted == Some(true)
+            && self.account_cleanup.errors.is_empty()
+    }
+    pub fn validate_for(&self, request: &OperatorSessionGuestRequest) -> Result<(), String> {
+        request.validate()?;
+        if self.schema_version != OPERATOR_SESSION_OBSERVATION_SCHEMA
+            || self.request_sha256 != request.request_sha256
+            || self.source_manifest_sha256 != request.session.portable_manifest_sha256
+            || self.semantic_sha256 != request.session.semantic_sha256
+            || self
+                .error
+                .as_ref()
+                .is_some_and(|e| e.is_empty() || e.len() > 2048)
+            || self.agent_session_id == Some(0)
+            || (self.exit_code.is_some() && !self.window_observed)
+            || ((self.window_observed || self.job_empty.is_some()) && self.process.is_none())
+        {
+            return Err("operator session observation binding or stage ordering differs".into());
+        }
+        if let Some(context) = &self.standard_context {
+            context.validate()?;
+        }
+        if let Some(process) = &self.process {
+            let context = self
+                .standard_context
+                .as_ref()
+                .ok_or("missing ordinary user context")?;
+            context.validate_token(&process.token)?;
+            if !self.source_staged
+                || process.process_id == 0
+                || process.process_id != process.token.process_id
+                || !process
+                    .creation_time_100ns
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .is_some_and(|v| v.to_string() == process.creation_time_100ns)
+                || Some(process.process_session_id) != self.agent_session_id
+                || process.token_session_id != process.process_session_id
+                || process.image_sha256 != request.session.sha256
+                || process.image_size_bytes != request.session.size_bytes
+            {
+                return Err(
+                    "operator target identity, lifetime, token, or interactive session differs"
+                        .into(),
+                );
+            }
+        }
+        if !self.passed() && self.error.is_none() {
+            return Err("incomplete operator observation lacks a diagnostic".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn verify_operator_session_evidence(
+    bytes: &[u8],
+    root: &str,
+    request: &OperatorSessionGuestRequest,
+    result: &OperatorSessionObservation,
+) -> Result<(), String> {
+    result.validate_for(request)?;
+    let records = crate::application_token::verified_application_records(bytes, root)?;
+    if records.len() != 1
+        || records[0].kind != OPERATOR_SESSION_EVENT
+        || records[0].source != "aiw-guest-agent"
+        || records[0].payload != serde_json::to_value(result).map_err(|e| e.to_string())?
+    {
+        return Err("operator session result differs from receipt-bound evidence".into());
+    }
+    Ok(())
+}

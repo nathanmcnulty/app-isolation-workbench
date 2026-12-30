@@ -90,8 +90,8 @@ fn apply_acl(path: &Path, sddl: &str, label: bool) -> Result<()> {
 }
 /// SetFileSecurityW does NOT propagate to preexisting children. Apply only the
 /// finite already-staged plan roster, not a recursive walk of mutable state.
-pub(super) fn grant_declared_resources(
-    plan: &CompiledAssessment,
+fn grant_app_resources(
+    entries: &[aiw_probe::PortableContentEntry],
     sid: &str,
     package: Option<&str>,
 ) -> Result<()> {
@@ -101,20 +101,37 @@ pub(super) fn grant_declared_resources(
     let read_package = package
         .map(|p| format!("(A;OICI;GRGX;;;{p})"))
         .unwrap_or_default();
-    let write_package = package
-        .map(|p| format!("(A;OICI;FA;;;{p})"))
-        .unwrap_or_default();
     let read = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;{sid}){read_package}");
-    let write = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid}){write_package}");
     set_acl(
         Path::new(ROOT),
         &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GRGX;;;{sid}){root_package}"),
         false,
     )?;
     set_acl(Path::new(APP), &read, false)?;
-    for entry in &plan.portable_entries {
+    for entry in entries {
         set_acl(&at(APP, &entry.relative_path)?, &read, false)?;
     }
+    Ok(())
+}
+pub(super) fn grant_operator_resources(
+    entries: &[aiw_probe::PortableContentEntry],
+    sid: &str,
+) -> Result<()> {
+    grant_app_resources(entries, sid, None)?;
+    let write = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
+    set_acl(Path::new(WORK), &write, false)?;
+    set_acl(Path::new(WORK), "S:(ML;OICI;NW;;;ME)", true)
+}
+pub(super) fn grant_declared_resources(
+    plan: &CompiledAssessment,
+    sid: &str,
+    package: Option<&str>,
+) -> Result<()> {
+    grant_app_resources(&plan.portable_entries, sid, package)?;
+    let write_package = package
+        .map(|p| format!("(A;OICI;FA;;;{p})"))
+        .unwrap_or_default();
+    let write = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid}){write_package}");
     let level = if package.is_some() { "LW" } else { "ME" };
     set_acl(Path::new(WORK), &write, false)?;
     set_acl(Path::new(WORK), &format!("S:(ML;OICI;NW;;;{level})"), true)?;
@@ -262,7 +279,7 @@ impl AgentHold {
 }
 /// Fresh root is created exactly once before progress/bootstrap/user setup.
 /// The collector leaf is not narrowly held until its wide-share probes finish.
-pub(super) fn initialize_collector() -> Result<Directories> {
+pub(super) fn initialize_application_root() -> Result<Directories> {
     let _parents = Directories::hold(Path::new(r"C:\AIW"))?;
     fs::create_dir(ROOT).map_err(|e| format!("fresh local assessment root: {e}"))?;
     set_acl(
@@ -271,6 +288,10 @@ pub(super) fn initialize_collector() -> Result<Directories> {
         false,
     )?;
     let root = Directories::hold(Path::new(ROOT))?;
+    Ok(root)
+}
+pub(super) fn initialize_collector() -> Result<Directories> {
+    let root = initialize_application_root()?;
     fs::create_dir(COLLECTOR).map_err(|e| format!("fresh local collector: {e}"))?;
     set_acl(
         Path::new(COLLECTOR),
@@ -392,7 +413,7 @@ pub(super) struct Staged {
     inputs: Vec<MappedFile>,
 }
 impl Staged {
-    pub(super) fn prepare(plan: &CompiledAssessment) -> Result<Self> {
+    pub(super) fn prepare_application(entries: &[aiw_probe::PortableContentEntry]) -> Result<Self> {
         let ancestors = Directories::hold(Path::new(r"C:\AIW"))?;
         // The privileged entry owns initialize_collector's fresh-root lease;
         // no alternate entry may adopt an existing root to execute applications.
@@ -407,7 +428,7 @@ impl Staged {
             Directories::hold(Path::new(WORK))?,
         ];
         let mut inputs = vec![];
-        for entry in &plan.portable_entries {
+        for entry in entries {
             let destination = at(APP, &entry.relative_path)?;
             match entry.kind {
                 PortableContentEntryKind::Directory => {
@@ -439,6 +460,16 @@ impl Staged {
                 }
             }
         }
+        Ok(Self {
+            _directories: directories,
+            inputs,
+        })
+    }
+    pub(super) fn prepare(plan: &CompiledAssessment) -> Result<Self> {
+        let Self {
+            _directories: mut directories,
+            mut inputs,
+        } = Self::prepare_application(&plan.portable_entries)?;
         for fixture in &plan.settings.inputs {
             let destination = at(WORK, &fixture.path)?;
             // Work-only parent creation; all ancestors remain held and are

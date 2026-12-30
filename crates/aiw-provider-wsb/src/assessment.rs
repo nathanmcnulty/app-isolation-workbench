@@ -334,7 +334,74 @@ pub fn compile_assessment(
     settings: &AssessmentSettings,
     manifest: &PortableContentManifest,
 ) -> Result<CompiledAssessment, Vec<AssessmentBlocker>> {
-    compile(project, settings, manifest).map_err(|error| vec![error])
+    compile(project, settings, manifest, true).map_err(|error| vec![error])
+}
+
+/// Internal source/entry validation only. The returned projection is never a
+/// CLI plan or execution authority: operator sessions have their own contract.
+pub(crate) struct OperatorIntakeFacts {
+    pub entrypoint: String,
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub arguments: Vec<String>,
+}
+
+pub(crate) fn compile_operator_intake(
+    project: &Project,
+    scenario_id: &str,
+    manifest: &PortableContentManifest,
+) -> CompileResult<OperatorIntakeFacts> {
+    let settings = AssessmentSettings {
+        schema_version: ASSESSMENT_SETTINGS_SCHEMA.into(),
+        scenario_id: scenario_id.into(),
+        candidate_id: project
+            .candidates
+            .first()
+            .map(|candidate| candidate.id.clone())
+            .unwrap_or_default(),
+        working_directory: ".".into(),
+        inputs: vec![],
+        assertions: vec![],
+        total_timeout_seconds: 300,
+        process_timeout_seconds: 300,
+        stdout_max_bytes: 1,
+        stderr_max_bytes: 1,
+        file_max_bytes: 1,
+    };
+    let projected = compile(project, &settings, manifest, false)?;
+    if projected.mode != AssessmentMode::Ordinary {
+        return reject(
+            AssessmentBlockerCode::UnsupportedCandidate,
+            "candidates",
+            "operator use requires ordinary standard user",
+        );
+    }
+    let [
+        _,
+        CompiledAssessmentStep::Launch {
+            entrypoint,
+            path,
+            sha256,
+            size_bytes,
+            arguments,
+        },
+        CompiledAssessmentStep::ExpectExitCode { value: 0, .. },
+    ] = projected.steps.as_slice()
+    else {
+        return reject(
+            AssessmentBlockerCode::UnsupportedStep,
+            "scenario.steps",
+            "invalid source/entry projection",
+        );
+    };
+    Ok(OperatorIntakeFacts {
+        entrypoint: entrypoint.clone(),
+        path: path.clone(),
+        sha256: sha256.clone(),
+        size_bytes: *size_bytes,
+        arguments: arguments.clone(),
+    })
 }
 
 /// Inventory of the normalized, single-file EXE mapping. Hash and size must
@@ -359,6 +426,7 @@ fn compile(
     project: &Project,
     settings: &AssessmentSettings,
     manifest: &PortableContentManifest,
+    require_output_assertions: bool,
 ) -> CompileResult<CompiledAssessment> {
     use AssessmentBlockerCode as B;
     if settings.schema_version != ASSESSMENT_SETTINGS_SCHEMA {
@@ -493,7 +561,7 @@ fn compile(
         || settings.file_max_bytes == 0
         || settings.file_max_bytes > 16 * MAX_CAPTURE
         || settings.inputs.len() > 64
-        || settings.assertions.is_empty()
+        || (require_output_assertions && settings.assertions.is_empty())
         || settings.assertions.len() > 128
     {
         return reject(
@@ -986,7 +1054,7 @@ impl CompiledAssessment {
             total_size_bytes: self.portable_total_size_bytes,
             manifest_sha256: self.portable_manifest_sha256.clone(),
         };
-        let expected = compile(&project, &self.settings, &manifest)?;
+        let expected = compile(&project, &self.settings, &manifest, true)?;
         if self != &expected {
             return reject(
                 B::InvalidSettings,

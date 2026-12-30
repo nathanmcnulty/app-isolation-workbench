@@ -426,6 +426,47 @@ mod desktop {
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
+    fn prepare_portable_operator_session(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        source: PathBuf,
+        kind: service::guided_assessment::PortableKind,
+        manifest_sha256: String,
+        entry: String,
+        seconds: u32,
+        task: String,
+        guest_agent: PathBuf,
+        guest_agent_sha256: String,
+        evidence_parent: PathBuf,
+        operator: String,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Portable application operator session".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::application_assessment::run_guided_portable_operator(
+                &source,
+                kind,
+                &manifest_sha256,
+                &entry,
+                seconds,
+                &task,
+                &guest_agent,
+                &guest_agent_sha256,
+                &evidence_parent,
+                &operator,
+                &gate,
+            )
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     fn prepare_application_assessment(
         app: tauri::AppHandle,
         c: State<'_, Controller>,
@@ -1504,6 +1545,14 @@ mod desktop {
         let paired_id = id.clone();
         spawn_work(app, c, id, move || {
             if kind == "genericAssessment" {
+                if let Some(result) =
+                    aiw_desktop::application_assessment::load_portable_operator_result(
+                        Path::new(&workspace),
+                        &run_id,
+                    )?
+                {
+                    return Ok(result);
+                }
                 let (run, report) =
                     aiw_desktop::retained_assessments::load_report(Path::new(&workspace), &run_id)
                         .map_err(anyhow::Error::msg)?;
@@ -1666,6 +1715,7 @@ mod desktop {
                 preview_application_assessment,
                 export_portable_replay,
                 prepare_application_assessment,
+                prepare_portable_operator_session,
                 compare_retained_assessments,
                 load_reviewed_msi_session,
                 load_msi_install_discovery,
