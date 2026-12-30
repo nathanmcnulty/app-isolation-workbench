@@ -408,8 +408,12 @@
   }
 
   function validMachineX86MsiTemplate(template) {
-    if(typeof template!=="string"||template.length>512||!/^(?:Intel)?;[0-9]+(?:,[0-9]+)*$/.test(template))return false;
-    return template.split(";")[1].split(",").every(lang=>Number(lang)<=65535&&String(Number(lang))===lang);
+    if(typeof template!=="string"||template.length>256||/[^\x00-\x7f]/.test(template))return false;
+    const fields=template.split(";");
+    if(fields.length!==2)return false;
+    const [platform,languages]=fields;
+    if(platform!==""&&platform.replace(/ +$/g,"")!=="Intel")return false;
+    return languages===""||languages.split(",").every(lang=>/^[0-9]+$/.test(lang)&&Number(lang)<=65535&&String(Number(lang))===lang);
   }
   function setupNewMsi() {
     const paths = {};

@@ -1982,11 +1982,18 @@ test("direct machine x86 MSI capture reviews declared platform and exact new sub
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",scope,captureRootRelativePath:root});
   snapshot={phase:"review",workflowId:"x86-capture",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/msi-machine-x86-capture-review/v0alpha1",capture:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:template},installerSha256:pin,guestAgentSha256:pin,installTimeoutSeconds:300,maxEntries:2048,maxBytes:268435456}),approvalJson:JSON.stringify({trustDeltas:["Reviewed exact machine x86 capture"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/MSI package declares x86 \(Intel\)/);assert.match(element("reviewExecution").textContent,/Program Files \(x86\)\\Vendor/);assert.match(element("reviewExecution").textContent,/fixed elevated x64 Windows Installer/);
+  const validTemplates=["Intel;1033","Intel ;1033,2046","Intel;",";",";0","Intel  ;65535","Intel"+" ".repeat(250)+";"];
+  for(const [index,raw] of validTemplates.entries()){
+    const recipe=JSON.parse(snapshot.review.recipeJson);recipe.capture.packageTemplate=raw;
+    snapshot={...snapshot,workflowId:"template-review-"+index,review:{...snapshot.review,challengeId:"template-"+index,recipeJson:JSON.stringify(recipe)}};await poll();
+    assert.match(element("reviewExecution").textContent,/MSI package declares x86 \(Intel\)/,raw);
+  }
   snapshot={phase:"completed",workflowId:"x86-capture",result:{outcome:"verified",runId:"x86-capture",workspace:"C:\\capture",msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
-  for(const badTemplate of ["x64;1033","Intel;0001","Intel;65536",""]) { template=badTemplate;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true); }
+  for(const badTemplate of ["x64;1033","Intel;0001","Intel;65536","","Intel","Intel;;1033","Intel;1033,","Intel; 1033","Intel;1033,2046 "," Intel;1033"," ;1033","Intel`t;1033","Intel;é","Intel"+" ".repeat(251)+";"]) { template=badTemplate;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true); }
   template="Intel;1033";clientArchitecture="x86";await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);
   clientArchitecture="x64";goodJob=false;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);
-  goodJob=true;template=";1033";await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,false);
+  goodJob=true;for(const raw of validTemplates){template=raw;await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,false,raw);assert.equal(element("exeInstalledOperatorPanel").hidden,true);}
+  template=";1033";await click("viewCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,false);
   assert.match(element("msiCaptureSummary").textContent,/MSI package declares x86 .* actual fixed native x64 elevated Windows Installer client.*1 measured x86, 1 measured x64/);assert.equal(element("exeInstalledOperatorPanel").hidden,true);
   assert.match(element("exeCaptureEntry").children[0].textContent,/control\.exe \(x86\)/);
   await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");assert.equal(element("exportMsiCapture").disabled,true);set("exeCaptureEntry","helper.exe");assert.equal(element("exeInstalledOperatorPanel").hidden,true);set("exeCaptureEntry",entry);
