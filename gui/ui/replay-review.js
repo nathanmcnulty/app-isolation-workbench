@@ -105,7 +105,7 @@
     $("savedMsixReceiptsPath").textContent = source ? clean("Receipts: " + source) : "";
     originalUnsigned.value = pair?.buildReceipt.path || "";
     signedCopy.value = "";
-    signedStatus.textContent = pair ? x86Receipt()?"x86 receipts ready. Choose a separately signed copy. No signature has been verified. Packaged runtime testing remains unavailable for x86.":"Receipts ready. Choose a separately signed copy. No signature has been verified." : "Build an unsigned candidate or open its saved receipts to begin.";
+    signedStatus.textContent = pair ? x86Receipt()?"x86 receipts ready. Choose a separately signed copy. No signature or packaged runtime has been verified.":"Receipts ready. Choose a separately signed copy. No signature has been verified." : "Build an unsigned candidate or open its saved receipts to begin.";
     $("saveBuiltMsixReceipts").classList.toggle("hidden", true);
     updateControls();
   }
@@ -167,7 +167,7 @@
     }));
     if (paths.length) {
       msixReview = review;
-      $("msixArchitecture").textContent = review.packagingOnly ? "Measured x86 executable. This source is for packaging only, not executable replay. Separately signed copies can be verified; packaged runtime testing remains unavailable."  : "";
+      $("msixArchitecture").textContent = review.packagingOnly ? "Measured x86 executable. This source is for packaging only, not executable replay. Verify a separately signed copy and test it on a disposable x64 Windows PC later."  : "";
       $("msixBridge").classList.toggle("hidden", false);
       $("msixBridge").open = openMsix;
     }
@@ -205,17 +205,13 @@
     $("loadMsixReceipts").disabled = busy || !invoke;
     for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts"]) $(id).disabled = !receiptPair || busy || !invoke;
     for (const id of ["chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || busy || !invoke;
-    $("signedMsixVerificationFields").classList.toggle("hidden", false);
-    $("verifySignedMsix").classList.toggle("hidden", false);
-    $("signedMsixTestControls").classList.toggle("hidden", x86Receipt());
-    $("signedMsixRuntimeLimitation").classList.toggle("hidden", !x86Receipt());
     $("verifySignedMsix").disabled = !receiptPair || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
-    workerId.disabled = msixTestMode.disabled = !signedProof || x86Receipt() || busy || !invoke;
+    workerId.disabled = msixTestMode.disabled = !signedProof || busy || !invoke;
     const operatorMode = msixTestMode.value === "operator";
     $("msixTestOperatorFields").classList.toggle("hidden", !operatorMode);
     msixTestOperatorSeconds.disabled = msixTestOperatorTask.disabled = workerId.disabled || !operatorMode;
     artifactForm.update(operatorMode, workerId.disabled);
-    $("prepareMsixTestPackage").disabled = !signedProof || x86Receipt() || busy || !invoke ||
+    $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim()) ||
       requestedMsixOperatorUse() === undefined || !artifactForm.ready();
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
@@ -355,7 +351,7 @@
         $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
         $("msixReceipt").classList.toggle("hidden", false);
         $("saveBuiltMsixReceipts").classList.toggle("hidden", false);
-        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file." + (approved.review.plan.architecture==="x86"?" x86 unsigned candidate; a separately signed copy can be verified, but packaged runtime testing is not supported.":" Installation and isolation are not tested.");
+        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file." + (approved.review.plan.architecture==="x86"?" x86 unsigned candidate; signature, installation and runtime are not yet verified.":" Installation and isolation are not tested.");
       } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
     });
   });
@@ -417,7 +413,7 @@
   msixTestOperatorSeconds.addEventListener("input", testSelectionChanged);
   msixTestOperatorTask.addEventListener("input", testSelectionChanged);
   $("prepareMsixTestPackage").addEventListener("click", () => {
-    if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || x86Receipt() || busy || !invoke) return;
+    if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || busy || !invoke) return;
     const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
     const target = workerId.value.trim().toLowerCase();
     const expectedSignedSha256 = signedProof.signedSha256;
@@ -437,10 +433,10 @@
               checkedFile?.output?.leaf !== artifact.outputLeaf || !!checkedFile.input !== !!artifact.input ||
               handoff.operatorArtifactDataSubpath !== "LocalState\\AIW\\Scenario") ||
             handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
-            handoff.fullTrust !== request.receipts.review.plan.fullTrust || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
+            handoff.fullTrust !== request.receipts.review.plan.fullTrust || (handoff.architecture??"x64") !== (request.receipts.review.plan.architecture??"x64") || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
           throw new Error("No matching test package receipt returned. Inspect the selected output.");
         }
-        $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + (handoff.fullTrust ? "Full-trust MSIX" : "AppContainer") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
+        $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + (handoff.fullTrust ? "Full-trust MSIX" : "AppContainer") + (handoff.architecture==="x86"?" · Requested architecture: x86":"") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
         $("msixTestPackageTask").textContent = operatorUse ? clean("Use it myself: " + operatorUse.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + operatorUse.task + ". Close normally.") : "Basic open and close.";
         if (checkedFile) {
           const input = checkedFile.input ? "Open " + checkedFile.input.leaf + ". " : "";
@@ -483,12 +479,23 @@
         if (!request || !result || result.requestSha256 !== report.requestSha256 ||
             result.planSha256 !== request.planSha256 || result.signedSha256 !== request.signedSha256 ||
             !["passed", "failed", "inconclusive", "incomplete"].includes(result.status)) throw new Error("No matching retained report returned.");
+        const architecture=request.architecture??"x64";
+        if (!["x64","x86"].includes(architecture)) throw new Error("Retained package architecture is unsupported.");
+        const wow64=result.activation?.observation?.wow64Architecture;
+        const windowWow64=result.activation?.windowWow64Architecture;
+        const expectedWow64=pair=>pair?.processMachine===332&&pair?.nativeMachine===34404;
+        if (architecture==="x86" && result.status==="passed" && (!expectedWow64(wow64) || (request.operatorUse && !expectedWow64(windowWow64))))
+          throw new Error("Passed x86 report lacks matching measured WOW64 root evidence.");
+        if (architecture==="x64" && (wow64!=null || windowWow64!=null)) throw new Error("x64 report carries an unexpected WOW64 observation.");
+        const wow64Text=pair=>expectedWow64(pair)?"x86 on AMD64 (WOW64)":pair?"Unexpected machine pair":"Unobserved";
+        const architectureText=architecture==="x86"?
+          " · Requested architecture: x86 · Observed root architecture: "+wow64Text(wow64)+(request.operatorUse?" · At visible window: "+wow64Text(windowWow64):""):"";
         const status = {passed:"Passed",failed:"Failed",inconclusive:"Inconclusive",incomplete:"Incomplete"}[result.status];
         const intended = request.fullTrust ? "Full-trust MSIX" : "AppContainer";
         const observed = report.legacyRootModeFromToken ? "Non-AppContainer (recorded legacy token)" :
           {appContainer:"AppContainer",nonAppContainer:"Non-AppContainer"}[result.activation?.observedRootTokenMode] || "Unobserved";
         $("msixTestResultSummary").textContent = clean(request.packageName + " · Recorded test: " + status);
-        $("msixTestResultMode").textContent = clean("Requested: " + intended + " · Root token: " + observed + " · Test PC: " +
+        $("msixTestResultMode").textContent = clean("Requested: " + intended + architectureText + " · Root token: " + observed + " · Test PC: " +
           (result.observedWorkerUuid || (report.legacyWorkerIdUnobserved ? "Legacy fixed worker; not separately observed" : "Not separately observed")));
         $("msixTestResultExit").textContent = clean("Installation: " + (result.installation?.status || "Unobserved") + " · Activation: " + (result.activation?.status || "Unobserved") + " · Exit: " +
           (result.activation?.exitCode ?? "Unobserved") + " · " + (result.activation?.deadlineExceeded === true ? "Timed out" : result.activation?.deadlineExceeded === false ? "Within recorded deadline" : "Deadline unobserved"));
@@ -619,7 +626,7 @@
       }
       pin.value = review.packageManifestSha256;
       $("replayReviewDetails").textContent = clean(JSON.stringify(review, null, 2));
-      status.textContent = packagingOnly()?"Packaging source verified. No executable replay is supported. A separately signed copy can be verified; packaged runtime testing remains unavailable.":baseline.value ? "Both packages verified." : "Candidate package verified.";
+      status.textContent = packagingOnly()?"Packaging source verified. No executable replay is supported. Signed-copy verification and runtime testing are separate operations on the assembled package.":baseline.value ? "Both packages verified." : "Candidate package verified.";
       result.classList.toggle("hidden", false);
     });
   }

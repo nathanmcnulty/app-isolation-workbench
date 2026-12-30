@@ -535,6 +535,17 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
                 return Err("Worker returned an unbound lifecycle result".into());
             }
         }
+        // The new explicit x86 architecture cannot earn a passed basic or
+        // operator result without the shared measured architecture checks.
+        // Artifact results already use this same predicate when publishing.
+        if request.architecture == "x86"
+            && request.operator_artifact.is_none()
+            && result["status"] == "passed"
+            && !aiw_probe::signed_msix_recorded_pass_matches(&request, &result)
+        {
+            result["status"] = json!("failed");
+            result["error"] = json!("Worker returned an inconsistent x86 lifecycle result");
+        }
         if let Some(owned) = candidate.take() {
             published = settle_operator_artifact(&request_location, &request, &mut result, owned)?;
             if let Some(output) = &published {
@@ -743,37 +754,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn archive_intent_and_owned_exit_regressions() {
-        let script = format!(
-            "{}\n{}\n{}\n{}",
-            worker_fragment(include_str!("../../../scripts/portable-msix-manifest.ps1")),
-            worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
-            worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
-            worker_fragment(include_str!(
-                "msix_worker/tests/signed-candidate-lifecycle.ps1"
-            ))
-        );
-        let mut command = std::process::Command::new(crate::powershell::test_executable());
-        command.args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &script,
-        ]);
-        let output = crate::powershell::inert_test_output(&mut command).unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn signed_candidate_native_artifact_regressions() {
+    fn inert_worker_fixture(name: &str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/msix_worker/tests/signed-candidate-artifact.ps1");
+            .join("src/msix_worker/tests")
+            .join(name);
         let mut command = std::process::Command::new(crate::powershell::test_executable());
         command
             .args(["-NoProfile", "-NonInteractive", "-File"])
@@ -785,6 +769,21 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn archive_intent_and_owned_exit_regressions() {
+        inert_worker_fixture("signed-candidate-lifecycle.ps1");
+    }
+
+    #[test]
+    fn signed_candidate_x86_held_architecture_regressions() {
+        inert_worker_fixture("signed-candidate-x86.ps1");
+    }
+
+    #[test]
+    fn signed_candidate_native_artifact_regressions() {
+        inert_worker_fixture("signed-candidate-artifact.ps1");
     }
 
     #[test]

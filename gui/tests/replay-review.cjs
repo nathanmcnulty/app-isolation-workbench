@@ -642,7 +642,7 @@ test("the desktop registers pinned replay preparation for the administrator wind
   }
 });
 
-test("x86 packaging-only source builds unsigned and verifies a signed copy without replay or packaged runtime", async()=>{
+test("x86 packaging-only source builds unsigned, then uses separate signed-copy and receipt-bound lifecycle without replay", async()=>{
   const elements=new Map();
   const element=id=>{
     if(!elements.has(id)) elements.set(id,{value:"",textContent:"",hidden:false,disabled:false,open:false,handlers:{},
@@ -654,6 +654,8 @@ test("x86 packaging-only source builds unsigned and verifies a signed copy witho
   const click=id=>element(id).handlers.click();
   const pin="a".repeat(64), source="C:\\packages\\legacy", output="C:\\out\\legacy.msix";
   let architecture="x86",packagingOnly=true,returnedArchitecture="x64",savedPair=null,selection=output;
+  const worker="12345678-1234-4321-8765-012345abcdef",folder="C:\\out\\x86-test",signed="C:\\trusted\\signed.msix",reportPath="C:\\out\\returned.json";
+  let retainedMode=null, handoffArch="x86", runtimeStatus="passed", rootPair={processMachine:332,nativeMachine:34404}, windowPair=rootPair;
   const calls=[];
   const context={document:{getElementById:element,createElement:tag=>({tag})},
     window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,AiwReplayHandoff:handoff,AiwPortableMsix:msix,
@@ -672,10 +674,26 @@ test("x86 packaging-only source builds unsigned and verifies a signed copy witho
         if(name==="load_portable_msix_receipts")return savedPair;
         if(name==="verify_signed_portable_msix"){
           assert.equal(args.request.receipts.review.plan.architecture,"x86");
-          assert.equal(args.request.signedCopy,"C:\\trusted\\signed.msix");
+          assert.equal(args.request.signedCopy,signed);
           return {status:"verified signed candidate",verified:true,planSha256:"b".repeat(64),unsignedSha256:"c".repeat(64),contentSha256:"d".repeat(64),signedSha256:"e".repeat(64),packageName:"Example.Legacy",publisher:"CN=Lab Admin",version:"1.0.0.0"};
         }
-        throw new Error("Unexpected executable replay or worker route "+name);
+        if(name==="export_signed_msix_test"){
+          assert.equal(args.request.receipts.review.plan.architecture,"x86");
+          assert.equal(args.workerId,worker);
+          assert.equal(args.expectedSignedSha256,"e".repeat(64));
+          retainedMode=args.operatorUse;
+          return {folder,requestSha256:"f".repeat(64),signedSha256:"e".repeat(64),workerId:worker,packageName:"Example.Legacy",fullTrust:true,architecture:handoffArch,operatorUse:retainedMode};
+        }
+        if(name==="open_signed_msix_test_report"){
+          assert.equal(args.folder,folder);assert.equal(args.result,reportPath);
+          return {requestSha256:"f".repeat(64),request:{planSha256:"b".repeat(64),signedSha256:"e".repeat(64),packageName:"Example.Legacy",
+              fullTrust:true,architecture:"x86",operatorUse:retainedMode},
+            result:{requestSha256:"f".repeat(64),planSha256:"b".repeat(64),signedSha256:"e".repeat(64),status:runtimeStatus,
+              observedWorkerUuid:worker,activation:{status:"runtimeObserved",observedRootTokenMode:"nonAppContainer",
+                observation:{wow64Architecture:rootPair},windowWow64Architecture:retainedMode?windowPair:undefined,operatorWindowObserved:!!retainedMode},
+              cleanup:{registrationAbsent:true},error:runtimeStatus==="failed"?"Root architecture unobserved":null}};
+        }
+        throw new Error("Unexpected executable replay route "+name);
       }}}}};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"),"utf8"),context);
   await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin,openMsix:true});
@@ -707,19 +725,40 @@ test("x86 packaging-only source builds unsigned and verifies a signed copy witho
   selection="C:\\trusted\\x86.json";await click("loadMsixReceipts");
   assert.match(element("signedMsixStatus").textContent,/x86 receipts ready/);
   assert.equal(element("saveRetainedMsixReceipts").disabled,false);
-  selection="C:\\trusted\\signed.msix";await click("chooseSignedMsixCopy");
+  selection=signed;await click("chooseSignedMsixCopy");
   assert.equal(element("verifySignedMsix").disabled,false);
   await click("verifySignedMsix");
   assert.match(element("signedMsixProofSummary").textContent,/Reviewed architecture: x86/);
   assert.match(element("signedMsixStatus").textContent,/Installation and isolation are not tested/);
-  assert.equal(element("signedMsixRuntimeLimitation").hidden,false);
-  assert.equal(element("signedMsixTestControls").hidden,true);
-  element("msixTestWorkerId").value="12345678-1234-4321-8765-012345abcdef";element("msixTestWorkerId").handlers.input();
-  assert.equal(element("prepareMsixTestPackage").disabled,true);
-  await click("prepareMsixTestPackage");
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  set("msixTestWorkerId",worker);
+  set("msixTestMode","operator","change");set("msixTestOperatorSeconds","120");
+  set("msixTestOperatorTask","Use the legacy app and close it.");
+  assert.equal(element("prepareMsixTestPackage").disabled,false);
+  handoffArch="x64";await click("prepareMsixTestPackage");
+  assert.equal(element("msixTestPackageHandoff").hidden,true);
+  assert.match(element("msixTestPackageStatus").textContent,/No matching test package receipt/);
+  handoffArch="x86";await click("prepareMsixTestPackage");
+  assert.match(element("msixTestPackageSummary").textContent,/Requested architecture: x86/);
+  assert.match(element("msixTestPackageStatus").textContent,/No installation or execution/);
+  selection=reportPath;await click("chooseMsixTestResult");await click("openMsixTestResult");
+  assert.match(element("msixTestResultSummary").textContent,/Recorded test: Passed/);
+  assert.match(element("msixTestResultMode").textContent,/Requested architecture: x86.*Observed root architecture: x86 on AMD64 \(WOW64\).*At visible window: x86 on AMD64/);
+  // A nominal pass without the actual window architecture is refused.
+  windowPair=undefined;await click("openMsixTestResult");
+  assert.equal(element("msixTestResultView").hidden,true);
+  assert.match(element("msixTestResultStatus").textContent,/lacks matching measured WOW64/);
+  runtimeStatus="failed";rootPair=undefined;await click("openMsixTestResult");
+  assert.match(element("msixTestResultSummary").textContent,/Recorded test: Failed/);
+  assert.match(element("msixTestResultMode").textContent,/Observed root architecture: Unobserved.*At visible window: Unobserved/);
+  // Basic mode does not claim or require a separate operator-window fact.
+  set("msixTestMode","basic","change");await click("prepareMsixTestPackage");
+  runtimeStatus="passed";rootPair={processMachine:332,nativeMachine:34404};
+  selection=reportPath;await click("chooseMsixTestResult");await click("openMsixTestResult");
+  assert.match(element("msixTestResultSummary").textContent,/Recorded test: Passed/);
+  assert.doesNotMatch(element("msixTestResultMode").textContent,/At visible window/);
   assert.equal(calls.filter(c=>c.name==="build_portable_msix").length,1);
-  assert.equal(calls.filter(c=>c.name==="verify_signed_portable_msix").length,1);
-  assert.ok(!calls.some(c=>["prepare_portable_replay","export_signed_msix_test"].includes(c.name)));
+  assert.ok(!calls.some(c=>["prepare_portable_replay","start_approved_workflow","submit_approval"].includes(c.name)));
   // Unknown purpose must not silently turn x86 into a replay. A normal
   // x64 source remains eligible for the previously filled replay controls.
   packagingOnly=false;

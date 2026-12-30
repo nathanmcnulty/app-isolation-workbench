@@ -225,11 +225,6 @@ pub fn prepare_lifecycle_for_worker(
     request: SignedCopyRequest,
     worker_id: &str,
 ) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
-    // The verifier supports the x86 archive; the existing installed-package
-    // lifecycle still requires the separately qualified x64 worker.
-    if request.receipts.review["plan"]["architecture"] == "x86" {
-        bail!("Signed x86 copies can be verified, but Test Package currently supports x64 only.");
-    }
     let worker_uuid = aiw_probe::normalize_msix_worker_id(worker_id).map_err(anyhow::Error::msg)?;
     let controller = aiw_windows_platform::observe_msix_worker_id()
         .map_err(|error| anyhow::anyhow!("Cannot identify this PC: {error}"))?;
@@ -326,7 +321,7 @@ mod tests {
         let restored: ReceiptPair = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(original, restored);
         let request = SignedCopyRequest {
-            receipts: restored.clone(),
+            receipts: restored,
             unsigned: PathBuf::from("not-needed.msix"),
             signed_copy: PathBuf::from("not-needed-signed.msix"),
         };
@@ -345,23 +340,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.to_string().contains("reviewed x64 or x86"));
-
-        // This intentionally invalid worker ID and relative path show that
-        // x86 lifecycle is refused before PC observation or signed verification.
-        let error = prepare_lifecycle_for_worker(
-            SignedCopyRequest {
-                receipts: restored,
-                unsigned: PathBuf::from("not-needed.msix"),
-                signed_copy: PathBuf::from("not-needed-signed.msix"),
-            },
-            "not-a-worker-id",
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Test Package currently supports x64 only")
-        );
     }
 
     #[test]
@@ -495,8 +473,9 @@ mod tests {
         // synthetic receipts exercise field mapping, not actual signature trust.
         let receipts = pair();
         let raw_proof = synthetic_proof();
-        for mode in [true, false] {
-            let raw_plan = synthetic_full_plan(mode);
+        for (mode, architecture) in [(true, "x64"), (false, "x64"), (true, "x86"), (false, "x86")] {
+            let mut raw_plan = synthetic_full_plan(mode);
+            raw_plan["architecture"] = json!(architecture);
             let original = raw_plan.clone();
             let plan = aiw_probe::PortableMsixV1Plan::deserialize(&raw_plan).unwrap();
             let proof = matching_proof(&raw_proof, &receipts.binding().unwrap().build).unwrap();
@@ -510,6 +489,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(request.full_trust, mode);
+            assert_eq!(request.architecture, architecture);
             assert_eq!(request.plan_sha256, "a".repeat(64));
             assert_eq!(request.unsigned_sha256, "b".repeat(64));
             assert_eq!(request.signed_sha256, "d".repeat(64));

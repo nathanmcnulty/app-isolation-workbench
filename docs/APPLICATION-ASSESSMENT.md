@@ -831,10 +831,12 @@ source inventory; the package architecture is measured, not entered by the
 administrator. Review the unsigned package identity and requested full-trust
 or AppContainer manifest using the same MSIX review and Build controls. The
 packaging-only source cannot start a replay; the retained review and Build
-receipts can be saved and reopened. A separately signed x86 copy can be
-verified using [the existing verifier](VERIFY-SIGNED-PORTABLE-MSIX.md).
-This does not install or run the application; x86 packaged runtime testing
-is not yet supported. A missing or
+receipts can be saved and reopened. Use [Verify a separately signed MSIX](VERIFY-SIGNED-PORTABLE-MSIX.md)
+to verify the x86 copy; then use [Prepare test package](SIGNED-MSIX-LIFECYCLE.md)
+for the existing separate disposable x64 Windows worker. The retained test
+must measure the actual x86-on-AMD64 WOW64 root identity, and for manual use
+the same architecture at the owned visible window. Assembly and signature
+verification do not establish runtime success. A missing or
 unsupported header or runtime observation is
 not an isolation verdict or proof of incompatibility.
 

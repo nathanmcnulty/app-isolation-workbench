@@ -24,11 +24,33 @@ function Test-AiwOperatorActivationPassed($Result,[bool]$RuntimeMatched) {
 # The held, already runtime-verified activation owns the only eligible window.
 # Use monotonic time: operator time begins strictly when a visible owned
 # window has been observed, never at install or activation request.
-function Wait-AiwOperatorActivation($Activation,$Result) {
+# Architecture evidence comes only from the same held packaged activation root.
+# The pair stays raw in the receipt even when it contradicts the reviewed x86.
+function Get-AiwLifecycleWow64($Activation) {
+ $pair=$Activation.Wow64Machines()
+ if($pair.Count -ne 2){throw 'Actual activated process architecture is unavailable.'}
+ [ordered]@{processMachine=[uint32]$pair[0];nativeMachine=[uint32]$pair[1]}
+}
+function Test-AiwLifecycleX86($Pair) {
+ $null -ne $Pair -and $Pair.processMachine -eq 0x014c -and $Pair.nativeMachine -eq 0x8664
+}
+function Confirm-AiwLifecycleX86Window($Activation,$Result) {
+ $Result.activation.windowWow64Architecture=Get-AiwLifecycleWow64 $Activation
+ if($Activation.CreationTime() -ne $Result.activation.observation.creationFileTime -or
+    !(Test-AiwLifecycleX86 $Result.activation.windowWow64Architecture)){
+  throw 'Actual held x86 root or WOW64 architecture differs at its visible window.'
+ }
+}
+function Wait-AiwOperatorActivation($Activation,$Result,[scriptblock]$VerifyWindow=$null) {
  $clock=[Diagnostics.Stopwatch]::StartNew()
  while($clock.ElapsedMilliseconds -le 30000 -and !$Activation.Wait(0)){
   if($Activation.HasVisibleOwnedWindow()){
    $elapsed=$clock.ElapsedMilliseconds
+   if($elapsed -le 30000 -and $null -ne $VerifyWindow){
+    try{$null=& $VerifyWindow $Activation $Result}
+    catch{$Result.activation.status='runtimeMismatch';$Result.activation.error=$_.Exception.Message;return}
+    $elapsed=$clock.ElapsedMilliseconds
+   }
    if($elapsed -le 30000){
     $Result.activation.operatorWindowObserved=$true
     $Result.activation.windowOwnerProcessId=$Activation.Pid

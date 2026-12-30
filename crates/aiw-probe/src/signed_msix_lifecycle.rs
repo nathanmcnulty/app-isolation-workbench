@@ -228,6 +228,11 @@ impl SignedMsixLifecycleRequest {
             && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
     }
 
+    /// Historical omissions apply only to the original fixed x64 basic worker.
+    pub fn permits_legacy_fixed_worker(&self) -> bool {
+        self.architecture == "x64" && self.is_basic() && self.worker_uuid == crate::MSIX_WORKER_UUID
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         match (self.operator_use.as_ref(), self.operator_artifact.as_ref()) {
             (None, None) if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
@@ -273,7 +278,7 @@ impl SignedMsixLifecycleRequest {
             || self.publisher.len() > 1024
             || self.publisher.chars().any(char::is_control)
             || !version.is_ok_and(|v| v.len() == 4 && v[0] >= 1)
-            || self.architecture != "x64"
+            || !matches!(self.architecture.as_str(), "x64" | "x86")
             || !safe_path(&self.executable)
             || !self.executable.to_ascii_lowercase().ends_with(".exe")
             || self.payload.is_empty()
@@ -328,9 +333,8 @@ pub fn signed_msix_legacy_full_trust_mode_missing(
     request: &SignedMsixLifecycleRequest,
     result: &Value,
 ) -> bool {
-    request.is_basic()
+    request.permits_legacy_fixed_worker()
         && request.full_trust
-        && request.worker_uuid == crate::MSIX_WORKER_UUID
         && result["activation"]["observedRootTokenMode"].is_null()
 }
 
@@ -341,9 +345,7 @@ pub fn signed_msix_recorded_pass_matches(
     // The fixed earlier lab worker verified its PC before registration but
     // did not publish a separate observed UUID. No new target gets that exception.
     let worker_matches = result["observedWorkerUuid"] == request.worker_uuid
-        || (request.is_basic()
-            && request.worker_uuid == crate::MSIX_WORKER_UUID
-            && result["observedWorkerUuid"].is_null());
+        || (request.permits_legacy_fixed_worker() && result["observedWorkerUuid"].is_null());
     let installation = &result["installation"];
     let activation = &result["activation"];
     let observation = &activation["observation"];
@@ -429,6 +431,7 @@ pub fn signed_msix_recorded_pass_matches(
         && (request.full_trust || recorded_restricted_capabilities(activation, token));
     worker_matches
         && registration_and_image_match
+        && recorded_architecture_matches(request, activation)
         && result["completed"] == true
         && result["signature"]["status"] == "Valid"
         && result["signature"]["timestampPresent"] == true
@@ -454,20 +457,11 @@ pub fn signed_msix_recorded_pass_matches(
         && recorded_operator_use_matches(request, activation)
         && result["cleanup"]["status"] == "registrationRemoved"
         && result["cleanup"]["registrationAbsent"] == true
+        && ((request.architecture != "x86" && request.operator_artifact.is_none())
+            || recorded_runtime_cleanup_matches(request, result))
         && request.operator_artifact.as_ref().is_none_or(|contract| {
-            let runtime = if request.full_trust {
-                "mediumIntegrityFullTrust"
-            } else {
-                "lowIntegrityAppContainer"
-            };
-            result["expectedRuntime"] == runtime
-                && result["error"].is_null()
-                && result["activation"]["error"].is_null()
-                && result["cleanup"]["error"].is_null()
-                && result["artifactError"].is_null()
-                && result["workerScriptCleanupError"].is_null()
+            result["artifactError"].is_null()
                 && result["candidateCleanupError"].is_null()
-                && result["workerScriptCleanup"] == "removed"
                 && result["candidateCleanup"] == "removed"
                 && serde_json::to_value(contract).is_ok_and(|expected| {
                     result["operatorArtifact"] == expected && result["verifiedArtifact"] == expected
@@ -475,6 +469,47 @@ pub fn signed_msix_recorded_pass_matches(
         })
 }
 
+/// New x86 passes and the existing artifact contract require settled worker
+/// cleanup and uncontradicted runtime intent. Earlier x64 basic/operator
+/// receipts keep their established historical interpretation.
+fn recorded_runtime_cleanup_matches(request: &SignedMsixLifecycleRequest, result: &Value) -> bool {
+    let runtime = if request.full_trust {
+        "mediumIntegrityFullTrust"
+    } else {
+        "lowIntegrityAppContainer"
+    };
+    result["expectedRuntime"] == runtime
+        && result["error"].is_null()
+        && result["activation"]["error"].is_null()
+        && result["cleanup"]["error"].is_null()
+        && result["workerScriptCleanupError"].is_null()
+        && result["workerScriptCleanup"] == "removed"
+}
+/// The fixed source archive architecture is already reviewed; these are
+/// separate actual observations from the held activation process. An x86
+/// request on the AMD64 worker cannot infer WOW64 from package metadata.
+/// Operator mode repeats the same held-root check at the actual window.
+fn recorded_architecture_matches(request: &SignedMsixLifecycleRequest, activation: &Value) -> bool {
+    let initial = &activation["observation"]["wow64Architecture"];
+    let at_window = &activation["windowWow64Architecture"];
+    let exact_i386_on_amd64 = |pair: &Value| {
+        pair.as_object().is_some_and(|fields| fields.len() == 2)
+            && pair["processMachine"].as_u64() == Some(0x014c)
+            && pair["nativeMachine"].as_u64() == Some(0x8664)
+    };
+    match request.architecture.as_str() {
+        "x86" => {
+            exact_i386_on_amd64(initial)
+                && (if request.operator_use.is_some() {
+                    exact_i386_on_amd64(at_window)
+                } else {
+                    at_window.is_null()
+                })
+        }
+        "x64" => initial.is_null() && at_window.is_null(),
+        _ => false,
+    }
+}
 fn recorded_operator_use_matches(request: &SignedMsixLifecycleRequest, activation: &Value) -> bool {
     let Some(operator) = request.operator_use.as_ref() else {
         return true;
@@ -645,6 +680,66 @@ mod tests {
         assert!(drift.validate().is_err());
     }
 
+    #[test]
+    fn x86_lifecycle_reuses_explicit_architecture_and_requires_measured_wow64_at_actual_boundaries()
+    {
+        let old = request();
+        assert!(old.permits_legacy_fixed_worker());
+        let old_bytes = serde_json::to_vec(&old).unwrap();
+        let mut x86 = old.clone();
+        x86.architecture = "x86".into();
+        x86.validate().unwrap();
+        assert_eq!(x86.schema, old.schema);
+        assert_eq!(x86.result_schema(), old.result_schema());
+        assert!(!x86.permits_legacy_fixed_worker());
+        assert_ne!(serde_json::to_vec(&x86).unwrap(), old_bytes);
+        assert_eq!(serde_json::to_vec(&old).unwrap(), old_bytes);
+        let pair = serde_json::json!({"processMachine":0x014c, "nativeMachine":0x8664});
+        let mut activation = serde_json::json!({"observation":{"wow64Architecture":pair}});
+        assert!(recorded_architecture_matches(&x86, &activation));
+        assert!(!recorded_architecture_matches(&old, &activation));
+        let guided = x86
+            .clone()
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 120,
+                task: "Open and close".into(),
+            })
+            .unwrap();
+        assert!(!recorded_architecture_matches(&guided, &activation));
+        activation["windowWow64Architecture"] = pair.clone();
+        assert!(recorded_architecture_matches(&guided, &activation));
+        assert!(!recorded_architecture_matches(&x86, &activation));
+        let measured = guided
+            .clone()
+            .with_operator_artifact(aiw_schema::OperatorArtifactContract {
+                input: None,
+                output: aiw_schema::OperatorArtifactFile {
+                    leaf: "saved.txt".into(),
+                    sha256: "a".repeat(64),
+                    size_bytes: 1,
+                },
+            })
+            .unwrap();
+        assert!(recorded_architecture_matches(&measured, &activation));
+        for wrong in [
+            serde_json::Value::Null,
+            serde_json::json!({"processMachine":0x014c,"nativeMachine":0xaa64}),
+            serde_json::json!({"processMachine":0,"nativeMachine":0x8664}),
+            serde_json::json!({"processMachine":"332","nativeMachine":34404}),
+            serde_json::json!({"processMachine":332,"nativeMachine":34404,"extra":true}),
+        ] {
+            let mut drift = activation.clone();
+            drift["observation"]["wow64Architecture"] = wrong.clone();
+            assert!(!recorded_architecture_matches(&guided, &drift));
+            let mut drift = activation.clone();
+            drift["windowWow64Architecture"] = wrong;
+            assert!(!recorded_architecture_matches(&guided, &drift));
+        }
+        assert!(recorded_architecture_matches(&old, &serde_json::json!({})));
+        let mut invalid = x86;
+        invalid.architecture = "arm64".into();
+        assert!(invalid.validate().is_err());
+    }
     #[test]
     fn request_is_closed_and_binds_only_reviewed_ordinary_payload() {
         let good = request();

@@ -318,7 +318,7 @@
       <div id="assessmentPortableForm" class="hidden">
       <h3>Assess a portable application</h3>
       <div id="assessmentGuidedFields" class="hidden">
-        <p>Choose a portable folder or standalone EXE (not an EXE installer). AIW measures the selected executable's x86 or x64 architecture from its held bytes. x86 currently supports Use it myself in an ordinary or Classic AppContainer session; basic/unattended checks remain x64 only. Retained x86 results can prepare unsigned MSIX packaging and verify a separately signed copy, not executable replay or packaged runtime tests.</p>
+        <p>Choose a portable folder or standalone EXE (not an EXE installer). AIW measures the selected executable's x86 or x64 architecture from its held bytes. x86 currently supports Use it myself in an ordinary or Classic AppContainer session; basic/unattended checks remain x64 only. Retained x86 results can prepare an MSIX packaging source, not executable assessment replay. Test the separately signed package via the normal MSIX workflow.</p>
         <p>The basic check starts the selected program without arguments and waits up to 30 seconds for a normal exit with code 0 and empty standard error. It does not close a GUI for you or prove isolation. Choose Advanced for a different check.</p>
       </div>
       <div class="field-grid" id="assessmentAuthoredFields">
@@ -476,8 +476,6 @@
         <div id="signedMsixProof" class="notice hidden">
           <strong>Verified signed candidate</strong><p id="signedMsixProofSummary"></p>
           <details><summary>Exact verification receipt</summary><pre id="signedMsixProofDetails"></pre></details>
-          <p id="signedMsixRuntimeLimitation" class="helper hidden">The signed x86 package is verified; AIW does not yet support installing or testing it on the worker. Signature verification is not a runtime observation.</p>
-          <div id="signedMsixTestControls">
           <h3>Prepare test package</h3>
           <p>Use a separate disposable Windows test PC. Copy the matching trusted worker from your AIW distribution to that PC, then run <code>.\aiw-msix-worker.exe worker-id</code> in PowerShell and copy the ID below. Workbench creates a fresh folder for transfer; it does not install or start the package.</p>
           <label class="field"><span>Test PC ID</span><input id="msixTestWorkerId" autocomplete="off" placeholder="Paste the ID reported by the test PC"></label>
@@ -502,7 +500,6 @@
             <p>Keep the original test folder here. Copy it to your test PC, place the trusted AIW worker executable alongside the files, open the copied folder in the signed-in user's ordinary PowerShell session, then run this command. Do not run the test on this Workbench PC.</p>
             <label class="field"><span>Test PC command</span><textarea id="msixTestPackageCommand" readonly rows="3"></textarea></label>
             <p>After the test finishes, copy <code>signed-msix-lifecycle-result.json</code> back to this PC. If a saved-file check passed, copy <code>operator-output.bin</code> alongside the report as well.</p>
-          </div>
           </div>
         </div>
       </div>
