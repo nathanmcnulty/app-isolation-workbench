@@ -120,10 +120,8 @@ function Get-AiwSignedCopySignTool {
     # Use installed kit tools, not PATH, the candidate or its historical build tool.
     $root=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction Stop).KitsRoot10
     Assert-AiwBuildLocalDirectory $root
-    $dirs=Get-ChildItem -LiteralPath (Join-Path $root 'bin') -Directory |
-        Where-Object Name -cmatch '^10\.0\.[0-9]+\.[0-9]+$' | Sort-Object { [version]$_.Name } -Descending
-    foreach ($dir in $dirs) {
-        $tool=Join-Path $dir.FullName 'x64\signtool.exe'
+    foreach ($kit in '10.0.28000.0','10.0.26100.0') {
+        $tool=Join-Path $root "bin\$kit\x64\signtool.exe"
         if (-not [IO.File]::Exists($tool)) { continue }
         Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($tool))
         if ([IO.File]::GetAttributes($tool) -band [IO.FileAttributes]::ReparsePoint) { throw 'SDK SignTool must be a regular file.' }
