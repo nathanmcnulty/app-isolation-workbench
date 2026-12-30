@@ -13,6 +13,7 @@ use aiw_provider_wsb::MsiCapturedPayload;
 #[serde(tag = "reportKind", content = "report", rename_all = "camelCase")]
 pub enum WsbMsiCaptureRunReport {
     CompletedCapture(Box<WsbMsiCapturedPayloadReport>),
+    CompletedCurrentUserCapture(Box<WsbCurrentUserMsiCapturedPayloadReport>),
     UnsuccessfulAttempt(Box<WsbMsiUnsuccessfulReport>),
 }
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -30,6 +31,22 @@ pub struct WsbMsiCapturedPayloadReport {
     pub entrypoint_relative_path: String,
     pub limitations: Vec<String>,
 }
+/// A direct current-user capture has no prior discovery selection. The
+/// eligible executable choices were measured inside the newly captured root.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbCurrentUserMsiCapturedPayloadReport {
+    pub run_id: String,
+    pub installer_sha256: String,
+    pub project_revision_sha256: String,
+    pub receipt_sha256: String,
+    pub evidence_root_hash: String,
+    pub recorded_cleanup_verified: bool,
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    pub captured_payload: MsiCapturedPayload,
+    pub current_user_capture: aiw_provider_wsb::CurrentUserMsiCaptureObservation,
+    pub limitations: Vec<String>,
+}
 pub type WsbMsiCapturedSource = crate::installed_payload::WsbInstalledPayloadSource;
 
 #[cfg(windows)]
@@ -44,7 +61,7 @@ pub fn report_windows_sandbox_msi_capture(
         run_id,
         project,
         expected_agent,
-        assessment_report::MsiRunReportScope::ReviewedCapture,
+        assessment_report::MsiRunReportScope::Capture,
     )? {
         WsbMsiRunReport::CompletedAssessment(report) => report,
         WsbMsiRunReport::UnsuccessfulAttempt(report) => {
@@ -59,6 +76,29 @@ pub fn report_windows_sandbox_msi_capture(
         .captured_payload
         .clone()
         .ok_or_else(|| rejected("capture absent"))?;
+    if let Some(current_user_capture) = report.scenario.current_user_capture.clone() {
+        let discovery = report.scenario.install_discovery.clone()
+            .filter(|discovery| discovery.current_user.is_some())
+            .ok_or_else(|| rejected("same-user registration absent"))?;
+        if !report.recorded_cleanup_verified || report.capture_reviewed_entry_point.is_some() {
+            return Err(RunnerError::ApprovalBinding);
+        }
+        return Ok(WsbMsiCaptureRunReport::CompletedCurrentUserCapture(Box::new(
+            WsbCurrentUserMsiCapturedPayloadReport {
+                run_id: report.run_id,
+                installer_sha256: report.scenario.installer_sha256,
+                project_revision_sha256: report.project_revision_sha256,
+                receipt_sha256: report.receipt_sha256,
+                evidence_root_hash: report.evidence_root_hash,
+                recorded_cleanup_verified: report.recorded_cleanup_verified,
+                discovery, captured_payload, current_user_capture,
+                limitations: vec![
+                    "Only the reviewed fresh subtree of the ordinary installer's measured LocalAppData Programs directory was captured; registry, services, drivers, outside-root files and dependencies remain unmeasured.".into(),
+                    "AIW did not separately launch the captured files. The measured x64 candidates are available for explicit selection and portable reassessment; no installation conversion or isolation claim.".into(),
+                ],
+            }
+        )));
+    }
     let reviewed_entry_point = report
         .capture_reviewed_entry_point
         .clone()
@@ -95,6 +135,44 @@ pub fn export_verified_msi_captured_payload(
     destination_parent: &Path,
     destination_leaf: &str,
 ) -> Result<WsbMsiCapturedSource, RunnerError> {
+    export_verified_msi_capture(
+        root, run_id, project, expected_agent, expected_receipt_sha256,
+        expected_evidence_root_hash, None, destination_parent, destination_leaf,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn export_verified_current_user_msi_captured_payload(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    expected_receipt_sha256: &str,
+    expected_evidence_root_hash: &str,
+    selected_entrypoint: &str,
+    destination_parent: &Path,
+    destination_leaf: &str,
+) -> Result<WsbMsiCapturedSource, RunnerError> {
+    export_verified_msi_capture(
+        root, run_id, project, expected_agent, expected_receipt_sha256,
+        expected_evidence_root_hash, Some(selected_entrypoint), destination_parent, destination_leaf,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn export_verified_msi_capture(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    expected_receipt_sha256: &str,
+    expected_evidence_root_hash: &str,
+    selected_entrypoint: Option<&str>,
+    destination_parent: &Path,
+    destination_leaf: &str,
+) -> Result<WsbMsiCapturedSource, RunnerError> {
     use aiw_windows_platform::HeldRunWorkspace;
     // Hold all output objects through report verification and extraction. The
     // report rederives the exact approved capture and committed result.
@@ -111,15 +189,27 @@ pub fn export_verified_msi_captured_payload(
     }
     let custody = hold_capture_output(&held.output_path())
         .map_err(|error| rejected(format!("hold verified output: {error}")))?;
-    let WsbMsiCaptureRunReport::CompletedCapture(report) =
-        report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)
-            .map_err(|error| rejected(format!("reopen verified captured report: {error}")))?
-    else {
-        return Err(rejected("unsuccessful capture cannot be exported"));
-    };
-    if !report.recorded_cleanup_verified
-        || report.receipt_sha256 != expected_receipt_sha256
-        || report.evidence_root_hash != expected_evidence_root_hash
+    let report = report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)
+        .map_err(|error| rejected(format!("reopen verified captured report: {error}")))?;
+    let (recorded_cleanup_verified, report_run_id, receipt_sha256, evidence_root_hash, captured_payload, entrypoint_relative_path) =
+        match (report, selected_entrypoint) {
+            (WsbMsiCaptureRunReport::CompletedCapture(report), None) => (
+                report.recorded_cleanup_verified, report.run_id, report.receipt_sha256,
+                report.evidence_root_hash, report.captured_payload, report.entrypoint_relative_path,
+            ),
+            (WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report), Some(selected)) => {
+                let candidate = report.current_user_capture.candidates.iter()
+                    .find(|candidate| candidate.relative_path == selected)
+                    .ok_or_else(|| rejected("selected executable is not a measured current-user capture candidate"))?;
+                let path = candidate.relative_path.clone();
+                (report.recorded_cleanup_verified, report.run_id, report.receipt_sha256,
+                    report.evidence_root_hash, report.captured_payload, path)
+            }
+            _ => return Err(rejected("capture is unsuccessful or requires the correct explicit entry point selection")),
+        };
+    if !recorded_cleanup_verified
+        || receipt_sha256 != expected_receipt_sha256
+        || evidence_root_hash != expected_evidence_root_hash
     {
         return Err(RunnerError::ApprovalBinding);
     }
@@ -136,11 +226,11 @@ pub fn export_verified_msi_captured_payload(
         archive,
         &held.output_path(),
         &held.evidence().output.volume_serial_number,
-        &report.captured_payload,
+        &captured_payload,
     )?;
     let source = materialize_capture(
         archive_reader,
-        &report.captured_payload,
+        &captured_payload,
         held.root_path(),
         destination_parent,
         destination_leaf,
@@ -157,10 +247,10 @@ pub fn export_verified_msi_captured_payload(
     Ok(WsbMsiCapturedSource {
         source_path: source.authority().root_identity.final_path.clone(),
         manifest_sha256: manifest.manifest_sha256.clone(),
-        entrypoint_relative_path: report.entrypoint_relative_path,
-        source_run_id: report.run_id,
-        source_receipt_sha256: report.receipt_sha256,
-        source_evidence_root_hash: report.evidence_root_hash,
+        entrypoint_relative_path,
+        source_run_id: report_run_id,
+        source_receipt_sha256: receipt_sha256,
+        source_evidence_root_hash: evidence_root_hash,
         entry_count: manifest.entries.len(),
         total_size_bytes: manifest.total_size_bytes,
     })

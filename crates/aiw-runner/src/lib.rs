@@ -140,11 +140,11 @@ mod msi_document;
 mod operator_artifact;
 #[cfg(windows)]
 mod retained_interactive;
-pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
+pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbCurrentUserMsiCapturedPayloadReport, WsbMsiCapturedSource};
 #[cfg(windows)]
-pub use msi_capture::{export_verified_msi_captured_payload, report_windows_sandbox_msi_capture};
+pub use msi_capture::{export_verified_msi_captured_payload, export_verified_current_user_msi_captured_payload, report_windows_sandbox_msi_capture};
 #[cfg(windows)]
-pub use preparation::{WsbMsiCapturePreparationInput, prepare_windows_sandbox_msi_capture};
+pub use preparation::{WsbMsiCapturePreparationInput, prepare_windows_sandbox_msi_capture, WsbCurrentUserMsiCapturePreparationInput, prepare_windows_sandbox_current_user_msi_capture};
 mod preparation;
 pub use assessment_report::{
     AssessmentEvidenceGap, FailureProgressEvidence, UnverifiedGuestDiagnostic,
@@ -996,7 +996,7 @@ fn execute_wsb_golden_probe_with_channel(
     let capture_output_custody = if request
         .msi
         .as_ref()
-        .is_some_and(|msi| msi.scenario.is_reviewed_capture())
+        .is_some_and(|msi| msi.scenario.is_capture())
     {
         Some(finish_cleaned_attempt(layout, || {
             msi_capture::hold_capture_output(&context.output_root)
@@ -3660,6 +3660,12 @@ fn ensure_approval(
             {
                 msi.validate(&request.workspace)
                     .map_err(|_| RunnerError::ApprovalBinding)?;
+                if msi.scenario.is_current_user_capture() {
+                    let expected = preparation::msi_trust_delta(msi);
+                    if plan.trust_deltas.iter().filter(|delta| delta.as_str() == expected.as_str()).count() != 1 {
+                        return Err(RunnerError::ApprovalBinding);
+                    }
+                }
             }
             (
                 PlannedAction::ExecuteWindowsSandboxImportedBambuScenario {
@@ -4024,7 +4030,7 @@ fn msi_execution_schema(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> &'s
 fn msi_output_artifact(
     scenario: &aiw_provider_wsb::CompiledMsiScenario,
 ) -> Option<(&'static str, &'static str, u64)> {
-    if scenario.is_reviewed_capture() {
+    if scenario.is_capture() {
         Some((
             aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF,
             "application/zip",
@@ -4048,14 +4054,14 @@ fn msi_output_artifact(
 }
 
 pub(crate) fn msi_result_limit(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> u64 {
-    if scenario.is_reviewed_capture() {
+    if scenario.is_capture() {
         aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
     } else {
         64 * 1024
     }
 }
 pub(crate) fn msi_evidence_limit(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> u64 {
-    if scenario.is_reviewed_capture() {
+    if scenario.is_capture() {
         aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES
     } else {
         aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64
@@ -4072,8 +4078,8 @@ fn verify_msi_completion(
     aiw_provider_wsb::WindowsSandboxCompletionVerification,
     aiw_provider_wsb::WindowsSandboxCompletionError,
 > {
-    if scenario.is_reviewed_capture() {
-        aiw_provider_wsb::verify_reviewed_msi_capture_completion(output, expectation, scenario)
+    if scenario.is_capture() {
+        aiw_provider_wsb::verify_msi_capture_completion(output, expectation, scenario)
     } else {
         verify_completion_receipt(output, expectation)
     }
@@ -4082,7 +4088,7 @@ fn add_msi_output_artifact_expectation(
     expectation: &mut WindowsSandboxCompletionExpectation,
     scenario: &aiw_provider_wsb::CompiledMsiScenario,
 ) {
-    if scenario.is_reviewed_capture() {
+    if scenario.is_capture() {
         expectation.artifacts[0].maximum_bytes = msi_result_limit(scenario);
         expectation.artifacts[1].maximum_bytes = msi_evidence_limit(scenario);
     }

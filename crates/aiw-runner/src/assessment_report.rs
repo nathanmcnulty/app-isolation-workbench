@@ -9,7 +9,7 @@ fn verify_historical_scenario(
     recorded
         .validate()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let generic = if recorded.is_reviewed_capture() {
+    let generic = if recorded.is_capture() {
         Some(preparation::recompile_msi_capture(
             recorded, project, run_id,
         ))
@@ -746,6 +746,9 @@ fn windows_path_contains(parent: &Path, child: &Path) -> bool {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WsbMsiUnsuccessfulReport {
+    /// Requested subtree for a new direct current-user capture; not observed output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_user_capture_root_relative_path: Option<String>,
     /// Approved input binding; never a claim of a successfully retained output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_document_transfer: Option<aiw_provider_wsb::InteractiveDocumentTransfer>,
@@ -881,7 +884,7 @@ pub(crate) enum MsiRunReportScope<'a> {
     Any,
     ReviewedOperatorSession,
     ReviewedLaunch,
-    ReviewedCapture,
+    Capture,
     Bundle(
         &'a aiw_probe::ApplicationFileImportReceipt,
         &'a aiw_provider_wsb::CompiledMsiScenario,
@@ -988,7 +991,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
                 "run does not use a reviewed MSI operator session".into(),
             ));
         }
-        MsiRunReportScope::ReviewedCapture if !msi.scenario.is_reviewed_capture() => {
+        MsiRunReportScope::Capture if !msi.scenario.is_capture() => {
             return Err(RunnerError::Receipt(
                 "run does not use reviewed MSI captured payload".into(),
             ));
@@ -1118,9 +1121,12 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         revalidate()?;
         return Ok(WsbMsiRunReport::UnsuccessfulAttempt(Box::new(
             WsbMsiUnsuccessfulReport {
+                current_user_capture_root_relative_path: if msi.scenario.is_current_user_capture() { msi.scenario.capture_root_relative_path.clone() } else { None },
                 approved_document_transfer: msi.scenario.interactive_document.clone(),
                 interactive_session_seconds: msi.scenario.interactive_session_seconds,
-                schema_version: if msi.scenario.requires_document_transfer() {
+                schema_version: if msi.scenario.is_current_user_capture() {
+                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha6"
+                } else if msi.scenario.requires_document_transfer() {
                     "aiw.dev/wsb-msi-unsuccessful-report/v0alpha5"
                 } else if failure_progress_has_snapshots(&failure_progress) {
                     "aiw.dev/wsb-msi-unsuccessful-report/v0alpha4"
@@ -1151,7 +1157,7 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         )));
     }
     add_msi_output_artifact_expectation(&mut expectation, &msi.scenario);
-    let capture_custody = if msi.scenario.is_reviewed_capture() {
+    let capture_custody = if msi.scenario.is_capture() {
         Some(msi_capture::hold_capture_output(&held.output_path())?)
     } else {
         None
@@ -1324,7 +1330,9 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
     }
     Ok(WsbMsiRunReport::CompletedAssessment(Box::new(
         WsbMsiAssessmentReport {
-            schema_version: if msi.scenario.is_reviewed_capture() {
+            schema_version: if msi.scenario.is_current_user_capture() {
+                "aiw.dev/wsb-msi-assessment-report/v0alpha13"
+            } else if msi.scenario.is_reviewed_capture() {
                 "aiw.dev/wsb-msi-assessment-report/v0alpha12"
             } else {
                 "aiw.dev/wsb-msi-assessment-report/v0alpha11"

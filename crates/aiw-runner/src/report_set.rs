@@ -485,6 +485,7 @@ mod tests {
             FailureProgressEvidence::Rejected,
         ] {
             let mut report = crate::WsbMsiUnsuccessfulReport {
+                current_user_capture_root_relative_path: None,
                 approved_document_transfer: None,
                 interactive_session_seconds: None,
                 schema_version: "legacy".into(),

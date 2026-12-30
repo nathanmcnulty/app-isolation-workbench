@@ -88,7 +88,7 @@ const MSI_FILE: &str = "application.msi";
 const BAMBU_FILE: &str = "application.exe";
 const GUEST_MSI_RESULT: &str = r"C:\AIW\Output\scenario-result.json";
 const TRUST_DELTA_MSI: &str = "installs and exercises the approved imported MSI in Windows Sandbox";
-fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
+pub(crate) fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     let mut execution = msi_execution_trust_delta(msi);
     if let Some(profile) = &msi.launch_profile {
         execution.push_str(&format!("; replay requires validated launch profile SHA-256 {} with comparison SHA-256 {}; retained source evidence must reverify before start; fresh run approval is required", profile.profile_sha256, profile.profile.comparison_sha256));
@@ -102,6 +102,11 @@ fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     }
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
+    if msi.scenario.is_current_user_capture()
+        && let Some(root) = msi.scenario.capture_root_relative_path.as_deref()
+    {
+        return format!("installs the exact approved MSI as one fresh ordinary user inside an offline disposable Windows Sandbox for up to {} seconds; verifies actual same-user unmanaged registration, absent machine registration, and fresh LocalAppData Programs subtree {}; captures only that subtree into a bounded ZIP, measures eligible x64 candidates without separate AIW application launch, and requires verified same-user account/profile cleanup; no elevation or machine fallback, host installation, automatic export, reboot, or compatibility/isolation claim; outside-root dependencies and installer child behavior unmeasured", msi.scenario.install_timeout_seconds, root);
+    }
     if msi.scenario.is_reviewed_capture()
         && let Some((selection, root)) = msi
             .scenario
@@ -348,7 +353,7 @@ impl WsbMsiApplication {
         &self,
         workspace: &WorkspaceBindingEvidence,
     ) -> Result<(), WsbPreparationError> {
-        if self.scenario.is_reviewed_capture()
+        if self.scenario.is_capture()
             && (self.launch_profile.is_some()
                 || self.required_observations.is_some()
                 || self.staged_document.is_some())
@@ -1206,7 +1211,7 @@ pub fn build_wsb_msi_preparation(
     msi: WsbMsiApplication,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     msi.validate(workspace)?;
-    let compiled = if msi.scenario.is_reviewed_capture() {
+    let compiled = if msi.scenario.is_capture() {
         recompile_msi_capture(&msi.scenario, project, run_id)
     } else if msi.scenario.reviewed_entry_point.is_some() {
         msi.scenario.recompile_reviewed_launch(project, run_id)
@@ -1753,6 +1758,11 @@ pub(crate) fn recompile_msi_capture(
     project: &Project,
     run_id: &str,
 ) -> Result<aiw_provider_wsb::CompiledMsiScenario, aiw_provider_wsb::ScenarioCompileError> {
+    if scenario.is_current_user_capture() {
+        let root = scenario.capture_root_relative_path.as_deref()
+            .ok_or(aiw_provider_wsb::ScenarioCompileError::InvalidCompiledProfile)?;
+        return aiw_provider_wsb::compile_current_user_msi_capture(project, &scenario.scenario_id, root);
+    }
     let (reviewed, root) = scenario
         .reviewed_entry_point
         .as_ref()
@@ -1768,6 +1778,19 @@ pub(crate) fn recompile_msi_capture(
 }
 
 #[cfg(windows)]
+pub struct WsbCurrentUserMsiCapturePreparationInput<'a> {
+    pub import_receipt: &'a aiw_probe::ApplicationFileImportReceipt,
+    pub scenario_id: &'a str,
+    pub capture_root_relative_path: &'a str,
+}
+
+#[cfg(windows)]
+enum MsiCaptureProfile<'a> {
+    ReviewedMachine(&'a str),
+    CurrentUser(&'a str),
+}
+
+#[cfg(windows)]
 pub struct WsbBambuPreparationInput<'a> {
     pub import_receipt: &'a aiw_probe::ApplicationFileImportReceipt,
     pub scenario_id: &'a str,
@@ -1775,7 +1798,7 @@ pub struct WsbBambuPreparationInput<'a> {
 
 #[cfg(windows)]
 enum WsbPreparationApplicationInput<'a> {
-    Msi(WsbMsiPreparationInput<'a>, Option<&'a str>),
+    Msi(WsbMsiPreparationInput<'a>, Option<MsiCaptureProfile<'a>>),
     Bambu(WsbBambuPreparationInput<'a>),
 }
 
@@ -1846,7 +1869,33 @@ pub fn prepare_windows_sandbox_msi_capture(
                 document_input: None,
                 launch_profile: None,
             },
-            Some(input.capture_root_relative_path),
+            Some(MsiCaptureProfile::ReviewedMachine(input.capture_root_relative_path)),
+        )),
+    )
+}
+
+#[cfg(windows)]
+pub fn prepare_windows_sandbox_current_user_msi_capture(
+    run_id: &str,
+    project: &Project,
+    guest_agent_source: &Path,
+    expected_guest_agent_sha256: &str,
+    workspace_parent: &Path,
+    created_at: &str,
+    input: WsbCurrentUserMsiCapturePreparationInput<'_>,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_bundle(
+        run_id, project, guest_agent_source, expected_guest_agent_sha256,
+        workspace_parent, run_id, created_at,
+        Some(WsbPreparationApplicationInput::Msi(
+            WsbMsiPreparationInput {
+                import_receipt: input.import_receipt,
+                scenario_id: input.scenario_id,
+                reviewed_entry_point: None,
+                document_input: None,
+                launch_profile: None,
+            },
+            Some(MsiCaptureProfile::CurrentUser(input.capture_root_relative_path)),
         )),
     )
 }
@@ -1908,7 +1957,12 @@ fn prepare_bundle(
     };
     let mut held_application = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input, capture_root)) => {
-            let scenario = if let Some(root) = capture_root {
+            let scenario = if let Some(MsiCaptureProfile::CurrentUser(root)) = capture_root {
+                if input.reviewed_entry_point.is_some() || input.launch_profile.is_some() || input.document_input.is_some() {
+                    return Err(WsbPreparationError::Contract("Current-user capture accepts no discovery selection, launch or auxiliary options.".into()));
+                }
+                aiw_provider_wsb::compile_current_user_msi_capture(project, input.scenario_id, root)
+            } else if let Some(MsiCaptureProfile::ReviewedMachine(root)) = capture_root {
                 let reviewed = input.reviewed_entry_point.ok_or_else(|| {
                     WsbPreparationError::Contract(
                         "capture requires reverified discovery selection".into(),
@@ -2509,7 +2563,7 @@ fn open_verified_preparation_with_inspector(
         .msi
         .as_ref()
         .map(|msi| {
-            let compiled = if msi.scenario.is_reviewed_capture() {
+            let compiled = if msi.scenario.is_capture() {
                 recompile_msi_capture(&msi.scenario, project, &receipt.run_id)
             } else if msi.scenario.reviewed_entry_point.is_some() {
                 msi.scenario
@@ -5003,6 +5057,55 @@ pub(crate) mod tests {
         forged.run_plan = legacy.run_plan;
         forged.receipt.run_plan_sha256 = forged.run_plan.hash().unwrap();
         assert!(forged.validate().is_err());
+    }
+
+
+    #[test]
+    fn current_user_msi_capture_approval_binds_explicit_new_subtree_without_discovery() {
+        let mut project = msi_project();
+        project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let id = project.scenarios[0].id.clone();
+        let mut binding = fake_msi_application();
+        binding.scenario = aiw_provider_wsb::compile_current_user_msi_install(&project, &id).unwrap();
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let install_only = build_wsb_msi_preparation("run-one", &project, &readiness(),
+            &workspace(), &guest(), "now", binding.clone()).unwrap();
+        let install_wire = serde_json::to_value(&binding.scenario).unwrap();
+        assert!(install_wire.get("captureRootRelativePath").is_none());
+        assert!(install_wire.get("reviewedEntryPoint").is_none());
+        assert!(!install_only.receipt.msi.as_ref().unwrap().scenario.is_capture());
+
+        binding.scenario = aiw_provider_wsb::compile_current_user_msi_capture(
+            &project, &id, r"Vendor\Product",
+        ).unwrap();
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let capture = build_wsb_msi_preparation("run-one", &project, &readiness(),
+            &workspace(), &guest(), "now", binding).unwrap();
+        capture.validate().unwrap();
+        assert_eq!(capture.wsb_plan, install_only.wsb_plan);
+        assert_ne!(capture.run_plan.hash().unwrap(), install_only.run_plan.hash().unwrap());
+        assert!(capture.receipt.approval_required);
+        assert!(!capture.receipt.provider_acquired);
+        let msi = capture.receipt.msi.as_ref().unwrap();
+        assert!(msi.scenario.is_current_user_capture());
+        assert!(msi.scenario.reviewed_entry_point.is_none());
+        assert!(msi.scenario.launch_path.is_empty());
+        assert!(msi_trust_delta(msi).contains(r"Vendor\Product"));
+        assert!(msi_trust_delta(msi).contains("fresh ordinary user"));
+        assert!(msi_trust_delta(msi).contains("unmanaged registration"));
+        assert!(msi_trust_delta(msi).contains("verified same-user account/profile cleanup"));
+
+        let mut changed = capture.clone();
+        let changed_msi = changed.receipt.msi.as_mut().unwrap();
+        changed_msi.scenario = aiw_provider_wsb::compile_current_user_msi_capture(&project, &id, "Other").unwrap();
+        changed_msi.scenario_sha256 = canonical_hash(&changed_msi.scenario).unwrap();
+        assert!(changed.validate().is_err(), "a changed root must not reuse the prior approved plan");
+        let mut forged = capture.clone();
+        forged.run_plan.trust_deltas = install_only.run_plan.trust_deltas;
+        forged.receipt.run_plan_sha256 = forged.run_plan.hash().unwrap();
+        assert!(forged.validate().is_err(), "install-only disclosure must not authorize capture");
     }
 
     #[test]
