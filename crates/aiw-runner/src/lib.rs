@@ -3520,6 +3520,7 @@ fn ensure_approval(
         let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
             current_user,
             installed_operator,
+            machine_x86,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3532,6 +3533,7 @@ fn ensure_approval(
             .map_err(|_| RunnerError::ApprovalBinding)?;
         if *current_user != capture.compiled.scope.is_current_user()
             || *installed_operator != capture.compiled.is_installed_operator()
+            || *machine_x86 != capture.compiled.scope.is_machine_x86()
             || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
@@ -3545,6 +3547,7 @@ fn ensure_approval(
                         == aiw_orchestrator::exe_install_capture_operation_trust_delta(
                             *current_user,
                             *installed_operator,
+                            *machine_x86,
                         )
                 })
                 .count()
