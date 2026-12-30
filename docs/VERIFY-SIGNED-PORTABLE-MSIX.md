@@ -1,6 +1,6 @@
 # Verify a separately signed MSIX
 
-Keep the unsigned candidate and the Review and Build receipts from [portable MSIX assembly](PORTABLE-MSIX-CANDIDATE.md). If you need a signed Windows package, sign **a copy** using your organization's code-signing process. Install the Windows SDK x64 signing tools on the verification machine; they need not be the original builder's SDK. This verifier never requests a signing identity or changes a certificate store. It does not sign, install, launch or publish anything.
+Keep the unsigned candidate and the Review and Build receipts from [portable MSIX assembly](PORTABLE-MSIX-CANDIDATE.md). If you need a signed Windows package, sign **a copy** using your organization's code-signing process. Install the Windows SDK x64 signing tools on the verification machine; the verifier looks for the supported x64 28000 SignTool under the machine’s Windows Kits root, then 26100 only if the first executable is absent. An untrusted tool is refused, not bypassed. The receipt records the original MakeAppx digest as provenance; that original SDK need not still be installed. This verifier never requests a signing identity or changes a certificate store. It does not sign, install, launch or publish anything.
 
 This first version consumes **CLI-captured** assembly receipts. Workbench does not yet provide both receipts for this command. In the trusted x64 PowerShell session used for [CLI assembly](PORTABLE-MSIX-CANDIDATE.md):
 
