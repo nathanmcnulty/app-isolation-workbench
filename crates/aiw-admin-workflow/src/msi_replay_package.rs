@@ -561,11 +561,33 @@ impl MsiLaunchCheck {
 /// The operator's requested task is project-bound prose, never a measured
 /// action or input argument. Other retained project descriptions are not tasks.
 pub fn requested_operator_task(project: &Project) -> Option<&str> {
-    project
-        .scenarios
-        .iter()
-        .find(|scenario| scenario.id == GUIDED_MSI_LAUNCH_SCENARIO)
-        .and_then(|scenario| scenario.description.strip_prefix(OPERATOR_TASK_PREFIX))
+    use aiw_schema::ScenarioStep;
+    let [scenario] = project.scenarios.as_slice() else {
+        return None;
+    };
+    if scenario.id != GUIDED_MSI_LAUNCH_SCENARIO {
+        return None;
+    }
+    let [
+        ScenarioStep::Install,
+        ScenarioStep::Launch { .. },
+        ScenarioStep::WaitForProcess { .. },
+        ScenarioStep::WaitForUserClose { timeout_seconds },
+        ScenarioStep::ExpectExitCode { value: 0 },
+    ] = scenario.steps.as_slice()
+    else {
+        return None;
+    };
+    let task = scenario.description.strip_prefix(OPERATOR_TASK_PREFIX)?;
+    if !(30..=600).contains(timeout_seconds)
+        || task.trim() != task
+        || task.is_empty()
+        || task.chars().count() > 256
+        || task.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(task)
 }
 
 /// Describe a basic launch for the exact executable from retained discovery.
@@ -983,6 +1005,15 @@ mod tests {
         .unwrap();
         assert_eq!(scenario, GUIDED_MSI_LAUNCH_SCENARIO);
         assert_eq!(requested_operator_task(&launch), Some(task));
+        let mut multi_scenario = launch.clone();
+        multi_scenario.scenarios.push(install.scenarios[0].clone());
+        assert_eq!(requested_operator_task(&multi_scenario), None);
+        let mut wrong_steps = launch.clone();
+        wrong_steps.scenarios[0].steps = install.scenarios[0].steps.clone();
+        assert_eq!(requested_operator_task(&wrong_steps), None);
+        let mut malformed = launch.clone();
+        malformed.scenarios[0].description = format!("{OPERATOR_TASK_PREFIX}bad\nline");
+        assert_eq!(requested_operator_task(&malformed), None);
         let operation =
             compile_reviewed_msi_launch(&launch, scenario, "guided-fresh", selection).unwrap();
         assert!(operation.launch_path.ends_with(r"\Example\Tool.exe"));

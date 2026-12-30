@@ -620,6 +620,19 @@ test("reviewed MSI Results use only the retained verifier and show exact accepte
   assert.equal(element("reviewedMsiDiagnostic").textContent, "");
   assert.equal(element("reviewedMsiEditStatus").textContent, "No accepted edit measurement");
 
+  response = { ...base, outcome:"interactiveSession", launchExitCode:0, documentEdit,
+    requestedTask:"Try <literal> task", sessionLimitSeconds:120 };
+  await open.handlers.click();
+  assert.equal(element("reviewedMsiDocumentFact").hidden,false);
+  assert.equal(element("reviewedMsiTaskFact").hidden,false);
+  assert.equal(element("reviewedMsiTask").textContent,"Try <literal> task");
+  assert.equal(element("reviewedMsiLimit").textContent,"120 seconds");
+  response = { ...base, outcome:"basicClose", launchExitCode:0 };
+  await open.handlers.click();
+  assert.match(element("reviewedMsiOutcome").textContent,/Process observed.*Normal close.*exit code 0.*not measured/);
+  assert.equal(element("reviewedMsiTaskFact").hidden,true);
+  assert.equal(element("reviewedMsiDocumentFact").hidden,true);
+  assert.equal(element("reviewedMsiLimitFact").hidden,true);
   set("reviewedMsiGuestHash", "");
   assert.equal(element("reviewedMsiResult").hidden, true);
   set("reviewedMsiGuestHash", guestAgentSha256);

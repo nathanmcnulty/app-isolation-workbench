@@ -754,17 +754,19 @@
       discovery.focus();
       return verifyDiscovery({ workflowId: state.current.workflowId, workspace: result.workspace, locator });
     });
-    openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI operator session…", result => {
-      if (result.outcome !== "interactiveSession" && result.outcome !== "unsuccessfulAttempt") {
+    openReport(open, "load_reviewed_msi_session", "Verifying the retained MSI application test…", result => {
+      if (!["interactiveSession","basicClose","unsuccessfulAttempt"].includes(result.outcome)) {
         throw new Error("The returned report has an unrecognized session outcome.");
       }
       const interactive = result.outcome === "interactiveSession";
       const edit = interactive ? result.documentEdit : null;
+      const basic = result.outcome === "basicClose";
       text("reviewedMsiOutcome", interactive
         ? "Window observed. Natural exit code " + result.launchExitCode + "."
+        : basic ? "Process observed. Normal close and exit code " + result.launchExitCode + ". Application functionality not measured."
         : result.outcomeRecorded === "cancelled" ? "Cancelled attempt" : "Failed attempt");
       text("reviewedMsiCleanup", result.cleanupVerified ? "Verified" : "Unverified");
-      show("reviewedMsiDocumentFact", !result.requestedTask);
+      show("reviewedMsiDocumentFact", !!edit || (!basic && !result.requestedTask));
       show("reviewedMsiTaskFact", !!result.requestedTask);
       text("reviewedMsiTask", result.requestedTask || "");
       show("reviewedMsiLimitFact", Number.isSafeInteger(result.sessionLimitSeconds) && result.sessionLimitSeconds > 0);
@@ -775,7 +777,7 @@
         text("reviewedMsiSavedHash", edit.savedSha256);
         show("reviewedMsiEdit", true);
       }
-      if (!interactive && result.diagnostic) {
+      if (!interactive && !basic && result.diagnostic) {
         const label = result.diagnostic.receiptBound ? "Receipt-bound guest diagnostic" : "Unverified guest diagnostic";
         text("reviewedMsiDiagnostic", label + "\n" + result.diagnostic.summary);
         show("reviewedMsiDiagnostic", true);

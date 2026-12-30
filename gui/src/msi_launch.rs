@@ -94,6 +94,10 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
     };
     let project = hold("the generated launch project", &launch_path, File)?;
     let launch = application_assessment::read_assessment_project(project.resolved_path())?;
+    if aiw_orchestrator::project_revision_hash(&launch)? != prepared.receipt.project_revision_sha256
+    {
+        bail!("The generated launch project changed after preparation.");
+    }
     let msi = prepared
         .receipt
         .msi
@@ -178,21 +182,12 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
             String::new(),
         ),
         AssessmentDispatch::Attempted(start) => {
-            let report = if interactive_seconds.is_some() {
-                aiw_runner::report_windows_sandbox_reviewed_msi_operator_session(
-                    &review.workspace,
-                    &review.run_id,
-                    &launch,
-                    &pin,
-                )
-            } else {
-                aiw_runner::report_windows_sandbox_msi_run(
-                    &review.workspace,
-                    &review.run_id,
-                    &launch,
-                    &pin,
-                )
-            };
+            let report = aiw_runner::report_windows_sandbox_reviewed_msi_launch(
+                &review.workspace,
+                &review.run_id,
+                &launch,
+                &pin,
+            );
             match (start, report) {
                 (Ok(()), Ok(WsbMsiRunReport::InteractiveSession(report))) if interactive_seconds.is_some() => (
                     Phase::Completed, ResultOutcome::Verified,
@@ -216,7 +211,11 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
                     };
                     let phase = if report.outcome == aiw_orchestrator::RunOutcome::Cancelled { Phase::Cancelled } else { Phase::Failed };
                     let start_error = start.err().map(|error| format!("\n\nStart detail: {error:#}")).unwrap_or_default();
-                    (phase, ResultOutcome::Incomplete, "The reviewed launch did not complete successfully. The retained result verifies exact-session cleanup only; no successful operator task is claimed.".into(),
+                    (phase, ResultOutcome::Incomplete, if report.recorded_cleanup_verified {
+                        "The reviewed launch did not complete successfully. Exact-session cleanup verified; no successful operator task is claimed.".into()
+                    } else {
+                        "The reviewed launch did not complete successfully. Exact-session cleanup was not verified; inspect the diagnostic.".into()
+                    },
                         format!("Recorded outcome: {:?}. Cleanup verified: {}. No accepted completed window/exit result.\n\n{diagnostic}{start_error}",
                             report.outcome, report.recorded_cleanup_verified))
                 }
@@ -236,7 +235,7 @@ pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, R
         })
         .unwrap_or_default();
     let report_markdown = format!(
-        "# Reviewed MSI test\n\n{summary}{task_note}\n\n{observed}\n\nRetained launch project: {}. Guest-agent SHA-256: {pin}. Use the displayed workspace and run ID to reopen the operator session. General compatibility and effective isolation remain unmeasured.",
+        "# Reviewed MSI test\n\n{summary}{task_note}\n\n{observed}\n\nRetained launch project: {}. Guest-agent SHA-256: {pin}. Use the displayed workspace and run ID to reopen the application test. General compatibility and effective isolation remain unmeasured.",
         project.resolved_path().display(),
     );
     Ok((
