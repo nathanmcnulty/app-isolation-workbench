@@ -57,6 +57,13 @@ pub enum AssessmentIntakeReceipt {
 }
 
 impl AssessmentIntakeReceipt {
+    /// Historical protected import pin is the exact serialized receipt bytes,
+    /// not canonical JSON (which changes the ordered struct wire representation).
+    pub(super) fn wire_sha256(&self) -> Result<String, serde_json::Error> {
+        let bytes = serde_json::to_vec(self)?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+
     pub(super) fn mapped_directory(&self) -> &WindowsFileIdentity {
         match self {
             Self::Portable(receipt) => &receipt.payload_directory,
@@ -99,7 +106,8 @@ pub(super) fn validate_intake_with_download_policy(
     archive_download_metadata: bool,
 ) -> Result<(), WsbPreparationError> {
     require_hash(intake_receipt_sha256)?;
-    let intake_bytes = serde_json::to_vec(intake_receipt)
+    let observed_intake_sha256 = intake_receipt
+        .wire_sha256()
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
     let root = normalized_windows_path(&workspace.root.final_path);
     let intake_root = format!(r"{root}\{APPLICATION_INTAKE_LEAF}");
@@ -192,7 +200,7 @@ pub(super) fn validate_intake_with_download_policy(
                 && manifest.entries == entries
         }
     };
-    if !intake_valid || hex::encode(Sha256::digest(intake_bytes)) != intake_receipt_sha256 {
+    if !intake_valid || observed_intake_sha256 != intake_receipt_sha256 {
         return Err(WsbPreparationError::Contract(
             "protected application intake differs from reviewed plan".into(),
         ));
@@ -618,9 +626,7 @@ pub(super) fn prepare_assessment_with_inspector(
             .collect();
         drop(directories);
         let assessment = WsbApplicationAssessment {
-            intake_receipt_sha256: hex::encode(Sha256::digest(
-                serde_json::to_vec(&intake_receipt).map_err(native_error)?,
-            )),
+            intake_receipt_sha256: intake_receipt.wire_sha256().map_err(native_error)?,
             intake_receipt,
             compiled,
             fixtures_directory,

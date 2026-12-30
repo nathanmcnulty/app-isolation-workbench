@@ -152,10 +152,9 @@ pub fn prepare_windows_sandbox_exe_install_capture(
         let intake_receipt = AssessmentIntakeReceipt::Exe(Box::new(imported));
         let capture = WsbExeInstallCapture {
             scenario_id: input.scenario_id.into(),
-            intake_receipt_sha256: hex::encode(Sha256::digest(
-                serde_json::to_vec(&intake_receipt)
-                    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?,
-            )),
+            intake_receipt_sha256: intake_receipt
+                .wire_sha256()
+                .map_err(|e| WsbPreparationError::Contract(e.to_string()))?,
             intake_receipt,
             compiled,
             staged,

@@ -75,7 +75,9 @@ fn validate_original_scope(
         aiw_provider_wsb::assessment::assessment_exe_manifest(&receipt.sha256, receipt.size_bytes);
     application_assessment::validate_intake_with_download_policy(
         &intake,
-        &canonical_hash(&intake)?,
+        &intake
+            .wire_sha256()
+            .map_err(|error| WsbPreparationError::Contract(error.to_string()))?,
         workspace,
         true,
         &manifest.manifest_sha256,
@@ -291,7 +293,12 @@ mod tests {
         // capture's separate staging mode permits a metadata-bearing receipt.
         let intake =
             application_assessment::AssessmentIntakeReceipt::Exe(Box::new(receipt.clone()));
-        let pin = canonical_hash(&intake).unwrap();
+        let pin = intake.wire_sha256().unwrap();
+        // This is the exact legacy wire hash; prove the same pin accepts capture.
+        assert_eq!(
+            pin,
+            hex::encode(Sha256::digest(serde_json::to_vec(&intake).unwrap()))
+        );
         let manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
             &receipt.sha256,
             receipt.size_bytes,
@@ -308,6 +315,17 @@ mod tests {
             )
             .is_err()
         );
+        application_assessment::validate_intake_with_download_policy(
+            &intake,
+            &pin,
+            workspace.evidence(),
+            true,
+            &manifest.manifest_sha256,
+            &manifest.entries,
+            manifest.total_size_bytes,
+            true,
+        )
+        .unwrap();
         validate_original_scope(workspace.evidence(), &receipt).unwrap();
         let archive = receipt.download_metadata_archive.as_ref().unwrap();
         assert_eq!(archive.entries.len(), 1);
@@ -352,6 +370,24 @@ mod tests {
         let ordinary_workspace = HeldRunWorkspace::create(&root, "ordinary-capture-run").unwrap();
         let ordinary_receipt = import_installer(&ordinary_workspace, &ordinary_source).unwrap();
         assert!(ordinary_receipt.download_metadata_archive.is_none());
+        let ordinary_intake = application_assessment::AssessmentIntakeReceipt::Exe(Box::new(
+            ordinary_receipt.clone(),
+        ));
+        let ordinary_pin = ordinary_intake.wire_sha256().unwrap();
+        let ordinary_manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &ordinary_receipt.sha256,
+            ordinary_receipt.size_bytes,
+        );
+        application_assessment::validate_intake(
+            &ordinary_intake,
+            &ordinary_pin,
+            ordinary_workspace.evidence(),
+            true,
+            &ordinary_manifest.manifest_sha256,
+            &ordinary_manifest.entries,
+            ordinary_manifest.total_size_bytes,
+        )
+        .unwrap();
         let (ordinary_staged, ordinary_custody) =
             stage_installer(&ordinary_workspace, &ordinary_receipt).unwrap();
         assert_eq!(
