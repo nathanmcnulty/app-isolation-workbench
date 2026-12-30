@@ -2,14 +2,14 @@
 //! test PC. Neither export nor opening a report executes the application.
 use aiw_admin_workflow::{
     operator_artifact::{
-        HeldReviewedOperatorFile, OperatorArtifactContract, OperatorArtifactSelection,
-        hold_reviewed_operator_file, measure_operator_selection,
+        OperatorArtifactContract, OperatorArtifactSelection, hold_reviewed_operator_file,
+        measure_operator_selection,
     },
     portable_msix_receipts::{SignedCopyRequest, is_local_dos, prepare_lifecycle_for_worker},
     portable_msix_test::{
         RetainedTestReport, SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_OPERATOR_INPUT_FILE,
-        SignedMsixLifecycleRequest, SignedMsixOperatorUse, encode_request, load_report,
-        load_request,
+        SignedMsixLifecycleRequest, SignedMsixOperatorUse, encode_request, hold_request,
+        load_report,
     },
 };
 use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile};
@@ -87,19 +87,12 @@ pub fn export(
         Some(operator) => request.with_operator_use(operator)?,
         None => request,
     };
-    let (request, reviewed_input) = match artifact.as_ref() {
+    let request = match artifact.as_ref() {
         Some(selection) => {
             let contract = measure_operator_selection(selection).map_err(|e| format!("{e:#}"))?;
-            let reviewed_input = match (selection.input.as_ref(), contract.input.as_ref()) {
-                (Some(path), Some(file)) => {
-                    Some(hold_reviewed_operator_file(path, file).map_err(|e| format!("{e:#}"))?)
-                }
-                (None, None) => None,
-                _ => return Err("Reviewed input selection changed.".into()),
-            };
-            (request.with_operator_artifact(contract)?, reviewed_input)
+            request.with_operator_artifact(contract)?
         }
-        None => (request, None),
+        None => request,
     };
     if request.signed_sha256 != expected_signed_sha256 {
         return Err(
@@ -120,7 +113,9 @@ pub fn export(
     write_verified(
         &request,
         &held,
-        reviewed_input.as_ref(),
+        artifact
+            .as_ref()
+            .and_then(|selected| selected.input.as_deref()),
         destination.resolved_path(),
         &leaf,
     )
@@ -129,7 +124,7 @@ pub fn export(
 fn write_verified(
     request: &SignedMsixLifecycleRequest,
     signed: &HeldApplicationFile,
-    reviewed_input: Option<&HeldReviewedOperatorFile>,
+    reviewed_input_path: Option<&Path>,
     parent: &Path,
     leaf: &str,
 ) -> Result<TestPackageHandoff, String> {
@@ -141,25 +136,23 @@ fn write_verified(
         .operator_artifact
         .as_ref()
         .and_then(|contract| contract.input.as_ref());
-    match (input_contract, reviewed_input) {
-        (Some(expected), Some(held))
-            if held.file().observation().sha256 == expected.sha256
-                && held.file().observation().size_bytes == expected.size_bytes =>
-        {
-            held.revalidate().map_err(|e| format!("{e:#}"))?
-        }
-        (None, None) => (),
-        _ => {
-            return Err(
-                "Reviewed input bytes are missing or do not match the approved file.".into(),
-            );
-        }
-    };
+    if input_contract.is_some() != reviewed_input_path.is_some() {
+        return Err("Reviewed input presence differs from the approved file.".into());
+    }
     signed.revalidate().map_err(|e| e.to_string())?;
     let root = CreatedWorkspaceDirectory::create_protected_with_recovery(parent, leaf)
         .map_err(|error| error.to_string())?;
     let folder = plain_path(root.final_path())?;
     let publish = || -> anyhow::Result<()> {
+        // Contract bytes were measured before preparation. Acquire their exact
+        // immutable source and full ancestor lease only after the fresh output
+        // folder exists, so a source next to that folder does not block its
+        // creation. Keep the input held through the entire request commit.
+        let reviewed_input = match (input_contract, reviewed_input_path) {
+            (Some(expected), Some(path)) => Some(hold_reviewed_operator_file(path, expected)?),
+            (None, None) => None,
+            _ => anyhow::bail!("Reviewed input contract differs."),
+        };
         let mut target = root.create_file_new("signed.msix")?;
         signed.copy_to(target.as_file_mut())?;
         target.revalidate()?;
@@ -176,16 +169,25 @@ fn write_verified(
         }
         // Stage the one reviewed input before the request is committed. It is
         // separate from the signed archive and reference bytes.
-        let copied_input = match (input_contract, reviewed_input) {
+        let copied_input = match (input_contract, reviewed_input.as_ref()) {
             (Some(expected), Some(input)) => {
                 let mut target = root.create_file_new(SIGNED_MSIX_OPERATOR_INPUT_FILE)?;
                 input.file().copy_to(target.as_file_mut())?;
                 target.revalidate()?;
                 drop(target);
-                Some(hold_reviewed_operator_file(
-                    &folder.join(SIGNED_MSIX_OPERATOR_INPUT_FILE),
-                    expected,
-                )?)
+                // The newly created protected directory is itself held.
+                // Do not acquire a second ancestor lease that conflicts with
+                // the directory's existing child-creation handle.
+                let copied = HeldApplicationFile::open_bounded(
+                    &root.final_path().join(SIGNED_MSIX_OPERATOR_INPUT_FILE),
+                    expected.size_bytes,
+                )?;
+                if copied.observation().sha256 != expected.sha256
+                    || copied.observation().size_bytes != expected.size_bytes
+                {
+                    anyhow::bail!("Copied operator input identity differs.");
+                }
+                Some(copied)
             }
             (None, None) => None,
             _ => anyhow::bail!("Reviewed input contract differs."),
@@ -205,7 +207,7 @@ fn write_verified(
         saved.revalidate()?;
         copied.revalidate()?;
         signed.revalidate()?;
-        if let Some(input) = reviewed_input {
+        if let Some(input) = &reviewed_input {
             input.revalidate()?;
         }
         if let Some(input) = &copied_input {
@@ -241,8 +243,8 @@ fn write_verified(
 pub fn reopen(folder: &Path, result: &Path) -> Result<RetainedTestReport, String> {
     let directory = ordinary_directory(folder)?;
     let folder = plain_path(directory.resolved_path())?;
-    let (request, pin) =
-        load_request(&folder.join("request.json")).map_err(|e| format!("{e:#}"))?;
+    let held_request = hold_request(&folder.join("request.json")).map_err(|e| format!("{e:#}"))?;
+    let request = held_request.request();
     let location = aiw_windows_platform::hold_existing_fixed_file(&folder.join("signed.msix"))
         .map_err(|e| e.to_string())?;
     let signed = HeldApplicationFile::open(location.path()).map_err(|e| e.to_string())?;
@@ -260,12 +262,15 @@ pub fn reopen(folder: &Path, result: &Path) -> Result<RetainedTestReport, String
         })
         .transpose()
         .map_err(|e| format!("{e:#}"))?;
-    let report = load_report(request, pin, result).map_err(|e| format!("{e:#}"))?;
+    let report = load_report(request.clone(), held_request.pin().to_owned(), result)
+        .map_err(|e| format!("{e:#}"))?;
     if let Some(input) = &input {
         input.revalidate().map_err(|e| format!("{e:#}"))?;
     }
     signed.revalidate().map_err(|e| e.to_string())?;
     location.revalidate().map_err(|e| e.to_string())?;
+    held_request.revalidate().map_err(|e| format!("{e:#}"))?;
+    drop(directory);
     Ok(report)
 }
 
@@ -327,8 +332,7 @@ mod tests {
             output_leaf: "saved.txt".into(),
         };
         let contract = measure_operator_selection(&selection).unwrap();
-        let input =
-            hold_reviewed_operator_file(&input_path, contract.input.as_ref().unwrap()).unwrap();
+
         let measured = request
             .with_operator_use(SignedMsixOperatorUse {
                 timeout_seconds: 60,
@@ -339,7 +343,12 @@ mod tests {
             .unwrap();
         assert!(write_verified(&measured, &signed, None, &root, "missing-input").is_err());
         assert!(!root.join("missing-input").exists());
-        let handoff = write_verified(&measured, &signed, Some(&input), &root, "measured").unwrap();
+        std::fs::write(&input_path, b"changed reviewed input").unwrap();
+        assert!(write_verified(&measured, &signed, Some(&input_path), &root, "changed").is_err());
+        assert!(!root.join("changed").join("request.json").exists());
+        std::fs::write(&input_path, b"reviewed input").unwrap();
+        let handoff =
+            write_verified(&measured, &signed, Some(&input_path), &root, "measured").unwrap();
         assert_eq!(handoff.operator_artifact, Some(contract));
         let copied_input = handoff.folder.join(SIGNED_MSIX_OPERATOR_INPUT_FILE);
         assert_eq!(std::fs::read(&copied_input).unwrap(), b"reviewed input");
@@ -363,7 +372,6 @@ mod tests {
         std::fs::write(&copied_input, b"reviewed input").unwrap();
         std::fs::write(&report_path, serde_json::to_vec(&data).unwrap()).unwrap();
         assert!(reopen(&handoff.folder, &plain_path(&report_path).unwrap()).is_err());
-        drop(input);
         drop(signed);
         std::fs::remove_dir_all(root).unwrap();
     }

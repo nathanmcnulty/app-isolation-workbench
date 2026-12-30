@@ -455,7 +455,19 @@ pub fn signed_msix_recorded_pass_matches(
         && result["cleanup"]["status"] == "registrationRemoved"
         && result["cleanup"]["registrationAbsent"] == true
         && request.operator_artifact.as_ref().is_none_or(|contract| {
-            result["workerScriptCleanup"] == "removed"
+            let runtime = if request.full_trust {
+                "mediumIntegrityFullTrust"
+            } else {
+                "lowIntegrityAppContainer"
+            };
+            result["expectedRuntime"] == runtime
+                && result["error"].is_null()
+                && result["activation"]["error"].is_null()
+                && result["cleanup"]["error"].is_null()
+                && result["artifactError"].is_null()
+                && result["workerScriptCleanupError"].is_null()
+                && result["candidateCleanupError"].is_null()
+                && result["workerScriptCleanup"] == "removed"
                 && result["candidateCleanup"] == "removed"
                 && serde_json::to_value(contract).is_ok_and(|expected| {
                     result["operatorArtifact"] == expected && result["verifiedArtifact"] == expected

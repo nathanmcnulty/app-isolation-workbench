@@ -433,7 +433,7 @@
         $("msixTestPackageTask").textContent = operatorUse ? clean("Use it myself: " + operatorUse.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + operatorUse.task + ". Close normally.") : "Basic open and close.";
         if (checkedFile) {
           const input = checkedFile.input ? "Open " + checkedFile.input.leaf + ". " : "";
-          $("msixTestPackageTask").textContent += clean(" In the app's own %LOCALAPPDATA%\\Packages\\<package family>\\LocalState\\AIW\\Scenario folder: " + input +
+          $("msixTestPackageTask").textContent += clean(" In the app's own %LOCALAPPDATA%\\Packages\\ folder (package family starting with " + handoff.packageName + "_), open LocalState\\AIW\\Scenario: " + input +
             "Save " + checkedFile.output.leaf + " (expected " + checkedFile.output.sizeBytes + " bytes, SHA-256 " + checkedFile.output.sha256 + "). Return the report and operator-output.bin together if the file check passes.");
         }
         $("msixTestPackageCommand").value = ".\\aiw-msix-worker.exe candidate-lifecycle (Join-Path $PWD 'request.json') " + handoff.requestSha256 + " (Join-Path $PWD 'signed.msix')";
@@ -497,6 +497,7 @@
           $("msixTestResultTask").textContent += clean(output ?
             " | Saved file matched: " + output.leaf + " (" + output.sizeBytes + " bytes; SHA-256 " + output.sha256 + ")." :
             " | No verified saved file was accepted.");
+          if (result.installation?.packageFamilyName) $("msixTestResultTask").textContent += clean(" | Recorded package family: " + result.installation.packageFamilyName);
         }
         $("msixTestResultCleanup").textContent = clean("Registration cleanup: " + (result.cleanup?.registrationAbsent === true ? "Removed" :
           result.cleanup?.registrationAbsent === false ? "Still present" : "Unverified") + ". Broader isolation was not tested.");

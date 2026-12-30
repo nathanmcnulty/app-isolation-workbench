@@ -22,25 +22,74 @@ pub fn encode_request(request: &SignedMsixLifecycleRequest) -> Result<(Vec<u8>, 
     Ok((bytes, pin))
 }
 
-fn read_json(path: &Path) -> Result<(Vec<u8>, String)> {
-    if !crate::portable_msix_receipts::is_local_dos(path) {
-        bail!("Choose an ordinary local test file.");
+struct HeldTestJson {
+    location: aiw_windows_platform::HeldExistingFixedFile,
+    file: aiw_windows_platform::HeldApplicationFile,
+}
+impl HeldTestJson {
+    fn open(path: &Path) -> Result<Self> {
+        if !crate::portable_msix_receipts::is_local_dos(path) {
+            bail!("Choose an ordinary local test file.");
+        }
+        let location = aiw_windows_platform::hold_existing_fixed_file(path)?;
+        let file =
+            aiw_windows_platform::HeldApplicationFile::open_bounded(location.path(), JSON_LIMIT)?;
+        let held = Self { location, file };
+        held.revalidate()?;
+        Ok(held)
     }
-    let held = aiw_windows_platform::hold_existing_fixed_file(path)?;
-    let file = aiw_windows_platform::HeldApplicationFile::open_bounded(held.path(), JSON_LIMIT)?;
-    let bytes = file.read_bounded(JSON_LIMIT)?;
-    let pin = file.observation().sha256.clone();
-    file.revalidate()?;
-    held.revalidate()?;
-    Ok((bytes, pin))
+
+    fn bytes(&self) -> Result<Vec<u8>> {
+        let bytes = self.file.read_bounded(JSON_LIMIT)?;
+        self.revalidate()?;
+        Ok(bytes)
+    }
+
+    fn revalidate(&self) -> Result<()> {
+        self.file.revalidate()?;
+        self.location.revalidate()?;
+        if self.location.identity()? != self.file.observation().identity {
+            bail!("Retained JSON identity changed.");
+        }
+        Ok(())
+    }
+}
+
+/// Exact held original request and its digest, retained through related
+/// archive, input, returned report and output verification.
+pub struct HeldTestRequest {
+    request: SignedMsixLifecycleRequest,
+    pin: String,
+    custody: HeldTestJson,
+}
+impl HeldTestRequest {
+    pub fn request(&self) -> &SignedMsixLifecycleRequest {
+        &self.request
+    }
+    pub fn pin(&self) -> &str {
+        &self.pin
+    }
+    pub fn revalidate(&self) -> Result<()> {
+        self.custody.revalidate()
+    }
+}
+
+pub fn hold_request(path: &Path) -> Result<HeldTestRequest> {
+    let custody = HeldTestJson::open(path)?;
+    let request: SignedMsixLifecycleRequest =
+        serde_json::from_slice(&custody.bytes()?).context("Invalid retained test request.")?;
+    request.validate().map_err(anyhow::Error::msg)?;
+    let pin = custody.file.observation().sha256.clone();
+    Ok(HeldTestRequest {
+        request,
+        pin,
+        custody,
+    })
 }
 
 pub fn load_request(path: &Path) -> Result<(SignedMsixLifecycleRequest, String)> {
-    let (bytes, pin) = read_json(path)?;
-    let request: SignedMsixLifecycleRequest =
-        serde_json::from_slice(&bytes).context("Invalid retained test request.")?;
-    request.validate().map_err(anyhow::Error::msg)?;
-    Ok((request, pin))
+    let held = hold_request(path)?;
+    Ok((held.request, held.pin))
 }
 
 #[derive(Debug, Serialize)]
@@ -60,10 +109,9 @@ pub fn load_report(
 ) -> Result<RetainedTestReport> {
     // Hold the returned report's existing parent and file while confirming
     // its fixed sibling artifact. Never open a location supplied by result JSON.
-    let report_location = aiw_windows_platform::hold_existing_fixed_file(result_path)?;
-    let (bytes, _) = read_json(result_path)?;
-    let result: Value =
-        serde_json::from_slice(&bytes).context("Invalid retained worker report.")?;
+    let report_location = HeldTestJson::open(result_path)?;
+    let result: Value = serde_json::from_slice(&report_location.bytes()?)
+        .context("Invalid retained worker report.")?;
     validate_report(&request, &pin, &result)?;
     let retained_artifact = if let Some(contract) = &request.operator_artifact {
         let parent = result_path
@@ -236,6 +284,44 @@ mod tests {
         measured_report["workerScriptCleanup"] = json!("removed");
         measured_report["candidateCleanup"] = json!("removed");
         validate_report(&measured, &measured_pin, &measured_report).unwrap();
+        // Worker and retained verifier must both refuse contradictory passes
+        // even when the reviewed file claims exactly matching bytes.
+        for field in [
+            "error",
+            "artifactError",
+            "workerScriptCleanupError",
+            "candidateCleanupError",
+            "expectedRuntime",
+        ] {
+            let mut contradiction = measured_report.clone();
+            contradiction[field] = json!("unexpected value");
+            assert!(
+                !aiw_probe::signed_msix_recorded_pass_matches(&measured, &contradiction),
+                "{field}"
+            );
+            assert!(
+                validate_report(&measured, &measured_pin, &contradiction).is_err(),
+                "{field}"
+            );
+        }
+        for scope in ["activation", "cleanup"] {
+            let mut contradiction = measured_report.clone();
+            contradiction[scope]["error"] = json!("unexpected failure");
+            assert!(
+                !aiw_probe::signed_msix_recorded_pass_matches(&measured, &contradiction),
+                "{scope}"
+            );
+            assert!(
+                validate_report(&measured, &measured_pin, &contradiction).is_err(),
+                "{scope}"
+            );
+        }
+        let mut optional_metadata = measured_report.clone();
+        optional_metadata["activation"]["observation"]["applicationIdError"] =
+            json!("Optional metadata unavailable");
+        optional_metadata["cleanup"]["installLocationProbeError"] =
+            json!("Optional metadata unavailable");
+        validate_report(&measured, &measured_pin, &optional_metadata).unwrap();
         let mut refused = measured_report.clone();
         refused["status"] = json!("failed");
         assert!(validate_report(&measured, &measured_pin, &refused).is_err());
@@ -250,8 +336,26 @@ mod tests {
 
         // Reopening independently measures the returned fixed sibling rather
         // than trusting the worker's claimed digest or a path in JSON.
-        let parent = std::env::temp_dir().join(format!("aiw-signed-view-{}", crate::nonce()));
+        let executable = std::env::current_exe().unwrap();
+        let parent = executable
+            .parent()
+            .unwrap()
+            .join(format!("aiw-signed-view-{}", crate::nonce()));
         std::fs::create_dir(&parent).unwrap();
+        let request_path = parent.join("request.json");
+        std::fs::write(&request_path, encode_request(&measured).unwrap().0).unwrap();
+        let held_request = hold_request(&request_path).unwrap();
+        assert_eq!(held_request.pin(), measured_pin);
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&request_path)
+                .is_err(),
+            "held request must deny writes"
+        );
+        held_request.revalidate().unwrap();
+        drop(held_request);
+        std::fs::remove_file(&request_path).unwrap();
         let report_path = parent.join("result.json");
         let returned_file = parent.join(SIGNED_MSIX_OPERATOR_OUTPUT_FILE);
         std::fs::write(&report_path, serde_json::to_vec(&measured_report).unwrap()).unwrap();
