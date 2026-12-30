@@ -1589,7 +1589,7 @@ test("portable operator repeat carries only verified locator into fresh preparat
   const baseline={runId:"ordinary",workspace:"C:\\evidence\\ordinary\\run",mode:"ordinary",workflowStatus:"passed",cleanupVerified:true,observedDetail:"Ordinary root token observed"};
   const candidate={runId:"restricted",workspace:"C:\\evidence\\restricted\\run",mode:"classicAppContainer",workflowStatus:"passed",cleanupVerified:true,observedDetail:"AppContainer root token observed"};
   const result=run=>({phase:"completed",workflowId:run.runId,result:{outcome:"verified",runId:run.runId,workspace:run.workspace,liveGenericAssessment:true,portableOperatorMode:run.mode,reportMarkdown:JSON.stringify({schemaVersion:run.mode==="ordinary"?"aiw.dev/wsb-portable-operator-session-report/v1":"aiw.dev/wsb-portable-operator-session-report/v2"})}});
-  let snapshot={phase:"idle"};
+  let snapshot={phase:"idle"}, comparable=true;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="repeat_portable_operator"){
@@ -1598,7 +1598,7 @@ test("portable operator repeat carries only verified locator into fresh preparat
     }
     assert.equal(name,"compare_retained_assessments");
     assert.deepEqual({...args},{baselineWorkspace:baseline.workspace,baselineRunId:baseline.runId,candidateWorkspace:candidate.workspace,candidateRunId:candidate.runId});
-    return {comparable:true,comparisonKind:"portableOperator",baseline,candidate,gaps:["Operator task not independently measured."]};
+    return {comparable,comparisonKind:"portableOperator",baseline,candidate,gaps:[comparable?"Operator task not independently measured.":"Ordinary baseline incomplete."]};
   });
   snapshot=result(baseline);await poll();
   assert.equal(element("portableOperatorRepeat").hidden,false);
@@ -1616,5 +1616,9 @@ test("portable operator repeat carries only verified locator into fresh preparat
   await element("compareAssessments").handlers.click();
   assert.match(element("assessmentComparisonStatus").textContent,/same reviewed portable task/);
   assert.match(element("assessmentComparisonRuns").children[1].children[3].textContent,/AppContainer root token/);
+  comparable=false;await element("compareAssessments").handlers.click();
+  assert.match(element("assessmentComparisonStatus").textContent,/^Inconclusive/);
+  assert.equal(element("assessmentComparisonRuns").children.length,2);
+  assert.match(element("assessmentComparisonGaps").children[0].textContent,/baseline incomplete/);
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
 });

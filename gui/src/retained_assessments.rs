@@ -341,9 +341,10 @@ pub fn compare(
                 aiw_runner::WsbPortableOperatorReportInput { root: c.root.resolved_path(), run_id: candidate_run_id, project: &c.project, expected_agent: &c.agent },
             ).map_err(|e| format!("{e:#}"))?;
             let mut gaps = vec![comparison.interpretation, comparison.limitation];
+            gaps.extend(comparison.context_gaps);
             gaps.extend(comparison.ordinary.gaps.iter().map(|gap| format!("Ordinary: {gap}")));
             gaps.extend(comparison.restricted.gaps.iter().map(|gap| format!("AppContainer: {gap}")));
-            return Ok(json!({"comparable":true,"comparisonKind":"portableOperator",
+            return Ok(json!({"comparable":comparison.comparable,"comparisonKind":"portableOperator",
                 "gaps":gaps,"baseline":operator_row(&comparison.ordinary),"candidate":operator_row(&comparison.restricted)}));
         }
         (None,None) => {}
@@ -421,12 +422,23 @@ fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value 
         }
     });
     let detail = observation.map(|o| {
-        let token = o.process.as_ref().map(|p| if p.token.is_app_container {"AppContainer root token observed"} else {"Ordinary root token observed"}).unwrap_or("Root token unobserved");
-        format!("{token}; visible window: {}; natural exit: {}; guest job empty: {}; profile cleanup: {}. Operator task not independently measured.",
+        let token = o.process.as_ref().map(|p| {
+            let kind = if p.token.is_app_container {"AppContainer"} else {"Ordinary"};
+            format!("{kind} root token observed ({:?} integrity, {} capabilities)", p.token.integrity.level, p.token.capabilities.len())
+        }).unwrap_or_else(|| "Root token unobserved".into());
+        let account = o.account_cleanup.environment_destroyed == Some(true)
+            && o.account_cleanup.profile_unloaded == Some(true)
+            && o.account_cleanup.account_deleted == Some(true)
+            && o.account_cleanup.errors.is_empty();
+        let fact = |value: Option<bool>| match value {Some(true) => "verified", Some(false) => "not verified", None => "unobserved"};
+        let mut detail = format!("{token}; visible window: {}; natural exit: {}; guest job: {}; account cleanup: {}; AppContainer profile cleanup: {}. Operator task not independently measured.",
             if o.window_observed {"observed"} else {"not observed"},
             o.exit_code.map(|v| v.to_string()).unwrap_or_else(|| "unobserved".into()),
-            o.job_empty.map(|v| v.to_string()).unwrap_or_else(|| "unobserved".into()),
-            o.profile_cleanup.map(|v| v.to_string()).unwrap_or_else(|| "not recorded".into()))
+            fact(o.job_empty),
+            if account {"verified"} else {"not fully verified"},
+            if report.requested_mode == aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary {"not applicable"} else {fact(o.profile_cleanup)});
+        if let Some(error) = &o.error { detail.push_str(&format!(" Recorded diagnostic: {error}")); }
+        detail
     });
     json!({"runId":report.run_id,"mode":report.requested_mode,"workflowStatus":status,"cleanupVerified":report.recorded_cleanup_verified,"observedDetail":detail})
 }
