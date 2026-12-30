@@ -847,7 +847,29 @@ mod tests {
         observed.request_sha256 = request.request_sha256.clone();
         observed.semantic_sha256 = request.session.semantic_sha256.clone();
         observed.state = Some(crate::OperatorStateObservation::new(scope));
-        // Unreached optional snapshots never erase a fully measured root/file verdict.
+        // Successful executions always attempt both phases, but incomplete
+        // diagnostic observations never erase a measured root/file verdict.
+        assert!(observed.passed());
+        assert!(observed.validate_for(&request).is_err());
+        let phase = crate::OperatorStatePhase {
+            filesystem: None,
+            registry: Some(crate::ApplicationRegistrySnapshot {
+                keys: vec![],
+                values: vec![],
+                absent_roots: vec![],
+                issues: crate::operator_state::OPERATOR_USER_REGISTRY_SCOPES
+                    .iter()
+                    .map(|scope| crate::RegistryCaptureIssue {
+                        root: scope.root,
+                        view: scope.view,
+                        reason: crate::RegistryCaptureIssueReason::Unreadable,
+                    })
+                    .collect(),
+            }),
+        };
+        observed.state.as_mut().unwrap().before = Some(phase.clone());
+        assert!(observed.validate_for(&request).is_err());
+        observed.state.as_mut().unwrap().after = Some(phase);
         assert!(observed.passed());
         observed.validate_for(&request).unwrap();
         let mut contradictory = observed.clone();

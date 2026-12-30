@@ -391,8 +391,9 @@ impl OperatorSessionObservation {
         match (&self.state, &request.session.state_scope) {
             (Some(state), Some(scope)) => {
                 state.validate(scope)?;
-                if state.before.is_some()
-                    && (!self.source_staged || self.standard_context.is_none())
+                if self.passed() && (state.before.is_none() || state.after.is_none())
+                    || state.before.is_some()
+                        && (!self.source_staged || self.standard_context.is_none())
                     || state.after.is_some()
                         && (!self.window_observed
                             || self.exit_code != Some(0)
