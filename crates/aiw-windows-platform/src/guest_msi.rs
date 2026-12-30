@@ -1422,45 +1422,57 @@ impl OperatorSuspendedChild {
     }
 }
 
+/// A broker child independently placed into a new nested owned job while
+/// still suspended. Only the owning parent can consume this type to resume
+/// its exact initial thread; dropping it closes the inner kill-on-close job.
+pub(crate) struct NestedOperatorChild(GuestProcess);
+impl NestedOperatorChild {
+    pub(crate) fn held_process(&self) -> &OwnedHandle {
+        &self.0.process
+    }
+
+    pub(crate) fn resume(
+        self,
+        broker: &GuestProcess,
+    ) -> Result<GuestProcess, GuestMsiExecutionError> {
+        let child = &self.0;
+        let outcome = (|| {
+            if !broker.owns_process(&child.process)? || !child.is_in_owned_job()? {
+                return Err(GuestMsiExecutionError::Process(
+                    "nested operator root lost an owned job before resume".into(),
+                ));
+            }
+            if unsafe { WaitForSingleObject(raw_handle(&child.process), 0) } != WAIT_TIMEOUT {
+                return Err(GuestMsiExecutionError::Process(
+                    "nested operator root is no longer live before resume".into(),
+                ));
+            }
+            // Only the parent owns this one suspended initial-thread handle.
+            if unsafe { ResumeThread(raw_handle(&child.initial_thread)) } != 1 {
+                return Err(GuestMsiExecutionError::Process(
+                    "nested operator initial thread was not suspended exactly once".into(),
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            let cleanup = child
+                .cleanup()
+                .and_then(|()| child.verify_held_root_signaled());
+            return Err(GuestMsiExecutionError::Process(format!(
+                "{error}; nested suspended root cleanup={cleanup:?}"
+            )));
+        }
+        Ok(self.0)
+    }
+}
+
 pub(crate) struct GuestProcess {
     job: ScenarioJob,
     process: OwnedHandle,
     process_id: u32,
     initial_thread_id: u32,
     initial_thread: OwnedHandle,
-}
-
-/// Borrowed, already admitted logon and environment, private to the shared
-/// fixed primary launch implementation. Callers establish their own identity
-/// and authorize the exact child before its suspended thread can resume.
-struct PrimaryLaunchContext {
-    token: HANDLE,
-    environment: *mut c_void,
-    session: u32,
-    mode: PrimaryLaunchMode,
-}
-
-/// The already-signed-in WTS worker and an admitted ordinary installer logon
-/// have different existing process-creation authorities. This is a fixed
-/// caller choice, never a retry/fallback or caller-selected launch flag.
-#[derive(Clone, Copy)]
-enum PrimaryLaunchMode {
-    WtsAsUser,
-    SameInstallerToken,
-}
-impl PrimaryLaunchMode {
-    fn privileges(self) -> &'static [&'static str] {
-        match self {
-            Self::WtsAsUser => &["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege"],
-            Self::SameInstallerToken => &["SeImpersonatePrivilege"],
-        }
-    }
-    fn operation(self) -> &'static str {
-        match self {
-            Self::WtsAsUser => "CreateProcessAsUserW",
-            Self::SameInstallerToken => "CreateProcessWithTokenW",
-        }
-    }
 }
 
 const PRIMARY_CONTROL_IMAGE: &str = r"C:\Windows\System32\cmd.exe";
@@ -1557,100 +1569,7 @@ impl GuestProcess {
         arguments: &[&str],
         directory: &str,
     ) -> Result<Self, GuestMsiExecutionError> {
-        let mut child_unsettled = false;
-        Self::start_primary_bound_checked(
-            PrimaryLaunchContext {
-                token: user.token(),
-                environment: user.environment(),
-                session: user.session,
-                mode: PrimaryLaunchMode::WtsAsUser,
-            },
-            path,
-            arguments,
-            directory,
-            &mut child_unsettled,
-            |process| user.validate_child(process),
-        )
-    }
-
-    /// Only the previously admitted installer primary for this exact ordinary
-    /// user, not another LogonUser call or reused password. Every launch still
-    /// has its own owned job and suspended checked held root.
-    pub(crate) fn start_installed_user_checked(
-        primary: &crate::primary_interactive_user::AdmittedInstallerPrimary,
-        standard_user: &StandardUserSession,
-        path: &str,
-        arguments: &[String],
-        child_unsettled: &mut bool,
-        check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
-    ) -> Result<(Self, TokenEvidence), GuestMsiExecutionError> {
-        primary.validate_context(standard_user.context())?;
-        let directory = Path::new(path)
-            .parent()
-            .and_then(Path::to_str)
-            .ok_or_else(|| {
-                GuestMsiExecutionError::Process(
-                    "fixed installed executable has no ordinary parent".into(),
-                )
-            })?;
-        // Keep the previously reviewed standard-user argv bound for the exact
-        // installed command, independent of the native creation API.
-        let command = wide(&aiw_windows_command_line::join_arguments(
-            std::iter::once(path).chain(arguments.iter().map(String::as_str)),
-        ))?;
-        validate_standard_user_command_line(&command)?;
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let mut held_token = None;
-        let child = Self::start_primary_bound_checked(
-            PrimaryLaunchContext {
-                token: primary.token(),
-                environment: standard_user.environment(),
-                session: primary.session(),
-                mode: PrimaryLaunchMode::SameInstallerToken,
-            },
-            path,
-            &arguments,
-            directory,
-            child_unsettled,
-            |process| {
-                standard_user.validate_suspended_child(process.as_handle())?;
-                primary.child_authentication_id(process)?;
-                let token = collect_process_token(process.as_handle())
-                    .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
-                check(process)?;
-                held_token = Some(token);
-                Ok(())
-            },
-        )?;
-        // Checked before resume; never infer it from an earlier setup token.
-        let Some(held_token) = held_token else {
-            let cleanup = child
-                .cleanup()
-                .and_then(|()| child.verify_held_root_signaled());
-            *child_unsettled = cleanup.is_err();
-            return Err(GuestMsiExecutionError::Process(format!(
-                "missing installed primary token observation; cleanup={cleanup:?}"
-            )));
-        };
-        Ok((child, held_token))
-    }
-
-    fn start_primary_bound_checked(
-        user: PrimaryLaunchContext,
-        path: &str,
-        arguments: &[&str],
-        directory: &str,
-        child_unsettled: &mut bool,
-        check: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
-    ) -> Result<Self, GuestMsiExecutionError> {
-        use windows::Win32::System::Threading::{
-            CREATE_PROCESS_LOGON_FLAGS, CreateProcessAsUserW, CreateProcessWithTokenW,
-        };
-        if *child_unsettled {
-            return Err(GuestMsiExecutionError::Process(
-                "prior primary child ownership unsettled".into(),
-            ));
-        }
+        use windows::Win32::System::Threading::CreateProcessAsUserW;
         let application = wide(path)?;
         let directory = wide(directory)?;
         let mut command = wide(&aiw_windows_command_line::join_arguments(
@@ -1664,60 +1583,34 @@ impl GuestProcess {
         };
         let mut information = PROCESS_INFORMATION::default();
         let job = ScenarioJob::create()?;
-        // Scope only an existing privilege; AdjustTokenPrivileges refuses a
-        // missing privilege instead of granting it. No child exists yet.
-        let privilege =
-            crate::guest_standard_user::ScopedPrivileges::enable(user.mode.privileges())?;
-        // SAFETY: held admitted primary token/environment, fixed writable
-        // command, default interactive desktop, and safe suspended flags.
-        // The same-installer token already belongs to our physical session,
-        // so CreateProcessWithTokenW's caller-session behavior is intended.
-        // Zero logon flags: no profile reload or alternate/network credentials.
+        let privilege = crate::guest_standard_user::ScopedPrivileges::enable(&[
+            "SeIncreaseQuotaPrivilege",
+            "SeAssignPrimaryTokenPrivilege",
+        ])?;
+        // SAFETY: held WTS primary token/environment, fixed writable command and
+        // default interactive desktop. No handles inherited across sessions.
         let created = unsafe {
-            match user.mode {
-                PrimaryLaunchMode::WtsAsUser => CreateProcessAsUserW(
-                    Some(user.token),
-                    PCWSTR(application.as_ptr()),
-                    Some(PWSTR(command.as_mut_ptr())),
-                    None,
-                    None,
-                    false,
-                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                    Some(user.environment.cast_const()),
-                    PCWSTR(directory.as_ptr()),
-                    &startup,
-                    &mut information,
-                ),
-                PrimaryLaunchMode::SameInstallerToken => CreateProcessWithTokenW(
-                    user.token,
-                    CREATE_PROCESS_LOGON_FLAGS(0),
-                    PCWSTR(application.as_ptr()),
-                    Some(PWSTR(command.as_mut_ptr())),
-                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                    Some(user.environment.cast_const()),
-                    PCWSTR(directory.as_ptr()),
-                    &startup,
-                    &mut information,
-                ),
-            }
+            CreateProcessAsUserW(
+                Some(user.token()),
+                PCWSTR(application.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                Some(user.environment().cast_const()),
+                PCWSTR(directory.as_ptr()),
+                &startup,
+                &mut information,
+            )
         };
-        if let Err(error) = created {
-            // Refusal before successfully creating the new root is not an
-            // unresolved owned job. Output structures start zeroed; if an
-            // unexpected partial handle appears on failure, defer teardown.
-            *child_unsettled =
-                !information.hProcess.is_invalid() || !information.hThread.is_invalid();
-            return Err(GuestMsiExecutionError::Process(format!(
-                "{}: {error}",
-                user.mode.operation()
-            )));
-        }
-        *child_unsettled = true;
+        created
+            .map_err(|e| GuestMsiExecutionError::Process(format!("CreateProcessAsUserW: {e}")))?;
         // SAFETY: successful creation transferred these two real handles.
         let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess.0) };
         let thread = unsafe { OwnedHandle::from_raw_handle(information.hThread.0) };
         let checked = (|| {
-            check(&process)?;
+            user.validate_child(&process)?;
             let mut physical_session = 0;
             // SAFETY: exact held suspended child PID, writable session output.
             if unsafe { ProcessIdToSessionId(information.dwProcessId, &mut physical_session) } == 0
@@ -1762,7 +1655,6 @@ impl GuestProcess {
         })();
         if let Err(error) = checked {
             let cleanup = terminate_unassigned_process(&process);
-            *child_unsettled = cleanup.is_err();
             return Err(GuestMsiExecutionError::Process(format!(
                 "{error}; suspendedCleanup={cleanup:?}"
             )));
@@ -1773,14 +1665,7 @@ impl GuestProcess {
         // SAFETY: retained initial thread is still suspended exactly once.
         let previous = unsafe { ResumeThread(raw_handle(&thread)) };
         if previous != 1 {
-            let cleanup = job.terminate_and_verify_empty().and_then(|()| {
-                if matches!(user.mode, PrimaryLaunchMode::SameInstallerToken) {
-                    verify_suspended_process_exit(&process)
-                } else {
-                    Ok(())
-                }
-            });
-            *child_unsettled = cleanup.is_err();
+            let cleanup = job.terminate_and_verify_empty();
             return Err(GuestMsiExecutionError::Process(format!(
                 "Primary resume count {previous}; cleanup={cleanup:?}"
             )));
@@ -2048,6 +1933,47 @@ impl GuestProcess {
             pid,
             tid,
         })
+    }
+
+    fn owns_process(&self, process: &OwnedHandle) -> Result<bool, GuestMsiExecutionError> {
+        let mut assigned = BOOL(0);
+        unsafe { IsProcessInJob(raw_handle(process), Some(self.job.raw()), &mut assigned) }
+            .map_err(|e| {
+                GuestMsiExecutionError::Process(format!("verify exact owned broker/child job: {e}"))
+            })?;
+        Ok(assigned.as_bool())
+    }
+
+    /// The ordinary installed-workflow broker remains in the outer owned
+    /// kill-on-close job through the installer. Each exact duplicated child
+    /// enters a separate nested job before it can run; no breakaway flags.
+    /// Parent still independently admits the exact held image/token/session.
+    pub(crate) fn nest_operator_child(
+        &self,
+        child: OperatorSuspendedChild,
+    ) -> Result<NestedOperatorChild, GuestMsiExecutionError> {
+        if !self.owns_process(&child.process)? {
+            return Err(GuestMsiExecutionError::Process(
+                "suspended child absent from outer broker job".into(),
+            ));
+        }
+        let job = ScenarioJob::create()?;
+        unsafe { AssignProcessToJobObject(job.raw(), raw_handle(&child.process)) }.map_err(
+            |e| GuestMsiExecutionError::Process(format!("assign exact nested operator job: {e}")),
+        )?;
+        let nested = GuestProcess {
+            job,
+            process: child.process,
+            process_id: child.pid,
+            initial_thread_id: child.tid,
+            initial_thread: child.thread,
+        };
+        if !nested.is_in_owned_job()? || !self.owns_process(&nested.process)? {
+            return Err(GuestMsiExecutionError::Process(
+                "suspended child absent from exact nested and outer jobs".into(),
+            ));
+        }
+        Ok(NestedOperatorChild(nested))
     }
 
     /// Once the trusted broker has exited naturally, resume exactly once
@@ -2395,9 +2321,8 @@ impl GuestProcess {
     pub(crate) fn cleanup(&self) -> Result<(), GuestMsiExecutionError> {
         self.job.terminate_and_verify_empty()
     }
-    /// Job accounting can reach zero before the retained root is actually
-    /// signaled. Same-account teardown may require both facts, without
-    /// treating a forced termination as a naturally observed exit.
+    /// Job accounting alone can reach zero before the held root is signaled.
+    /// This is a cleanup observation, not a natural application exit claim.
     pub(crate) fn verify_held_root_signaled(&self) -> Result<(), GuestMsiExecutionError> {
         verify_suspended_process_exit(&self.process)
     }
@@ -2434,7 +2359,9 @@ fn terminate_unassigned_process(process: &OwnedHandle) -> Result<(), GuestMsiExe
     verify_suspended_process_exit(process)
 }
 
-fn verify_suspended_process_exit(process: &OwnedHandle) -> Result<(), GuestMsiExecutionError> {
+pub(crate) fn verify_suspended_process_exit(
+    process: &OwnedHandle,
+) -> Result<(), GuestMsiExecutionError> {
     match unsafe { WaitForSingleObject(raw_handle(process), CLEANUP_TIMEOUT.as_millis() as u32) } {
         WAIT_OBJECT_0 => Ok(()),
         WAIT_TIMEOUT => Err(GuestMsiExecutionError::Process(
@@ -2703,53 +2630,6 @@ fn wide_os(value: &OsStr) -> Result<Vec<u16>, GuestMsiExecutionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn installed_primary_launch_uses_only_existing_impersonation_and_refusal_has_no_child() {
-        assert_eq!(
-            PrimaryLaunchMode::SameInstallerToken.privileges(),
-            &["SeImpersonatePrivilege"]
-        );
-        assert_eq!(
-            PrimaryLaunchMode::WtsAsUser.privileges(),
-            &["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege"]
-        );
-        // Null token is deliberately inadmissible. Either privilege admission
-        // or the documented native API rejects before creation. No target
-        // can be resumed, and an actual no-child failure must not manufacture
-        // an unresolved job/account-cleanup obligation.
-        let context = || PrimaryLaunchContext {
-            token: HANDLE::default(),
-            environment: std::ptr::null_mut(),
-            session: 0,
-            mode: PrimaryLaunchMode::SameInstallerToken,
-        };
-        let mut unsettled = false;
-        let result = GuestProcess::start_primary_bound_checked(
-            context(),
-            PRIMARY_CONTROL_IMAGE,
-            &PRIMARY_CONTROL_ARGUMENTS,
-            r"C:\Windows\System32",
-            &mut unsettled,
-            |_| panic!("invalid token cannot admit a suspended process"),
-        );
-        assert!(result.is_err());
-        assert!(
-            !unsettled,
-            "creation refusal without a child permits account cleanup"
-        );
-        // Never overwrite an already unresolved ownership state or make a retry.
-        unsettled = true;
-        let result = GuestProcess::start_primary_bound_checked(
-            context(),
-            PRIMARY_CONTROL_IMAGE,
-            &PRIMARY_CONTROL_ARGUMENTS,
-            r"C:\Windows\System32",
-            &mut unsettled,
-            |_| panic!("unsettled prior child must prevent another creation"),
-        );
-        assert!(result.is_err());
-        assert!(unsettled);
-    }
 
     #[test]
     fn failed_process_operation_preserves_unconfirmed_containment_cleanup() {
@@ -2796,6 +2676,86 @@ mod tests {
             unsafe { WaitForSingleObject(raw_handle(&process), 0) },
             WAIT_OBJECT_0
         );
+    }
+
+    #[test]
+    fn installed_broker_nested_child_requires_outer_membership_and_settles_exact_root() {
+        // Only the fixed inert native exit-42 control is used here. Hold both
+        // roots suspended so job membership is tested independently of timing.
+        fn suspended_control() -> OperatorSuspendedChild {
+            let application = wide(PRIMARY_CONTROL_IMAGE).unwrap();
+            let mut command = wide(&aiw_windows_command_line::join_arguments(
+                std::iter::once(PRIMARY_CONTROL_IMAGE).chain(PRIMARY_CONTROL_ARGUMENTS),
+            ))
+            .unwrap();
+            let startup = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut info = PROCESS_INFORMATION::default();
+            unsafe {
+                CreateProcessW(
+                    PCWSTR(application.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    CREATE_SUSPENDED,
+                    None,
+                    PCWSTR::null(),
+                    &startup,
+                    &mut info,
+                )
+            }
+            .unwrap();
+            OperatorSuspendedChild {
+                process: unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) },
+                thread: unsafe { OwnedHandle::from_raw_handle(info.hThread.0) },
+                pid: info.dwProcessId,
+                tid: info.dwThreadId,
+            }
+        }
+        let outer_job = ScenarioJob::create().unwrap();
+        let outer = suspended_control();
+        if let Err(error) =
+            unsafe { AssignProcessToJobObject(outer_job.raw(), raw_handle(&outer.process)) }
+        {
+            terminate_unassigned_process(&outer.process).unwrap();
+            panic!("assign inert outer root: {error}");
+        }
+        let broker = GuestProcess {
+            job: outer_job,
+            process: outer.process,
+            process_id: outer.pid,
+            initial_thread_id: outer.tid,
+            initial_thread: outer.thread,
+        };
+        let outsider = suspended_control();
+        let outsider_root = outsider.process.try_clone().unwrap();
+        let refusal = broker.nest_operator_child(outsider);
+        terminate_unassigned_process(&outsider_root).unwrap();
+        assert!(refusal.is_err());
+        let child = suspended_control();
+        if let Err(error) =
+            unsafe { AssignProcessToJobObject(broker.job.raw(), raw_handle(&child.process)) }
+        {
+            terminate_unassigned_process(&child.process).unwrap();
+            panic!("assign inert nested root: {error}");
+        }
+        let nested = broker.nest_operator_child(child).unwrap();
+        assert!(broker.owns_process(nested.held_process()).unwrap());
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw_handle(nested.held_process()), 0) },
+            WAIT_TIMEOUT
+        );
+        let child = nested.resume(&broker).unwrap();
+        assert_eq!(child.wait_for_exit(Duration::from_secs(10)).unwrap(), 42);
+        child.verify_empty_after_success().unwrap();
+        child.verify_held_root_signaled().unwrap();
+        assert_eq!(broker.active_processes().unwrap(), 1);
+        broker.cleanup().unwrap();
+        broker.verify_held_root_signaled().unwrap();
+        assert_eq!(broker.active_processes().unwrap(), 0);
     }
 
     #[test]

@@ -94,121 +94,34 @@ pub(crate) fn token_logon(token: HANDLE) -> Result<(u32, String), GuestMsiExecut
         ),
     ))
 }
-/// The exact primary logon admitted from the held, still-suspended ordinary
-/// installer. This is not the separate credential-created setup token or the
-/// WTS user. Its lifetime is limited to the one disposable install/use run.
-pub(crate) struct AdmittedInstallerPrimary {
-    token: OwnedHandle,
-    user_sid: String,
+/// Measure an actual retained ordinary process token's logon, not the separate
+/// setup token. The same-account broker and both suspended children must each
+/// independently match this full, nonzero LUID and physical/token session.
+/// No token duplication, alternate logon or process creation authority.
+pub(crate) fn ordinary_held_process_logon(
+    process: &OwnedHandle,
+    context: &StandardUserRuntimeContext,
     session: u32,
-    authentication_id: String,
-}
-impl AdmittedInstallerPrimary {
-    pub(crate) fn capture(
-        process: &OwnedHandle,
-        context: &StandardUserRuntimeContext,
-        session: u32,
-    ) -> Result<Self, GuestMsiExecutionError> {
-        use windows::Win32::Security::{
-            DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-            TOKEN_QUERY, TokenPrimary,
-        };
-        use windows::Win32::System::Threading::OpenProcessToken;
-        let mut raw = HANDLE::default();
-        // SAFETY: exact retained process handle, not a lookup by caller PID.
-        unsafe {
-            OpenProcessToken(
-                HANDLE(process.as_raw_handle()),
-                TOKEN_QUERY | TOKEN_DUPLICATE,
-                &mut raw,
-            )
-        }
+) -> Result<String, GuestMsiExecutionError> {
+    use windows::Win32::{Security::TOKEN_QUERY, System::Threading::OpenProcessToken};
+    let mut raw = HANDLE::default();
+    // SAFETY: exact already-held process handle; query only, never a PID lookup.
+    unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut raw) }
         .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
-        let _original = unsafe { OwnedHandle::from_raw_handle(raw.0) };
-        let sid = validate_standard_token(raw)?;
-        let (actual_session, authentication_id) = token_logon(raw)?;
-        if sid != context.user_sid
-            || actual_session != session
-            || authentication_id == "0000000000000000"
-        {
-            return Err(error(
-                "Admitted installer primary SID/session/logon differs",
-            ));
-        }
-        let mut duplicate = HANDLE::default();
-        // SAFETY: duplicate only the admitted primary with the three rights
-        // the fixed primary launch needs; default attributes are non-inheritable.
-        unsafe {
-            DuplicateTokenEx(
-                raw,
-                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
-                None,
-                SecurityImpersonation,
-                TokenPrimary,
-                &mut duplicate,
-            )
-        }
-        .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
-        let token = unsafe { OwnedHandle::from_raw_handle(duplicate.0) };
-        if validate_standard_token(duplicate)? != sid
-            || token_logon(duplicate)? != (session, authentication_id.clone())
-        {
-            return Err(error("Duplicated installer primary logon differs"));
-        }
-        Ok(Self {
-            token,
-            user_sid: sid,
-            session,
-            authentication_id,
-        })
+    let _token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+    let (observed_session, authentication_id) = token_logon(raw)?;
+    if session == 0
+        || observed_session != session
+        || validate_standard_token(raw)? != context.user_sid
+        || authentication_id == "0000000000000000"
+    {
+        return Err(error(
+            "Held ordinary user account, interactive session or logon differs",
+        ));
     }
-    pub(crate) fn token(&self) -> HANDLE {
-        HANDLE(self.token.as_raw_handle())
-    }
-    pub(crate) fn session(&self) -> u32 {
-        self.session
-    }
-    pub(crate) fn authentication_id(&self) -> &str {
-        &self.authentication_id
-    }
-    pub(crate) fn validate_context(
-        &self,
-        context: &StandardUserRuntimeContext,
-    ) -> Result<(), GuestMsiExecutionError> {
-        if self.user_sid != context.user_sid
-            || validate_standard_token(self.token())? != self.user_sid
-            || token_logon(self.token())? != (self.session, self.authentication_id.clone())
-        {
-            return Err(error(
-                "Retained installer primary no longer matches the ordinary context",
-            ));
-        }
-        Ok(())
-    }
-    /// Return the actual held root token's observed LUID (not a copy of the
-    /// expected value), after checking it against the retained installation logon.
-    pub(crate) fn child_authentication_id(
-        &self,
-        process: &OwnedHandle,
-    ) -> Result<String, GuestMsiExecutionError> {
-        use windows::Win32::{Security::TOKEN_QUERY, System::Threading::OpenProcessToken};
-        let mut raw = HANDLE::default();
-        // SAFETY: exact held child process; the returned handle is owned.
-        unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut raw) }
-            .map_err(|e| GuestMsiExecutionError::Process(e.to_string()))?;
-        let _token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
-        let (session, id) = token_logon(raw)?;
-        if validate_standard_token(raw)? != self.user_sid
-            || session != self.session
-            || id != self.authentication_id
-        {
-            return Err(error(
-                "Installed application primary account/session/logon differs",
-            ));
-        }
-        Ok(id)
-    }
+    Ok(authentication_id)
 }
+
 fn active_session(session: u32) -> Result<(), GuestMsiExecutionError> {
     let mut pointer = std::ptr::null_mut();
     let mut bytes = 0;
@@ -399,38 +312,5 @@ impl Drop for PrimaryInteractiveUser {
         if !self.environment.is_null() {
             unsafe { DestroyEnvironmentBlock(self.environment) };
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn admitted_installer_primary_refuses_a_different_account_or_session() {
-        use windows::Win32::System::Threading::{
-            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // No credentials, process launch or account mutation. Use one live
-        // query-only process handle and intentionally different context.
-        let process = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                GetCurrentProcessId(),
-            )
-        }
-        .unwrap();
-        let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
-        let context = StandardUserRuntimeContext {
-            user_sid: "S-1-5-21-1-2-3-4".into(),
-            profile_path: r"C:\Users\AiwStandardUser".into(),
-            roaming_app_data: r"C:\Users\AiwStandardUser\AppData\Roaming".into(),
-            local_app_data: r"C:\Users\AiwStandardUser\AppData\Local".into(),
-            administrators_enabled: false,
-        };
-        // Session 0 is never the admitted interactive installed-user session;
-        // wrong SID is also refused even on a non-elevated test runner.
-        assert!(AdmittedInstallerPrimary::capture(&process, &context, 0).is_err());
     }
 }
