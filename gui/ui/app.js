@@ -1457,7 +1457,7 @@
     text("resultEyebrow", verified ? "Verified workflow result" : "Retained workflow state");
     const notRun = result.liveGenericAssessment ? "No execution recorded" : "Worker was not started";
     let operatorReport = false;
-    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4","aiw.dev/wsb-portable-operator-session-report/v7","aiw.dev/wsb-portable-operator-session-report/v8","aiw.dev/wsb-portable-operator-session-report/v9","aiw.dev/wsb-portable-operator-session-report/v10"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
+    try { operatorReport = ["aiw.dev/wsb-portable-operator-session-report/v1","aiw.dev/wsb-portable-operator-session-report/v2","aiw.dev/wsb-portable-operator-session-report/v3","aiw.dev/wsb-portable-operator-session-report/v4","aiw.dev/wsb-portable-operator-session-report/v7"].includes(JSON.parse(result.reportMarkdown)?.schemaVersion); } catch (_) {}
     text("result-title", verified ? (operatorReport ? "Operator session observed" : "Supported workflow verified") : result.outcome === "notRun" ? notRun : "Workflow not fully verified");
     text("resultBadge", verified ? "Verified" : result.outcome === "notRun" ? "Not run" : "Needs review");
     $("resultBadge").classList.toggle("success", verified);

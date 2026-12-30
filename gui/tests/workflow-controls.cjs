@@ -1927,7 +1927,7 @@ test("measured x86 portable choice automatically uses interactive mode and keeps
     approvalJson:JSON.stringify({trustDeltas:["exact measured x86"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Reviewed executable architecture: x86.*WOW64/);
   assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment, capture or packaging/);
-  for (const version of ["v7","v8","v9","v10"]) {
+  for (const version of ["v7"]) {
     const runId="x86-"+version;
     snapshot={phase:"completed",workflowId:runId,result:{outcome:"verified",runId,workspace:"C:\\evidence\\run",liveGenericAssessment:true,portableOperatorMode:"classicAppContainer",
       reportMarkdown:JSON.stringify({schemaVersion:"aiw.dev/wsb-portable-operator-session-report/"+version,runId,requestedArchitecture:"x86",
