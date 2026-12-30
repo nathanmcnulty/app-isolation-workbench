@@ -23,4 +23,17 @@ This does not establish installability, runtime behavior, isolation or a public 
 
 **Developer check:** add `-SignedCopyControl` to the documented native portable packaging test. It uses a short-lived certificate for the project-owned control, signs a fresh copy without a timestamp, and expects verification to refuse it. It does not install a certificate, contact a timestamp service, or exercise a production signing identity. Combine it with the documented `-WorkbenchNativeControl` option to reuse that same inert signed-copy fixture against the actual native Review/Build receipt pair and Workbench verification route. The native check must reach signature/timestamp policy, not fail on a filesystem or file-sharing error.
 
+## Verified signing control
+
+On December 30, 2026, [run 52656827354](https://github.com/nathanmcnulty/app-isolation-workbench/actions/runs/52656827354) built a first-party program that only returns zero, signed a **copy** of its MSIX with Azure Artifact Signing and an RFC 3161 SHA-256 timestamp, and verified it in a separate job without signing credentials. A second Windows machine independently verified the retained files. Both reported a valid signature for `CN=Nathan McNulty, O=Nathan McNulty, L=Soldotna, S=Alaska, C=US`, with identical manifest, payload, block map and logical content before and after signing.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Original unsigned MSIX | `d1e8eae2928bbf71fbc79ee3f3b0205abde46140f90483120fbff573c2bbd827` |
+| Signed copy | `4f8f071ba6063c481f56883571dc81a1c26bb3cbe2d0ff032e64f3cb7e4d9693` |
+| Unchanged logical content | `2b33d293372c9442b36e3133fa3a91d93e7ba3898ca18301012bf0f7d4f1241c` |
+| Approved plan | `90c6bedeeb5f27b0c65ead7c887e31e98f0766c491e333c294dc08bdbb652a6d` |
+
+Source: `dbdde3df4bf799c91be8f0eae7625d733cccd9d3`. This was a signing verification, not an installation, isolation assessment or release. The one-time workflow was retired; normal verification needs no access to this signing identity.
+
 For a verified candidate's next standalone development test (not an isolation claim), see [Test a signed MSIX in the disposable worker](SIGNED-MSIX-LIFECYCLE.md).
