@@ -65,6 +65,8 @@ pub struct MsiDiscoveryLocator {
 pub struct ResultView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msi_discovery: Option<MsiDiscoveryLocator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msi_capture: Option<MsiDiscoveryLocator>,
     pub outcome: ResultOutcome,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live_generic_assessment: bool,
@@ -750,6 +752,7 @@ mod tests {
             outcome: ResultOutcome::Incomplete,
             live_generic_assessment: true,
             msi_discovery: None,
+            msi_capture: None,
             assessment_report_run: None,
             run_id: run.run_id.clone(),
             workspace: "retained-workspace".into(),
@@ -1067,6 +1070,7 @@ mod tests {
         let result = ResultView {
             live_generic_assessment: false,
             msi_discovery: None,
+            msi_capture: None,
             #[cfg(windows)]
             assessment_report_run: None,
             outcome: ResultOutcome::Verified,
@@ -1259,6 +1263,8 @@ pub mod application_assessment;
 #[cfg(windows)]
 pub mod retained_assessments;
 
+#[cfg(windows)]
+pub mod msi_capture;
 #[cfg(windows)]
 pub mod msi_launch;
 #[cfg(windows)]

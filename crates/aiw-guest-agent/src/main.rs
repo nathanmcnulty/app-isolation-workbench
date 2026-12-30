@@ -505,6 +505,27 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
         );
     }
 
+    if request.scenario.is_reviewed_capture() {
+        let outcome = aiw_windows_platform::execute_reviewed_msi_capture(
+            &request.scenario,
+            request.installer_size_bytes,
+        )?;
+        installer.revalidate()?;
+        let result = ImportedMsiScenarioResult::captured(
+            request,
+            outcome.discovery,
+            outcome.captured_payload,
+        )?;
+        result.validate_for_request(request)?;
+        let mut evidence = EvidenceLog::new();
+        evidence.append(EvidenceEvent {
+            observed_utc: "guest-agent-time-not-trusted".into(),
+            kind: "importedMsiScenario".into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result)?,
+        })?;
+        return publish_msi_capture_result(request, &result, evidence, &outcome.archive);
+    }
     if request.scenario.is_generic_install_only() {
         let discovery = aiw_windows_platform::execute_generic_msi_install(
             &request.scenario,
@@ -1023,44 +1044,128 @@ fn publish_msi_result(
     status: CompletionStatus,
     document_output: Option<Vec<u8>>,
 ) -> Result<()> {
+    publish_msi_result_with_output(request, result, evidence, status, |root| {
+        let output_contract = if status == CompletionStatus::Succeeded {
+            if request.scenario.is_reviewed_operator_artifact() {
+                Some((
+                    aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
+                    "application/octet-stream",
+                ))
+            } else if request.scenario.requires_document_transfer() {
+                Some(("document-output.txt", "text/plain"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match (output_contract, document_output.as_deref()) {
+            (Some((leaf, media_type)), Some(bytes)) => {
+                let path = output_path(root, leaf)?;
+                write_new_raw_bytes(&path, bytes)?;
+                Ok(Some(completion_artifact(
+                    &path,
+                    leaf,
+                    ArtifactRole::ScenarioResults,
+                    media_type,
+                )?))
+            }
+            (None, None) => Ok(None),
+            _ => bail!("MSI output artifact presence differs from the reviewed contract"),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn publish_msi_capture_result(
+    request: &ImportedMsiGuestRequest,
+    result: &ImportedMsiScenarioResult,
+    evidence: EvidenceLog,
+    archive: &aiw_windows_platform::HeldApplicationFile,
+) -> Result<()> {
+    let captured = result
+        .captured_payload
+        .as_ref()
+        .context("missing reviewed captured content")?;
+    let source = archive.observation();
+    if source.size_bytes != captured.archive_size_bytes || source.sha256 != captured.archive_sha256
+    {
+        bail!("held capture archive differs from the reviewed result");
+    }
+    let root = PathBuf::from(&request.output_root);
+    // A fresh output mapping remains required after the elevated guest
+    // install. Never adopt existing output or follow a preexisting leaf.
+    ensure_output_root(&root)?;
+    let leaf = aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF;
+    let path = output_path(&root, leaf)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    archive.copy_to(&mut output)?;
+    drop(output);
+    let copied = aiw_windows_platform::HeldApplicationFile::open_bounded(
+        &path,
+        aiw_provider_wsb::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+    )?;
+    let observed = copied.observation();
+    if observed.sha256 != captured.archive_sha256
+        || observed.size_bytes != captured.archive_size_bytes
+    {
+        bail!("published capture archive differs from held source");
+    }
+    // Keep the exact copied bytes held through receipt-last publication. The
+    // host separately verifies the closed ZIP structure before extraction.
+    let artifact = CompletionArtifact {
+        path: leaf.into(),
+        role: ArtifactRole::ScenarioResults,
+        media_type: "application/zip".into(),
+        size_bytes: observed.size_bytes,
+        sha256: observed.sha256.clone(),
+    };
+    copied.revalidate()?;
+    archive.revalidate()?;
+    publish_msi_result_with_output(
+        request,
+        result,
+        evidence,
+        CompletionStatus::Succeeded,
+        |_| Ok(Some(artifact)),
+    )
+}
+
+fn publish_msi_result_with_output(
+    request: &ImportedMsiGuestRequest,
+    result: &impl Serialize,
+    evidence: EvidenceLog,
+    status: CompletionStatus,
+    publish_output: impl FnOnce(&Path) -> Result<Option<CompletionArtifact>>,
+) -> Result<()> {
     let root = PathBuf::from(&request.output_root);
     let result_path = output_path(&root, &request.scenario_result_path)?;
     let evidence_path = output_path(&root, &request.evidence_log_path)?;
     let receipt_path = output_path(&root, &request.receipt_path)?;
+    if request.scenario.is_reviewed_capture()
+        && serde_json::to_vec(result)?.len() as u64
+            >= aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
+    {
+        bail!("captured payload result exceeds bound");
+    }
     write_new_json(&result_path, result)?;
     let mut bytes = Vec::new();
     for record in evidence.records() {
         serde_json::to_writer(&mut bytes, record)?;
         bytes.push(b'\n');
     }
+    if request.scenario.is_reviewed_capture()
+        && bytes.len() as u64 >= aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES
+    {
+        bail!("captured payload evidence exceeds bound");
+    }
     if bytes.len() > aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES {
         bail!("guest application evidence exceeded its bound");
     }
     write_new_bytes(&evidence_path, &bytes)?;
-    let output_contract = if status == CompletionStatus::Succeeded {
-        if request.scenario.is_reviewed_operator_artifact() {
-            Some((
-                aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
-                "application/octet-stream",
-            ))
-        } else if request.scenario.requires_document_transfer() {
-            Some(("document-output.txt", "text/plain"))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let document_path = match (output_contract, document_output.as_deref()) {
-        (Some((leaf, media_type)), Some(bytes)) => {
-            let path = output_path(&root, leaf)?;
-            write_new_raw_bytes(&path, bytes)?;
-            Some((path, leaf, media_type))
-        }
-        (None, None) => None,
-        _ => bail!("MSI output artifact presence differs from the reviewed contract"),
-    };
-
     let mut artifacts = vec![
         completion_artifact(
             &result_path,
@@ -1075,13 +1180,8 @@ fn publish_msi_result(
             "application/x-ndjson",
         )?,
     ];
-    if let Some((path, leaf, media_type)) = document_path {
-        artifacts.push(completion_artifact(
-            &path,
-            leaf,
-            ArtifactRole::ScenarioResults,
-            media_type,
-        )?);
+    if let Some(artifact) = publish_output(&root)? {
+        artifacts.push(artifact);
     }
     let receipt = WindowsSandboxCompletionReceipt {
         schema_version: WINDOWS_SANDBOX_COMPLETION_RECEIPT_SCHEMA_VERSION.to_owned(),
@@ -1101,7 +1201,6 @@ fn publish_msi_result(
     };
     write_receipt_last(&receipt_path, &receipt)
 }
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GuestFailureDiagnostic {
@@ -1280,7 +1379,8 @@ fn read_request(path: &Path) -> Result<GuestRequest> {
             IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION
             | aiw_provider_wsb::IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION
             | aiw_provider_wsb::GENERIC_INSTALL_REQUEST_VERSION
-            | aiw_provider_wsb::REVIEWED_MSI_LAUNCH_REQUEST_VERSION,
+            | aiw_provider_wsb::REVIEWED_MSI_LAUNCH_REQUEST_VERSION
+            | aiw_provider_wsb::REVIEWED_MSI_CAPTURE_REQUEST_VERSION,
         ) => serde_json::from_value(value)
             .map(Box::new)
             .map(GuestRequest::ImportedMsi)
@@ -1978,6 +2078,7 @@ mod tests {
                 interactive_document: None,
                 operator_artifact: None,
                 reviewed_entry_point: None,
+                capture_root_relative_path: None,
             },
             "a".repeat(64),
             1024,

@@ -3,7 +3,7 @@ use super::*;
 use aiw_probe::PortableContentEntryKind;
 use aiw_provider_wsb::{
     MAX_GENERIC_MSI_BYTES, MsiReviewedEntryPoint, compile_generic_msi_install,
-    compile_reviewed_msi_launch,
+    compile_reviewed_msi_capture, compile_reviewed_msi_launch,
 };
 use aiw_windows_platform::{
     CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory, WorkspaceError,
@@ -63,6 +63,7 @@ enum MsiPreparationKind {
     NewInstall,
     Replay,
     GuidedLaunch,
+    Capture,
 }
 
 impl MsiPreparationKind {
@@ -70,7 +71,7 @@ impl MsiPreparationKind {
         match self {
             Self::NewInstall => Some(INSTALL_PROJECT),
             Self::Replay => None,
-            Self::GuidedLaunch => Some(LAUNCH_PROJECT),
+            Self::GuidedLaunch | Self::Capture => Some(LAUNCH_PROJECT),
         }
     }
 }
@@ -98,6 +99,11 @@ fn incomplete_preparation(
             "AIW_MSI_REPLAY_PREPARATION_INCOMPLETE",
             "MSI replay preparation did not complete",
             "msiReplayPreparation",
+        ),
+        MsiPreparationKind::Capture => (
+            "AIW_MSI_CAPTURE_PREPARATION_INCOMPLETE",
+            "MSI capture preparation did not complete",
+            "msiCapturePreparation",
         ),
         MsiPreparationKind::GuidedLaunch => (
             "AIW_MSI_LAUNCH_PREPARATION_INCOMPLETE",
@@ -230,6 +236,7 @@ pub fn prepare_new_install(
         parent,
         MsiPreparationKind::NewInstall,
         None,
+        None,
     )?;
     Ok((
         prepared,
@@ -250,6 +257,7 @@ fn stage_install(
     evidence_parent: &Path,
     kind: MsiPreparationKind,
     auxiliary_input: Option<&Path>,
+    capture_root: Option<&str>,
 ) -> Result<aiw_runner::PreparedWsbArtifacts> {
     aiw_runner::preflight_windows_sandbox_guest_agent(guest_agent, guest_agent_sha256)?;
 
@@ -304,7 +312,17 @@ fn stage_install(
             &error.to_string(),
         )
     })?;
-    let prepared = aiw_runner::prepare_windows_sandbox_msi_bundle(
+    let prepared = if let Some(capture_root_relative_path) = capture_root {
+        aiw_runner::prepare_windows_sandbox_msi_capture(
+            run_id, project, guest_agent, guest_agent_sha256, evidence_parent, &now_rfc3339(),
+            aiw_runner::WsbMsiCapturePreparationInput {
+                import_receipt: &intake, scenario_id,
+                reviewed_entry_point: verified_entry_point.ok_or_else(|| anyhow!("Capture requires a verified entry point."))?,
+                capture_root_relative_path,
+            },
+        )
+    } else {
+        aiw_runner::prepare_windows_sandbox_msi_bundle(
             run_id,
             project,
             guest_agent,
@@ -318,7 +336,7 @@ fn stage_install(
                 document_input: auxiliary_input,
                 launch_profile: None,
             },
-        )
+        ) }
         .map_err(|error| {
             let recovery_state = if matches!(error, aiw_runner::WsbPreparationError::WorkspacePreserved { .. }) {
                 "Installer intake is published. The preserved preparation workspace requires inspection."
@@ -388,6 +406,7 @@ impl VerifiedMsiReplay {
             guest_agent_sha256,
             evidence_parent,
             MsiPreparationKind::Replay,
+            None,
             None,
         )
     }
@@ -787,6 +806,7 @@ pub fn prepare_reviewed_launch(
         evidence_parent,
         MsiPreparationKind::GuidedLaunch,
         artifact.and_then(|selection| selection.input.as_deref()),
+        None,
     )?;
     Ok((
         prepared,
@@ -796,6 +816,70 @@ pub fn prepare_reviewed_launch(
     ))
 }
 
+/// Prepare exact measured installed-file capture; no application launch.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_reviewed_capture(
+    source: &Path,
+    install: &Project,
+    verified: &aiw_runner::VerifiedWsbMsiEntryPoint,
+    root_relative_path: &str,
+    agent: &Path,
+    pin: &str,
+    evidence_parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf)> {
+    if !valid_sha256(pin) {
+        bail!("An independently enrolled guest agent SHA-256 is required.");
+    }
+    if aiw_orchestrator::project_revision_hash(install)?
+        != verified.selection().source_project_revision_sha256
+    {
+        bail!("The install project differs from the verified discovery.");
+    }
+    let installer = HeldApplicationFile::open_bounded(source, MAX_GENERIC_MSI_BYTES)?;
+    validate_installer_size(installer.observation().size_bytes)?;
+    if installer.observation().sha256 != verified.selection().installer_sha256 {
+        bail!("The retained MSI bytes differ from verified discovery.");
+    }
+    // Retain the exact install-only project semantics, changing only the display
+    // and scenario identity for the new explicitly reviewed capture.
+    let mut project = install.clone();
+    project.metadata.display_name = "MSI installed-file capture".into();
+    let scenario = project
+        .scenarios
+        .iter_mut()
+        .find(|s| matches!(s.steps.as_slice(), [aiw_schema::ScenarioStep::Install]))
+        .ok_or_else(|| anyhow!("An install-only machine MSI project is required."))?;
+    scenario.description =
+        "Reinstall without launching; capture one reviewed installed directory.".into();
+    let scenario_id = scenario.id.clone();
+    let id = format!("msi-capture-{}", nonce());
+    compile_reviewed_msi_capture(
+        &project,
+        &scenario_id,
+        &id,
+        verified.selection(),
+        root_relative_path,
+    )?;
+    let prepared = stage_install(
+        &id,
+        &installer,
+        &project,
+        &scenario_id,
+        Some(verified),
+        agent,
+        pin,
+        evidence_parent,
+        MsiPreparationKind::Capture,
+        None,
+        Some(root_relative_path),
+    )?;
+    Ok((
+        prepared,
+        evidence_parent
+            .join(format!("{id}-inputs"))
+            .join(LAUNCH_PROJECT),
+    ))
+}
 /// Reuse a verified source observation to export exact, non-authorizing bytes.
 pub struct MsiReplayExport<'a> {
     pub installer: &'a Path,
@@ -1247,6 +1331,7 @@ mod tests {
                 pin,
                 &evidence,
                 MsiPreparationKind::NewInstall,
+                None,
                 None,
             )
         };

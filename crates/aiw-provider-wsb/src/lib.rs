@@ -87,10 +87,13 @@ pub use imported_msi::{
     IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION, IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION,
     IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, ImportedMsiDocumentTransferResult,
     ImportedMsiGuestRequest, ImportedMsiRequestError, ImportedMsiScenarioResult,
-    ImportedMsiScenarioStatus, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_LAUNCH_CANDIDATES,
-    MSI_ENTRY_POINT_SELECTION_VERSION, MsiCurrentUserRegistration, MsiInstallDiscovery,
-    MsiLaunchCandidate, MsiReviewedEntryPoint, REVIEWED_MSI_LAUNCH_REQUEST_VERSION,
-    ReviewedMsiDocumentEdit, verify_msi_install_discovery,
+    ImportedMsiScenarioStatus, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+    MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES, MAX_MSI_CAPTURE_EVIDENCE_BYTES,
+    MAX_MSI_CAPTURE_RESULT_BYTES, MAX_MSI_LAUNCH_CANDIDATES, MSI_CAPTURE_ARCHIVE_LEAF,
+    MSI_ENTRY_POINT_SELECTION_VERSION, MsiCapturedPayload, MsiCurrentUserRegistration,
+    MsiInstallDiscovery, MsiLaunchCandidate, MsiReviewedEntryPoint,
+    REVIEWED_MSI_CAPTURE_REQUEST_VERSION, REVIEWED_MSI_CAPTURE_RESULT_VERSION,
+    REVIEWED_MSI_LAUNCH_REQUEST_VERSION, ReviewedMsiDocumentEdit, verify_msi_install_discovery,
 };
 pub use product_registration::{
     IMPORTED_MSI_PRODUCT_REGISTRATION_EVENT, IMPORTED_MSI_PRODUCT_REGISTRATION_SCHEMA_VERSION,
@@ -123,10 +126,10 @@ pub use scenario::{
     NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_ARGUMENT, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_DIRECTORY,
     NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE, NOTEPAD_PLUS_PLUS_MSI_PROFILE,
     OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE, OPERATOR_ARTIFACT_INPUT_PATH,
-    OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, compile_current_user_msi_install,
-    compile_generic_msi_install, compile_imported_msi_scenario,
+    OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, capture_entry_relative,
+    compile_current_user_msi_install, compile_generic_msi_install, compile_imported_msi_scenario,
     compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
-    compile_reviewed_msi_launch,
+    compile_reviewed_msi_capture, compile_reviewed_msi_launch,
 };
 pub use stage_progress::{
     IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA, IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA_VERSION,

@@ -598,12 +598,14 @@ mod tests {
             document_edit: None,
             operator_artifact: None,
             install_discovery: None,
+            captured_payload: None,
         };
         VerifiedTrial {
             id: id.into(),
             project,
             compiled,
             report: crate::WsbMsiAssessmentReport {
+                capture_reviewed_entry_point: None,
                 launch_profile_sha256: None,
                 schema_version: "test".into(),
                 recorded_execution: execution_context(),

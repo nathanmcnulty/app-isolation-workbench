@@ -244,7 +244,11 @@ mod guest_document;
 mod guest_filesystem;
 
 #[cfg(windows)]
+mod guest_msi_capture;
+#[cfg(windows)]
 mod guest_msi_product;
+#[cfg(windows)]
+pub use guest_msi_capture::{ReviewedMsiCaptureOutcome, execute_reviewed_msi_capture};
 #[cfg(windows)]
 pub use guest_msi_product::{
     ReviewedMsiNativeOutcome, execute_generic_msi_install, execute_reviewed_msi_launch,

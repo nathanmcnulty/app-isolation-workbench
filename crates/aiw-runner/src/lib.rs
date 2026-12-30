@@ -113,7 +113,13 @@ pub use discard::{
     WsbDiscardPreparationError, WsbPreparedDiscardRequest, WsbPreparedDiscardResult,
     discard_prepared_windows_sandbox,
 };
+mod msi_capture;
 mod msi_document;
+pub use msi_capture::{WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
+#[cfg(windows)]
+pub use msi_capture::{export_verified_msi_captured_payload, report_windows_sandbox_msi_capture};
+#[cfg(windows)]
+pub use preparation::{WsbMsiCapturePreparationInput, prepare_windows_sandbox_msi_capture};
 mod preparation;
 pub use assessment_report::{
     AssessmentEvidenceGap, FailureProgressEvidence, UnverifiedGuestDiagnostic,
@@ -941,6 +947,18 @@ fn execute_wsb_golden_probe_with_channel(
     } else {
         None
     };
+    #[cfg(windows)]
+    let capture_output_custody = if request
+        .msi
+        .as_ref()
+        .is_some_and(|msi| msi.scenario.is_reviewed_capture())
+    {
+        Some(finish_cleaned_attempt(layout, || {
+            msi_capture::hold_capture_output(&context.output_root)
+        })?)
+    } else {
+        None
+    };
     let authenticated_verification = {
         #[cfg(windows)]
         {
@@ -1111,12 +1129,12 @@ fn execute_wsb_golden_probe_with_channel(
             ExecutionGuestRequest::ImportedMsi(expected) => {
                 let observed: aiw_provider_wsb::ImportedMsiScenarioResult = read_bounded_json(
                     &context.output_root.join("scenario-result.json"),
-                    64 * 1024,
+                    msi_result_limit(&expected.scenario),
                 )?;
                 msi_document::verify_output(&context.output_root, expected, &observed)?;
                 let evidence_bytes = read_bounded_bytes(
                     &context.output_root.join("evidence.jsonl"),
-                    aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64,
+                    msi_evidence_limit(&expected.scenario),
                 )?;
                 aiw_provider_wsb::verify_msi_install_discovery(
                     &evidence_bytes,
@@ -1216,6 +1234,15 @@ fn execute_wsb_golden_probe_with_channel(
     }
     #[cfg(windows)]
     if let Some(files) = &seven_zip_output_custody {
+        finish_cleaned_attempt(layout, || {
+            for file in files {
+                file.revalidate().map_err(|_| RunnerError::Drift)?;
+            }
+            Ok(())
+        })?;
+    }
+    #[cfg(windows)]
+    if let Some(files) = &capture_output_custody {
         finish_cleaned_attempt(layout, || {
             for file in files {
                 file.revalidate().map_err(|_| RunnerError::Drift)?;
@@ -3785,7 +3812,13 @@ fn msi_execution_schema(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> &'s
 fn msi_output_artifact(
     scenario: &aiw_provider_wsb::CompiledMsiScenario,
 ) -> Option<(&'static str, &'static str, u64)> {
-    if scenario.is_reviewed_operator_artifact() {
+    if scenario.is_reviewed_capture() {
+        Some((
+            aiw_provider_wsb::MSI_CAPTURE_ARCHIVE_LEAF,
+            "application/zip",
+            aiw_provider_wsb::MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+        ))
+    } else if scenario.is_reviewed_operator_artifact() {
         Some((
             aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
             "application/octet-stream",
@@ -3802,10 +3835,28 @@ fn msi_output_artifact(
     }
 }
 
+pub(crate) fn msi_result_limit(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> u64 {
+    if scenario.is_reviewed_capture() {
+        aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
+    } else {
+        64 * 1024
+    }
+}
+pub(crate) fn msi_evidence_limit(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> u64 {
+    if scenario.is_reviewed_capture() {
+        aiw_provider_wsb::MAX_MSI_CAPTURE_EVIDENCE_BYTES
+    } else {
+        aiw_provider_wsb::MAX_APPLICATION_EVIDENCE_BYTES as u64
+    }
+}
 fn add_msi_output_artifact_expectation(
     expectation: &mut WindowsSandboxCompletionExpectation,
     scenario: &aiw_provider_wsb::CompiledMsiScenario,
 ) {
+    if scenario.is_reviewed_capture() {
+        expectation.artifacts[0].maximum_bytes = msi_result_limit(scenario);
+        expectation.artifacts[1].maximum_bytes = msi_evidence_limit(scenario);
+    }
     if let Some((leaf, media_type, maximum_bytes)) = msi_output_artifact(scenario) {
         expectation.artifacts.push(CompletionArtifactExpectation {
             path: leaf.to_owned(),
