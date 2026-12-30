@@ -110,6 +110,89 @@ async function retainedResultsFixture(invoke, includeReplayReview = false) {
     load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
 }
 
+test("one explicit assessment session setup reuses blank MSI, EXE, portable and replay inputs without new execution authority", async()=>{
+  const agentA="C:\\tools\\agent-a.exe",agentB="C:\\tools\\agent-b.exe",agentLocal="C:\\tools\\custom.exe",evidence="C:\\evidence",evidenceLocal="D:\\own-evidence",folder="C:\\apps\\portable",msi="C:\\apps\\control.msi",exe="C:\\apps\\installer.exe",pkg="C:\\replay";
+  const pinA="a".repeat(64),pinB="b".repeat(64),localPin="c".repeat(64),manifest="d".repeat(64);
+  let chosenAgent=agentA,chosenFolder=evidence;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return {phase:"idle"};
+    if(name==="choose_input")return {"assessment-agent":chosenAgent,workspace:chosenFolder,evidence:chosenFolder,installer:msi,"assessment-exe":exe}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:["control.exe"],architectures:{"control.exe":"x64"}};
+    if(name==="review_replay_packages")return {packageManifestSha256:manifest,scenarioId:"basic",mode:"ordinary",inputs:[],steps:[{type:"launch",relativePath:"control.exe",argumentCount:0}],expectedOutputs:[]};
+    if(["prepare_new_msi","prepare_exe_install_capture","prepare_portable_operator_session","prepare_portable_replay"].includes(name))return null;
+    throw new Error("Unexpected "+name);
+  },true);
+  const click=id=>element(id).handlers.click();const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  const fields=(...ids)=>ids.map(id=>element(id).value);
+  const common={guestAgent:agentA,guestAgentSha256:pinA,evidenceParent:evidence,operator:"Shared Admin"};
+  set("assessmentIntakeMode","msi","change");
+  set("assessmentOperator","Local operator");set("reviewedMsiGuestHash",localPin);
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");set("sessionOperator","Shared Admin");
+  assert.equal(element("applyAssessmentSessionSetup").disabled,true);set("sessionGuestAgentSha256","0".repeat(64));assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+  set("sessionGuestAgentSha256",pinA.toUpperCase());assert.equal(element("applyAssessmentSessionSetup").disabled,false);
+  assert.deepEqual(fields("newMsiAgent","newMsiPin","newMsiEvidence","newMsiOperator"),["","","",""]);
+  await click("applyAssessmentSessionSetup");
+  assert.deepEqual(fields("newMsiAgent","newMsiPin","newMsiEvidence","newMsiOperator"),Object.values(common));
+  assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","assessmentEvidence","assessmentOperator"),[agentA,pinA,evidence,"Local operator"]);
+  assert.deepEqual(fields("replayHandoffGuestAgent","replayHandoffAgentSha256","replayHandoffEvidence","replayHandoffOperator"),Object.values(common));
+  assert.equal(element("reviewedMsiGuestHash").value,localPin);
+  assert.ok(calls.every(c=>["choose_input","get_state"].includes(c.name)));
+  await click("pickNewMsi");set("newMsiScope","machine","change");await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{...common,source:msi,scope:"machine"});
+  set("assessmentIntakeMode","exeInstaller","change");await click("pickNewMsi");set("exeInstallerRoot","Vendor");set("exeInstallerArguments","[]");set("exeInstallerTimeout","300");await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_exe_install_capture").args.inputs)),{...common,source:exe,rootRelativePath:"Vendor",arguments:[],timeoutSeconds:300,scope:"machineProgramFiles"});
+  set("assessmentIntakeMode","portable","change");chosenFolder=folder;await click("chooseAssessmentFolder");await click("inspectPortable");set("portableEntry","control.exe","change");set("portableCheckKind","operator","change");set("portableOperatorSeconds","120");set("portableOperatorTask","Use and close");set("portableMode","ordinary","change");
+  assert.equal(element("prepareAssessment").disabled,false);await click("prepareAssessment");
+  const portable=calls.find(c=>c.name==="prepare_portable_operator_session").args;assert.equal(portable.guestAgent,agentA);assert.equal(portable.guestAgentSha256,pinA);assert.equal(portable.evidenceParent,evidence);assert.equal(portable.operator,"Local operator");
+  chosenFolder=pkg;set("replayType","portable","change");await click("chooseReplayCandidate");set("replayExpectedHash",manifest);await click("reviewReplay");assert.equal(element("preparePortableReplay").disabled,false);await click("preparePortableReplay");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_portable_replay").args)),{...common,package:pkg,expectedManifestSha256:manifest});
+  // Changing an individual workflow's file drops its old pin. A partial
+  // override never receives the independent pin from another agent.
+  chosenAgent=agentLocal;await click("chooseAssessmentAgent");assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256"),[agentLocal,""]);
+  set("replayHandoffEvidence",evidenceLocal);
+  chosenAgent=agentB;await click("chooseSessionGuestAgent");assert.equal(element("sessionGuestAgentSha256").value,"");assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+  assert.deepEqual(fields("newMsiAgent","newMsiPin","replayHandoffGuestAgent","replayHandoffAgentSha256"),["","","",""]);
+  assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256"),[agentLocal,""]);
+  set("sessionGuestAgentSha256",pinB);await click("applyAssessmentSessionSetup");
+  assert.deepEqual(fields("newMsiAgent","newMsiPin","replayHandoffGuestAgent","replayHandoffAgentSha256"),[agentB,pinB,agentB,pinB]);
+  assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","replayHandoffEvidence"),[agentLocal,"",evidenceLocal]);
+  set("assessmentAgentSha256",localPin);set("replayHandoffGuestAgent",agentLocal);assert.equal(element("replayHandoffAgentSha256").value,"");set("replayHandoffAgentSha256",localPin);
+  await click("clearAssessmentSessionSetup");
+  assert.deepEqual(fields("newMsiAgent","newMsiPin","newMsiEvidence","newMsiOperator"),["","","",""]);
+  assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","assessmentEvidence","assessmentOperator"),[agentLocal,localPin,"","Local operator"]);
+  assert.deepEqual(fields("replayHandoffGuestAgent","replayHandoffAgentSha256","replayHandoffEvidence","replayHandoffOperator"),[agentLocal,localPin,evidenceLocal,""]);
+  assert.equal(element("reviewedMsiGuestHash").value,localPin);
+  await poll();assert.equal(element("newMsiAgent").value,"");assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+  assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
+});
+test("session setup ignores a deferred replacement chooser when a workflow starts or recovery becomes required", async()=>{
+  const agentA="C:\\tools\\agent-a.exe",agentB="C:\\tools\\agent-b.exe",evidence="C:\\evidence",pin="a".repeat(64);
+  let snapshot={phase:"idle"},defer=false,resolveChooser;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return args.kind==="assessment-agent"?(defer?new Promise(resolve=>{resolveChooser=resolve;}):agentA):evidence;
+    throw new Error("Unexpected "+name);
+  },true);
+  const click=id=>element(id).handlers.click();
+  const set=(id,v)=>{element(id).value=v;element(id).handlers.input();};
+  const retainedFields=["sessionGuestAgent","sessionGuestAgentSha256","newMsiAgent","newMsiPin","assessmentAgent","assessmentAgentSha256","replayHandoffGuestAgent","replayHandoffAgentSha256"];
+  const fields=()=>retainedFields.map(id=>element(id).value);
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");
+  set("sessionGuestAgentSha256",pin);set("sessionOperator","Admin");await click("applyAssessmentSessionSetup");
+  assert.deepEqual(fields(),[agentA,pin,agentA,pin,agentA,pin,agentA,pin]);
+  defer=true;
+  for(const blocked of [{phase:"running",workflowId:"another-run"},{phase:"idle",pairedRecoveryRequired:true}]){
+    const pending=click("chooseSessionGuestAgent");assert.equal(typeof resolveChooser,"function");
+    snapshot=blocked;await poll();resolveChooser(agentB);resolveChooser=null;await pending;
+    assert.deepEqual(fields(),[agentA,pin,agentA,pin,agentA,pin,agentA,pin]);
+    assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+    snapshot={phase:"idle"};await poll();assert.equal(element("applyAssessmentSessionSetup").disabled,false);
+  }
+  const pending=click("chooseSessionGuestAgent");resolveChooser(agentB);await pending;
+  assert.deepEqual(fields(),[agentB,"","","","","","",""]);
+  assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+  assert.ok(calls.every(c=>["choose_input","get_state"].includes(c.name)));
+});
 test("generic assessment preview chooses inputs and renders a plan or blockers without preparing a run", async () => {
   const project = "C:\\reviews\\app.aiw.yaml";
   const settings = "C:\\reviews\\ordinary.json";
