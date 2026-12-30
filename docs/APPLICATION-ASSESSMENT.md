@@ -42,9 +42,13 @@ lets you select one known user-relative Local or Roaming AppData folder, one
 relative registry subtree below that same user's HKCU\Software, or both. There
 is no default observation. Review the exact scopes before Approval and Start.
 The disposable guest records bounded metadata before launch and after natural
-exit and owned-job cleanup: relative file paths, sizes and hashes, registry
-key/value names, types, lengths and hashes in the two user registry views.
-No file contents or raw registry values are retained. Names and hashes can still
+exit and owned-job cleanup: relative file paths, sizes and hashes of their
+ordinary unnamed data streams, registry key/value names, types, lengths and
+hashes in the two user registry views. Alternate file streams and redirected
+stores are not observed. The guest reads as the actual ordinary runtime user,
+with no added application permissions. Each phase is bounded to 64 files
+(16 MiB per file, 64 MiB total), 64 registry keys, 128 registry values and
+ten seconds per collector. No file contents or raw registry values are retained. Names and hashes can still
 be sensitive; use synthetic or non-sensitive test data. No automatic export or
 telemetry is added. Results display actual
 added, removed and changed metadata entries in complete scopes; a missing
