@@ -1,8 +1,8 @@
 //! Receipt-bound interactive operator observations. This is not the signed
 //! SYSTEM0 application-assessment transport or an application-function verdict.
 use crate::{
-    StandardUserRuntimeContext, assessment_observation::AssessmentAccountCleanup,
-    operator_session::CompiledOperatorSession,
+    StandardUserRuntimeContext, assessment::AssessmentMode,
+    assessment_observation::AssessmentAccountCleanup, operator_session::CompiledOperatorSession,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,18 +24,17 @@ pub const OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha3";
 pub const RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha4";
+pub const X86_OPERATOR_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha7";
+pub const X86_OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha7";
 pub const OPERATOR_SESSION_REQUEST_PATH: &str = r"C:\AIW\Tools\operator-session-request.json";
 pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-result.json";
 pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
 
 fn request_schema(session: &CompiledOperatorSession) -> &'static str {
     if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
-        return match (session.is_restricted(), session.operator_artifact.is_some()) {
-            (false, false) => "aiw.dev/portable-operator-session-request/v0alpha7",
-            (true, false) => "aiw.dev/portable-operator-session-request/v0alpha8",
-            (false, true) => "aiw.dev/portable-operator-session-request/v0alpha9",
-            (true, true) => "aiw.dev/portable-operator-session-request/v0alpha10",
-        };
+        return X86_OPERATOR_SESSION_REQUEST_SCHEMA;
     }
     match (session.is_restricted(), session.operator_artifact.is_some()) {
         (false, false) => OPERATOR_SESSION_REQUEST_SCHEMA,
@@ -46,12 +45,7 @@ fn request_schema(session: &CompiledOperatorSession) -> &'static str {
 }
 fn observation_schema(session: &CompiledOperatorSession) -> &'static str {
     if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
-        return match (session.is_restricted(), session.operator_artifact.is_some()) {
-            (false, false) => "aiw.dev/portable-operator-session-observation/v0alpha7",
-            (true, false) => "aiw.dev/portable-operator-session-observation/v0alpha8",
-            (false, true) => "aiw.dev/portable-operator-session-observation/v0alpha9",
-            (true, true) => "aiw.dev/portable-operator-session-observation/v0alpha10",
-        };
+        return X86_OPERATOR_SESSION_OBSERVATION_SCHEMA;
     }
     match (session.is_restricted(), session.operator_artifact.is_some()) {
         (false, false) => OPERATOR_SESSION_OBSERVATION_SCHEMA,
@@ -218,11 +212,27 @@ pub struct OperatorProcessObservation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorObservationProfile {
+    pub mode: AssessmentMode,
+    pub artifact_required: bool,
+}
+impl OperatorObservationProfile {
+    fn for_session(session: &CompiledOperatorSession) -> Option<Self> {
+        (session.architecture == aiw_schema::ApplicationArchitecture::X86).then_some(Self {
+            mode: session.mode,
+            artifact_required: session.operator_artifact.is_some(),
+        })
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperatorSessionObservation {
     pub schema_version: String,
     pub request_sha256: String,
     pub source_manifest_sha256: String,
     pub semantic_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_profile: Option<OperatorObservationProfile>,
     pub source_staged: bool,
     pub agent_session_id: Option<u32>,
     pub standard_context: Option<StandardUserRuntimeContext>,
@@ -251,6 +261,7 @@ impl OperatorSessionObservation {
             request_sha256: request.request_sha256.clone(),
             source_manifest_sha256: request.session.portable_manifest_sha256.clone(),
             semantic_sha256: request.session.semantic_sha256.clone(),
+            operator_profile: OperatorObservationProfile::for_session(&request.session),
             source_staged: false,
             agent_session_id: None,
             standard_context: None,
@@ -280,24 +291,23 @@ impl OperatorSessionObservation {
             && self.account_cleanup.account_deleted == Some(true)
             && self.account_cleanup.errors.is_empty()
             && match self.schema_version.as_str() {
-                "aiw.dev/portable-operator-session-observation/v0alpha7" => {
-                    self.operator_artifact.is_none() && self.has_measured_wow64()
-                }
-                "aiw.dev/portable-operator-session-observation/v0alpha8" => {
-                    self.operator_artifact.is_none()
-                        && self.has_measured_wow64()
-                        && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
-                        && self.profile_cleanup == Some(true)
-                }
-                "aiw.dev/portable-operator-session-observation/v0alpha9" => {
-                    self.operator_artifact.as_ref().is_some_and(|a| a.valid())
-                        && self.has_measured_wow64()
-                }
-                "aiw.dev/portable-operator-session-observation/v0alpha10" => {
-                    self.operator_artifact.as_ref().is_some_and(|a| a.valid())
-                        && self.has_measured_wow64()
-                        && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
-                        && self.profile_cleanup == Some(true)
+                X86_OPERATOR_SESSION_OBSERVATION_SCHEMA => {
+                    self.has_measured_wow64()
+                        && self.operator_profile.as_ref().is_some_and(|profile| {
+                            (if profile.artifact_required {
+                                self.operator_artifact.as_ref().is_some_and(|a| a.valid())
+                            } else {
+                                self.operator_artifact.is_none()
+                            }) && match profile.mode {
+                                AssessmentMode::Ordinary => {
+                                    self.profile_sid.is_none() && self.profile_cleanup.is_none()
+                                }
+                                AssessmentMode::ClassicAppContainer => {
+                                    self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                                        && self.profile_cleanup == Some(true)
+                                }
+                            }
+                        })
                 }
                 OPERATOR_SESSION_OBSERVATION_SCHEMA => self.operator_artifact.is_none(),
                 RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA => {
@@ -328,6 +338,7 @@ impl OperatorSessionObservation {
             || self.request_sha256 != request.request_sha256
             || self.source_manifest_sha256 != request.session.portable_manifest_sha256
             || self.semantic_sha256 != request.session.semantic_sha256
+            || self.operator_profile != OperatorObservationProfile::for_session(&request.session)
             || self
                 .error
                 .as_ref()

@@ -271,10 +271,7 @@ fn with_bound_operator_report<T>(
         .ok_or(RunnerError::ApprovalBinding)?;
     let mut report=WsbPortableOperatorSessionReport{
         schema_version:match (operator.compiled.architecture == aiw_schema::ApplicationArchitecture::X86,operator.compiled.is_restricted(),operator.compiled.operator_artifact.is_some()) {
-            (true,false,false) => "aiw.dev/wsb-portable-operator-session-report/v7",
-            (true,true,false) => "aiw.dev/wsb-portable-operator-session-report/v8",
-            (true,false,true) => "aiw.dev/wsb-portable-operator-session-report/v9",
-            (true,true,true) => "aiw.dev/wsb-portable-operator-session-report/v10",
+            (true,_,_) => "aiw.dev/wsb-portable-operator-session-report/v7",
             (false,false,false) => "aiw.dev/wsb-portable-operator-session-report/v1",
             (false,true,false) => "aiw.dev/wsb-portable-operator-session-report/v2",
             (false,false,true) => "aiw.dev/wsb-portable-operator-session-report/v3",
@@ -719,6 +716,7 @@ pub(crate) mod comparison_tests {
             request_sha256: "a".repeat(64),
             source_manifest_sha256: "b".repeat(64),
             semantic_sha256: "c".repeat(64),
+            operator_profile: None,
             source_staged: true,
             agent_session_id: Some(1),
             standard_context: Some(aiw_provider_wsb::StandardUserRuntimeContext {

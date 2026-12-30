@@ -20,6 +20,7 @@ pub const COMPILED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha3";
 pub const COMPILED_RESTRICTED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha4";
+pub const COMPILED_X86_OPERATOR_SESSION_SCHEMA: &str = "aiw.dev/compiled-operator-session/v0alpha7";
 pub const PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT: &str = r"C:\AIW\Assessment\Work\AIW\Scenario";
 pub const OPERATOR_SESSION_SCOPE: &str = "Ordinary standard-user visible application operator session; bounded window observation, natural close, and cleanup. Operator tasks, effective isolation and general compatibility are not independently measured.";
 pub const RESTRICTED_OPERATOR_SESSION_SCOPE: &str = "Classic AppContainer visible application operator session; matching Low-integrity root token, bounded window observation, natural close, and cleanup. Operator tasks, descendants, resource denials, effective isolation and general compatibility are not independently measured.";
@@ -36,16 +37,7 @@ fn schema_for_mode(
     architecture: ApplicationArchitecture,
 ) -> &'static str {
     if architecture == ApplicationArchitecture::X86 {
-        return match (mode, artifact) {
-            (AssessmentMode::Ordinary, false) => "aiw.dev/compiled-operator-session/v0alpha7",
-            (AssessmentMode::ClassicAppContainer, false) => {
-                "aiw.dev/compiled-operator-session/v0alpha8"
-            }
-            (AssessmentMode::Ordinary, true) => "aiw.dev/compiled-operator-session/v0alpha9",
-            (AssessmentMode::ClassicAppContainer, true) => {
-                "aiw.dev/compiled-operator-session/v0alpha10"
-            }
-        };
+        return COMPILED_X86_OPERATOR_SESSION_SCHEMA;
     }
     match (mode, artifact) {
         (AssessmentMode::Ordinary, false) => COMPILED_OPERATOR_SESSION_SCHEMA,
@@ -489,6 +481,57 @@ mod tests {
                 let mut changed = x86.clone();
                 changed.architecture = ApplicationArchitecture::X64;
                 assert!(changed.validate().is_err());
+                // Mode and optional file check are orthogonal in the one
+                // x86 schema, and the result carries the reviewed profile.
+                let mut artifact_project = selected.clone();
+                let steps = &mut artifact_project.scenarios[0].steps;
+                steps.insert(
+                    steps.len() - 1,
+                    ScenarioStep::VerifyOperatorArtifact {
+                        contract: aiw_schema::OperatorArtifactContract {
+                            input: None,
+                            output: aiw_schema::OperatorArtifactFile {
+                                leaf: "saved.txt".into(),
+                                sha256: "b".repeat(64),
+                                size_bytes: 14,
+                            },
+                        },
+                    },
+                );
+                let artifact_session =
+                    compile_operator_session(&artifact_project, "workflow", &manifest).unwrap();
+                assert_eq!(artifact_session.schema_version, x86.schema_version);
+                assert_ne!(artifact_session.semantic_sha256, x86.semantic_sha256);
+                let request = crate::operator_execution::OperatorSessionGuestRequest::new(
+                    "fresh-x86-file",
+                    "00112233-4455-6677-8899-aabbccddeeff",
+                    &"a".repeat(64),
+                    &"b".repeat(64),
+                    &"c".repeat(64),
+                    artifact_session,
+                )
+                .unwrap();
+                assert_eq!(
+                    request.schema_version,
+                    crate::operator_execution::X86_OPERATOR_SESSION_REQUEST_SCHEMA
+                );
+                let mut observation =
+                    crate::operator_execution::OperatorSessionObservation::empty(&request);
+                observation.error = Some("No execution".into());
+                assert_eq!(
+                    observation.schema_version,
+                    crate::operator_execution::X86_OPERATOR_SESSION_OBSERVATION_SCHEMA
+                );
+                let profile = observation.operator_profile.as_ref().unwrap();
+                assert_eq!(profile.mode, mode);
+                assert!(profile.artifact_required);
+                observation.validate_for(&request).unwrap();
+                observation
+                    .operator_profile
+                    .as_mut()
+                    .unwrap()
+                    .artifact_required = false;
+                assert!(observation.validate_for(&request).is_err());
                 set_arch(&mut selected, ApplicationArchitecture::X64);
                 let old = compile_operator_session(&selected, "workflow", &manifest).unwrap();
                 assert!(
@@ -707,7 +750,9 @@ mod tests {
         )
         .unwrap();
         let mut x86_result = report.clone();
-        x86_result.schema_version = OperatorSessionObservation::empty(&x86_request).schema_version;
+        let x86_empty = OperatorSessionObservation::empty(&x86_request);
+        x86_result.schema_version = x86_empty.schema_version;
+        x86_result.operator_profile = x86_empty.operator_profile;
         x86_result.request_sha256 = x86_request.request_sha256.clone();
         x86_result.semantic_sha256 = x86_request.session.semantic_sha256.clone();
         assert!(!x86_result.passed());
@@ -719,6 +764,22 @@ mod tests {
             });
         assert!(x86_result.passed());
         x86_result.validate_for(&x86_request).unwrap();
+        let mut wrong_profile = x86_result.clone();
+        wrong_profile.operator_profile.as_mut().unwrap().mode = AssessmentMode::Ordinary;
+        assert!(!wrong_profile.passed());
+        assert!(wrong_profile.validate_for(&x86_request).is_err());
+        let mut wrong_artifact = x86_result.clone();
+        wrong_artifact
+            .operator_profile
+            .as_mut()
+            .unwrap()
+            .artifact_required = true;
+        assert!(!wrong_artifact.passed());
+        assert!(wrong_artifact.validate_for(&x86_request).is_err());
+        let mut missing_profile = x86_result.clone();
+        missing_profile.operator_profile = None;
+        assert!(!missing_profile.passed());
+        assert!(missing_profile.validate_for(&x86_request).is_err());
         let mut x64_with_wow = report.clone();
         x64_with_wow.process.as_mut().unwrap().wow64_architecture = x86_result
             .process
