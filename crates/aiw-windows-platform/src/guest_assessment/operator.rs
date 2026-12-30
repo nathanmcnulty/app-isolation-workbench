@@ -1,7 +1,7 @@
 //! Source-neutral visible operator session in the existing disposable Windows
 //! Sandbox. The interactive logon path is deliberate; the SYSTEM0 CLI
 //! collector is not a fallback and is never asked to switch sessions.
-use super::{APP, Profile, Result, files, fixed_image, guard_no_impersonation, process};
+use super::{APP, Profile, Result, files, fixed_image, guard_no_impersonation};
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile,
     guest_msi::{GuestProcess, JobMemberSampler, require_visible_process_window},
@@ -9,8 +9,9 @@ use crate::{
 };
 use aiw_provider_wsb::operator_execution::{
     OperatorProcessObservation, OperatorSessionGuestRequest, OperatorSessionObservation,
-    validate_operator_token,
+    Wow64ArchitectureObservation, validate_operator_token,
 };
+use aiw_schema::ApplicationArchitecture;
 use aiw_token::{IntegrityLevel, TokenType};
 use std::{
     os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
@@ -23,9 +24,10 @@ use windows::{
         Security::{GetTokenInformation, TOKEN_QUERY, TokenSessionId},
         System::{
             RemoteDesktop::ProcessIdToSessionId,
+            SystemInformation::IMAGE_FILE_MACHINE,
             Threading::{
                 GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessTimes,
-                OpenProcessToken, PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
+                IsWow64Process2, OpenProcessToken, PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
             },
         },
     },
@@ -111,6 +113,7 @@ pub(crate) fn observe_held_process(
         image_sha256: observed.sha256.clone(),
         image_size_bytes: observed.size_bytes,
         token,
+        wow64_architecture: None,
         administrator_group_present: if restricted {
             Some(
                 crate::guest_standard_user::process_administrator_group_present(handle.as_handle())
@@ -120,6 +123,57 @@ pub(crate) fn observe_held_process(
             None
         },
     })
+}
+/// Only an actually observed I386 process on native AMD64 is within the
+/// reviewed x86-on-x64 contract. Native x64, ARM64 emulation or missing
+/// observations are not substitutes for the held process pair.
+fn reviewed_wow64_architecture(
+    process_machine: u16,
+    native_machine: u16,
+) -> Result<Wow64ArchitectureObservation> {
+    let measured = Wow64ArchitectureObservation {
+        process_machine,
+        native_machine,
+    };
+    if !measured.is_i386_on_amd64() {
+        return Err(format!(
+            "expected I386 on native AMD64; observed {process_machine:#06x}/{native_machine:#06x}"
+        ));
+    }
+    Ok(measured)
+}
+
+fn observe_operator_process(
+    handle: &OwnedHandle,
+    image: &HeldApplicationFile,
+    agent_session: u32,
+    restricted: bool,
+    architecture: ApplicationArchitecture,
+) -> Result<OperatorProcessObservation> {
+    let mut observed = observe_held_process(handle, image, agent_session, restricted)?;
+    match architecture {
+        ApplicationArchitecture::X64 => (),
+        ApplicationArchitecture::X86 => {
+            let mut process_machine = IMAGE_FILE_MACHINE(0);
+            let mut native_machine = IMAGE_FILE_MACHINE(0);
+            // Query the same held process handle, never reopen a PID or infer
+            // WOW64 from the PE header, parent process, or host architecture.
+            unsafe {
+                IsWow64Process2(
+                    HANDLE(handle.as_raw_handle()),
+                    &mut process_machine,
+                    Some(&mut native_machine),
+                )
+            }
+            .map_err(|error| format!("held process IsWow64Process2 failed: {error}"))?;
+            observed.wow64_architecture = Some(reviewed_wow64_architecture(
+                process_machine.0,
+                native_machine.0,
+            )?);
+        }
+        _ => return Err("unsupported reviewed interactive executable architecture".into()),
+    }
+    Ok(observed)
 }
 fn note(report: &mut OperatorSessionObservation, error: impl std::fmt::Display) {
     let text = error
@@ -296,11 +350,9 @@ pub fn execute_portable_operator_session(
         let fact = image.observation();
         if fact.sha256 != request.session.sha256
             || fact.size_bytes != request.session.size_bytes
-            || process::observe_image(&image)?.architecture_error.is_some()
+            || image.execution_architecture()? != request.session.architecture
         {
-            return Err(
-                "staged reviewed x64 executable differs or is not an executable image".into(),
-            );
+            return Err("staged reviewed executable bytes or measured architecture differ".into());
         }
         report.source_staged = true;
         let user = match StandardUserSession::establish_assessment() {
@@ -374,11 +426,12 @@ pub fn execute_portable_operator_session(
                     ));
                 }
                 guard_no_impersonation().map_err(GuestMsiExecutionError::Process)?;
-                let observed = observe_held_process(
+                let observed = observe_operator_process(
                     handle,
                     &image,
                     agent_session,
                     request.session.is_restricted(),
+                    request.session.architecture,
                 )
                 .map_err(GuestMsiExecutionError::Process)?;
                 validate_operator_token(
@@ -389,6 +442,13 @@ pub fn execute_portable_operator_session(
                     observed.administrator_group_present,
                 )
                 .map_err(GuestMsiExecutionError::Process)?;
+                if request.session.architecture == ApplicationArchitecture::X86
+                    && Instant::now() >= deadline
+                {
+                    return Err(GuestMsiExecutionError::Process(
+                        "x86 window deadline expired before resume".into(),
+                    ));
+                }
                 initial = Some(observed);
                 Ok(())
             };
@@ -432,15 +492,18 @@ pub fn execute_portable_operator_session(
                     window_description: "reviewed portable application window",
                 },
                 |application, initial| {
-                    if request.session.is_restricted() {
+                    if request.session.is_restricted()
+                        || request.session.architecture == ApplicationArchitecture::X86
+                    {
                         // Re-observe the same held root after the owned window appears:
                         // lifetime, image hash/size, token, actual administrator group,
                         // physical and token session all match pre-resume evidence.
-                        let at_window = observe_held_process(
+                        let at_window = observe_operator_process(
                             application.held_process(),
                             &image,
                             agent_session,
-                            true,
+                            request.session.is_restricted(),
+                            request.session.architecture,
                         )?;
                         validate_operator_token(
                             &request.session,
@@ -450,7 +513,7 @@ pub fn execute_portable_operator_session(
                             at_window.administrator_group_present,
                         )?;
                         if *initial != at_window {
-                            return Err("restricted root process identity or token changed at its visible window".into());
+                            return Err("reviewed root process identity, token or WOW64 architecture changed at its visible window".into());
                         }
                     } else if application.collect_token().map_err(|e| e.to_string())? != token {
                         return Err("application token changed after launch".into());
@@ -533,4 +596,26 @@ pub fn execute_portable_operator_session(
     }
     report.validate_for(request)?;
     Ok((report, artifact_bytes))
+}
+
+#[cfg(test)]
+mod architecture_tests {
+    use super::*;
+    #[test]
+    fn x86_wow64_requires_actual_i386_and_native_amd64() {
+        assert!(
+            reviewed_wow64_architecture(0x014c, 0x8664)
+                .unwrap()
+                .is_i386_on_amd64()
+        );
+        for (process, native) in [
+            (0, 0x8664),
+            (0x8664, 0x8664),
+            (0x014c, 0xaa64),
+            (0x014c, 0),
+            (0, 0),
+        ] {
+            assert!(reviewed_wow64_architecture(process, native).is_err());
+        }
+    }
 }

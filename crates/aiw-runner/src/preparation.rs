@@ -2747,8 +2747,14 @@ fn open_verified_preparation_with_inspector(
         .receipt
         .portable_operator_session
         .as_ref()
-        .map(|v| &v.intake_receipt)
-        .map(application_assessment::HeldAssessmentIntake::open)
+        .map(|operator| {
+            let intake =
+                application_assessment::HeldAssessmentIntake::open(&operator.intake_receipt)?;
+            if operator.compiled.architecture == aiw_schema::ApplicationArchitecture::X86 {
+                intake.require_operator_architecture(&operator.compiled)?;
+            }
+            Ok::<_, WsbPreparationError>(intake)
+        })
         .transpose()?;
     let held_exe_capture_intake = observed
         .receipt

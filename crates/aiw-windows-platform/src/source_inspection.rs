@@ -487,6 +487,13 @@ impl HeldApplicationFile {
         Ok(bytes)
     }
 
+    /// Classify the exact measured held image without granting execution.
+    pub fn execution_architecture(&self) -> Result<aiw_schema::ApplicationArchitecture, String> {
+        let header = self
+            .read_execution_header()
+            .map_err(|error| error.to_string())?;
+        crate::guest_assessment::execution_architecture(&header, self.observation.size_bytes)
+    }
     pub fn revalidate(&self) -> Result<(), SourceInspectionError> {
         let current_path = final_path(&self.file).map_err(native)?;
         if !same_path(&current_path, &self.source_path) {
@@ -627,6 +634,15 @@ impl HeldApplicationFile {
     }
 }
 
+/// Shared held-file classifier for protected imported payloads. The bound
+/// authority revalidates its receipt and custody before and after calling.
+pub(crate) fn execution_architecture_for_file(
+    file: &File,
+    size: u64,
+) -> Result<aiw_schema::ApplicationArchitecture, String> {
+    let header = read_held_execution_header(file, size).map_err(|error| error.to_string())?;
+    crate::guest_assessment::execution_architecture(&header, size)
+}
 fn read_held_execution_header(file: &File, size: u64) -> Result<Vec<u8>, SourceInspectionError> {
     let length = size.min(128 * 1024) as usize;
     let mut bytes = vec![0; length];
@@ -857,6 +873,59 @@ impl HeldPortableDirectory {
         &self.authority
     }
 
+    /// Architectures of exact held executable children, not guessed from
+    /// their suffix. Unknown/malformed PE formats are omitted, native read
+    /// and complete inventory custody failures remain errors.
+    pub fn execution_architectures(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, aiw_schema::ApplicationArchitecture>, String>
+    {
+        self.revalidate().map_err(|error| error.to_string())?;
+        let mut architectures = std::collections::BTreeMap::new();
+        for object in self.copy_plan() {
+            if object.kind() != PortableContentEntryKind::File
+                || !object
+                    .relative_path()
+                    .to_ascii_lowercase()
+                    .ends_with(".exe")
+            {
+                continue;
+            }
+            let header = object
+                .read_execution_header()
+                .map_err(|error| error.to_string())?;
+            if let Ok(architecture) =
+                crate::guest_assessment::execution_architecture(&header, object.size_bytes())
+            {
+                architectures.insert(object.relative_path().to_owned(), architecture);
+            }
+        }
+        self.revalidate().map_err(|error| error.to_string())?;
+        Ok(architectures)
+    }
+
+    /// Recheck only the selected directory member's exact held PE bytes with
+    /// full inventory custody. No pathname reopen or scanner-path authority.
+    pub fn execution_architecture(
+        &self,
+        relative_path: &str,
+    ) -> Result<aiw_schema::ApplicationArchitecture, String> {
+        self.revalidate().map_err(|error| error.to_string())?;
+        let object = self
+            .copy_plan()
+            .find(|object| {
+                object.relative_path() == relative_path
+                    && object.kind() == PortableContentEntryKind::File
+            })
+            .ok_or("selected executable absent from held source inventory")?;
+        let header = object
+            .read_execution_header()
+            .map_err(|error| error.to_string())?;
+        let architecture =
+            crate::guest_assessment::execution_architecture(&header, object.size_bytes());
+        self.revalidate().map_err(|error| error.to_string())?;
+        architecture
+    }
     pub fn revalidate(&self) -> Result<(), SourceInspectionError> {
         self.location.revalidate().map_err(|error| match error {
             WorkspaceError::IdentityRejected => SourceInspectionError::Drift,

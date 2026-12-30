@@ -14,7 +14,7 @@ pub(crate) use operator::{
     VisibleOperatorPlan, observe_held_process, observe_visible_operator, session_ids,
 };
 pub use operator_broker::execute_fixed_restricted_operator_launcher;
-pub(crate) use process::pe_machine;
+pub(crate) use process::{execution_architecture, pe_machine};
 mod launch_context;
 mod process;
 mod progress;

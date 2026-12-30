@@ -76,6 +76,19 @@ impl HeldVerifiedApplicationFileImport {
         &self.verification
     }
 
+    /// Measure the exact bound imported EXE, not the recorded source path.
+    pub fn execution_architecture(&self) -> Result<aiw_schema::ApplicationArchitecture, String> {
+        if self.receipt.source_kind != ApplicationInspectionKind::Exe {
+            return Err("held import is not an EXE".into());
+        }
+        self.revalidate().map_err(|error| error.to_string())?;
+        let architecture = crate::source_inspection::execution_architecture_for_file(
+            self.payload.as_file(),
+            self.receipt.size_bytes,
+        );
+        self.revalidate().map_err(|error| error.to_string())?;
+        architecture
+    }
     /// Repeats the complete receipt, namespace, content, EA, and handle checks.
     pub fn revalidate(&self) -> Result<(), SourceImportError> {
         validate_receipt(&self.receipt)?;

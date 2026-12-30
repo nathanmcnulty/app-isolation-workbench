@@ -2,7 +2,9 @@
 //! authenticated noninteractive CLI assessment: a visible window and normal
 //! exit do not establish independently measured application functionality.
 use aiw_probe::{PortableContentEntry, PortableContentManifest};
-use aiw_schema::{ApplicationSource, NetworkIntent, Project, ScenarioStep};
+use aiw_schema::{
+    ApplicationArchitecture, ApplicationSource, NetworkIntent, Project, ScenarioStep,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +20,7 @@ pub const COMPILED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha3";
 pub const COMPILED_RESTRICTED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha4";
+pub const COMPILED_X86_OPERATOR_SESSION_SCHEMA: &str = "aiw.dev/compiled-operator-session/v0alpha7";
 pub const COMPILED_OPERATOR_STATE_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha5";
 pub const COMPILED_RESTRICTED_OPERATOR_STATE_SESSION_SCHEMA: &str =
@@ -32,7 +35,15 @@ fn ordinary_mode() -> AssessmentMode {
 fn is_ordinary(mode: &AssessmentMode) -> bool {
     *mode == AssessmentMode::Ordinary
 }
-fn schema_for_mode(mode: AssessmentMode, artifact: bool, state: bool) -> &'static str {
+fn schema_for_mode(
+    mode: AssessmentMode,
+    artifact: bool,
+    state: bool,
+    architecture: ApplicationArchitecture,
+) -> &'static str {
+    if architecture == ApplicationArchitecture::X86 {
+        return COMPILED_X86_OPERATOR_SESSION_SCHEMA;
+    }
     if state {
         return match mode {
             AssessmentMode::Ordinary => COMPILED_OPERATOR_STATE_SESSION_SCHEMA,
@@ -51,6 +62,13 @@ fn schema_for_mode(mode: AssessmentMode, artifact: bool, state: bool) -> &'stati
     }
 }
 
+pub fn default_operator_architecture() -> ApplicationArchitecture {
+    ApplicationArchitecture::X64
+}
+pub fn is_default_operator_architecture(architecture: &ApplicationArchitecture) -> bool {
+    *architecture == ApplicationArchitecture::X64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledOperatorSession {
@@ -58,6 +76,11 @@ pub struct CompiledOperatorSession {
     // Ordinary v1 serialized bytes and hashes remain unchanged.
     #[serde(default = "ordinary_mode", skip_serializing_if = "is_ordinary")]
     pub mode: AssessmentMode,
+    #[serde(
+        default = "default_operator_architecture",
+        skip_serializing_if = "is_default_operator_architecture"
+    )]
+    pub architecture: ApplicationArchitecture,
     pub semantic_sha256: String,
     pub portable_manifest_sha256: String,
     pub portable_entries: Vec<PortableContentEntry>,
@@ -112,6 +135,11 @@ fn compile(
             "Operator use requires one ordinary or zero-capability Classic AppContainer candidate.",
         ));
     }
+    let architecture = match &project.application {
+        ApplicationSource::Exe(source) => source.architecture,
+        ApplicationSource::PortableDirectory(source) => source.architecture,
+        _ => ApplicationArchitecture::Unknown,
+    };
     let standalone_exe = match project.application {
         ApplicationSource::Exe(_) => true,
         ApplicationSource::PortableDirectory(_) => false,
@@ -213,9 +241,15 @@ fn compile(
         ));
     }
     let mut compiled = CompiledOperatorSession {
-        schema_version: schema_for_mode(intake.mode, artifact.is_some(), state_scope.is_some())
-            .into(),
+        schema_version: schema_for_mode(
+            intake.mode,
+            artifact.is_some(),
+            state_scope.is_some(),
+            architecture,
+        )
+        .into(),
         mode: intake.mode,
+        architecture,
         semantic_sha256: String::new(),
         portable_manifest_sha256: manifest.manifest_sha256.clone(),
         portable_entries: manifest.entries.clone(),
@@ -240,6 +274,9 @@ fn compile(
         "operatorSessionSeconds":compiled.operator_session_seconds,"expectedExitCode":compiled.expected_exit_code,
         "runtime":match compiled.mode { AssessmentMode::Ordinary => "ordinaryVisibleOperator", AssessmentMode::ClassicAppContainer => "classicAppContainerVisibleOperator" }
     });
+    if compiled.architecture == ApplicationArchitecture::X86 {
+        semantic["architecture"] = serde_json::json!(compiled.architecture);
+    }
     if let Some(contract) = &compiled.operator_artifact {
         semantic["operatorArtifact"] = serde_json::to_value(contract).map_err(|_| {
             refused(
@@ -299,6 +336,7 @@ impl CompiledOperatorSession {
                 self.mode,
                 self.operator_artifact.is_some(),
                 self.state_scope.is_some(),
+                self.architecture,
             )
             || self.expected_exit_code != 0
         {
@@ -312,11 +350,11 @@ impl CompiledOperatorSession {
             serde_json::json!([{"id":self.entrypoint,"path":self.path,"arguments":self.arguments}]);
         let application = if self.standalone_exe {
             serde_json::json!({"type":"exe","path":crate::assessment::ASSESSMENT_EXE_LEAF,
-                "sha256":self.sha256,"architecture":"x64","entryPoints":entry_points})
+                "sha256":self.sha256,"architecture":self.architecture,"entryPoints":entry_points})
         } else {
             serde_json::json!({"type":"portableDirectory","path":"source",
                 "contentManifestSha256":self.portable_manifest_sha256,
-                "architecture":"x64","entryPoints":entry_points})
+                "architecture":self.architecture,"entryPoints":entry_points})
         };
         let mut steps = Vec::new();
         if !self.standalone_exe {
@@ -452,6 +490,107 @@ mod tests {
     }
 
     #[test]
+    fn x86_is_operator_only_and_uses_new_reviewed_contracts() {
+        for (mut project, settings, manifest) in [fixture(), exe_fixture()] {
+            let image = if matches!(project.application, ApplicationSource::Exe(_)) {
+                crate::assessment::ASSESSMENT_EXE_LEAF
+            } else {
+                "tool.exe"
+            };
+            let set_arch = |project: &mut Project, architecture| match &mut project.application {
+                ApplicationSource::Exe(source) => source.architecture = architecture,
+                ApplicationSource::PortableDirectory(source) => source.architecture = architecture,
+                _ => unreachable!(),
+            };
+            set_arch(&mut project, ApplicationArchitecture::X86);
+            assert!(compile_assessment(&project, &settings, &manifest).is_err());
+            operator(&mut project, image);
+            for mode in [
+                AssessmentMode::Ordinary,
+                AssessmentMode::ClassicAppContainer,
+            ] {
+                let mut selected = project.clone();
+                if mode == AssessmentMode::ClassicAppContainer {
+                    selected.candidates = fixture().0.candidates.into_iter().skip(1).collect();
+                }
+                let x86 = compile_operator_session(&selected, "workflow", &manifest).unwrap();
+                assert_eq!(x86.architecture, ApplicationArchitecture::X86);
+                assert_eq!(serde_json::to_value(&x86).unwrap()["architecture"], "x86");
+                assert_eq!(
+                    x86.schema_version,
+                    schema_for_mode(mode, false, false, ApplicationArchitecture::X86)
+                );
+                x86.validate().unwrap();
+                let mut changed = x86.clone();
+                changed.architecture = ApplicationArchitecture::X64;
+                assert!(changed.validate().is_err());
+                // Mode and optional file check are orthogonal in the one
+                // x86 schema, and the result carries the reviewed profile.
+                let mut artifact_project = selected.clone();
+                let steps = &mut artifact_project.scenarios[0].steps;
+                steps.insert(
+                    steps.len() - 1,
+                    ScenarioStep::VerifyOperatorArtifact {
+                        contract: aiw_schema::OperatorArtifactContract {
+                            input: None,
+                            output: aiw_schema::OperatorArtifactFile {
+                                leaf: "saved.txt".into(),
+                                sha256: "b".repeat(64),
+                                size_bytes: 14,
+                            },
+                        },
+                    },
+                );
+                let artifact_session =
+                    compile_operator_session(&artifact_project, "workflow", &manifest).unwrap();
+                assert_eq!(artifact_session.schema_version, x86.schema_version);
+                assert_ne!(artifact_session.semantic_sha256, x86.semantic_sha256);
+                let request = crate::operator_execution::OperatorSessionGuestRequest::new(
+                    "fresh-x86-file",
+                    "00112233-4455-6677-8899-aabbccddeeff",
+                    &"a".repeat(64),
+                    &"b".repeat(64),
+                    &"c".repeat(64),
+                    artifact_session,
+                )
+                .unwrap();
+                assert_eq!(
+                    request.schema_version,
+                    crate::operator_execution::X86_OPERATOR_SESSION_REQUEST_SCHEMA
+                );
+                let mut observation =
+                    crate::operator_execution::OperatorSessionObservation::empty(&request);
+                observation.error = Some("No execution".into());
+                assert_eq!(
+                    observation.schema_version,
+                    crate::operator_execution::X86_OPERATOR_SESSION_OBSERVATION_SCHEMA
+                );
+                let profile = observation.operator_profile.as_ref().unwrap();
+                assert_eq!(profile.mode, mode);
+                assert!(profile.artifact_required);
+                assert!(!profile.state_requested);
+                observation.validate_for(&request).unwrap();
+                observation
+                    .operator_profile
+                    .as_mut()
+                    .unwrap()
+                    .artifact_required = false;
+                assert!(observation.validate_for(&request).is_err());
+                set_arch(&mut selected, ApplicationArchitecture::X64);
+                let old = compile_operator_session(&selected, "workflow", &manifest).unwrap();
+                assert!(
+                    serde_json::to_value(&old)
+                        .unwrap()
+                        .get("architecture")
+                        .is_none()
+                );
+                assert_ne!(old.semantic_sha256, x86.semantic_sha256);
+                set_arch(&mut selected, ApplicationArchitecture::Arm64);
+                assert!(compile_operator_session(&selected, "workflow", &manifest).is_err());
+            }
+        }
+    }
+    #[test]
     fn optional_saved_file_check_roundtrips_and_binds_both_modes_without_changing_old_fields() {
         for (mut project, _, manifest) in [fixture(), exe_fixture()] {
             let image = if matches!(project.application, ApplicationSource::Exe(_)) {
@@ -502,7 +641,10 @@ mod tests {
                 assert_eq!(compiled.mode, mode);
                 assert_eq!(compiled.operator_artifact, Some(contract.clone()));
                 assert_ne!(old.semantic_sha256, compiled.semantic_sha256);
-                assert_eq!(compiled.schema_version, schema_for_mode(mode, true, false));
+                assert_eq!(
+                    compiled.schema_version,
+                    schema_for_mode(mode, true, false, ApplicationArchitecture::X64)
+                );
                 let reread: CompiledOperatorSession =
                     serde_json::from_slice(&serde_json::to_vec(&compiled).unwrap()).unwrap();
                 reread.validate().unwrap();
@@ -620,6 +762,43 @@ mod tests {
                     observation.validate_for(&request).unwrap();
                     observation.state = None;
                     assert!(observation.validate_for(&request).is_err());
+                    let mut x86_project = project.clone();
+                    match &mut x86_project.application {
+                        ApplicationSource::PortableDirectory(source) => {
+                            source.architecture = ApplicationArchitecture::X86
+                        }
+                        ApplicationSource::Exe(source) => {
+                            source.architecture = ApplicationArchitecture::X86
+                        }
+                        _ => unreachable!(),
+                    }
+                    let x86 =
+                        compile_operator_session(&x86_project, "workflow", &manifest).unwrap();
+                    x86.validate().unwrap();
+                    assert_eq!(x86.schema_version, COMPILED_X86_OPERATOR_SESSION_SCHEMA);
+                    assert_eq!(operator_result_max_bytes(&x86), 1024 * 1024);
+                    let x86_request = make_request(x86);
+                    assert_eq!(
+                        x86_request.schema_version,
+                        crate::operator_execution::X86_OPERATOR_SESSION_REQUEST_SCHEMA
+                    );
+                    let mut x86_observation = OperatorSessionObservation::empty(&x86_request);
+                    assert_eq!(
+                        x86_observation.schema_version,
+                        crate::operator_execution::X86_OPERATOR_SESSION_OBSERVATION_SCHEMA
+                    );
+                    assert_eq!(x86_observation.state.as_ref().unwrap().scope, scope);
+                    let profile = x86_observation.operator_profile.as_ref().unwrap();
+                    assert!(profile.state_requested);
+                    assert_eq!(profile.artifact_required, with_artifact);
+                    x86_observation.error = Some("launch not reached".into());
+                    x86_observation.validate_for(&x86_request).unwrap();
+                    x86_observation
+                        .operator_profile
+                        .as_mut()
+                        .unwrap()
+                        .state_requested = false;
+                    assert!(x86_observation.validate_for(&x86_request).is_err());
                     let mut drift = compiled.clone();
                     drift
                         .state_scope
@@ -715,6 +894,7 @@ mod tests {
             image_size_bytes: compiled.size_bytes,
             token,
             administrator_group_present: Some(false),
+            wow64_architecture: None,
         });
         report.window_observed = true;
         report.exit_code = Some(0);
@@ -754,6 +934,131 @@ mod tests {
                 attributes: 4,
             });
         assert!(bad.validate_for(&request).is_err());
+        // The new x86 lane needs actual held root WOW64 evidence, not just
+        // authored architecture or a filename; historical x64 still omits it.
+        let mut x86_project = project.clone();
+        if let ApplicationSource::PortableDirectory(source) = &mut x86_project.application {
+            source.architecture = ApplicationArchitecture::X86;
+        }
+        let x86_session = compile_operator_session(&x86_project, "workflow", &manifest).unwrap();
+        let x86_request = OperatorSessionGuestRequest::new(
+            "fresh-x86-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            x86_session,
+        )
+        .unwrap();
+        let mut x86_result = report.clone();
+        let x86_empty = OperatorSessionObservation::empty(&x86_request);
+        x86_result.schema_version = x86_empty.schema_version;
+        x86_result.operator_profile = x86_empty.operator_profile;
+        x86_result.request_sha256 = x86_request.request_sha256.clone();
+        x86_result.semantic_sha256 = x86_request.session.semantic_sha256.clone();
+        assert!(!x86_result.passed());
+        assert!(x86_result.validate_for(&x86_request).is_err());
+        x86_result.process.as_mut().unwrap().wow64_architecture =
+            Some(crate::operator_execution::Wow64ArchitectureObservation {
+                process_machine: 0x014c,
+                native_machine: 0x8664,
+            });
+        assert!(x86_result.passed());
+        x86_result.validate_for(&x86_request).unwrap();
+        // The v7 profile also supports the same explicit scoped state
+        // observation. Both phases must be attempted for a completed run;
+        // actual absence/unknown is represented by the common collector.
+        let state_scope = aiw_schema::OperatorStateScope {
+            filesystem: Some(aiw_schema::OperatorStateFileScope {
+                root: aiw_schema::OperatorStateFileRoot::LocalAppData,
+                relative_path: "Vendor".into(),
+            }),
+            registry_software_subtree: None,
+        };
+        let steps = &mut x86_project.scenarios[0].steps;
+        steps.insert(
+            steps.len() - 1,
+            ScenarioStep::ObserveOperatorState {
+                scope: state_scope.clone(),
+            },
+        );
+        let x86_state_session =
+            compile_operator_session(&x86_project, "workflow", &manifest).unwrap();
+        let x86_state_request = OperatorSessionGuestRequest::new(
+            "fresh-x86-state",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            x86_state_session,
+        )
+        .unwrap();
+        let mut x86_state_result = x86_result.clone();
+        let new_state = OperatorSessionObservation::empty(&x86_state_request);
+        x86_state_result.semantic_sha256 = x86_state_request.session.semantic_sha256.clone();
+        x86_state_result.request_sha256 = x86_state_request.request_sha256.clone();
+        x86_state_result.operator_profile = new_state.operator_profile;
+        x86_state_result.state = new_state.state;
+        assert!(!x86_state_result.passed());
+        assert!(x86_state_result.validate_for(&x86_state_request).is_err());
+        let state_phase = crate::OperatorStatePhase {
+            filesystem: Some(crate::OperatorFilesystemObservation {
+                root_present: Some(false),
+                snapshot: crate::ApplicationFilesystemSnapshot {
+                    entries: vec![],
+                    issues: vec![],
+                },
+            }),
+            registry: None,
+        };
+        x86_state_result.state.as_mut().unwrap().before = Some(state_phase.clone());
+        assert!(!x86_state_result.passed());
+        x86_state_result.state.as_mut().unwrap().after = Some(state_phase);
+        assert!(x86_state_result.passed());
+        x86_state_result.validate_for(&x86_state_request).unwrap();
+        assert!(
+            x86_state_result
+                .state
+                .as_ref()
+                .unwrap()
+                .changes()
+                .unwrap()
+                .is_some()
+        );
+        let mut wrong_profile = x86_result.clone();
+        wrong_profile.operator_profile.as_mut().unwrap().mode = AssessmentMode::Ordinary;
+        assert!(!wrong_profile.passed());
+        assert!(wrong_profile.validate_for(&x86_request).is_err());
+        let mut wrong_artifact = x86_result.clone();
+        wrong_artifact
+            .operator_profile
+            .as_mut()
+            .unwrap()
+            .artifact_required = true;
+        assert!(!wrong_artifact.passed());
+        assert!(wrong_artifact.validate_for(&x86_request).is_err());
+        let mut missing_profile = x86_result.clone();
+        missing_profile.operator_profile = None;
+        assert!(!missing_profile.passed());
+        assert!(missing_profile.validate_for(&x86_request).is_err());
+        let mut x64_with_wow = report.clone();
+        x64_with_wow.process.as_mut().unwrap().wow64_architecture = x86_result
+            .process
+            .as_ref()
+            .unwrap()
+            .wow64_architecture
+            .clone();
+        assert!(x64_with_wow.validate_for(&request).is_err());
+        x86_result
+            .process
+            .as_mut()
+            .unwrap()
+            .wow64_architecture
+            .as_mut()
+            .unwrap()
+            .native_machine = 0xaa64;
+        assert!(!x86_result.passed());
+        assert!(x86_result.validate_for(&x86_request).is_err());
         // Honest incomplete prefix remains readable, not a successful runtime.
         let mut incomplete = OperatorSessionObservation::empty(&request);
         incomplete.error = Some("AppContainer launch unavailable".into());

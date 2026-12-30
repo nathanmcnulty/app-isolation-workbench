@@ -430,6 +430,26 @@ fn render_operator_result(
         "{summary} Requested: {mode_label}, {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
         report.requested_executable, report.requested_use_seconds, report.requested_task
     );
+    let summary = if report.requested_architecture
+        == aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86
+    {
+        let measured = report
+            .observation
+            .as_ref()
+            .and_then(|o| o.process.as_ref())
+            .and_then(|process| process.wow64_architecture.as_ref())
+            .is_some_and(|wow64| wow64.process_machine == 0x014c && wow64.native_machine == 0x8664);
+        let fact = if measured {
+            "Actual root observed as x86 running on the x64 guest (WOW64)."
+        } else {
+            "Actual x86-on-x64 WOW64 root evidence was not verified."
+        };
+        format!(
+            "{summary} Reviewed architecture: x86. {fact} Interactive assessment only; x86 unattended/basic assessment, capture and packaging are not supported."
+        )
+    } else {
+        summary
+    };
     let reusable = report.recorded_outcome.is_some()
         && report.recorded_cleanup_verified == Some(true)
         && report.evidence_status != "notRun";
@@ -1141,6 +1161,95 @@ mod tests {
     }
 
     #[test]
+    fn guided_operator_architecture_is_measured_from_held_pe_and_x86_basic_is_refused() {
+        use aiw_admin_workflow::guided_assessment::{
+            ApplicationArchitecture, AssessmentMode, PortableKind, author_operator_session_for_mode,
+        };
+        let root =
+            std::env::temp_dir().join(format!("aiw-guided-architecture-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let fixture = OwnedFixture(root);
+        let source = fixture.0.join("source");
+        let output = fixture.0.join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        // Header-only, never executed: valid bounded PE32 and PE32+ facts.
+        let header = |machine: u16, magic: u16, size: u16| {
+            let mut b = vec![0u8; 200];
+            b[0..2].copy_from_slice(b"MZ");
+            b[60..64].copy_from_slice(&64u32.to_le_bytes());
+            b[64..68].copy_from_slice(b"PE\0\0");
+            b[68..70].copy_from_slice(&machine.to_le_bytes());
+            b[84..86].copy_from_slice(&size.to_le_bytes());
+            b[86..88].copy_from_slice(&2u16.to_le_bytes());
+            b[88..90].copy_from_slice(&magic.to_le_bytes());
+            b
+        };
+        let old = source.join("legacy.exe");
+        fs::write(&old, header(0x014c, 0x10b, 96)).unwrap();
+        fs::write(source.join("modern.exe"), header(0x8664, 0x20b, 112)).unwrap();
+        fs::write(source.join("unrecognized.exe"), b"not a PE").unwrap();
+        let choices = inspect_executables(&source, PortableKind::Folder).unwrap();
+        assert_eq!(
+            choices.architectures.get("legacy.exe"),
+            Some(&ApplicationArchitecture::X86)
+        );
+        assert_eq!(
+            choices.architectures.get("modern.exe"),
+            Some(&ApplicationArchitecture::X64)
+        );
+        assert!(!choices.architectures.contains_key("unrecognized.exe"));
+        for (kind, path, entry) in [
+            (PortableKind::Folder, source.as_path(), "legacy.exe"),
+            (PortableKind::Exe, old.as_path(), "payload.exe"),
+        ] {
+            let inspected = inspect_executables(path, kind).unwrap();
+            assert_eq!(
+                inspected.architectures.get(entry),
+                Some(&ApplicationArchitecture::X86)
+            );
+            for mode in [
+                AssessmentMode::Ordinary,
+                AssessmentMode::ClassicAppContainer,
+            ] {
+                let authored = author_operator_session_for_mode(
+                    path,
+                    kind,
+                    &inspected.manifest_sha256,
+                    entry,
+                    120,
+                    "Use the application",
+                    mode,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    serde_json::to_value(&authored).unwrap()["application"]["architecture"],
+                    "x86"
+                );
+                let error =
+                    save_basic_check(path, kind, &inspected.manifest_sha256, entry, mode, &output)
+                        .err()
+                        .expect("x86 basic unsupported");
+                assert!(error.to_string().contains("x86"));
+            }
+        }
+        assert!(
+            author_operator_session_for_mode(
+                &source,
+                PortableKind::Folder,
+                &choices.manifest_sha256,
+                "unrecognized.exe",
+                120,
+                "Use",
+                AssessmentMode::Ordinary,
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+    #[test]
     fn guided_documents_reopen_via_existing_preview_and_refuse_stale_selection() {
         use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
         let scratch =
@@ -1472,6 +1581,8 @@ mod tests {
                 requested_window_wait_seconds: 30,
                 requested_mode: aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
                 requested_artifact: None,
+                requested_architecture:
+                    aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X64,
                 requested_state_scope: None,
                 state_changes: None,
                 evidence_status: status.into(),
@@ -1521,6 +1632,8 @@ mod tests {
                 }))
                 .unwrap(),
             ),
+            requested_architecture:
+                aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X64,
             requested_state_scope: None,
             state_changes: None,
             evidence_status: "incompletePublication".into(),
@@ -2787,6 +2900,11 @@ mod tests {
             serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
         let choices = inspect_executables(&fixture.source, fixture.kind).unwrap();
         assert!(choices.executables.contains(&fixture.entry));
+        let measured_architecture = choices
+            .architectures
+            .get(&fixture.entry)
+            .copied()
+            .expect("held control executable architecture");
         let ordinary_gate = TestGate {
             approve: true,
             start: true,
@@ -2871,6 +2989,30 @@ mod tests {
         assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
         assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
         assert_eq!(comparison["measuredFileCheck"], measured_file_check);
+        if measured_architecture
+            == aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86
+        {
+            for result in [&ordinary, &restricted] {
+                let report: Value = serde_json::from_str(&result.report_markdown).unwrap();
+                assert_eq!(report["requestedArchitecture"], "x86");
+                let root = &report["observation"]["process"];
+                assert_eq!(
+                    root["wow64Architecture"],
+                    json!({"processMachine":332,"nativeMachine":34404})
+                );
+                assert_eq!(root["token"]["isElevated"], false);
+                assert!(result.summary.contains("WOW64"));
+                let error = export_operator_packaging_source(
+                    Path::new(&result.workspace),
+                    &result.run_id,
+                    &fixture.evidence_parent,
+                    "x86-not-exported",
+                )
+                .expect_err("x86 packaging must remain unsupported");
+                assert!(error.to_string().contains("x86"));
+                assert!(!fixture.evidence_parent.join("x86-not-exported").exists());
+            }
+        }
         if let Some(expected) = &fixture.expected_sampled_workers {
             let (ordinary_unknown, restricted_unknown) =
                 assert_sampled_pair(&ordinary, &restricted, &comparison, expected);

@@ -1,8 +1,8 @@
 //! Receipt-bound interactive operator observations. This is not the signed
 //! SYSTEM0 application-assessment transport or an application-function verdict.
 use crate::{
-    StandardUserRuntimeContext, assessment_observation::AssessmentAccountCleanup,
-    operator_session::CompiledOperatorSession,
+    StandardUserRuntimeContext, assessment::AssessmentMode,
+    assessment_observation::AssessmentAccountCleanup, operator_session::CompiledOperatorSession,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ pub const OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha3";
 pub const RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha4";
+pub const X86_OPERATOR_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha7";
+pub const X86_OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha7";
 pub const OPERATOR_STATE_SESSION_REQUEST_SCHEMA: &str =
     "aiw.dev/portable-operator-session-request/v0alpha5";
 pub const RESTRICTED_OPERATOR_STATE_SESSION_REQUEST_SCHEMA: &str =
@@ -46,6 +50,9 @@ pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-
 pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
 
 fn request_schema(session: &CompiledOperatorSession) -> &'static str {
+    if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
+        return X86_OPERATOR_SESSION_REQUEST_SCHEMA;
+    }
     if session.state_scope.is_some() {
         return if session.is_restricted() {
             RESTRICTED_OPERATOR_STATE_SESSION_REQUEST_SCHEMA
@@ -61,6 +68,9 @@ fn request_schema(session: &CompiledOperatorSession) -> &'static str {
     }
 }
 fn observation_schema(session: &CompiledOperatorSession) -> &'static str {
+    if session.architecture == aiw_schema::ApplicationArchitecture::X86 {
+        return X86_OPERATOR_SESSION_OBSERVATION_SCHEMA;
+    }
     if session.state_scope.is_some() {
         return if session.is_restricted() {
             RESTRICTED_OPERATOR_STATE_SESSION_OBSERVATION_SCHEMA
@@ -207,6 +217,17 @@ impl OperatorSessionGuestRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Wow64ArchitectureObservation {
+    pub process_machine: u16,
+    pub native_machine: u16,
+}
+impl Wow64ArchitectureObservation {
+    pub fn is_i386_on_amd64(&self) -> bool {
+        self.process_machine == 0x014c && self.native_machine == 0x8664
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperatorProcessObservation {
     pub process_id: u32,
     pub creation_time_100ns: String,
@@ -217,6 +238,24 @@ pub struct OperatorProcessObservation {
     pub token: aiw_token::TokenEvidence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub administrator_group_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wow64_architecture: Option<Wow64ArchitectureObservation>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorObservationProfile {
+    pub mode: AssessmentMode,
+    pub artifact_required: bool,
+    pub state_requested: bool,
+}
+impl OperatorObservationProfile {
+    fn for_session(session: &CompiledOperatorSession) -> Option<Self> {
+        (session.architecture == aiw_schema::ApplicationArchitecture::X86).then_some(Self {
+            mode: session.mode,
+            artifact_required: session.operator_artifact.is_some(),
+            state_requested: session.state_scope.is_some(),
+        })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -225,6 +264,8 @@ pub struct OperatorSessionObservation {
     pub request_sha256: String,
     pub source_manifest_sha256: String,
     pub semantic_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_profile: Option<OperatorObservationProfile>,
     pub source_staged: bool,
     pub agent_session_id: Option<u32>,
     pub standard_context: Option<StandardUserRuntimeContext>,
@@ -256,6 +297,7 @@ impl OperatorSessionObservation {
             request_sha256: request.request_sha256.clone(),
             source_manifest_sha256: request.session.portable_manifest_sha256.clone(),
             semantic_sha256: request.session.semantic_sha256.clone(),
+            operator_profile: OperatorObservationProfile::for_session(&request.session),
             source_staged: false,
             agent_session_id: None,
             standard_context: None,
@@ -290,6 +332,30 @@ impl OperatorSessionObservation {
             && self.account_cleanup.account_deleted == Some(true)
             && self.account_cleanup.errors.is_empty()
             && match self.schema_version.as_str() {
+                X86_OPERATOR_SESSION_OBSERVATION_SCHEMA => {
+                    self.has_measured_wow64()
+                        && self.operator_profile.as_ref().is_some_and(|profile| {
+                            (if profile.artifact_required {
+                                self.operator_artifact.as_ref().is_some_and(|a| a.valid())
+                            } else {
+                                self.operator_artifact.is_none()
+                            }) && (if profile.state_requested {
+                                self.state.as_ref().is_some_and(|state| {
+                                    state.before.is_some() && state.after.is_some()
+                                })
+                            } else {
+                                self.state.is_none()
+                            }) && match profile.mode {
+                                AssessmentMode::Ordinary => {
+                                    self.profile_sid.is_none() && self.profile_cleanup.is_none()
+                                }
+                                AssessmentMode::ClassicAppContainer => {
+                                    self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                                        && self.profile_cleanup == Some(true)
+                                }
+                            }
+                        })
+                }
                 OPERATOR_SESSION_OBSERVATION_SCHEMA => self.operator_artifact.is_none(),
                 RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA => {
                     self.operator_artifact.is_none()
@@ -317,12 +383,19 @@ impl OperatorSessionObservation {
                 _ => false,
             }
     }
+    fn has_measured_wow64(&self) -> bool {
+        self.process
+            .as_ref()
+            .and_then(|process| process.wow64_architecture.as_ref())
+            .is_some_and(Wow64ArchitectureObservation::is_i386_on_amd64)
+    }
     pub fn validate_for(&self, request: &OperatorSessionGuestRequest) -> Result<(), String> {
         request.validate()?;
         if self.schema_version != observation_schema(&request.session)
             || self.request_sha256 != request.request_sha256
             || self.source_manifest_sha256 != request.session.portable_manifest_sha256
             || self.semantic_sha256 != request.session.semantic_sha256
+            || self.operator_profile != OperatorObservationProfile::for_session(&request.session)
             || self
                 .error
                 .as_ref()
@@ -374,6 +447,16 @@ impl OperatorSessionObservation {
                 || process.token_session_id != process.process_session_id
                 || process.image_sha256 != request.session.sha256
                 || process.image_size_bytes != request.session.size_bytes
+                || match request.session.architecture {
+                    aiw_schema::ApplicationArchitecture::X86 => !process
+                        .wow64_architecture
+                        .as_ref()
+                        .is_some_and(Wow64ArchitectureObservation::is_i386_on_amd64),
+                    aiw_schema::ApplicationArchitecture::X64 => {
+                        process.wow64_architecture.is_some()
+                    }
+                    _ => true,
+                }
             {
                 return Err(
                     "operator target identity, lifetime, token, or interactive session differs"

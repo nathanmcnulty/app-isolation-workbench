@@ -421,6 +421,7 @@ mod tests {
             image_size_bytes: request.session.size_bytes,
             token: root_token,
             administrator_group_present: None,
+            wow64_architecture: None,
         });
         observation.window_observed = true;
         observation.exit_code = Some(0);

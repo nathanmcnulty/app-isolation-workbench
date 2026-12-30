@@ -18,13 +18,23 @@ pub(super) fn read_request(path: &Path) -> Result<OperatorSessionGuestRequest> {
         bail!("operator request must be an ordinary file");
     }
     let mut bytes = Vec::new();
-    const LIMIT: u64 = 2 * 1024 * 1024;
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    parse_request(path, &bytes)
+}
+const LIMIT: u64 = 2 * 1024 * 1024;
+
+// The top-level guest dispatch selects the fixed operator request path before
+// the generic schema router. This exact decoder is shared with offline
+// controls for newly admitted operator contracts; never a generic path.
+fn parse_request(path: &Path, bytes: &[u8]) -> Result<OperatorSessionGuestRequest> {
+    if !request_path_allowed(path) {
+        bail!("operator request path refused");
+    }
     if bytes.len() as u64 > LIMIT {
         bail!("operator request exceeds its fixed bound");
     }
     let request: OperatorSessionGuestRequest =
-        serde_json::from_slice(&bytes).context("strict operator request")?;
+        serde_json::from_slice(bytes).context("strict operator request")?;
     request.validate().map_err(anyhow::Error::msg)?;
     Ok(request)
 }
@@ -176,6 +186,82 @@ pub(super) fn execute(_: &OperatorSessionGuestRequest) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fixed_operator_decoder_accepts_exact_x86_review_and_refuses_other_routes() {
+        use aiw_provider_wsb::{
+            assessment::assessment_exe_manifest, operator_session::compile_operator_session,
+        };
+        let hash = "a".repeat(64);
+        let manifest = assessment_exe_manifest(&hash, 3);
+        for (architecture, state) in [("x64", false), ("x86", false), ("x64", true), ("x86", true)]
+        {
+            let mut document = serde_json::json!({
+                "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
+                "metadata":{"name":"wire-control","displayName":"Fixed decoder control","owner":"local"},
+                "application":{"type":"exe","path":"payload.exe","sha256":hash,"architecture":architecture,
+                    "entryPoints":[{"id":"main","path":"payload.exe","arguments":[]}]},
+                "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,
+                    "allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
+                "candidates":[{"id":"ordinary","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+                "scenarios":[{"id":"operator","description":"Decode only","steps":[
+                    {"type":"launch","entrypoint":"main","arguments":[]},
+                    {"type":"waitForProcess","image":"payload.exe","timeoutSeconds":30},
+                    {"type":"waitForUserClose","timeoutSeconds":60},
+                    {"type":"expectExitCode","value":0}]}],
+                "assertions":{"requireEffectiveBackendMatch":true,"requireTargetTokenEvidence":true,
+                    "requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":true}
+            });
+            if state {
+                document["scenarios"][0]["steps"].as_array_mut().unwrap().insert(3, serde_json::json!({
+                    "type":"observeOperatorState", "scope":{"registrySoftwareSubtree":"AIW-X86-Decoder"}
+                }));
+            }
+            let project = serde_json::from_value(document).unwrap();
+            let session = compile_operator_session(&project, "operator", &manifest).unwrap();
+            let request = OperatorSessionGuestRequest::new(
+                "operator",
+                "4a0f039f-4bb7-4d14-b1d8-4c9891bc44a3",
+                &hash,
+                &hash,
+                &hash,
+                session,
+            )
+            .unwrap();
+            assert_eq!(request.session.state_scope.is_some(), state);
+            if architecture == "x86" {
+                assert_eq!(
+                    request.schema_version,
+                    "aiw.dev/portable-operator-session-request/v0alpha7"
+                );
+            } else if state {
+                assert_eq!(
+                    request.schema_version,
+                    "aiw.dev/portable-operator-session-request/v0alpha5"
+                );
+            } else {
+                assert_eq!(
+                    request.schema_version,
+                    "aiw.dev/portable-operator-session-request/v0alpha1"
+                );
+            }
+            let bytes = serde_json::to_vec(&request).unwrap();
+            assert_eq!(
+                parse_request(Path::new(OPERATOR_SESSION_REQUEST_PATH), &bytes).unwrap(),
+                request
+            );
+            assert!(parse_request(Path::new("operator-session-request.json"), &bytes).is_err());
+            let mut altered = serde_json::to_value(&request).unwrap();
+            altered["schemaVersion"] =
+                serde_json::json!("aiw.dev/portable-operator-session-request/unknown");
+            assert!(
+                parse_request(
+                    Path::new(OPERATOR_SESSION_REQUEST_PATH),
+                    &serde_json::to_vec(&altered).unwrap()
+                )
+                .is_err()
+            );
+        }
+    }
     #[test]
     fn checked_output_only_publishes_the_exact_successful_contract() {
         let bytes = b"result\0";

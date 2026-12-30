@@ -282,22 +282,54 @@ fn pe_fields(header: &[u8], file_size: u64) -> Result<(u16, u16, u16)> {
     let end = fixed_end
         .checked_add(optional_size)
         .ok_or("optional header overflow")?;
-    if optional_size < 112 || end > header.len() || end as u64 > file_size {
+    if optional_size < 2 || end > header.len() || end as u64 > file_size {
         return Err("execution image optional header exceeds bounded held extent".into());
     }
     let magic = u16::from_le_bytes([header[fixed_end], header[fixed_end + 1]]);
+    // PE32 and PE32+ have distinct minimum fixed optional-header extents.
+    // Unknown formats retain the previous conservative PE32+ minimum.
+    if optional_size < if magic == 0x10b { 96 } else { 112 } {
+        return Err("execution image optional header exceeds bounded held extent".into());
+    }
     Ok((machine, magic, characteristics))
 }
+fn unsupported_pe(machine: u16, magic: u16, characteristics: u16) -> String {
+    format!(
+        "execution image unsupported machine/magic/kind: {machine:#06x}/{magic:#06x}/{characteristics:#06x}"
+    )
+}
+fn measured_pe_architecture(
+    machine: u16,
+    magic: u16,
+    characteristics: u16,
+) -> Result<aiw_schema::ApplicationArchitecture> {
+    use aiw_schema::ApplicationArchitecture;
+    if characteristics & 0x0002 == 0 || characteristics & 0x2000 != 0 {
+        return Err(unsupported_pe(machine, magic, characteristics));
+    }
+    match (machine, magic) {
+        (0x8664, 0x20b) => Ok(ApplicationArchitecture::X64),
+        (0x014c, 0x10b) => Ok(ApplicationArchitecture::X86),
+        _ => Err(unsupported_pe(machine, magic, characteristics)),
+    }
+}
+/// Header-derived supported executable architecture, never a filename or
+/// project declaration. Only the interactive portable path opts into x86.
+pub(crate) fn execution_architecture(
+    header: &[u8],
+    file_size: u64,
+) -> Result<aiw_schema::ApplicationArchitecture> {
+    let (machine, magic, characteristics) = pe_fields(header, file_size)?;
+    measured_pe_architecture(machine, magic, characteristics)
+}
+/// Keep the existing x64-only native collector, installer and capture paths
+/// explicitly closed to x86 even though the shared PE parser can measure it.
 pub(crate) fn pe_machine(header: &[u8], file_size: u64) -> Result<String> {
     let (machine, magic, characteristics) = pe_fields(header, file_size)?;
-    if machine != 0x8664
-        || magic != 0x20b
-        || characteristics & 0x0002 == 0
-        || characteristics & 0x2000 != 0
+    if measured_pe_architecture(machine, magic, characteristics)?
+        != aiw_schema::ApplicationArchitecture::X64
     {
-        return Err(format!(
-            "execution image unsupported machine/magic/kind: {machine:#06x}/{magic:#06x}/{characteristics:#06x}"
-        ));
+        return Err(unsupported_pe(machine, magic, characteristics));
     }
     Ok("amd64-pe32plus".into())
 }
@@ -798,6 +830,130 @@ mod tests {
         let mut altered = bytes;
         altered[152..154].copy_from_slice(&0x10bu16.to_le_bytes());
         assert!(pe_machine(&altered, 512).is_err());
+    }
+    fn pe32() -> Vec<u8> {
+        let mut bytes = pe();
+        bytes[132..134].copy_from_slice(&0x014cu16.to_le_bytes());
+        bytes[148..150].copy_from_slice(&224u16.to_le_bytes());
+        bytes[150..152].copy_from_slice(&0x0102u16.to_le_bytes());
+        bytes[152..154].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn x86_pe32_is_measured_but_legacy_x64_only_engine_stays_closed() {
+        use aiw_schema::ApplicationArchitecture;
+        let x86 = pe32();
+        assert_eq!(
+            execution_architecture(&x86, 512).unwrap(),
+            ApplicationArchitecture::X86
+        );
+        assert_eq!(
+            execution_architecture(&pe(), 512).unwrap(),
+            ApplicationArchitecture::X64
+        );
+        assert!(pe_machine(&x86, 512).is_err());
+        for (offset, value) in [
+            (132, 0xaa64u16), // ARM64
+            (132, 0x8664),    // AMD64 with PE32
+            (152, 0x20b),     // I386 with PE32+
+            (150, 0x2102),    // DLL
+            (150, 0x0100),    // not executable
+            (148, 95),        // too-short PE32 optional header
+        ] {
+            let mut altered = x86.clone();
+            altered[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+            assert!(
+                execution_architecture(&altered, 512).is_err(),
+                "unexpected acceptance at {offset}={value:#x}"
+            );
+        }
+        assert!(execution_architecture(&x86, 200).is_err());
+        assert!(execution_architecture(&x86[..151], 512).is_err());
+    }
+
+    #[test]
+    fn x86_architecture_is_read_from_source_and_protected_import_handles() {
+        use crate::{HeldPortableDirectory, portable_import, source_import};
+        use aiw_probe::ApplicationInspectionKind;
+        use aiw_schema::ApplicationArchitecture;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "aiw-x86-architecture-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct InertRoot(std::path::PathBuf);
+        impl Drop for InertRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _fixture = InertRoot(root.clone());
+        let folder = root.join("portable");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        let x86 = folder.join(r"nested\x86.exe");
+        std::fs::write(&x86, pe32()).unwrap();
+        std::fs::write(folder.join("x64.exe"), pe()).unwrap();
+        std::fs::write(folder.join("invalid.exe"), b"not a PE").unwrap();
+
+        let held = HeldApplicationFile::open(&x86).unwrap();
+        assert_eq!(
+            held.execution_architecture().unwrap(),
+            ApplicationArchitecture::X86
+        );
+        let receipt = source_import::import_application_file(
+            &root,
+            "single",
+            ApplicationInspectionKind::Exe,
+            &held,
+        )
+        .unwrap();
+        let imported = source_import::open_verified_application_file_import(&receipt).unwrap();
+        assert_eq!(
+            imported.execution_architecture().unwrap(),
+            ApplicationArchitecture::X86
+        );
+        drop(imported);
+        drop(held);
+
+        let held = HeldPortableDirectory::open(&folder).unwrap();
+        let architectures = held.execution_architectures().unwrap();
+        assert_eq!(architectures.len(), 2);
+        assert_eq!(
+            architectures["nested/x86.exe"],
+            ApplicationArchitecture::X86
+        );
+        assert_eq!(architectures["x64.exe"], ApplicationArchitecture::X64);
+        assert_eq!(
+            held.execution_architecture("nested/x86.exe").unwrap(),
+            ApplicationArchitecture::X86
+        );
+        assert!(held.execution_architecture("invalid.exe").is_err());
+        assert!(held.execution_architecture("../missing.exe").is_err());
+        let receipt =
+            portable_import::import_portable_directory(&root, "directory", &held).unwrap();
+        let imported = portable_import::open_verified_portable_directory_import(&receipt).unwrap();
+        assert_eq!(
+            imported.execution_architecture("nested/x86.exe").unwrap(),
+            ApplicationArchitecture::X86
+        );
+        assert_eq!(
+            imported.execution_architecture("x64.exe").unwrap(),
+            ApplicationArchitecture::X64
+        );
+        assert!(imported.execution_architecture("invalid.exe").is_err());
+        assert!(imported.execution_architecture("missing.exe").is_err());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(imported.payload_path().join(r"nested\x86.exe"))
+                .is_err()
+        );
+        imported.revalidate().unwrap();
     }
     #[test]
     fn execution_header_is_read_from_held_file_and_writers_cannot_mutate_it() {

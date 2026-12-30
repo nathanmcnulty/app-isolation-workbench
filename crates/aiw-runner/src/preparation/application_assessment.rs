@@ -384,6 +384,18 @@ pub(super) enum HeldAssessmentSource {
 
 #[cfg(windows)]
 impl HeldAssessmentSource {
+    pub(super) fn require_operator_architecture(
+        &self,
+        session: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
+    ) -> Result<(), WsbPreparationError> {
+        let measured = match self {
+            Self::Portable(source) => source.execution_architecture(&session.path),
+            Self::Exe(source) => source.execution_architecture(),
+        }
+        .map_err(native_error)?;
+        require_operator_architecture_match(measured, session)
+    }
+
     pub(super) fn manifest(&self) -> aiw_probe::PortableContentManifest {
         match self {
             Self::Portable(source) => source.manifest().clone(),
@@ -826,7 +838,32 @@ pub(crate) enum HeldAssessmentIntake {
 }
 
 #[cfg(windows)]
+fn require_operator_architecture_match(
+    measured: aiw_schema::ApplicationArchitecture,
+    session: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
+) -> Result<(), WsbPreparationError> {
+    if measured != session.architecture {
+        return Err(WsbPreparationError::Contract(
+            "Held selected executable architecture differs from the reviewed operator contract"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+#[cfg(windows)]
 impl HeldAssessmentIntake {
+    pub(crate) fn require_operator_architecture(
+        &self,
+        session: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
+    ) -> Result<(), WsbPreparationError> {
+        let measured = match self {
+            Self::Portable(intake) => intake.execution_architecture(&session.path),
+            Self::Exe(intake) => intake.execution_architecture(),
+        }
+        .map_err(native_error)?;
+        require_operator_architecture_match(measured, session)
+    }
+
     pub(crate) fn open(receipt: &AssessmentIntakeReceipt) -> Result<Self, WsbPreparationError> {
         let intake = match receipt {
             AssessmentIntakeReceipt::Portable(receipt) => HeldAssessmentIntake::Portable(Box::new(

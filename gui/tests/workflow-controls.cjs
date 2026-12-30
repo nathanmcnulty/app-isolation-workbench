@@ -1485,7 +1485,7 @@ test("guided portable intake binds a deliberate entry to inspected bytes and reu
   const {element,calls} = await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return {phase:"idle"};
     if(name==="choose_input")return {workspace:folder,evidence:destination}[args.kind];
-    if(name==="inspect_portable_executables")return {manifestSha256:sha,executables:["main.exe","tools/other.exe"]};
+    if(name==="inspect_portable_executables")return {manifestSha256:sha,executables:["main.exe","tools/other.exe"],architectures:{"main.exe":"x64","tools/other.exe":"x64"}};
     if(name==="save_basic_portable_check"){
       assert.deepEqual({...args},{source:folder,kind:"folder",manifestSha256:sha,entry:"tools/other.exe",mode:"classicAppContainer",destination});
       if(modified)throw new Error("The application changed.");
@@ -1577,7 +1577,7 @@ test("portable Use it myself prepares the selected restricted operator session w
   const {element,calls}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
-    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"],architectures:{"app.exe":"x64"}};
     assert.equal(name,"prepare_portable_operator_session");
     assert.deepEqual({...args},{source,kind:"folder",manifestSha256:pin,entry:"app.exe",seconds:120,task:"Use the application",mode:"classicAppContainer",guestAgent:agent,guestAgentSha256:pin,evidenceParent:evidence,operator:"Lab Admin"});
     snapshot={phase:"preparing",workflowId:"owned"};
@@ -1606,7 +1606,7 @@ test("portable operator file task requires a reference, stages only selected inp
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return args.kind==="assessment-input" ? selected.shift() : {workspace:source,"assessment-agent":agent,evidence}[args.kind];
-    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"],architectures:{"app.exe":"x64"}};
     assert.equal(name,"prepare_portable_operator_session"); sent=args;
     snapshot={phase:"preparing",workflowId:"measured"};return null;
   });
@@ -1731,7 +1731,7 @@ test("MSI capture chooses a reviewed ancestor, verifies retained output, exports
     if(name==="load_msi_capture")return captureFailure ? {runId:"capture", reportKind:"unsuccessfulAttempt", outcomeRecorded:"failed", recordedCleanupVerified:true, diagnostic:{receiptBound:false,summary:"Capture scope was occupied."}} : {runId:"capture",reportKind:"completedCapture",receiptSha256:receipt,evidenceRootHash:drift?"e".repeat(64):evidence,
       recordedCleanupVerified:true,entrypointRelativePath:exported.entrypointRelativePath,capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:42}}};
     if(name==="export_msi_capture")return exported;
-    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath],architectures:{[exported.entrypointRelativePath]:"x64"}};
     throw new Error("Unexpected "+name);
   });
   const click=id=>element(id).handlers.click();
@@ -1790,7 +1790,7 @@ test("EXE installer uses the existing Assess card and exact argv, then reopens, 
         capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{},{}]}},
         candidates:[{relativePath:"app.exe"},{relativePath:"bin/tool.exe"}]}};
     if(name==="export_exe_install_capture")return exported;
-    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath],architectures:{[exported.entrypointRelativePath]:"x64"}};
     throw new Error("Unexpected "+name);
   });
   const click=id=>element(id).handlers.click();
@@ -1908,7 +1908,7 @@ test("direct current-user MSI capture keeps install-only default, then selects a
         accountCleanup:{environmentDestroyed:true,profileUnloaded:!incomplete,accountDeleted:true,errors:[]}},
       capturedPayload:{rootRelativePath:"AIW-PerUserMsiCapture",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:42}}};
     if(name==="export_msi_capture")return exported;
-    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath],architectures:{[exported.entrypointRelativePath]:"x64"}};
     throw new Error("Unexpected "+name);
   });
   const click=id=>element(id).handlers.click();
@@ -1947,13 +1947,73 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
+test("measured x86 portable choice automatically uses interactive mode and keeps repeat but not packaging",async()=>{
+  const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
+  let snapshot={phase:"idle"}, sent;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["legacy.exe","modern.exe","unrecognized.exe"],architectures:{"legacy.exe":"x86","modern.exe":"x64"}};
+    if(name==="prepare_portable_operator_session"){sent=args;snapshot={phase:"preparing",workflowId:"x86"};return null;}
+    throw new Error("Unexpected "+name);
+  });
+  const change=(id,v,event="change")=>{element(id).value=v;element(id).handlers[event]();};
+  const click=id=>element(id).handlers.click();
+  change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
+  change("portableCheckKind","basic");change("portableEntry","modern.exe");
+  assert.match(element("portableArchitectureFact").textContent,/Measured x64/);
+  assert.equal(element("savePortableCheck").disabled,false);
+  change("portableEntry","unrecognized.exe");
+  assert.match(element("portableArchitectureFact").textContent,/does not have a recognized/);
+  assert.equal(element("savePortableCheck").disabled,true);
+  change("portableEntry","legacy.exe");
+  assert.equal(element("portableCheckKind").value,"operator");
+  assert.equal(element("portableCheckKind").disabled,true);
+  assert.equal(element("savePortableCheck").hidden,true);
+  assert.match(element("portableArchitectureFact").textContent,/Measured x86.*WOW64/);
+  change("portableMode","classicAppContainer");change("portableOperatorSeconds","120","input");
+  change("portableOperatorTask","Use the application","input");
+  await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
+  change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
+  assert.equal(element("prepareAssessment").disabled,false);
+  assert.equal(element("portableStateFields").hidden,true);
+  element("portableStateEnabled").checked=true;element("portableStateEnabled").handlers.change();
+  change("portableStateFileRoot","localAppData");change("portableStateFilePath","Vendor\\Legacy","input");
+  assert.equal(element("prepareAssessment").disabled,false);
+  await click("prepareAssessment");
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.stateScope)),{filesystem:{root:"localAppData",relativePath:"Vendor\\Legacy"}});
+  assert.equal(sent.entry,"legacy.exe");
+  assert.equal(sent.mode,"classicAppContainer");
+  assert.equal(sent.architecture,undefined);
+  snapshot={phase:"review",workflowId:"x86",review:{challengeId:"review",exactConfirmation:"approve",
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"legacy.exe",mode:"classicAppContainer",architecture:"x86",windowWaitSeconds:30,operatorSessionSeconds:120,stateScope:sent.stateScope},operatorTask:"Use the application"}),
+    approvalJson:JSON.stringify({trustDeltas:["exact measured x86"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Reviewed executable architecture: x86.*WOW64/);
+  assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment, capture or packaging/);
+  assert.match(element("reviewExecution").textContent,/Local AppData\\Vendor\\Legacy/);
+  for (const version of ["v7"]) {
+    const runId="x86-"+version;
+    snapshot={phase:"completed",workflowId:runId,result:{outcome:"verified",runId,workspace:"C:\\evidence\\run",liveGenericAssessment:true,portableOperatorMode:"classicAppContainer",
+      reportMarkdown:JSON.stringify({schemaVersion:"aiw.dev/wsb-portable-operator-session-report/"+version,runId,requestedArchitecture:"x86",
+      requestedStateScope:sent.stateScope,stateChanges:null,observation:{state:{before:null,after:null},process:{wow64Architecture:{processMachine:332,nativeMachine:34404}}}})}};await poll();
+    assert.equal(element("result-title").textContent,"Operator session observed");
+    assert.equal(element("portableOperatorRepeat").hidden,false);
+    assert.equal(element("portableOperatorPackaging").hidden,true);
+    assert.equal(element("portableOperatorState").hidden,false);
+    assert.equal(element("exportOperatorPackagingSource").disabled,true);
+    element("portableOperatorPackageId").value="unsupported";element("portableOperatorPackageId").handlers.input();
+    await click("exportOperatorPackagingSource");
+  }
+  assert.ok(!calls.some(c=>["save_basic_portable_check","export_operator_packaging_source","submit_approval","start_approved_workflow"].includes(c.name)));
+});
+
 test("optional portable operator state scope is default off, validated and review-bound without new execution", async () => {
   const source="C:\\apps\\portable",pin="ab".repeat(32),agent="C:\\tools\\agent.exe",evidence="C:\\evidence";
   let snapshot={phase:"idle"}, sent=null;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
-    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"],architectures:{"app.exe":"x64"}};
     assert.equal(name,"prepare_portable_operator_session");
     sent=args;snapshot={phase:"preparing",workflowId:"state-reviewed"};return null;
   });
