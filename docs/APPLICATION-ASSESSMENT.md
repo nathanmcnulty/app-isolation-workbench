@@ -789,9 +789,11 @@ if ($aiwAgentSha256 -cne $run.agentSha256) { throw 'The enrolled agent digest di
 
 ## Open a generic retained assessment in the desktop
 
-In **Open a retained report (read-only)**, choose **Generic application
-assessment** and enter the original workspace and run ID returned by
-preparation. The desktop reopens the protected record through the shared
+Under **Results → Open application results**, the default report kind is
+**Generic application assessment**. Choose the original workspace and enter
+the run ID returned by preparation. Historical report readers remain available
+in the report-kind list; historical fixed-workflow selections are grouped
+separately. A completed workflow also opens its result in Results automatically. The desktop reopens the protected record through the shared
 assessment verifier and shows recorded cleanup and gaps. Authenticated local
 Start evidence also shows the declared workflow outcome and the recorded steps,
 including exit codes and timeouts where available.
@@ -931,9 +933,14 @@ registry or vendor asset manifest selects execution:
   requested run conditions and expected outputs alongside the change summary.
   Use `candidateReview.packageManifestSha256` to pin preparation to the candidate
   shown in that combined review.
-- In the desktop Workflow view, choose a candidate under **Review a replay
-  package** for the same in-place verification and compact review. A baseline
-  adds the change summary. Under **Prepare the verified replay**, supply the
+- After exporting a portable or MSI replay from the desktop, click **Open in
+  package review** to carry its exact folder and manifest SHA-256 into the
+  existing in-place verifier without selecting either again. A changed
+  package is refused; reviewing an export does not prepare, build, or start it.
+- In the desktop Workflow view, choose an existing candidate under **Review a
+  replay package** to verify it independently. Portable candidates can be
+  compared with a baseline, and you can supply an independently recorded
+  expected manifest SHA-256. MSI replay requires an expected SHA-256. Under **Prepare the verified replay**, supply the
   enrolled agent path, its independently recorded SHA-256, an existing local
   evidence folder outside the package, and your operator identity. Select
   **Prepare for approval**. The desktop rechecks the reviewed manifest and

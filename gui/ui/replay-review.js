@@ -181,7 +181,8 @@
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
     $("openMsixTestResult").disabled = busy || !invoke || !testFolder.value || !testResult.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
-    $("replayExpectedHashField").classList.toggle("hidden", !msi);
+    // Both replay kinds can be checked against a known digest; MSI requires one.
+    expectedHash.placeholder = msi ? "Required from trusted record" : "Optional, or from your export";
     $("replayBaselineField").classList.toggle("hidden", msi);
     $("replayHandoffOperatorField").classList.toggle("hidden", false);
     $("replayHandoffCliField").classList.toggle("hidden", !msi);
@@ -195,7 +196,8 @@
     chooseAgent.disabled = chooseEvidence.disabled = busy || !invoke;
     chooseBaseline.disabled ||= msi;
     clearBaseline.disabled = busy || msi || !baseline.value;
-    reviewButton.disabled = busy || !invoke || !candidate.value || (msi && !/^[a-f0-9]{64}$/.test(manifestPin()));
+    reviewButton.disabled = busy || !invoke || !candidate.value ||
+        ((msi || !!manifestPin()) && !/^[a-f0-9]{64}$/.test(manifestPin()));
     preparePortable.disabled = !canPreparePortable();
     generateCommand.disabled = busy || !msi || !reviewedCandidate;
   }
@@ -246,18 +248,24 @@
     });
   }
 
-  window.AiwOpenExportedMsi = (path, digest) => {
-    if (busy || !invoke) return;
-    packageType.value = "msi";
-    candidate.value = path;
-    expectedHash.value = digest;
+  // A typed export locator is only a pre-filled review selection, not authority to build or run.
+  window.AiwOpenExportedPackage = (locator) => {
+    if (busy || !invoke || !["msi", "portable"].includes(locator?.type) ||
+      typeof locator.path !== "string" || !locator.path || !/^[a-f0-9]{64}$/.test(locator.manifestSha256)) return;
+    packageType.value = locator.type;
+    candidate.value = locator.path;
+    baseline.value = "";
+    expectedHash.value = locator.manifestSha256;
     selectionChanged();
     $("workflowView").click();
     reviewButton.focus();
-    reviewButton.click();
+    return reviewButton.click();
   };
 
-  chooseCandidate.addEventListener("click", () => choose(candidate));
+  chooseCandidate.addEventListener("click", () => choose(candidate, "workspace", () => {
+    expectedHash.value = "";
+    selectionChanged();
+  }));
   for (const field of Object.values(msixInputs)) {
     field.addEventListener("input", updateMsixFields);
     field.addEventListener("change", updateMsixFields);
@@ -443,7 +451,10 @@
   });
   chooseAgent.addEventListener("click", () => choose(handoffFields.guestAgent, "assessment-agent", clearCommand));
   chooseEvidence.addEventListener("click", () => choose(handoffFields.evidenceParent, "workspace", clearCommand));
-  packageType.addEventListener("change", selectionChanged);
+  packageType.addEventListener("change", () => {
+    expectedHash.value = "";
+    selectionChanged();
+  });
   expectedHash.addEventListener("input", selectionChanged);
   chooseBaseline.addEventListener("click", () => choose(baseline));
   clearBaseline.addEventListener("click", () => {
@@ -490,6 +501,7 @@
         const review = await invoke("review_msi_replay_package", {
           candidate: candidate.value, expectedManifestSha256: manifestPin(),
         });
+        if (review.manifestSha256 !== manifestPin()) throw new Error("The MSI package no longer matches the expected manifest SHA-256.");
         const manifest = review.manifest;
         const selection = manifest.originalSelection;
         reviewedCandidate = { type: "msi", path: candidate.value, manifestSha256: review.manifestSha256 };
@@ -507,6 +519,10 @@
       const selection = { candidate: candidate.value, baseline: baseline.value || null };
       const response = await invoke("review_replay_packages", selection);
       const review = response.candidateReview || response;
+      if (!/^[a-f0-9]{64}$/.test(review.packageManifestSha256) ||
+        (manifestPin() && review.packageManifestSha256 !== manifestPin())) {
+        throw new Error("The portable package does not match the expected manifest SHA-256. Review the original export.");
+      }
       reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256 };
       setMsixReview({ ...reviewedCandidate, steps: review.steps });
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;

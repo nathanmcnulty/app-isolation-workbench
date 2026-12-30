@@ -82,6 +82,12 @@
     const guided = () => value("assessmentIntakeMode") === "portable";
     let observed = null;
     let previewReady = false;
+    let exported = null;
+    const clearExport = () => {
+      exported = null;
+      text("assessmentPackageStatus", "");
+      show("assessmentPackageReview", false);
+    };
     let portableSource = false;
     let previewSemanticSha256 = "";
     let fixtures = [];
@@ -129,6 +135,7 @@
       $("prepareAssessment").disabled = disabled || !preparationReady();
       $("assessmentPackageId").disabled = disabled;
       $("exportAssessmentPackage").disabled = disabled || !exportReady();
+      $("assessmentPackageReview").disabled = disabled || !exported;
       show("assessmentReplayExport", previewReady && portableSource);
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
@@ -140,7 +147,7 @@
       preparationStatus = null;
       previewReady = false;
       previewSemanticSha256 = "";
-      text("assessmentPackageStatus", "");
+      clearExport();
       fixtures = [];
       $("assessmentFixtureFields").replaceChildren();
       text("assessmentPreparationStatus", "Choose the required files and enter the operator identity.");
@@ -215,6 +222,7 @@
         if (!selected || selected === fixture.path) return;
         fixture.path = selected;
         selectedPath.value = clean(selected);
+        clearExport();
         editPreparation();
       }));
       controls.replaceChildren(selectedPath, button);
@@ -303,16 +311,23 @@
       await previewCurrent();
       if (previewReady) text("assessmentPreviewStatus", "Saved the reusable check at " + clean(draft.project) + ". Preview ready; nothing has run.");
     }));
-    $("assessmentPackageId").addEventListener("input", updateControls);
+    $("assessmentPackageId").addEventListener("input", () => { clearExport(); updateControls(); });
+    $("assessmentPackageReview").addEventListener("click", () => {
+      if (exported && !$("assessmentPackageReview").disabled) window.AiwOpenExportedPackage?.(exported);
+    });
     $("exportAssessmentPackage").addEventListener("click", () => withControls("assessmentPackageStatus", async () => {
       if (!exportReady()) return;
       const outputParent = await call("choose_input", { kind: "workspace" });
       if (!outputParent) return;
+      clearExport();
       const result = await call("export_portable_replay", {
         ...paths, outputParent, packageId: value("assessmentPackageId"), expectedSemanticSha256: previewSemanticSha256,
         inputs: Object.fromEntries(fixtures.map(({ id, path }) => [id, path])),
       });
-      text("assessmentPackageStatus", `Verified package: ${result.package} · Manifest SHA-256: ${result.packageManifestSha256}. Open this folder in Review a replay package to reuse it.`);
+      if (typeof result.package !== "string" || !/^[a-f0-9]{64}$/.test(result.packageManifestSha256)) throw new Error("The export did not return a usable package identity.");
+      exported = { type: "portable", path: result.package, manifestSha256: result.packageManifestSha256 };
+      text("assessmentPackageStatus", `Saved package: ${result.package} · Manifest SHA-256: ${result.packageManifestSha256}. Review it before preparing or building.`);
+      show("assessmentPackageReview", true);
     }));
     $("prepareAssessment").addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
       if (!preparationReady()) return;
@@ -603,7 +618,7 @@
       show("msiExportReview", true);
     }));
     $("msiExportReview").addEventListener("click", () => {
-      if (exported) window.AiwOpenExportedMsi?.(exported.package, exported.manifestSha256);
+      if (exported) window.AiwOpenExportedPackage?.({ type: "msi", path: exported.package, manifestSha256: exported.manifestSha256 });
     });
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
@@ -803,7 +818,9 @@
     ["chooseInstaller", "chooseDocument", "chooseEvidence", "operatorIdentity", "pairedGuestWindows", "prepare"].forEach((id) => { $(id).disabled = locked || !editable; });
     $("chooseWorkspace").disabled = !!busy;
     $("loadRetained").disabled = !!busy;
-    $("recoverMsix").disabled = locked || !editable || value("retainedKind") !== "msix";
+    const historicalMsix = value("retainedKind") === "msix";
+    show("retainedMsixRecovery", historicalMsix);
+    $("recoverMsix").disabled = locked || !editable || !historicalMsix;
     document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = locked || !editable; });
     $("approve").disabled = busy || phase !== "review";
     $("start").disabled = busy || phase !== "approved";
@@ -1009,7 +1026,7 @@
     const active = ["preparing", "review", "approved", "running", "exporting"].includes(snapshot.phase);
     show("progressCard", active || ["completed", "cancelled", "failed"].includes(snapshot.phase));
     show("progressTrack", ["preparing", "running", "exporting"].includes(snapshot.phase));
-    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result below.", cancelled: "The workflow was cancelled; inspect the retained state before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
+    const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result in Results.", cancelled: "The workflow was cancelled; inspect the retained state in Results before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
     text("progressSummary", (["preparing", "running"].includes(snapshot.phase) && snapshot.progress) || messages[snapshot.phase] || "Ready.");
     const editing = snapshot.phase === "running" && snapshot.review && snapshot.review.workflowName === "Interactive Notepad++ document transfer";
     show("editingInstructions", editing);
@@ -1030,7 +1047,9 @@
   function render(snapshot) {
     if (!snapshot) return;
     const previousPhase = state.current && state.current.phase;
+    const previousId = state.current?.workflowId;
     const previousCloseRefused = state.current && state.current.closeRefused;
+    const previousRecovery = !!state.current?.pairedRecoveryRequired;
     if (!state.current || state.current.workflowId !== snapshot.workflowId) {
       state.startedAt = null;
       text("elapsed", "Elapsed 00:00");
@@ -1038,9 +1057,18 @@
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
-    if (previousPhase !== snapshot.phase && ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
-      const target = snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
-      if (target) { $(target).scrollIntoView({ block: "start" }); $(target).focus?.({ preventScroll: true }); }
+    if ((previousPhase !== snapshot.phase || previousId !== snapshot.workflowId ||
+      previousRecovery !== !!snapshot.pairedRecoveryRequired) &&
+      ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
+      // An unresolved owned worker outranks the read-only result. Keep recovery
+      // visible without performing it or stealing focus on repeated polls.
+      const target = snapshot.pairedRecoveryRequired ? "progressCard" :
+        snapshot.error ? "errorCard" : snapshot.phase === "review" ? "reviewCard" : snapshot.phase === "approved" ? "startBox" : ["running", "exporting"].includes(snapshot.phase) ? "progressCard" : snapshot.result ? "resultCard" : null;
+      if (target) {
+        if (target === "resultCard") $("resultsView").click?.();
+        else if (["reviewCard","startBox","progressCard"].includes(target)) $("workflowView").click?.();
+        $(target).scrollIntoView({ block: "start" }); $(target).focus?.({ preventScroll: true });
+      }
     }
     if (snapshot.closeRefused && !previousCloseRefused) { $("closeWarning").scrollIntoView({ block: "start" }); $("closeWarning").focus?.({ preventScroll: true }); }
   }
@@ -1104,7 +1132,7 @@
   $("chooseEvidence").addEventListener("click", () => choose("evidence", "evidence"));
   $("chooseDestination").addEventListener("click", () => choose("destination", "destination"));
   $("chooseWorkspace").addEventListener("click", () => choose("workspace", "retainedWorkspace"));
-  $("retainedKind").addEventListener("change", clearRetainedSelection);
+  $("retainedKind").addEventListener("change", () => { clearRetainedSelection(); applyControls(state.current, state.busy); });
   $("retainedRunId").addEventListener("input", clearRetainedSelection);
   $("retainedWorkspace").addEventListener("input", () => {
     pickedRetainedWorkspace = null;
