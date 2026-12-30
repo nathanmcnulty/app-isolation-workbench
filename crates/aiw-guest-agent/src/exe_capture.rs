@@ -12,7 +12,7 @@ pub(super) fn request_path_allowed(path: &Path) -> bool {
     path.to_str()
         .is_some_and(|p| p.eq_ignore_ascii_case(EXE_INSTALL_CAPTURE_REQUEST_PATH))
 }
-pub(super) fn read_request(path: &Path) -> Result<ExeInstallCaptureGuestRequest> {
+pub(super) fn read_request_bytes(path: &Path) -> Result<Vec<u8>> {
     if !request_path_allowed(path) {
         bail!("EXE installer capture request path refused");
     }
@@ -26,11 +26,18 @@ pub(super) fn read_request(path: &Path) -> Result<ExeInstallCaptureGuestRequest>
     File::open(path)?
         .take(MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES + 1)
         .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn parse_request(path: &Path, bytes: &[u8]) -> Result<ExeInstallCaptureGuestRequest> {
+    if !request_path_allowed(path) {
+        bail!("EXE installer capture request path refused");
+    }
     if bytes.len() as u64 > MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES {
         bail!("EXE installer capture request exceeds its fixed bound");
     }
     let request: ExeInstallCaptureGuestRequest =
-        serde_json::from_slice(&bytes).context("strict EXE capture request")?;
+        serde_json::from_slice(bytes).context("strict EXE capture request")?;
     request.validate().map_err(anyhow::Error::msg)?;
     Ok(request)
 }
@@ -181,6 +188,6 @@ mod tests {
         assert!(!request_path_allowed(Path::new(
             r"C:\AIW\Tools\operator-session-request.json"
         )));
-        assert!(read_request(Path::new("exe-install-capture-request.json")).is_err());
+        assert!(read_request_bytes(Path::new("exe-install-capture-request.json")).is_err());
     }
 }

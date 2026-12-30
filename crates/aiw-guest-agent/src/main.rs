@@ -1423,8 +1423,15 @@ fn open_installer_read_held(path: &Path) -> Result<File> {
 }
 
 fn read_request(path: &Path) -> Result<GuestRequest> {
+    read_request_with_exe_reader(path, exe_capture::read_request_bytes)
+}
+
+fn read_request_with_exe_reader(
+    path: &Path,
+    read_exe: impl FnOnce(&Path) -> Result<Vec<u8>>,
+) -> Result<GuestRequest> {
     if exe_capture::request_path_allowed(path) {
-        return exe_capture::read_request(path)
+        return exe_capture::parse_request(path, &read_exe(path)?)
             .map(Box::new)
             .map(GuestRequest::ExeInstallCapture);
     }
@@ -1778,6 +1785,86 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), expected);
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn installed_exe_operator_v3_dispatches_only_at_fixed_request_path() {
+        use aiw_provider_wsb::exe_install_capture::{
+            COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA, EXE_INSTALL_CAPTURE_REQUEST_PATH,
+            ExeInstallCaptureGuestRequest, INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+        };
+
+        // Synthetic, fully valid V3 contract; do not create guest fixed paths
+        // or execute an application/provider to test request routing.
+        let mut capture = serde_json::json!({
+            "schemaVersion": COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA,
+            "semanticSha256": "",
+            "scenarioId": "installed-test",
+            "installerSha256": "a".repeat(64),
+            "installerSizeBytes": 1024,
+            "arguments": [],
+            "rootRelativePath": "Vendor",
+            "timeoutSeconds": 300,
+            "operator": {
+                "sourceRunId": "retained-capture",
+                "sourceReceiptSha256": "b".repeat(64),
+                "sourceEvidenceRootHash": "c".repeat(64),
+                "sourceGuestAgentSha256": "d".repeat(64),
+                "selected": {
+                    "relativePath": "app.exe",
+                    "sha256": "e".repeat(64),
+                    "sizeBytes": 123,
+                    "architecture": "x64"
+                },
+                "task": "Use and close the application",
+                "arguments": [],
+                "windowWaitSeconds": 30,
+                "operatorSessionSeconds": 120
+            }
+        });
+        let semantic = hex::encode(Sha256::digest(canonical_json_bytes(&capture).unwrap()));
+        capture["semanticSha256"] = serde_json::Value::String(semantic);
+        let request = ExeInstallCaptureGuestRequest::new(
+            "fresh-installed-operator",
+            "12345678-1234-1234-1234-123456789abc",
+            &"1".repeat(64),
+            &"2".repeat(64),
+            &"3".repeat(64),
+            serde_json::from_value(capture).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            request.schema_version,
+            INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        );
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let fixed = Path::new(EXE_INSTALL_CAPTURE_REQUEST_PATH);
+        match read_request_with_exe_reader(fixed, |path| {
+            assert_eq!(path, fixed);
+            Ok(bytes.clone())
+        })
+        .unwrap()
+        {
+            GuestRequest::ExeInstallCapture(actual) => assert_eq!(*actual, request),
+            _ => panic!("installed EXE request dispatched to the wrong role"),
+        }
+
+        // The actual top-level generic reader rejects the identical valid
+        // V3 bytes at another path rather than dispatching them to execution.
+        let root = test_root("installed-exe-wrong-request-path");
+        let wrong = root.join("request.json");
+        fs::write(&wrong, &bytes).unwrap();
+        let error = match read_request(&wrong) {
+            Err(error) => error,
+            Ok(_) => panic!("wrong path accepted"),
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("requires its exact fixed request path")
+        );
+        fs::remove_file(&wrong).unwrap();
+        fs::remove_dir(&root).unwrap();
+    }
+
     fn paired_request() -> (
         aiw_provider_wsb::PairedControlsRequest,
         aiw_provider_wsb::PairedControlResult,
