@@ -64,10 +64,11 @@ public sealed class AiwPackagedActivation : IDisposable {
    return AiwMsixNative.VisibleOwnedWindow(window,Pid) && PostMessageW(window,0x0010,IntPtr.Zero,IntPtr.Zero);
   }
  }
- public bool TerminateOwned() {
-  if(Wait(0))return true;
-  if(!mayTerminate)return false;
-  return TerminateProcess(handle,1) && Wait(5000);
+ public string TerminateOwned() {
+  if(Wait(0))return "alreadyExited";
+  if(!mayTerminate)return "notPermitted";
+  if(!TerminateProcess(handle,1))return Wait(0)?"alreadyExited":"terminationRequestFailed";
+  return Wait(5000)?"terminationRequestedAndStopped":"terminationUnconfirmed";
  }
  public void Dispose() {if(handle!=IntPtr.Zero){CloseHandle(handle);handle=IntPtr.Zero;}}
 }

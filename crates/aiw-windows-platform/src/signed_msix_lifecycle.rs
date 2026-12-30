@@ -47,9 +47,11 @@ foreach ($module in @('CimCmdlets','Appx')) { Import-Module $module -SkipEdition
 if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count -ne 0) { throw 'Native AppX module required' }
 "#;
     format!(
-        "$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n",
+        "$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n{}\n{}\n",
         native,
         activation,
+        include_str!("msix_worker/signed-candidate-archive.ps1"),
+        include_str!("msix_worker/signed-candidate-functions.ps1"),
         include_str!("msix_worker/signed-candidate-lifecycle.ps1"),
     )
 }
@@ -207,6 +209,30 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_intent_and_owned_exit_regressions() {
+        let script = format!(
+            "{}\n{}\n{}",
+            include_str!("msix_worker/signed-candidate-archive.ps1"),
+            include_str!("msix_worker/signed-candidate-functions.ps1"),
+            include_str!("msix_worker/tests/signed-candidate-lifecycle.ps1")
+        );
+        let mut command = std::process::Command::new(crate::powershell::test_executable());
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ]);
+        let output = crate::powershell::inert_test_output(&mut command).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     use super::*;
     #[test]
     fn fixed_generic_source_uses_packaged_activation_and_bounded_transport() {

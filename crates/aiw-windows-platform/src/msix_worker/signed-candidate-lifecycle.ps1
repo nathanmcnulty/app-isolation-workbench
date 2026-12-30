@@ -12,9 +12,9 @@ $result=[ordered]@{
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
  workerUuid=$request.workerUuid
- status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null
+ status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
  installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
- activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;forcedTermination=$false;ownedProcessStopped=$null}
+ activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
  cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
  isolationTested=$false; expectedRuntime='mediumIntegrityFullTrust'; installationTested=$false
 }
@@ -45,6 +45,8 @@ try {
     $sig.SignerCertificate.Subject -cne $request.publisher -or (CertHash $sig.SignerCertificate) -cne $request.signerCertificateSha256 -or
     (CertHash $sig.TimeStamperCertificate) -cne $request.timestampCertificateSha256){throw 'Worker did not observe the approved trusted publisher and timestamp.'}
  $result.signature=[ordered]@{status=[string]$sig.Status;timestampPresent=$true}
+ Assert-AiwReviewedSignedArchive $package $request
+ $result.archiveVerified=$true
  $prior=@(Get-Registration)
  if($prior.Count -ne 0){throw 'A registration with this package name already exists in this user session; no replacement or removal was attempted.'}
  $result.stage='install'
@@ -109,30 +111,24 @@ try {
    if(!$activation.Wait(10000)){
     $result.activation.closeRequested=$activation.CloseOwnedWindow()
     if(!$activation.Wait(10000)){
-     $result.activation.forcedTermination=$activation.TerminateOwned()
+     $result.activation.deadlineExceeded=$true
      $result.activation.status='boundedExitFailed'
+     Stop-AiwBoundActivation $activation $result
     }
    }
    $result.activation.ownedProcessStopped=$activation.Wait(0)
    if($result.activation.ownedProcessStopped){$result.activation.exitCode=$activation.ExitCode();$result.activation.processExitObserved=$true}
   }
  }else{$result.activation.status='runtimeUnobserved'}
- if($runtimeMatched -and $result.activation.ownedProcessStopped -eq $true -and $result.activation.exitCode -eq 0 -and !$result.activation.forcedTermination){
+ if(Test-AiwBasicActivationPassed $result $runtimeMatched){
   $result.status='passed'
  }elseif($result.activation.status -eq 'runtimeUnobserved'){$result.status='inconclusive'}
  else{$result.status='failed'}
 } catch {
  $result.error=$_.Exception.Message
 } finally {
- if($null -ne $activation){
-  # A mismatched/unobserved process is never terminated by PID or name.
-  if($runtimeMatched -and !$activation.Wait(0)){
-   try{$result.activation.forcedTermination=$activation.TerminateOwned();$result.activation.ownedProcessStopped=$activation.Wait(0)}
-   catch{$result.activation.error=$_.Exception.Message}
-   $result.status='failed'
-  }
-  $activation.Dispose()
- }
+ # Wait/termination/dispose errors do not prevent exact registration cleanup.
+ Complete-AiwBoundActivation $activation $result $runtimeMatched
  if($null -ne $ownedRegistration){
   $result.cleanup.status='attempted'
   try {
