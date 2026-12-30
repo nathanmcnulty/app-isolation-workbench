@@ -1749,18 +1749,76 @@ pub struct HeldExistingFixedFile {
 }
 
 impl HeldExistingFixedFile {
-    pub(crate) fn create_new_sibling_file(&self, leaf: &str) -> Result<File, WorkspaceError> {
+    fn sibling_parent(&self) -> Result<&File, WorkspaceError> {
         self.revalidate()?;
-        let parent = self
-            .chain
+        self.chain
             .get(
                 self.chain
                     .len()
                     .checked_sub(2)
                     .ok_or(WorkspaceError::InvalidParent)?,
             )
-            .ok_or(WorkspaceError::InvalidParent)?;
-        create_new_file_relative(parent, leaf)
+            .ok_or(WorkspaceError::InvalidParent)
+    }
+
+    pub(crate) fn create_new_sibling_file(&self, leaf: &str) -> Result<File, WorkspaceError> {
+        create_new_file_relative(self.sibling_parent()?, leaf)
+    }
+
+    /// The compiled script requires a measured file ID immediately at
+    /// creation. Keep ordinary receipt writes on their existing narrow handle.
+    pub(crate) fn create_owned_sibling_file(&self, leaf: &str) -> Result<File, WorkspaceError> {
+        validate_ordinary_component(leaf)?;
+        open_child_handle(
+            self.sibling_parent()?,
+            leaf,
+            None,
+            FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ.0,
+            FILE_CREATE_DISPOSITION,
+            FILE_NON_DIRECTORY_CREATE_OPTION
+                | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
+                | FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )
+    }
+
+    pub(crate) fn identity(&self) -> Result<WindowsFileIdentity, WorkspaceError> {
+        self.revalidate()?;
+        file_identity(self.chain.last().ok_or(WorkspaceError::InvalidParent)?)
+    }
+
+    /// Delete only the exact file this run created, even if the leaf has been
+    /// replaced after a read handle closed. The parent remains held.
+    pub(crate) fn remove_owned_sibling_file(
+        &self,
+        leaf: &str,
+        expected: &WindowsFileIdentity,
+    ) -> Result<(), WorkspaceError> {
+        validate_ordinary_component(leaf)?;
+        let parent = self.sibling_parent()?;
+        let opened = open_child_handle(
+            parent,
+            leaf,
+            None,
+            DELETE.0 | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0,
+            FILE_SHARE_READ.0,
+            FILE_OPEN_DISPOSITION,
+            FILE_NON_DIRECTORY_CREATE_OPTION
+                | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
+                | FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )?;
+        if basic_attributes(&opened)?
+            & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
+            != 0
+            || file_identity(&opened)? != *expected
+        {
+            return Err(WorkspaceError::IdentityRejected);
+        }
+        crate::exact_dispose::mark_delete(&opened).map_err(|error| WorkspaceError::Native {
+            operation: "remove exact compiled lifecycle script",
+            detail: error.to_string(),
+        })?;
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {
@@ -2629,7 +2687,7 @@ fn directory_identity(file: &File) -> Result<WindowsFileIdentity, WorkspaceError
     Ok(identity)
 }
 
-fn file_identity(file: &File) -> Result<WindowsFileIdentity, WorkspaceError> {
+pub(crate) fn file_identity(file: &File) -> Result<WindowsFileIdentity, WorkspaceError> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file owns a valid held handle and `info` is writable.
     unsafe { GetFileInformationByHandle(raw_handle(file), &mut info) }

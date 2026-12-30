@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 pub const RECEIPT_SCHEMA: &str = "aiw.dev/portable-msix-receipts/v1";
 const RECEIPT_LIMIT: u64 = 4 * 1024 * 1024;
-const FRAGMENTS: [&str; 4] = [
+const FRAGMENTS: [&str; 5] = [
     include_str!("../../../scripts/powershell-runtime.ps1"),
     include_str!("../../../scripts/local-directory.ps1"),
+    include_str!("../../../scripts/portable-msix-manifest.ps1"),
     include_str!("../../../scripts/portable-msix-verification.ps1"),
     include_str!("../../../scripts/signed-portable-msix-verification.ps1"),
 ];
@@ -195,7 +196,9 @@ pub fn prepare_lifecycle(
         publisher: string(plan, "publisher")?,
         version: string(plan, "version")?,
         architecture: string(plan, "architecture")?,
-        full_trust: plan["fullTrust"] == true,
+        full_trust: plan["fullTrust"]
+            .as_bool()
+            .context("Missing verified runtime mode")?,
         executable: string(plan, "executable")?,
         manifest_sha256: string(plan, "manifestSha256")?,
         logo_sha256: string(plan, "logoSha256")?,

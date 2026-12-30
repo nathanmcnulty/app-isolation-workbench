@@ -18,6 +18,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
 $null = Assert-AiwPowerShellRuntime
+. (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
 . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
 . (Join-Path $PSScriptRoot 'local-directory.ps1')
 . (Join-Path $PSScriptRoot 'portable-msix-candidate.ps1')

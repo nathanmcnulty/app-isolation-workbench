@@ -1,0 +1,77 @@
+#Requires -Version 7.6
+#Requires -PSEdition Core
+# Shared exact portable manifest validation for assembly, signed-copy verification,
+# and pre/post-install lifecycle checks; mode is an intent, not a runtime claim.
+function Read-AiwPortableMsixManifest([IO.Stream]$Stream) {
+ $settings=[Xml.XmlReaderSettings]::new();$settings.DtdProcessing='Prohibit';$settings.XmlResolver=$null;$settings.MaxCharactersInDocument=1MB
+ $reader=[Xml.XmlReader]::Create($Stream,$settings)
+ try{$xml=[xml]::new();$xml.XmlResolver=$null;$xml.Load($reader);return ,$xml}finally{$reader.Dispose()}
+}
+function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publisher,[string]$Version,[string]$Architecture,[string]$Executable,$FullTrust) {
+ $ns=[Xml.XmlNamespaceManager]::new($Xml.NameTable)
+ $ns.AddNamespace('m','http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+ $identity=@($Xml.SelectNodes('/m:Package/m:Identity',$ns))
+ $apps=@($Xml.SelectNodes('/m:Package/m:Applications/m:Application',$ns))
+ $containers=@($Xml.SelectNodes('/m:Package/m:Capabilities',$ns))
+ $caps=@($Xml.SelectNodes('/m:Package/m:Capabilities/*',$ns))
+ $modeOk=$FullTrust -is [bool] -and $apps.Count -eq 1 -and
+    $apps[0].Attributes.Count -eq 3 -and $containers.Count -eq 1 -and
+    $containers[0].Attributes.Count -eq 0 -and @($Xml.SelectNodes("//*[local-name()='Extensions']")).Count -eq 0
+ if($modeOk -and $FullTrust){
+  $modeOk=$apps[0].GetAttribute('EntryPoint') -ceq 'Windows.FullTrustApplication' -and
+      $caps.Count -eq 1 -and $caps[0].LocalName -ceq 'Capability' -and $caps[0].Attributes.Count -eq 1 -and
+      $caps[0].GetAttribute('Name') -ceq 'runFullTrust' -and
+      $caps[0].NamespaceURI -ceq 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'
+ }elseif($modeOk){
+  $modeOk=$apps[0].GetAttribute('EntryPoint') -ceq 'windows.partialTrustApplication' -and $caps.Count -eq 0
+ }
+ if(!$modeOk -or $identity.Count -ne 1 -or $identity[0].GetAttribute('Name') -cne $Name -or
+    $identity[0].GetAttribute('Publisher') -cne $Publisher -or $identity[0].GetAttribute('Version') -cne $Version -or
+    $Architecture -cne 'x64' -or $identity[0].GetAttribute('ProcessorArchitecture') -cne $Architecture -or
+    $apps[0].GetAttribute('Id') -cne 'App' -or $apps[0].GetAttribute('Executable') -cne ('App\'+$Executable.Replace('/','\'))){
+  throw 'Manifest differs from administrator intent (identity or requested runtime).'
+ }
+}
+
+
+# Both stages independently read the same closed logical roster. The signed
+# stage admits only the known signature metadata; signature trust and original
+# raw member equivalence remain separate checks in the signed-copy verifier.
+function Test-AiwPortableMsixLogicalArchive([IO.Stream]$Stream,$Plan,[bool]$Signed=$false) {
+ $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+ $sizes=[Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
+ foreach($file in $Plan.payload){$expected.Add($file.destination,$file.sha256);$sizes.Add($file.destination,[long]$file.size)}
+ $expected.Add('AppxManifest.xml',$Plan.manifestSha256);$expected.Add('Logo.png',$Plan.logoSha256)
+ $required=@('[Content_Types].xml','AppxBlockMap.xml')
+ if($Signed){$required+='AppxSignature.p7x'}
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ $archive=[IO.Compression.ZipArchive]::new($Stream,'Read',$true)
+ try {
+  foreach($entry in $archive.Entries){
+   $encoded=$entry.FullName
+   if($encoded -match '(?i)%2f|%5c|%25' -or $encoded.Contains('\')){throw 'Unsafe OPC path.'}
+   $key=[Uri]::UnescapeDataString($encoded)
+   if(!$seen.Add($key)){throw 'Duplicate logical OPC entry.'}
+   if($key -cin $required -or ($Signed -and $key -ceq 'AppxMetadata/CodeIntegrity.cat')){
+    if($entry.Length -eq 0){throw 'Empty package metadata part.'}
+    continue
+   }
+   if(!$expected.ContainsKey($key)){throw 'Unexpected archive entry.'}
+   if($sizes.ContainsKey($key) -and $entry.Length -ne $sizes[$key]){throw 'Archived payload length differs from review.'}
+   if($key -ceq 'AppxManifest.xml' -and $entry.Length -gt 1MB){throw 'Manifest exceeds bounded read.'}
+   $part=$entry.Open()
+   try {$actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($part)).ToLowerInvariant()}
+   finally{$part.Dispose()}
+   if($actual -cne $expected[$key]){throw 'Archived payload or manifest differs from review.'}
+   if($key -ceq 'AppxManifest.xml'){
+    $part=$entry.Open()
+    try {$xml=Read-AiwPortableMsixManifest $part}finally{$part.Dispose()}
+    Assert-AiwPortableMsixManifest $xml $Plan.name $Plan.publisher $Plan.version $Plan.architecture $Plan.executable $Plan.fullTrust
+   }
+  }
+  foreach($name in @($expected.Keys)+$required){if(!$seen.Contains($name)){throw 'Required archive entry is missing.'}}
+  $names=[string[]]$expected.Keys;[Array]::Sort($names,[StringComparer]::Ordinal)
+  $records=foreach($name in $names){$name+':'+$expected[$name]}
+  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))).ToLowerInvariant()
+ }finally{$archive.Dispose()}
+}

@@ -16,9 +16,9 @@ $result=[ordered]@{
  workerUuid=$request.workerUuid
  status='failed'; stage='preflight'; error=$null; operator=$null; signature=$null; archiveVerified=$false
  installation=[ordered]@{status='notAttempted';payloadVerified=$false;packageFullName=$null;packageFamilyName=$null;installLocation=$null}
- activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
+ activation=[ordered]@{status='notAttempted';method='IApplicationActivationManager';aumid=$null;expectedAppContainerSid=$null;observedRootTokenMode=$null;processId=$null;openError=$null;observation=$null;error=$null;exitCode=$null;processExitObserved=$false;closeRequested=$false;deadlineExceeded=$false;terminationOutcome=$null;forcedTermination=$false;ownedProcessStopped=$null}
  cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
- isolationTested=$false; expectedRuntime='mediumIntegrityFullTrust'; installationTested=$false
+ isolationTested=$false; expectedRuntime=if($request.fullTrust){'mediumIntegrityFullTrust'}else{'lowIntegrityAppContainer'}; installationTested=$false
 }
 function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function CertHash($Certificate){[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Certificate.RawData)).ToLowerInvariant()}
@@ -72,14 +72,14 @@ try {
  }
  $result.installation.payloadVerified=$true
  $manifest=Get-AppxPackageManifest -Package $ownedRegistration.PackageFullName -ErrorAction Stop
- $apps=@($manifest.Package.Applications.Application)
+ Assert-AiwLifecycleManifest $manifest $request
  $expectedExe='App\'+$request.executable.Replace('/','\')
- if($apps.Count -ne 1 -or $apps[0].Id -cne 'App' -or $apps[0].Executable -cne $expectedExe -or $apps[0].EntryPoint -cne 'Windows.FullTrustApplication'){throw 'Installed AUMID manifest entry differs.'}
  $expectedImage=Join-Path $location $expectedExe
  $entryFile=@($request.payload|Where-Object source -CEQ $request.executable)[0]
  $aumid=$ownedRegistration.PackageFamilyName+'!App'
  $result.stage='activation'
  $result.activation.aumid=$aumid
+ if(!$request.fullTrust){$result.activation.expectedAppContainerSid=[AiwMsixNative]::DerivePackageAppContainerSid($ownedRegistration.PackageFamilyName)}
  $result.activation.status='attempted'
  $activation=[AiwPackagedActivation]::Activate($aumid)
  $result.activation.processId=$activation.Pid
@@ -91,7 +91,9 @@ try {
    $result.activation.observation=$observation
    $created=$activation.CreationTime();$observation.creationFileTime=$created
    $image=[AiwMsixNative]::ImagePath($activation.Handle);$observation.imagePath=$image
-   $observed=[AiwMsixNative]::Observe($activation.Handle);$observation.token=$observed
+   $observed=if($request.fullTrust){[AiwMsixNative]::Observe($activation.Handle)}else{[AiwMsixNative]::ObserveRuntime($activation.Handle)}
+   $observation.token=$observed
+   $result.activation.observedRootTokenMode=if($observed.IsAppContainer){'appContainer'}else{'nonAppContainer'}
    try{$observation.applicationUserModelId=[AiwMsixNative]::ApplicationId($activation.Handle)}catch{$observation.applicationIdError=$_.Exception.Message}
    $imageHash=Hash $image;$observation.imageSha256=$imageHash
    # The OS activation returns this PID for the reviewed AUMID. Native process
@@ -100,9 +102,8 @@ try {
    $runtimeMatched=$created -ge $activation.ActivationStarted -and $image -ieq $expectedImage -and
        $imageHash -ceq $entryFile.sha256 -and $observed.PackageFullName -ceq $ownedRegistration.PackageFullName -and
        ($null -eq $observation.applicationUserModelId -or $observation.applicationUserModelId -ceq $aumid) -and
-       $observed.UserSid -ceq $operator.UserSid -and $observed.TokenSessionId -eq $session -and
-       !$observed.IsElevated -and !$observed.AdministratorsEnabled -and !$observed.IsAppContainer -and $observed.IntegritySid -ceq 'S-1-16-8192'
-   if(!$runtimeMatched){$result.activation.status='runtimeMismatch';throw 'Actual activated process does not match the reviewed package and ordinary-user runtime.'}
+       (Test-AiwLifecycleRootToken $request $observed $operator $session $result.activation.expectedAppContainerSid)
+   if(!$runtimeMatched){$result.activation.status='runtimeMismatch';throw 'Actual activated process does not match the reviewed package and requested root-token runtime.'}
    $result.activation.status='runtimeObserved'
   }catch {
    $result.activation.error=$_.Exception.Message

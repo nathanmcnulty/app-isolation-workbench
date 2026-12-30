@@ -2,9 +2,14 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.ComponentModel;
-public sealed class AiwMsixObservation {
+public class AiwMsixObservation {
  public string PackageFullName; public bool IsElevated; public bool IsAppContainer; public string IntegritySid; public string UserSid; public uint TokenSessionId; public int ElevationType; public bool AdministratorsEnabled;
 }
+public sealed class AiwMsixCapability {public string Sid;public uint Attributes;}
+public sealed class AiwMsixRuntimeObservation : AiwMsixObservation {
+ public int TokenType; public string AppContainerSid; public AiwMsixCapability[] Capabilities;
+}
+
 public sealed class AiwMsixProcess {public uint Pid;public uint SessionId;public string ImagePath;public string PackageFullName;public string PackageIdentityStatus;public int? ImageQueryError;}
 public static class AiwMsixNative {
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process,ref uint length,StringBuilder name);
@@ -38,6 +43,16 @@ public static class AiwMsixNative {
  [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
  [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr data,uint length,out uint needed);
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+ [DllImport("userenv.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+ static extern int DeriveAppContainerSidFromAppContainerName(string name,out IntPtr sid);
+ [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
+ public static string DerivePackageAppContainerSid(string family) {
+  IntPtr sid;int hr=DeriveAppContainerSidFromAppContainerName(family,out sid);
+  if(hr<0)Marshal.ThrowExceptionForHR(hr);
+  if(sid==IntPtr.Zero)throw new InvalidOperationException("Derived package AppContainer SID missing");
+  try{return new System.Security.Principal.SecurityIdentifier(sid).Value;}finally{FreeSid(sid);}
+ }
+
  static string PackageName(IntPtr process) {
   uint length=0;int result=GetPackageFullName(process,ref length,null);
   if(result==15700)return null;
@@ -46,13 +61,19 @@ public static class AiwMsixNative {
   var name=new StringBuilder((int)length);result=GetPackageFullName(process,ref length,name);if(result!=0)throw new Win32Exception(result);return name.ToString();
  }
  static IntPtr Information(IntPtr token,int kind) {
-  uint needed; GetTokenInformation(token,kind,IntPtr.Zero,0,out needed);
+  uint ignored;return Information(token,kind,out ignored);
+ }
+ static IntPtr Information(IntPtr token,int kind,out uint needed) {
+  GetTokenInformation(token,kind,IntPtr.Zero,0,out needed);
   if(needed==0 || needed>65536) throw new Win32Exception(Marshal.GetLastWin32Error());
   IntPtr data=Marshal.AllocHGlobal((int)needed);
   if(!GetTokenInformation(token,kind,data,needed,out needed)){int error=Marshal.GetLastWin32Error();Marshal.FreeHGlobal(data);throw new Win32Exception(error);}
   return data;
  }
- public static AiwMsixObservation Observe(IntPtr process) {
+ public static AiwMsixObservation Observe(IntPtr process) {return ObserveToken(process,false);}
+ public static AiwMsixRuntimeObservation ObserveRuntime(IntPtr process) {return (AiwMsixRuntimeObservation)ObserveToken(process,true);}
+ static AiwMsixObservation ObserveToken(IntPtr process,bool extended) {
+
   string package=PackageName(process);
   IntPtr token; if(!OpenProcessToken(process,8,out token))throw new Win32Exception(Marshal.GetLastWin32Error());
   try {
@@ -64,7 +85,34 @@ public static class AiwMsixNative {
    data=Information(token,12);try{session=unchecked((uint)Marshal.ReadInt32(data));}finally{Marshal.FreeHGlobal(data);}
    data=Information(token,18);try{elevationType=Marshal.ReadInt32(data);}finally{Marshal.FreeHGlobal(data);}
    data=Information(token,2);try{int count=Marshal.ReadInt32(data);if(count<0 || count>4096)throw new InvalidOperationException("Group count refused");int stride=IntPtr.Size==8?16:8;int offset=IntPtr.Size==8?8:4;for(int k=0;k<count;k++){IntPtr row=IntPtr.Add(data,offset+k*stride);string sid=new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(row)).Value;int attributes=Marshal.ReadInt32(row,IntPtr.Size);if(sid=="S-1-5-32-544" && (attributes&4)!=0)admin=true;}}finally{Marshal.FreeHGlobal(data);}
-   return new AiwMsixObservation{PackageFullName=package,IsElevated=elevated,IsAppContainer=container,IntegritySid=integrity,UserSid=userSid,TokenSessionId=session,ElevationType=elevationType,AdministratorsEnabled=admin};
+   // Preserve the historical observer's exact property shape. The generic
+   // restricted lane requests additional fields from this same primary token.
+   AiwMsixObservation result=extended?new AiwMsixRuntimeObservation():new AiwMsixObservation();
+   result.PackageFullName=package;result.IsElevated=elevated;result.IsAppContainer=container;result.IntegritySid=integrity;
+   result.UserSid=userSid;result.TokenSessionId=session;result.ElevationType=elevationType;result.AdministratorsEnabled=admin;
+   if(extended){
+    var runtime=(AiwMsixRuntimeObservation)result;
+    data=Information(token,8);try{runtime.TokenType=Marshal.ReadInt32(data);}finally{Marshal.FreeHGlobal(data);}
+    uint size;
+    data=Information(token,31,out size);
+    try {
+     if(size<(uint)IntPtr.Size)throw new InvalidOperationException("AppContainer SID buffer incomplete");
+     IntPtr sid=Marshal.ReadIntPtr(data);
+     runtime.AppContainerSid=sid==IntPtr.Zero?null:new System.Security.Principal.SecurityIdentifier(sid).Value;
+    }finally{Marshal.FreeHGlobal(data);}
+    data=Information(token,30,out size);
+    try {
+     if(size<4)throw new InvalidOperationException("Capability buffer incomplete");
+     int count=Marshal.ReadInt32(data),stride=IntPtr.Size==8?16:8,offset=IntPtr.Size==8?8:4;
+     if(count<0 || count>4096 || (count>0 && (uint)(offset+count*stride)>size))throw new InvalidOperationException("Capability count refused");
+     runtime.Capabilities=new AiwMsixCapability[count];
+     for(int k=0;k<count;k++){
+      IntPtr row=IntPtr.Add(data,offset+k*stride);
+      runtime.Capabilities[k]=new AiwMsixCapability{Sid=new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(row)).Value,Attributes=unchecked((uint)Marshal.ReadInt32(row,IntPtr.Size))};
+     }
+    }finally{Marshal.FreeHGlobal(data);}
+   }
+   return result;
   }finally{CloseHandle(token);}
  }
 }

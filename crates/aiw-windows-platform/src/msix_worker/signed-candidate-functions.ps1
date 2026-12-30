@@ -37,3 +37,22 @@ function Complete-AiwRegistrationReadback($Result,[int]$RemainingCount,[string]$
   if($InstalledPath){$Result.cleanup.installLocationPresent=Test-Path -LiteralPath $InstalledPath -ErrorAction Stop}
  }catch{$Result.cleanup.installLocationProbeError=$_.Exception.Message}
 }
+
+# Modes are a requested manifest choice, never inferred from package presence.
+function Test-AiwLifecycleRootToken($Request,$Observed,$Operator,[int]$Session,[string]$ExpectedAppContainerSid){
+ if($null -eq $Observed -or $Observed.UserSid -cne $Operator.UserSid -or $Observed.TokenSessionId -ne $Session -or
+    $Observed.IsElevated -isnot [bool] -or $Observed.IsElevated -or
+    $Observed.AdministratorsEnabled -isnot [bool] -or $Observed.AdministratorsEnabled -or
+    $Observed.IsAppContainer -isnot [bool]){return $false}
+ if($Request.fullTrust){return !$Observed.IsAppContainer -and $Observed.IntegritySid -ceq 'S-1-16-8192'}
+ # Empty requested capabilities require an actual empty token roster. A
+ # missing roster, unexpected capability, SID, IL or primary-token type is
+ # not success. Never infer the AppContainer from the manifest alone.
+ if($Observed.PSObject.Properties.Name -cnotcontains 'TokenType' -or
+    $Observed.PSObject.Properties.Name -cnotcontains 'AppContainerSid' -or
+    $Observed.PSObject.Properties.Name -cnotcontains 'Capabilities'){return $false}
+ return $Observed.TokenType -eq 1 -and $Observed.IsAppContainer -and
+    $Observed.IntegritySid -ceq 'S-1-16-4096' -and
+    ![string]::IsNullOrEmpty($ExpectedAppContainerSid) -and $Observed.AppContainerSid -ceq $ExpectedAppContainerSid -and
+    $Observed.Capabilities -is [array] -and $Observed.Capabilities.Count -eq 0
+}

@@ -46,6 +46,7 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
         } finally { $cert.Dispose() }
     } finally { $key.Dispose() }
     . (Join-Path $PSScriptRoot 'signed-portable-msix-verification.ps1')
+    . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     # Exercise the documented CLI JSON receipt roundtrip AND reordered native JSON,
     # including payload records. Keys are unordered, but array order still matters.

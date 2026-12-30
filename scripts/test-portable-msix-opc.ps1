@@ -38,6 +38,7 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
 }
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
+    . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
     . (Join-Path $PSScriptRoot 'local-directory.ps1')
     $before=(Get-FileHash -LiteralPath $ControlArchive).Hash

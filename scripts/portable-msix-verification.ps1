@@ -91,57 +91,9 @@ function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$V
 <Capabilities>$cap</Capabilities></Package>"
 }
 function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
-    $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in $Plan.payload) { $expected.Add($file.destination,$file.sha256) }
-    $expected.Add('AppxManifest.xml',$Plan.manifestSha256); $expected.Add('Logo.png',$Plan.logoSha256)
-    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $archive=[IO.Compression.ZipArchive]::new($Stream,'Read',$true)
-    try {
-        foreach ($entry in $archive.Entries) {
-            $encoded=$entry.FullName
-            # Only accepted input characters can be decoded. Reject encoded path separators, '%' or double escaping.
-            if ($encoded -match '(?i)%2f|%5c|%25' -or $encoded.Contains('\')) { throw 'Unsafe OPC path.' }
-            $key=[Uri]::UnescapeDataString($encoded)
-            if (-not $seen.Add($key)) { throw 'Duplicate logical OPC entry.' }
-            if ($key -cin @('[Content_Types].xml','AppxBlockMap.xml')) { continue }
-            if (-not $expected.ContainsKey($key) -or $expected.Keys -cnotcontains $key) { throw 'Unexpected archive entry.' }
-            $stream=$entry.Open()
-            try {
-                $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
-            } finally { $stream.Dispose() }
-            if ($actual -cne $expected[$key]) { throw 'Archived payload or manifest differs from review.' }
-            if ($key -ceq 'AppxManifest.xml') {
-                $stream=$entry.Open()
-                try {
-                    $xml=[xml]::new(); $xml.XmlResolver=$null; $xml.Load($stream)
-                    $ns=[Xml.XmlNamespaceManager]::new($xml.NameTable)
-                    $ns.AddNamespace('m','http://schemas.microsoft.com/appx/manifest/foundation/windows10')
-                    $id=$xml.SelectSingleNode('/m:Package/m:Identity',$ns)
-                    $apps=@($xml.SelectNodes('/m:Package/m:Applications/m:Application',$ns))
-                    $caps=@($xml.SelectNodes('/m:Package/m:Capabilities/*',$ns))
-                    $modeOk=$Plan.fullTrust -is [bool] -and $apps.Count -eq 1 -and $apps[0].Id -ceq 'App' -and
-                        $apps[0].Attributes.Count -eq 3 -and !$xml.SelectSingleNode('//m:Extensions',$ns) -and $xml.SelectNodes('/m:Package/m:Capabilities',$ns).Count -eq 1
-                    if ($modeOk -and $Plan.fullTrust) {
-                        $modeOk=$apps[0].EntryPoint -ceq 'Windows.FullTrustApplication' -and $caps.Count -eq 1 -and
-                            $caps[0].NamespaceURI -ceq 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' -and
-                            $caps[0].LocalName -ceq 'Capability' -and $caps[0].Name -ceq 'runFullTrust'
-                    } elseif ($modeOk) {
-                        $modeOk=$apps[0].EntryPoint -ceq 'windows.partialTrustApplication' -and $caps.Count -eq 0
-                    }
-                    if ($id.Name -cne $Plan.name -or $id.Publisher -cne $Plan.publisher -or $id.Version -cne $Plan.version -or
-                        $id.ProcessorArchitecture -cne 'x64' -or $apps.Count -ne 1 -or
-                        $apps[0].Executable -cne ('App\'+$Plan.executable.Replace('/','\')) -or -not $modeOk) { throw 'Manifest differs from administrator intent.' }
-                } finally { $stream.Dispose() }
-            }
-        }
-        foreach ($name in @($expected.Keys)+'[Content_Types].xml'+'AppxBlockMap.xml') {
-            if (-not $seen.Contains($name)) { throw 'Required archive entry is missing.' }
-        }
-        $names=[string[]]$expected.Keys; [Array]::Sort($names,[StringComparer]::Ordinal)
-        $records=foreach ($name in $names) { $name+':'+$expected[$name] }
-        Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))
-    } finally { $archive.Dispose() }
+    Test-AiwPortableMsixLogicalArchive $Stream $Plan
 }
+
 
 function Assert-AiwPublishedMsixDigest([string]$Path,[string]$Expected) {
     $published=[IO.File]::OpenRead($Path)

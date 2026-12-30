@@ -117,7 +117,6 @@ impl SignedMsixLifecycleRequest {
             || self.publisher.chars().any(char::is_control)
             || !version.is_ok_and(|v| v.len() == 4 && v[0] >= 1)
             || self.architecture != "x64"
-            || !self.full_trust
             || !safe_path(&self.executable)
             || !self.executable.to_ascii_lowercase().ends_with(".exe")
             || self.payload.is_empty()
@@ -186,7 +185,7 @@ mod tests {
         assert!(wrong.validate().is_err());
         let mut wrong = good.clone();
         wrong.full_trust = false;
-        assert!(wrong.validate().is_err());
+        wrong.validate().unwrap();
         let mut wrong = good.clone();
         wrong.worker_uuid = "different".into();
         assert!(wrong.validate().is_err());
