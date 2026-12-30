@@ -40,6 +40,7 @@
       "  $entry = Join-Path $request.checkout 'scripts/New-AiwPortableMsix.ps1'",
       "  $params = $request.parameters", "  $review = & $entry @params",
       "  $review.plan | ConvertTo-Json -Depth 8 | Out-Host",
+      "  Write-Host ('Reviewed MakeAppx: ' + $review.makeAppxVersion)",
       "  Write-Host ('Reviewed plan SHA-256: ' + $review.planSha256)",
       "  if ((Read-Host 'Type BUILD to create this unsigned full-trust MSIX; Enter cancels') -cne 'BUILD') { return }",
       "  & $entry @params -ApprovePlanSha256 $review.planSha256", "}",

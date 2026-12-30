@@ -3,6 +3,7 @@
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.
 function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$ReviewedPlan) {
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+    . (Join-Path $PSScriptRoot 'local-directory.ps1')
     $before=(Get-FileHash -LiteralPath $ControlArchive).Hash
     Expect-Refusal { Assert-AiwPublishedMsixDigest $ControlArchive ('0'*64) } 'Published file differs'
     if ((Get-FileHash -LiteralPath $ControlArchive).Hash -cne $before) { throw 'Publication refusal modified an unknown file.' }
@@ -15,7 +16,7 @@ function Test-AiwPortableMsixOpc([string]$Root,[string]$ControlArchive,$Reviewed
     $item=@($testPlan.payload | Where-Object destination -ceq 'App/data.txt')[0]
     $item.destination='App/data+.txt'
     $out=Join-Path $Root 'opc-control.msix'
-    $kit=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
+    $kit=(Get-AiwPortableMsixTool).path
     $held=[IO.File]::OpenRead($kit)
     try {
         if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)) -ine $testPlan.makeAppxSha256) { throw 'Unexpected test tool.' }

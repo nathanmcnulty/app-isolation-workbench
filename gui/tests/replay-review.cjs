@@ -176,7 +176,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
         return new Promise((resolve) => { finishPreparation = resolve; });
       }
       if (name === "review_portable_msix") return {status:"review",planSha256:"c".repeat(64),
-        plan:{...args.request,payload:[{}],fullTrust:true}};
+        makeAppxVersion:"10.0.28000.3231", plan:{...args.request,payload:[{}],fullTrust:true}};
       if (name === "build_portable_msix") return {status:"pre-sign candidate",planSha256:args.approval,signed:false,sha256:"d".repeat(64)};
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
       return pending;
@@ -229,6 +229,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(nativeRequest.checkout, undefined);
   assert.equal(nativeRequest.cli, undefined);
   assert.equal(element("msixPlanField").hidden, false);
+  assert.match(element("msixPlanSummary").textContent, /MakeAppx 10\.0\.28000\.3231/);
   assert.equal(element("buildMsix").disabled, false);
   await click("cancelMsix");
   assert.equal(element("msixPlanField").hidden, true);
