@@ -461,7 +461,10 @@
       const mode = reusable?.portableOperatorMode;
       show("assessmentCompareHandoff", !!reusable);
       show("portableOperatorRepeat", !!mode);
+      show("portableOperatorPackaging", !!mode);
       $("repeatPortableOperator").disabled = !mode || !value("repeatPortableOperatorIdentity");
+      $("portableOperatorPackageId").disabled = !mode;
+      $("exportOperatorPackagingSource").disabled = !mode || !value("portableOperatorPackageId");
       text("repeatPortableOperator", mode === "ordinary" ? "Prepare AppContainer repeat" : "Prepare ordinary-user repeat");
       for (const [role, button, , runId, useButton] of inputs) {
         $(button).disabled = busy || !invoke;
@@ -533,6 +536,35 @@
       });
     }
     $("repeatPortableOperatorIdentity").addEventListener("input", updateControls);
+    $("portableOperatorPackageId").addEventListener("input", () => {
+      text("portableOperatorPackageStatus", "");
+      updateControls();
+    });
+    $("exportOperatorPackagingSource").addEventListener("click", () => {
+      const run = reusableRun(), packageId = value("portableOperatorPackageId");
+      if (!run?.portableOperatorMode || !packageId) return;
+      const sameRun = () => !state.stateReadError && !state.busy &&
+        state.current?.result?.workspace === run.workspace && state.current?.result?.runId === run.runId &&
+        renderedAssessment.runId === run.runId;
+      return withControls($("exportOperatorPackagingSource"), async () => {
+        try {
+          text("portableOperatorPackageStatus", "Choose an existing parent for the new packaging source.");
+          const outputParent = await call("choose_input", {kind:"package-output"});
+          if (!outputParent) { text("portableOperatorPackageStatus", "No packaging source created."); return; }
+          if (!sameRun()) throw new Error("The retained result selection changed. Select the result again.");
+          text("portableOperatorPackageStatus", "Rechecking and copying only the retained application files.");
+          const result = await call("export_operator_packaging_source", {
+            workspace:run.workspace, runId:run.runId, outputParent, packageId,
+          });
+          if (typeof result.package !== "string" || !/^[a-f0-9]{64}$/.test(result.packageManifestSha256)) {
+            throw new Error("The export did not return a usable package identity.");
+          }
+          text("portableOperatorPackageStatus", `Saved source: ${result.package} · Manifest SHA-256: ${result.packageManifestSha256}. Nothing has been built or started.`);
+          if (sameRun()) await window.AiwOpenExportedPackage?.({type:"portable",path:result.package,
+            manifestSha256:result.packageManifestSha256,openMsix:true});
+        } catch (error) { text("portableOperatorPackageStatus", errorText(error)); }
+      });
+    });
     $("repeatPortableOperator").addEventListener("click", () => withControls($("repeatPortableOperator"), async () => {
       const result = state.current?.result;
       const mode = result?.portableOperatorMode;

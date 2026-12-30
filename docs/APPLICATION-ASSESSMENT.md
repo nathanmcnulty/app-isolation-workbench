@@ -37,6 +37,18 @@ For either ordinary or Classic AppContainer mode, optionally enable **Verify a f
 
 The retained Results report distinguishes the observed session and optional verified saved file from the requested task, which remains an operator instruction. The report is receipt-bound, not signed collector evidence; it establishes no general functionality or effective isolation verdict. Keep the workspace and its sibling generated project to reopen Results. For a settled run, choose **Prepare other mode** to repeat the same measured application, executable, arguments, task, time bounds, optional artifact contract, and exactly enrolled guest agent in a new Sandbox. AIW reuses the held original staged input; no reference or source reselection is needed. The fresh plan has its own Review, approval and separate Start; the previous run is not changed. An older retained guest agent may not support the new mode or file-check contract; use a fresh ordinary session with the current enrolled agent if needed. Results can be selected as ordinary baseline and AppContainer candidate for read-only comparison, which refuses different source, entry, arguments, task, time, artifact contract or agent. Compare actual root token, visible window, natural exit, cleanup and the optional verified output. Other task details and broader isolation remain unmeasured. Choose the existing **Basic check** or advanced authored assessment when you need scripted assertions, comparable CLI lanes or portable replay/export; an interactive observation is not a substitute for those contracts.
 
+For a settled portable operator result, **Package this assessed application** takes the exact retained application
+snapshot and reviewed no-argument executable from that run, including a standalone EXE, without re-selecting the
+original source path. Name a new source folder, choose its existing local parent, and select **Prepare unsigned
+MSIX source**. Workbench rechecks the retained plan, agent, source and cleanup, copies only application files into
+the existing portable replay format with a new unexecuted basic-check declaration, and opens the existing unsigned
+MSIX review. The initial packaging mode follows the verified source plan's requested mode and can be changed before
+package review. No separately staged test input, expected-reference or measured output is added; the task and result remain in the
+original assessment. The package still requires its own identity, Review and explicit Build; signing, installation
+and validation remain separate. The new basic check has not run, and creating the package is not an isolation or
+compatibility conclusion. Existing advanced argument-bearing operator sessions cannot use the no-argument MSIX
+packaging handoff.
+
 ## Review a machine MSI install
 
 On Windows, use the existing `application import --kind msi` command to create

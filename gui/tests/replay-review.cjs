@@ -9,6 +9,55 @@ const display = require("../ui/display.js");
 const handoff = require("../ui/replay-handoff.js");
 const msix = require("../ui/portable-msix-handoff.js");
 
+test("Results packaging handoff independently verifies the pin, opens the matching mode, and never builds", async () => {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", textContent: "", hidden: false, disabled: false, open: false, handlers: {},
+      addEventListener(name, handler) { this.handlers[name] = handler; },
+      classList: {toggle(name, on) { if (name === "hidden") element(id).hidden = on; }},
+      replaceChildren(...children) { this.children = children; this.value = children[0]?.value || ""; },
+      click() {}, focus() {},
+    });
+    return elements.get(id);
+  };
+  const pin = "a".repeat(64), path = "C:\\Retained\\packaging-source";
+  let mode = "classicAppContainer", actualPin = pin;
+  const calls = [];
+  const context = { document: {getElementById: element, createElement: tag => ({tag})},
+    window: {AiwDisplay: display, AiwReplayHandoff: handoff, AiwPortableMsix: msix,
+      __TAURI__: {core: {invoke: async (name, args) => {
+        calls.push({name, args});
+        assert.equal(name, "review_replay_packages");
+        assert.equal(args.candidate, path);
+        assert.equal(args.baseline, null);
+        return {packageManifestSha256: actualPin, scenarioId:"basic", mode, inputs:[],
+          steps:[{type:"launch",relativePath:"payload.exe",argumentCount:0}],expectedOutputs:[]};
+      }}}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"), "utf8"), context);
+  const locator = {type:"portable",path,manifestSha256:pin,openMsix:true};
+  await context.window.AiwOpenExportedPackage(locator);
+  assert.equal(element("msixBridge").hidden, false);
+  assert.equal(element("msixBridge").open, true);
+  assert.equal(element("msixPackageMode").value, "AppContainer");
+  assert.equal(element("msixExecutable").value, "payload.exe");
+  assert.equal(element("reviewMsix").disabled, true, "package identity and output still required");
+  assert.equal(element("buildMsix").disabled, true);
+  actualPin = "b".repeat(64);
+  await context.window.AiwOpenExportedPackage(locator);
+  assert.equal(element("msixBridge").hidden, true);
+  assert.equal(element("buildMsix").disabled, true);
+  actualPin = pin; mode = "ordinary";
+  await context.window.AiwOpenExportedPackage(locator);
+  assert.equal(element("msixPackageMode").value, "FullTrust");
+  assert.equal(element("msixBridge").open, true);
+  mode = "classicAppContainer";
+  await context.window.AiwOpenExportedPackage({...locator,openMsix:false});
+  assert.equal(element("msixBridge").open, false, "ordinary replay handoff retains its existing behavior");
+  assert.equal(element("msixPackageMode").value, "FullTrust");
+  assert.equal(calls.length, 4, "only read-only replay verification, no approval or assembly");
+});
+
 test("MSIX handoff keeps paths literal and will not select an argument-only or unreviewed entry", () => {
   const review = {path:"C:\\review\\O'Neil & $(literal)", manifestSha256:"a".repeat(64),
     steps:[{type:"launch",argumentCount:0,relativePath:"bin/a.exe"},

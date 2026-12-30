@@ -502,6 +502,44 @@ pub fn run_repeat_portable_operator(
     run_prepared_portable_operator(prepared, gate)
 }
 
+/// Prepare only a new data-only package source from a verified retained
+/// operator result. Never revisit the original app path, execute a check,
+/// include task files or carry forward a prior approval.
+pub fn export_operator_packaging_source(
+    workspace: &Path,
+    run_id: &str,
+    output_parent: &Path,
+    package_id: &str,
+) -> Result<(PathBuf, String)> {
+    let run = open_operator_run(workspace, run_id)?
+        .ok_or_else(|| anyhow!("Choose a retained portable operator session."))?;
+    let root = run.root.resolved_path();
+    let output_parent = hold_location(
+        "packaging source destination",
+        output_parent,
+        LocalLocationKind::Directory,
+    )?;
+    let retained_parent = root
+        .parent()
+        .ok_or_else(|| anyhow!("Retained operator workspace parent missing"))?;
+    if contains_path(retained_parent, output_parent.resolved_path()) {
+        bail!("Choose a new destination outside the retained operator evidence folder.");
+    }
+    aiw_runner::with_verified_portable_operator_package_source(
+        root,
+        run_id,
+        &run.project,
+        &run.agent,
+        |retained| {
+            aiw_admin_workflow::guided_assessment::export_operator_packaging_source(
+                retained,
+                output_parent.resolved_path(),
+                package_id,
+            )
+        },
+    )?
+}
+
 /// Export selected portable inputs, not an assessment result or approval.
 pub fn export_portable_replay(
     project: &Path,
@@ -1829,6 +1867,132 @@ mod tests {
             );
         }
     }
+    #[test]
+    #[ignore = "requires a settled retained operator result and pinned local MakeAppx tools; never executes the application"]
+    fn native_retained_operator_to_unsigned_msix() {
+        use aiw_admin_workflow::portable_msix::{CandidateRequest, PackageMode, build, review};
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fixture {
+            workspace: PathBuf,
+            run_id: String,
+            output_parent: PathBuf,
+        }
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_OPERATOR_PACKAGE_FIXTURE").expect("fixture path"),
+        );
+        let fixture: Fixture =
+            serde_json::from_slice(&std::fs::read(fixture_path).unwrap()).unwrap();
+        let (_, before) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)
+            .unwrap()
+            .expect("retained operator result");
+        let historical = {
+            let run = open_operator_run(&fixture.workspace, &fixture.run_id)
+                .unwrap()
+                .unwrap();
+            aiw_runner::report_windows_sandbox_portable_operator_session(
+                run.root.resolved_path(),
+                &fixture.run_id,
+                &run.project,
+                &run.agent,
+            )
+            .unwrap()
+        };
+        assert_eq!(historical.recorded_cleanup_verified, Some(true));
+        assert!(
+            export_operator_packaging_source(
+                &fixture.workspace,
+                "wrong-run",
+                &fixture.output_parent,
+                "wrong"
+            )
+            .is_err()
+        );
+        assert!(!fixture.output_parent.join("wrong").exists());
+        assert!(
+            export_operator_packaging_source(
+                &fixture.workspace,
+                &fixture.run_id,
+                &fixture.workspace,
+                "invalid-output"
+            )
+            .is_err()
+        );
+        assert!(!fixture.workspace.join("invalid-output").exists());
+        let (package, manifest_sha256) = export_operator_packaging_source(
+            &fixture.workspace,
+            &fixture.run_id,
+            &fixture.output_parent,
+            "packaging-source",
+        )
+        .unwrap();
+        let verified =
+            aiw_admin_workflow::application_package::verify_package_with_manifest_sha256(
+                &package,
+                Some(&manifest_sha256),
+            )
+            .unwrap();
+        assert_eq!(
+            verified.package.compiled.portable_manifest_sha256,
+            historical.source_manifest_sha256
+        );
+        assert_eq!(verified.package.compiled.mode, historical.requested_mode);
+        assert!(verified.inputs.is_empty());
+        assert_eq!(
+            verified.package.project.metadata.labels["aiw.sourceRunId"],
+            fixture.run_id
+        );
+        assert_eq!(
+            verified.package.project.metadata.labels["aiw.sourceProjectRevisionSha256"],
+            historical.project_revision_sha256
+        );
+        let steps = serde_json::to_value(&verified.package.compiled.steps).unwrap();
+        assert!(
+            steps
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step["type"] == "launch"
+                    && step["path"] == historical.requested_executable
+                    && step["arguments"].as_array().is_some_and(Vec::is_empty))
+        );
+        let restricted = historical.requested_mode
+            == aiw_admin_workflow::guided_assessment::AssessmentMode::ClassicAppContainer;
+        drop(verified);
+        let request = CandidateRequest {
+            package,
+            manifest_sha256,
+            package_mode: if restricted {
+                PackageMode::AppContainer
+            } else {
+                PackageMode::FullTrust
+            },
+            executable: historical.requested_executable.clone(),
+            name: "AIW.Retained.OperatorControl".into(),
+            publisher: "CN=AIW Native Operator Lab".into(),
+            version: "1.0.0.0".into(),
+            output: fixture.output_parent.join("operator-candidate.msix"),
+        };
+        let reviewed = review(request.clone()).unwrap();
+        assert_eq!(reviewed["status"], "review");
+        assert_eq!(reviewed["plan"]["fullTrust"], !restricted);
+        assert!(!request.output.exists());
+        let approval = reviewed["planSha256"].as_str().unwrap();
+        let built = build(request, approval.to_owned()).unwrap();
+        assert_eq!(built["status"], "pre-sign candidate");
+        assert_eq!(built["planSha256"], approval);
+        assert_eq!(built["signed"], false);
+        let (_, after) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.report_markdown, after.report_markdown);
+        println!(
+            "{}",
+            json!({"runId":fixture.run_id,"sourceManifestSha256":historical.source_manifest_sha256,
+            "review":reviewed,"build":built,"historicalReportUnchanged":true})
+        );
+    }
+
     #[test]
     #[ignore = "requires an enrolled harmless portable GUI control and an operator to close each reviewed window in separate disposable Windows Sandbox sessions"]
     fn native_portable_operator_repeat_control() {

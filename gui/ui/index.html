@@ -66,6 +66,13 @@
           <button id="repeatPortableOperator" class="secondary" type="button" disabled>Prepare other mode</button>
           <p id="repeatPortableOperatorStatus" role="status"></p>
         </section>
+        <section id="portableOperatorPackaging" class="hidden">
+          <h3>Package this assessed application</h3>
+          <p>Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Separately staged task files, results and approvals stay in the assessment. A package still needs its own review and testing.</p>
+          <label class="field">New source folder name<input id="portableOperatorPackageId" type="text" autocomplete="off" placeholder="app-package-source"></label>
+          <button id="exportOperatorPackagingSource" class="secondary" type="button" disabled>Prepare unsigned MSIX source</button>
+          <p id="portableOperatorPackageStatus" role="status"></p>
+        </section>
         <div id="assessmentReportExport" class="advanced hidden">
           <button id="exportAssessmentReport" class="secondary" type="button" disabled>Export assessment report JSON…</button>
           <p id="assessmentReportExportStatus" role="status"></p>

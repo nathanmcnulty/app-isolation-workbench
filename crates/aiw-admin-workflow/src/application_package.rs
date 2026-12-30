@@ -519,12 +519,100 @@ pub fn export_package_with_pin(
     leaf: &str,
     expected_semantic_sha256: Option<&str>,
 ) -> Result<(PathBuf, String)> {
-    use aiw_probe::PortableContentEntryKind as Kind;
-    use aiw_windows_platform::{
-        CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory,
+    let source = aiw_windows_platform::HeldPortableDirectory::open(source)?;
+    let held = ReplayPayload::Directory(&source);
+    export_held_package(
+        project,
+        settings,
+        &held,
+        inputs,
+        parent,
+        leaf,
+        expected_semantic_sha256,
+    )
+}
+
+/// Turn a standalone assessment's pinned bytes into the existing portable
+/// replay payload layout. This authors packaging input, not a standalone
+/// replay protocol or a claim that the new portable check was executed.
+#[cfg(windows)]
+pub fn export_standalone_packaging_source(
+    project: &Project,
+    settings: &AssessmentSettings,
+    source: &Path,
+    expected_source_manifest_sha256: &str,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
+    let held = super::application_assessment::hold_standalone_exe(source)?;
+    let observed = held.observation();
+    let manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+        &observed.sha256,
+        observed.size_bytes,
+    );
+    if manifest.manifest_sha256 != expected_source_manifest_sha256 {
+        bail!("The retained standalone application differs from its assessed source manifest.");
+    }
+    // A packaging source includes application bytes only. The old operator's
+    // input/reference/output are not replay inputs for this new artifact.
+    if !settings.inputs.is_empty() {
+        bail!("A standalone packaging source cannot include operator test inputs.");
+    }
+    let source = ReplayPayload::Standalone {
+        file: &held,
+        manifest: &manifest,
     };
+    export_held_package(
+        project,
+        settings,
+        &source,
+        &BTreeMap::new(),
+        parent,
+        leaf,
+        None,
+    )
+}
+
+#[cfg(windows)]
+enum ReplayPayload<'a> {
+    Directory(&'a aiw_windows_platform::HeldPortableDirectory),
+    Standalone {
+        file: &'a aiw_windows_platform::HeldApplicationFile,
+        manifest: &'a aiw_probe::PortableContentManifest,
+    },
+}
+
+#[cfg(windows)]
+impl ReplayPayload<'_> {
+    fn manifest(&self) -> &aiw_probe::PortableContentManifest {
+        match self {
+            Self::Directory(directory) => directory.manifest(),
+            Self::Standalone { manifest, .. } => manifest,
+        }
+    }
+
+    fn revalidate(&self) -> Result<()> {
+        match self {
+            Self::Directory(directory) => directory.revalidate()?,
+            Self::Standalone { file, .. } => file.revalidate()?,
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn export_held_package(
+    project: &Project,
+    settings: &AssessmentSettings,
+    held: &ReplayPayload<'_>,
+    inputs: &BTreeMap<String, PathBuf>,
+    parent: &Path,
+    leaf: &str,
+    expected_semantic_sha256: Option<&str>,
+) -> Result<(PathBuf, String)> {
+    use aiw_probe::PortableContentEntryKind as Kind;
+    use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile};
     use sha2::{Digest, Sha256};
-    let held = HeldPortableDirectory::open(source)?;
     let compiled = compile_assessment(project, settings, held.manifest())
         .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
     if expected_semantic_sha256.is_some_and(|expected| expected != compiled.semantic_sha256) {
@@ -568,10 +656,23 @@ pub fn export_package_with_pin(
             let directory = directories[parent].create_portable_payload_directory(name)?;
             directories.insert(entry.relative_path.clone(), directory);
         } else {
-            let file = HeldApplicationFile::open_bounded(
-                &Path::new(&held.manifest().root_path).join(entry.relative_path.replace('/', "\\")),
-                entry.size_bytes,
-            )?;
+            let directory_file;
+            let file = match held {
+                ReplayPayload::Directory(directory) => {
+                    directory_file = HeldApplicationFile::open_bounded(
+                        &Path::new(&directory.manifest().root_path)
+                            .join(entry.relative_path.replace('/', "\\")),
+                        entry.size_bytes,
+                    )?;
+                    &directory_file
+                }
+                ReplayPayload::Standalone { file, .. }
+                    if entry.relative_path == aiw_provider_wsb::assessment::ASSESSMENT_EXE_LEAF =>
+                {
+                    file
+                }
+                ReplayPayload::Standalone { .. } => bail!("Unexpected standalone payload entry"),
+            };
             if file.observation().sha256 != entry.sha256.as_deref().unwrap_or("")
                 || file.observation().size_bytes != entry.size_bytes
             {
@@ -703,6 +804,164 @@ mod tests {
                 .downcast_ref::<ReplayValidationError>(),
             Some(&ReplayValidationError::InvalidPlan)
         );
+    }
+
+    #[test]
+    fn standalone_packaging_source_uses_exact_single_file_and_no_test_inputs() {
+        let (root, _, project, mut settings, _) = fixture();
+        let source = root.join("retained.exe");
+        let bytes = b"inert standalone packaging bytes";
+        std::fs::write(&source, bytes).unwrap();
+        let manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &hex::encode(Sha256::digest(bytes)),
+            bytes.len() as u64,
+        );
+        let mut project = serde_json::to_value(project).unwrap();
+        project["application"]["contentManifestSha256"] =
+            serde_json::json!(manifest.manifest_sha256);
+        project["application"]["entryPoints"][0]["path"] = serde_json::json!("payload.exe");
+        project["scenarios"][0]["steps"][1]["arguments"] = serde_json::json!([]);
+        let project: Project = serde_json::from_value(project).unwrap();
+        assert!(
+            export_standalone_packaging_source(
+                &project,
+                &settings,
+                &source,
+                &manifest.manifest_sha256,
+                &root,
+                "with-input"
+            )
+            .is_err()
+        );
+        assert!(!root.join("with-input").exists());
+        settings.inputs.clear();
+        assert!(
+            export_standalone_packaging_source(
+                &project,
+                &settings,
+                &source,
+                &"0".repeat(64),
+                &root,
+                "wrong-pin"
+            )
+            .is_err()
+        );
+        assert!(!root.join("wrong-pin").exists());
+        let (output, pin) = export_standalone_packaging_source(
+            &project,
+            &settings,
+            &source,
+            &manifest.manifest_sha256,
+            &root,
+            "package",
+        )
+        .unwrap();
+        let verified = verify_package_with_manifest_sha256(&output, Some(&pin)).unwrap();
+        assert_eq!(
+            verified.package.compiled.portable_manifest_sha256,
+            manifest.manifest_sha256
+        );
+        assert_eq!(verified.package.compiled.portable_entries, manifest.entries);
+        assert!(verified.inputs.is_empty());
+        assert_eq!(
+            std::fs::read(verified.source.join("payload.exe")).unwrap(),
+            bytes
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        drop(verified);
+        assert!(
+            export_standalone_packaging_source(
+                &project,
+                &settings,
+                &source,
+                &manifest.manifest_sha256,
+                &root,
+                "package"
+            )
+            .is_err()
+        );
+        std::fs::write(&source, b"changed standalone bytes").unwrap();
+        assert!(
+            export_standalone_packaging_source(
+                &project,
+                &settings,
+                &source,
+                &manifest.manifest_sha256,
+                &root,
+                "changed"
+            )
+            .is_err()
+        );
+        assert!(!root.join("changed").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_operator_source_authoring_preserves_mode_and_only_application_payload() {
+        use aiw_runner::WsbPortableOperatorPackageSource;
+        let (root, folder, _, _, _) = fixture();
+        let held = aiw_windows_platform::HeldPortableDirectory::open(&folder).unwrap();
+        let folder_manifest = held.manifest().clone();
+        drop(held);
+        let exe = root.join("single.exe");
+        let bytes = b"inert standalone bytes";
+        std::fs::write(&exe, bytes).unwrap();
+        let single_manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &hex::encode(Sha256::digest(bytes)),
+            bytes.len() as u64,
+        );
+        for (index, (source, manifest, standalone, entry)) in [
+            (folder, folder_manifest, false, "tool.exe"),
+            (exe, single_manifest, true, "payload.exe"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let original = manifest.clone();
+            let (output, pin) = super::super::guided_assessment::export_operator_packaging_source(
+                WsbPortableOperatorPackageSource {
+                    source,
+                    manifest,
+                    standalone_exe: standalone,
+                    executable: entry.into(),
+                    mode: AssessmentMode::ClassicAppContainer,
+                    run_id: "retained-run".into(),
+                    project_revision_sha256: "a".repeat(64),
+                    receipt_sha256: Some("b".repeat(64)),
+                },
+                &root,
+                &format!("candidate-{index}"),
+            )
+            .unwrap();
+            let verified = verify_package_with_manifest_sha256(&output, Some(&pin)).unwrap();
+            assert_eq!(verified.package.compiled.portable_entries, original.entries);
+            assert_eq!(
+                verified.package.compiled.portable_manifest_sha256,
+                original.manifest_sha256
+            );
+            assert_eq!(
+                verified.package.compiled.mode,
+                AssessmentMode::ClassicAppContainer
+            );
+            assert!(verified.inputs.is_empty());
+            assert!(verified.package.compiled.settings.inputs.is_empty());
+            assert_eq!(
+                verified.package.project.metadata.labels["aiw.sourceRunId"],
+                "retained-run"
+            );
+            assert_eq!(
+                verified.package.project.metadata.labels["aiw.sourceReceiptSha256"],
+                "b".repeat(64)
+            );
+            assert!(
+                verified.package.project.scenarios[0]
+                    .description
+                    .contains("not executed")
+            );
+            assert!(verified.package.compiled.steps.iter().any(|step| matches!(step,
+                CompiledAssessmentStep::Launch { path, arguments, .. } if path == entry && arguments.is_empty())));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

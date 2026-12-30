@@ -16,9 +16,10 @@ pub use portable_operator_report::{
 };
 #[cfg(windows)]
 pub use portable_operator_report::{
-    WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
+    WsbPortableOperatorPackageSource, WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
     compare_windows_sandbox_portable_operator_sessions,
-    report_windows_sandbox_portable_operator_session, with_verified_portable_operator_repeat,
+    report_windows_sandbox_portable_operator_session,
+    with_verified_portable_operator_package_source, with_verified_portable_operator_repeat,
 };
 pub use preparation::WsbPortableOperatorSession;
 #[cfg(windows)]

@@ -1662,6 +1662,46 @@ test("portable operator repeat carries only verified locator into fresh preparat
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
 });
 
+test("settled portable operator Results export only the retained locator and open existing unsigned MSIX review", async () => {
+  const previous={runId:"restricted",workspace:"C:\\evidence\\restricted\\run",mode:"classicAppContainer"};
+  const outputParent="C:\\packages", packageId="test-source", pin="a".repeat(64), pkg=outputParent+"\\"+packageId;
+  const result=run=>({phase:"completed",workflowId:run.runId,result:{outcome:"verified",runId:run.runId,workspace:run.workspace,liveGenericAssessment:true,portableOperatorMode:run.mode,reportMarkdown:JSON.stringify({schemaVersion:"aiw.dev/wsb-portable-operator-session-report/v2"})}});
+  let snapshot={phase:"idle"}, cancelled=true, refusal=false;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input"){
+      assert.equal(args.kind,"package-output");return cancelled?null:outputParent;
+    }
+    if(name==="export_operator_packaging_source"){
+      assert.deepEqual({...args},{workspace:previous.workspace,runId:previous.runId,outputParent,packageId});
+      if(refusal)throw new Error("retained source drift");
+      return {package:pkg,packageManifestSha256:pin};
+    }
+    assert.equal(name,"review_replay_packages");
+    assert.deepEqual({...args},{candidate:pkg,baseline:null});
+    return {packageManifestSha256:pin,scenarioId:"basic",mode:"classicAppContainer",steps:[{type:"launch",relativePath:"payload.exe",argumentCount:0}],inputs:[],expectedOutputs:[]};
+  }, true);
+  assert.equal(element("portableOperatorPackaging").hidden,true);
+  snapshot=result(previous);await poll();
+  assert.equal(element("portableOperatorPackaging").hidden,false);
+  element("portableOperatorPackageId").value=packageId;element("portableOperatorPackageId").handlers.input();
+  assert.equal(element("exportOperatorPackagingSource").disabled,false);
+  await element("exportOperatorPackagingSource").handlers.click();
+  assert.equal(calls.filter(c=>c.name==="export_operator_packaging_source").length,0);
+  cancelled=false;refusal=true;
+  await element("exportOperatorPackagingSource").handlers.click();
+  assert.match(element("portableOperatorPackageStatus").textContent,/retained source drift/);
+  assert.equal(calls.filter(c=>c.name==="review_replay_packages").length,0);
+  refusal=false;await element("exportOperatorPackagingSource").handlers.click();
+  assert.equal(element("replayCandidate").value,pkg);
+  assert.equal(element("replayExpectedHash").value,pin);
+  assert.equal(element("msixBridge").open,true);
+  assert.equal(element("msixPackageMode").value,"AppContainer");
+  assert.equal(element("buildMsix").disabled,true);
+  assert.equal(calls.filter(c=>c.name==="review_replay_packages").length,1);
+  assert.ok(!calls.some(c=>/approve|start|prepare_|build_|review_portable_msix/.test(c.name)));
+});
+
 test("MSI capture chooses a reviewed ancestor, verifies retained output, exports and hands off to ordinary portable intake", async () => {
   const pin="a".repeat(64), receipt="b".repeat(64), evidence="c".repeat(64), manifest="d".repeat(64);
   const candidate={relativePath:"Vendor\\Tools\\app.exe",componentCode:"{GUID}",sizeBytes:3,sha256:pin};

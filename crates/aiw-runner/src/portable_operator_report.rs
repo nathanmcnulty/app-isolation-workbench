@@ -60,6 +60,20 @@ pub struct WsbPortableOperatorRepeat {
     pub artifact_input: Option<PathBuf>,
 }
 
+/// The exact retained application snapshot, not the operator's input,
+/// reference, output, or a new execution authorization.
+#[cfg(windows)]
+pub struct WsbPortableOperatorPackageSource {
+    pub source: PathBuf,
+    pub manifest: aiw_probe::PortableContentManifest,
+    pub standalone_exe: bool,
+    pub executable: String,
+    pub mode: AssessmentMode,
+    pub run_id: String,
+    pub project_revision_sha256: String,
+    pub receipt_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WsbPortableOperatorComparison {
@@ -452,6 +466,61 @@ fn retained_operator_manifest(
     }
 }
 
+#[cfg(windows)]
+fn retained_operator_source(operator: &WsbPortableOperatorSession) -> PathBuf {
+    use preparation::application_assessment::AssessmentIntakeReceipt;
+    PathBuf::from(match &operator.intake_receipt {
+        AssessmentIntakeReceipt::Portable(receipt) => &receipt.payload_directory.final_path,
+        AssessmentIntakeReceipt::Exe(receipt) => &receipt.payload.final_path,
+    })
+}
+
+/// Open an existing settled result and expose only its held application
+/// input while the exact retained source/plan/agent/report leases remain live.
+/// Its requested mode is a packaging suggestion, not proof of package
+/// runtime compatibility. A failed completed assessment remains useful.
+#[cfg(windows)]
+pub fn with_verified_portable_operator_package_source<T>(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    use_source: impl FnOnce(WsbPortableOperatorPackageSource) -> T,
+) -> Result<T, RunnerError> {
+    with_bound_operator_report(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        true,
+        |report, operator, _, _| {
+            if report.recorded_outcome.is_none()
+                || report.recorded_cleanup_verified != Some(true)
+                || report.evidence_status == "notRun"
+            {
+                return Err(RunnerError::Receipt(
+                    "Packaging requires a settled retained attempt with verified historical Sandbox cleanup".into(),
+                ));
+            }
+            if !operator.compiled.arguments.is_empty() {
+                return Err(RunnerError::Preparation(
+                    "Unsigned MSIX currently supports a reviewed no-argument executable; this session used arguments".into(),
+                ));
+            }
+            Ok(use_source(WsbPortableOperatorPackageSource {
+                source: retained_operator_source(operator),
+                manifest: retained_operator_manifest(operator),
+                standalone_exe: operator.compiled.standalone_exe,
+                executable: operator.compiled.path.clone(),
+                mode: operator.compiled.mode,
+                run_id: report.run_id,
+                project_revision_sha256: report.project_revision_sha256,
+                receipt_sha256: report.receipt_sha256,
+            }))
+        },
+    )?
+}
+
 /// Prepare the other mode from the exact retained source and agent, not from
 /// the original path or an editable UI selection. The callback must only
 /// prepare the new plan; Review, approval and Start remain independent.
@@ -463,7 +532,6 @@ pub fn with_verified_portable_operator_repeat<T>(
     expected_agent: &str,
     use_repeat: impl FnOnce(WsbPortableOperatorRepeat) -> T,
 ) -> Result<T, RunnerError> {
-    use preparation::application_assessment::AssessmentIntakeReceipt;
     with_bound_operator_report(
         root,
         run_id,
@@ -486,14 +554,10 @@ pub fn with_verified_portable_operator_repeat<T>(
             if compiled.mode == operator.compiled.mode {
                 return Err(RunnerError::ApprovalBinding);
             }
-            let source = match &operator.intake_receipt {
-                AssessmentIntakeReceipt::Portable(receipt) => &receipt.payload_directory.final_path,
-                AssessmentIntakeReceipt::Exe(receipt) => &receipt.payload.final_path,
-            };
             Ok(use_repeat(WsbPortableOperatorRepeat {
                 project,
                 scenario_id: operator.scenario_id.clone(),
-                source: PathBuf::from(source),
+                source: retained_operator_source(operator),
                 guest_agent: agent.to_path_buf(),
                 guest_agent_sha256: expected_agent.to_owned(),
                 source_manifest_sha256: compiled.portable_manifest_sha256.clone(),

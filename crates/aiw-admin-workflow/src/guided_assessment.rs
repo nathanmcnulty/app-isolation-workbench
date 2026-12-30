@@ -209,6 +209,66 @@ fn basic_check(
     Ok((project, settings))
 }
 
+/// Use the existing portable replay format as a new packaging input. Only
+/// the exact retained application manifest and selected no-argument entry
+/// are copied. The original manual task, input/reference/output and approval
+/// stay in its historical assessment; this new check has not run.
+pub fn export_operator_packaging_source(
+    retained: aiw_runner::WsbPortableOperatorPackageSource,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
+    let (mut project, settings) = basic_check(
+        PortableKind::Folder,
+        &retained.manifest,
+        &retained.executable,
+        retained.mode,
+    )?;
+    project.metadata.name = "portable-msix-source".into();
+    project.metadata.display_name = format!("Packaging source: {}", retained.executable);
+    project.metadata.labels.extend([
+        ("aiw.sourceRunId".into(), retained.run_id),
+        (
+            "aiw.sourceProjectRevisionSha256".into(),
+            retained.project_revision_sha256,
+        ),
+        (
+            "aiw.sourceManifestSha256".into(),
+            retained.manifest.manifest_sha256.clone(),
+        ),
+    ]);
+    if let Some(pin) = retained.receipt_sha256 {
+        project
+            .metadata
+            .labels
+            .insert("aiw.sourceReceiptSha256".into(), pin);
+    }
+    project.scenarios[0].description =
+        "New no-argument basic check for packaging; not executed by the source assessment.".into();
+    let preview = assessment::compile_assessment(&project, &settings, &retained.manifest)
+        .map_err(|e| anyhow!("Cannot prepare this packaging source: {e:?}"))?;
+    if retained.standalone_exe {
+        crate::application_package::export_standalone_packaging_source(
+            &project,
+            &settings,
+            &retained.source,
+            &retained.manifest.manifest_sha256,
+            parent,
+            leaf,
+        )
+    } else {
+        crate::application_package::export_package_with_pin(
+            &project,
+            &settings,
+            &retained.source,
+            &Default::default(),
+            parent,
+            leaf,
+            Some(&preview.semantic_sha256),
+        )
+    }
+}
+
 /// Return ordinary typed assessment documents after rechecking the exact inspected tree.
 /// This service never writes to the application, the evidence folder, or any destination.
 pub fn author_basic_check(
