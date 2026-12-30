@@ -51,12 +51,12 @@ pub struct InstalledExeOperatorInputs {
     pub(crate) workspace: PathBuf,
     pub(crate) run_id: String,
     pub(crate) project: PathBuf,
-    guest_agent_sha256: String,
+    pub(crate) guest_agent_sha256: String,
     #[serde(default)]
     pub(crate) current_guest_agent: Option<PathBuf>,
     #[serde(default)]
-    current_guest_agent_sha256: Option<String>,
-    receipt_sha256: String,
+    pub(crate) current_guest_agent_sha256: Option<String>,
+    pub(crate) receipt_sha256: String,
     pub(crate) evidence_root_hash: String,
     pub(crate) entry_point: String,
     pub(crate) task: String,
