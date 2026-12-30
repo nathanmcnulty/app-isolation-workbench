@@ -243,6 +243,15 @@ impl HeldPortableCopyObject<'_> {
         self.object.observation.size_bytes
     }
 
+    /// Header inspection from the existing held file, never a child path
+    /// reopen. Caller revalidates the containing protected roster.
+    pub(crate) fn read_execution_header(&self) -> Result<Vec<u8>, SourceInspectionError> {
+        if self.object.kind != PortableContentEntryKind::File {
+            return Err(SourceInspectionError::InvalidShape);
+        }
+        read_held_execution_header(&self.object.file, self.object.observation.size_bytes)
+    }
+
     /// Stream one already held ordinary file into a caller-owned bounded archive.
     pub(crate) fn copy_file_to_writer(
         &self,
@@ -473,19 +482,7 @@ impl HeldApplicationFile {
     /// the read. This is not an alternate intake or execution authority.
     pub(crate) fn read_execution_header(&self) -> Result<Vec<u8>, SourceInspectionError> {
         self.revalidate()?;
-        let length = self.observation.size_bytes.min(128 * 1024) as usize;
-        let mut bytes = vec![0; length];
-        let mut offset = 0;
-        while offset < length {
-            let count = self
-                .file
-                .seek_read(&mut bytes[offset..], offset as u64)
-                .map_err(native)?;
-            if count == 0 {
-                return Err(SourceInspectionError::Drift);
-            }
-            offset += count;
-        }
+        let bytes = read_held_execution_header(&self.file, self.observation.size_bytes)?;
         self.revalidate()?;
         Ok(bytes)
     }
@@ -628,6 +625,22 @@ impl HeldApplicationFile {
         }
         self.revalidate()
     }
+}
+
+fn read_held_execution_header(file: &File, size: u64) -> Result<Vec<u8>, SourceInspectionError> {
+    let length = size.min(128 * 1024) as usize;
+    let mut bytes = vec![0; length];
+    let mut offset = 0;
+    while offset < length {
+        let count = file
+            .seek_read(&mut bytes[offset..], offset as u64)
+            .map_err(native)?;
+        if count == 0 {
+            return Err(SourceInspectionError::Drift);
+        }
+        offset += count;
+    }
+    Ok(bytes)
 }
 
 fn verify_embedded_signature(

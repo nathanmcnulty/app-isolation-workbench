@@ -32,6 +32,7 @@ const REQUEST_SCHEMA: &str = "aiw.dev/wsb-golden-probe-request/v0alpha1";
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const MAX_OUTPUT_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 mod assessment;
+mod exe_capture;
 mod sevenzip;
 
 #[derive(Debug, Parser)]
@@ -63,6 +64,7 @@ struct GoldenProbeRequest {
 mod operator;
 
 enum GuestRequest {
+    ExeInstallCapture(Box<aiw_provider_wsb::exe_install_capture::ExeInstallCaptureGuestRequest>),
     PortableOperator(Box<aiw_provider_wsb::operator_execution::OperatorSessionGuestRequest>),
     ApplicationAssessment(
         Box<aiw_provider_wsb::assessment_request::ApplicationAssessmentGuestRequest>,
@@ -324,6 +326,7 @@ fn run() -> Result<()> {
         bail!("SYSTEM collector role is limited to the versioned assessment request");
     }
     match request {
+        GuestRequest::ExeInstallCapture(request) => exe_capture::execute(&request),
         GuestRequest::PortableOperator(request) => operator::execute(&request),
         GuestRequest::ApplicationAssessment(request) => {
             assessment::execute(&request, cli.system_assessment)
@@ -1382,6 +1385,11 @@ fn open_installer_read_held(path: &Path) -> Result<File> {
 }
 
 fn read_request(path: &Path) -> Result<GuestRequest> {
+    if exe_capture::request_path_allowed(path) {
+        return exe_capture::read_request(path)
+            .map(Box::new)
+            .map(GuestRequest::ExeInstallCapture);
+    }
     if operator::request_path_allowed(path) {
         return operator::read_request(path)
             .map(Box::new)
@@ -1417,6 +1425,9 @@ fn read_request(path: &Path) -> Result<GuestRequest> {
     {
         Some(aiw_provider_wsb::assessment_request::APPLICATION_ASSESSMENT_REQUEST_SCHEMA) => {
             bail!("application assessment requires its exact fixed request path")
+        }
+        Some(aiw_provider_wsb::exe_install_capture::EXE_INSTALL_CAPTURE_REQUEST_SCHEMA) => {
+            bail!("EXE installer capture requires its exact fixed request path")
         }
         Some(aiw_provider_wsb::sevenzip::SEVENZIP_REQUEST_SCHEMA) => serde_json::from_value(value)
             .map(Box::new)

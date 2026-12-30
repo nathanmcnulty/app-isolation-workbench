@@ -1971,6 +1971,16 @@ impl GuestProcess {
     }
 
     pub(crate) fn start(path: &str, arguments: &[String]) -> Result<Self, GuestMsiExecutionError> {
+        Self::start_checked(path, arguments, |_| Ok(()))
+    }
+
+    /// Same elevated interactive guest installer launch, with an optional
+    /// exact held-root observation before resuming the owned suspended child.
+    pub(crate) fn start_checked(
+        path: &str,
+        arguments: &[String],
+        check_suspended: impl FnOnce(&OwnedHandle) -> Result<(), GuestMsiExecutionError>,
+    ) -> Result<Self, GuestMsiExecutionError> {
         let executable = Path::new(path);
         let parent = executable.parent().ok_or_else(|| {
             GuestMsiExecutionError::Process("fixed executable does not have a parent".to_owned())
@@ -2013,6 +2023,12 @@ impl GuestProcess {
             let cleanup = terminate_unassigned_process(&process);
             return Err(GuestMsiExecutionError::Process(format!(
                 "AssignProcessToJobObject failed: {error}; cleanup={cleanup:?}"
+            )));
+        }
+        if let Err(error) = check_suspended(&process) {
+            let cleanup = job.terminate_and_verify_empty();
+            return Err(GuestMsiExecutionError::Process(format!(
+                "suspended installer identity refused: {error}; cleanup={cleanup:?}"
             )));
         }
         let previous_suspend_count = unsafe { ResumeThread(raw_handle(&thread)) };
@@ -2503,6 +2519,36 @@ mod tests {
         assert!(error.contains("control deadline exceeded"));
         assert!(error.contains("containment cleanup also failed"));
         assert!(error.contains("owned job still active"));
+    }
+
+    #[test]
+    fn checked_installer_refusal_stops_the_held_suspended_root() {
+        let arguments = PRIMARY_CONTROL_ARGUMENTS.map(str::to_owned);
+        let mut held = None;
+        let result = GuestProcess::start_checked(PRIMARY_CONTROL_IMAGE, &arguments, |process| {
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw_handle(process), 0) },
+                WAIT_TIMEOUT
+            );
+            held = Some(process.try_clone().unwrap());
+            Err(GuestMsiExecutionError::Process(
+                "inert test refuses resume".into(),
+            ))
+        });
+        let error = match result {
+            Ok(child) => {
+                let _ = child.cleanup();
+                panic!("refused child resumed")
+            }
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("inert test refuses resume"));
+        assert!(error.contains("cleanup=Ok(())"));
+        let process = held.expect("exact suspended child observed");
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw_handle(&process), 0) },
+            WAIT_OBJECT_0
+        );
     }
 
     #[test]

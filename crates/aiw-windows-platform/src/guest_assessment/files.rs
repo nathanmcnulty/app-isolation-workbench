@@ -301,11 +301,15 @@ impl Directories {
     pub(crate) fn create_new_file(&self, leaf: &str) -> Result<File> {
         crate::create_new_file_relative(self.last()?, leaf).map_err(|error| error.to_string())
     }
+    pub(crate) fn create_measured_file(&self, leaf: &str) -> Result<File> {
+        crate::workspace::create_measured_file_relative(self.last()?, leaf)
+            .map_err(|error| error.to_string())
+    }
     fn last(&self) -> Result<&File> {
         self.0.last().ok_or("directory chain empty".into())
     }
 }
-struct MappedFile {
+pub(crate) struct MappedFile {
     parents: Directories,
     leaf: String,
     file: File,
@@ -313,7 +317,7 @@ struct MappedFile {
     size: u64,
     hash: String,
 }
-pub(super) struct AgentHold {
+pub(crate) struct AgentHold {
     _mapped: MappedFile,
 }
 impl AgentHold {
@@ -322,7 +326,7 @@ impl AgentHold {
         output.sync_all().map_err(|error| error.to_string())?;
         self.revalidate()
     }
-    pub(super) fn revalidate(&mut self) -> Result<()> {
+    pub(crate) fn revalidate(&mut self) -> Result<()> {
         self._mapped.verify()
     }
 }
@@ -350,7 +354,7 @@ pub(super) fn initialize_collector() -> Result<Directories> {
     set_acl(Path::new(COLLECTOR), "S:(ML;OICI;NW;;;HI)", true)?;
     Ok(root)
 }
-pub(super) fn hold_agent(hash: &str) -> Result<AgentHold> {
+pub(crate) fn hold_agent(hash: &str) -> Result<AgentHold> {
     let parents = Directories::hold(Path::new(r"C:\AIW\Tools"))?;
     let named =
         relative::open_relative_file(parents.last()?, "aiw-guest-agent.exe", FILE_READ_DATA.0)?
@@ -369,6 +373,9 @@ pub(super) fn hold_agent(hash: &str) -> Result<AgentHold> {
         return Err("assessment agent enrollment identity changed".into());
     }
     Ok(AgentHold { _mapped: mapped })
+}
+pub(crate) fn hold_exe_installer(hash: &str, size: u64) -> Result<MappedFile> {
+    MappedFile::open(r"C:\AIW\Input\App", "payload.exe", size, hash)
 }
 /// Consume only the independently pinned optional input from the fixed,
 /// read-only Tools mapping. The expected reference is never present here.
@@ -426,7 +433,7 @@ impl MappedFile {
         }
         Ok(())
     }
-    fn copy(&mut self, output: &mut impl Write) -> Result<()> {
+    pub(crate) fn copy(&mut self, output: &mut impl Write) -> Result<()> {
         self.parents.revalidate()?;
         self.metadata(&relative::file_information(&self.file)?)?;
         self.file
@@ -465,7 +472,7 @@ impl MappedFile {
         self.parents.revalidate()?;
         Ok(())
     }
-    fn verify(&mut self) -> Result<()> {
+    pub(crate) fn verify(&mut self) -> Result<()> {
         self.copy(&mut std::io::sink())?;
         let named =
             relative::open_relative_file(self.parents.last()?, &self.leaf, FILE_READ_DATA.0)?

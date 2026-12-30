@@ -32,7 +32,7 @@ use windows::{
     core::PWSTR,
 };
 
-pub(super) fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
+pub(crate) fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
     let mut process_session = 0;
     if pid == 0 {
         return Err("operator process identity absent".into());
@@ -61,7 +61,7 @@ pub(super) fn session_ids(handle: HANDLE, pid: u32) -> Result<(u32, u32)> {
     }
     Ok((process_session, token_session))
 }
-pub(super) fn observe_held_process(
+pub(crate) fn observe_held_process(
     handle: &OwnedHandle,
     image: &HeldApplicationFile,
     agent_session: u32,

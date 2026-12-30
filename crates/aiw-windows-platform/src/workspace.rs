@@ -1773,18 +1773,7 @@ impl HeldExistingFixedFile {
     /// The compiled script requires a measured file ID immediately at
     /// creation. Keep ordinary receipt writes on their existing narrow handle.
     pub(crate) fn create_owned_sibling_file(&self, leaf: &str) -> Result<File, WorkspaceError> {
-        validate_ordinary_component(leaf)?;
-        open_child_handle(
-            self.sibling_parent()?,
-            leaf,
-            None,
-            FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0,
-            FILE_SHARE_READ.0,
-            FILE_CREATE_DISPOSITION,
-            FILE_NON_DIRECTORY_CREATE_OPTION
-                | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
-                | FILE_FLAG_OPEN_REPARSE_POINT.0,
-        )
+        create_measured_file_relative(self.sibling_parent()?, leaf)
     }
 
     /// Create the fixed empty worker candidate, retaining a read/write handle.
@@ -2184,6 +2173,27 @@ pub fn create_new_file_relative(parent: &File, leaf: &str) -> Result<File, Works
         leaf,
         None,
         FILE_GENERIC_WRITE.0,
+        FILE_SHARE_READ.0,
+        FILE_CREATE_DISPOSITION,
+        FILE_NON_DIRECTORY_CREATE_OPTION
+            | FILE_SYNCHRONOUS_IO_NONALERT_OPTION
+            | FILE_FLAG_OPEN_REPARSE_POINT.0,
+    )
+}
+
+/// Local create-new output whose exact native identity must be measured
+/// before its write handle closes (installer staging, capture or fixed script).
+pub(crate) fn create_measured_file_relative(
+    parent: &File,
+    leaf: &str,
+) -> Result<File, WorkspaceError> {
+    validate_ordinary_component(leaf)?;
+    ensure_directory_handle(parent)?;
+    open_child_handle(
+        parent,
+        leaf,
+        None,
+        FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0,
         FILE_SHARE_READ.0,
         FILE_CREATE_DISPOSITION,
         FILE_NON_DIRECTORY_CREATE_OPTION

@@ -245,7 +245,11 @@ mod guest_document;
 mod guest_filesystem;
 
 #[cfg(windows)]
+mod guest_exe_install_capture;
+#[cfg(windows)]
 mod guest_msi_capture;
+#[cfg(windows)]
+pub use guest_exe_install_capture::execute_exe_install_capture;
 #[cfg(windows)]
 mod guest_msi_product;
 #[cfg(windows)]
