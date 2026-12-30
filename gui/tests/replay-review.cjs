@@ -108,6 +108,7 @@ test("handoff carries exact reviewed arguments as PowerShell data", () => {
   });
   assert.doesNotMatch(command, /review-approval|approve|run start/);
   assert.throws(() => handoff.buildCommand(null, preparationInputs), /Verify the candidate/);
+  assert.throws(() => handoff.buildCommand({path,manifestSha256,architecture:"x86",packagingOnly:true}, preparationInputs), /do not support executable replay/);
   assert.throws(() => handoff.buildCommand({path, manifestSha256}, {
     ...preparationInputs, guestAgentSha256: "0".repeat(64),
   }), /independently enrolled/);
@@ -639,4 +640,79 @@ test("the desktop registers pinned replay preparation for the administrator wind
     assert.ok(command.includes(action));
     assert.ok(capability.permissions.includes("allow-" + action.replaceAll("_", "-")));
   }
+});
+
+test("x86 packaging-only source verifies, builds unsigned and retains receipts without a replay or signed runtime route", async()=>{
+  const elements=new Map();
+  const element=id=>{
+    if(!elements.has(id)) elements.set(id,{value:"",textContent:"",hidden:false,disabled:false,open:false,handlers:{},
+      addEventListener(name,handler){this.handlers[name]=handler;},
+      classList:{toggle(name,on){if(name==="hidden")element(id).hidden=on;}},
+      replaceChildren(...children){this.children=children;this.value=children[0]?.value||"";},click(){},focus(){}});
+    return elements.get(id);
+  };
+  const click=id=>element(id).handlers.click();
+  const pin="a".repeat(64), source="C:\\packages\\legacy", output="C:\\out\\legacy.msix";
+  let architecture="x86",packagingOnly=true,returnedArchitecture="x64",savedPair=null,selection=output;
+  const calls=[];
+  const context={document:{getElementById:element,createElement:tag=>({tag})},
+    window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,AiwReplayHandoff:handoff,AiwPortableMsix:msix,
+      __TAURI__:{core:{invoke:async(name,args)=>{
+        calls.push({name,args});
+        if(name==="review_replay_packages")return {packageManifestSha256:pin,scenarioId:"packaging",mode:"ordinary",architecture,packagingOnly,
+          steps:[{type:"stagePortable"},{type:"launch",relativePath:"legacy.exe",argumentCount:0}],inputs:[],expectedOutputs:[]};
+        if(name==="choose_input")return selection;
+        if(name==="review_portable_msix"){
+          assert.equal(args.request.architecture,undefined,"Architecture must come from measured source, not the user");
+          return {status:"review",planSha256:"b".repeat(64),makeAppxVersion:"10.0.28000.3231",
+            plan:{...args.request,architecture:returnedArchitecture,payload:[{}],fullTrust:true}};
+        }
+        if(name==="build_portable_msix")return {status:"pre-sign candidate",planSha256:args.approval,signed:false,path:output,sha256:"c".repeat(64),contentSha256:"d".repeat(64)};
+        if(name==="save_portable_msix_receipts"){savedPair=JSON.parse(JSON.stringify(args.receipts));return "C:\\trusted\\x86.json";}
+        if(name==="load_portable_msix_receipts")return savedPair;
+        throw new Error("Unexpected execution or signing route "+name);
+      }}}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"),"utf8"),context);
+  await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin,openMsix:true});
+  assert.match(element("replayReviewMode").textContent,/Measured x86.*packaging only/);
+  assert.equal(element("msixBridge").open,true);
+  assert.equal(element("prepareReplayPanel").hidden,true);
+  for(const [id,v] of [["replayHandoffGuestAgent","C:\\agent.exe"],["replayHandoffAgentSha256",pin],["replayHandoffEvidence","C:\\evidence"],["replayHandoffOperator","Lab Admin"]]){
+    element(id).value=v;element(id).handlers.input();
+  }
+  assert.equal(element("preparePortableReplay").disabled,true);
+  await click("preparePortableReplay");await click("generateReplayCommand");
+  element("msixName").value="Example.Legacy";element("msixName").handlers.input();
+  element("msixPublisher").value="CN=Lab Admin";element("msixPublisher").handlers.input();
+  await click("chooseMsixOutput");
+  await click("reviewMsix");
+  assert.match(element("msixStatus").textContent,/architecture does not match/);
+  assert.equal(element("buildMsix").disabled,true);
+  returnedArchitecture="x86";await click("reviewMsix");
+  assert.match(element("msixPlanSummary").textContent,/x86 packaging only/);
+  assert.equal(element("buildMsix").disabled,false);
+  await click("buildMsix");
+  assert.match(element("msixStatus").textContent,/x86 packaging only/);
+  assert.equal(element("saveBuiltMsixReceipts").disabled,false);
+  assert.equal(element("signedMsixVerificationFields").hidden,true);
+  assert.equal(element("verifySignedMsix").disabled,true);
+  assert.equal(element("prepareMsixTestPackage").disabled,true);
+  await click("saveBuiltMsixReceipts");
+  assert.equal(savedPair.review.plan.architecture,"x86");
+  selection="C:\\trusted\\x86.json";await click("loadMsixReceipts");
+  assert.match(element("signedMsixStatus").textContent,/Unsigned x86 packaging receipts ready/);
+  assert.equal(element("saveRetainedMsixReceipts").disabled,false);
+  await click("chooseSignedMsixCopy");await click("verifySignedMsix");await click("prepareMsixTestPackage");
+  assert.equal(calls.filter(c=>c.name==="build_portable_msix").length,1);
+  assert.ok(!calls.some(c=>["prepare_portable_replay","verify_signed_portable_msix","export_signed_msix_test"].includes(c.name)));
+  // Unknown purpose must not silently turn x86 into a replay. A normal
+  // x64 source remains eligible for the previously filled replay controls.
+  packagingOnly=false;
+  await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin});
+  assert.equal(element("replayReviewResult").hidden,true);
+  assert.match(element("replayReviewStatus").textContent,/architecture and purpose do not match/);
+  architecture="x64";
+  await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin});
+  assert.equal(element("prepareReplayPanel").hidden,false);
+  assert.equal(element("preparePortableReplay").disabled,false);
 });

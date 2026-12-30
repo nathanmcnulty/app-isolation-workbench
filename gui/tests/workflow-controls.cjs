@@ -1947,16 +1947,25 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
-test("measured x86 portable choice automatically uses interactive mode and keeps repeat but not packaging",async()=>{
+test("measured x86 portable choice automatically uses interactive mode and opens packaging-only MSIX source from Results",async()=>{
   const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
   let snapshot={phase:"idle"}, sent;
+  const packagePath="C:\\evidence\\x86-package",packageId="x86-package";
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
-    if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence}[args.kind];
+    if(name==="choose_input")return {workspace:source,"assessment-agent":agent,evidence,"package-output":evidence}[args.kind];
     if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["legacy.exe","modern.exe","unrecognized.exe"],architectures:{"legacy.exe":"x86","modern.exe":"x64"}};
     if(name==="prepare_portable_operator_session"){sent=args;snapshot={phase:"preparing",workflowId:"x86"};return null;}
+    if(name==="export_operator_packaging_source"){
+      assert.deepEqual({...args},{workspace:"C:\\evidence\\run",runId:"x86-v7",outputParent:evidence,packageId});
+      return {package:packagePath,packageManifestSha256:pin};
+    }
+    if(name==="review_replay_packages"){
+      assert.deepEqual({...args},{candidate:packagePath,baseline:null});
+      return {packageManifestSha256:pin,mode:"classicAppContainer",architecture:"x86",packagingOnly:true,steps:[{type:"stagePortable"},{type:"launch",relativePath:"legacy.exe",argumentCount:0}]};
+    }
     throw new Error("Unexpected "+name);
-  });
+  },true);
   const change=(id,v,event="change")=>{element(id).value=v;element(id).handlers[event]();};
   const click=id=>element(id).handlers.click();
   change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
@@ -1989,7 +1998,7 @@ test("measured x86 portable choice automatically uses interactive mode and keeps
     recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"legacy.exe",mode:"classicAppContainer",architecture:"x86",windowWaitSeconds:30,operatorSessionSeconds:120,stateScope:sent.stateScope},operatorTask:"Use the application"}),
     approvalJson:JSON.stringify({trustDeltas:["exact measured x86"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/Reviewed executable architecture: x86.*WOW64/);
-  assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment, capture or packaging/);
+  assert.match(element("reviewExecution").textContent,/no x86 unattended\/basic assessment or installer capture/);
   assert.match(element("reviewExecution").textContent,/Local AppData\\Vendor\\Legacy/);
   for (const version of ["v7"]) {
     const runId="x86-"+version;
@@ -1998,13 +2007,18 @@ test("measured x86 portable choice automatically uses interactive mode and keeps
       requestedStateScope:sent.stateScope,stateChanges:null,observation:{state:{before:null,after:null},process:{wow64Architecture:{processMachine:332,nativeMachine:34404}}}})}};await poll();
     assert.equal(element("result-title").textContent,"Operator session observed");
     assert.equal(element("portableOperatorRepeat").hidden,false);
-    assert.equal(element("portableOperatorPackaging").hidden,true);
+    assert.equal(element("portableOperatorPackaging").hidden,false);
+    assert.match(element("portableOperatorPackagingHint").textContent,/unsigned x86 MSIX packaging only/);
     assert.equal(element("portableOperatorState").hidden,false);
     assert.equal(element("exportOperatorPackagingSource").disabled,true);
-    element("portableOperatorPackageId").value="unsupported";element("portableOperatorPackageId").handlers.input();
+    element("portableOperatorPackageId").value=packageId;element("portableOperatorPackageId").handlers.input();
+    assert.equal(element("exportOperatorPackagingSource").disabled,false);
     await click("exportOperatorPackagingSource");
+    assert.equal(element("msixBridge").open,true);
+    assert.equal(element("preparePortableReplay").hidden,true);
+    assert.equal(element("preparePortableReplay").disabled,true);
   }
-  assert.ok(!calls.some(c=>["save_basic_portable_check","export_operator_packaging_source","submit_approval","start_approved_workflow"].includes(c.name)));
+  assert.ok(!calls.some(c=>["save_basic_portable_check","prepare_portable_replay","submit_approval","start_approved_workflow","build_portable_msix"].includes(c.name)));
 });
 
 test("optional portable operator state scope is default off, validated and review-bound without new execution", async () => {
