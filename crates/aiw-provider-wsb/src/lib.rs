@@ -65,6 +65,7 @@ pub use bambu_scenario::{
     compile_bambu_studio_info_scenario,
 };
 
+pub use aiw_schema::{MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract, OperatorArtifactFile};
 pub use completion::{
     CompletionArtifact, CompletionArtifactExpectation, CompletionStatus,
     WINDOWS_SANDBOX_COMPLETION_EXPECTATION_SCHEMA_VERSION,
@@ -116,9 +117,11 @@ pub use scenario::{
     GENERIC_MSI_LOCAL_PACKAGE, GENERIC_MSI_LOCAL_ROOT, INTERACTIVE_DOCUMENT_INPUT_PATH,
     INTERACTIVE_DOCUMENT_OUTPUT_PATH, INTERACTIVE_MSI_INSTALL_LOG_PATH,
     InteractiveDocumentTransfer, MAX_GENERIC_MSI_BYTES, MAX_INTERACTIVE_DOCUMENT_BYTES,
-    NOTEPAD_PLUS_PLUS_INTERACTIVE_DOCUMENT_PROFILE, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_ARGUMENT,
-    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_DIRECTORY, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE,
-    NOTEPAD_PLUS_PLUS_MSI_PROFILE, ScenarioCompileError, compile_current_user_msi_install,
+    MsiStagedAuxiliaryInput, NOTEPAD_PLUS_PLUS_INTERACTIVE_DOCUMENT_PROFILE,
+    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_ARGUMENT, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_DIRECTORY,
+    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE, NOTEPAD_PLUS_PLUS_MSI_PROFILE,
+    OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE, OPERATOR_ARTIFACT_INPUT_PATH,
+    OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, compile_current_user_msi_install,
     compile_generic_msi_install, compile_imported_msi_scenario,
     compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
     compile_reviewed_msi_launch,

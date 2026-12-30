@@ -186,7 +186,7 @@ pub(crate) fn require_receipt_tools(
         return require_profile_tools_allowlist(
             path,
             application_file_name(receipt),
-            document_file_present(receipt),
+            document_file_name(receipt),
         );
     }
     let mut observed = std::fs::read_dir(path)

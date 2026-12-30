@@ -689,6 +689,7 @@ fn compile(
                     ScenarioStep::WaitForProcess { .. } => "waitForProcess",
                     ScenarioStep::WaitForWindow { .. } => "waitForWindow",
                     ScenarioStep::WaitForUserClose { .. } => "waitForUserClose",
+                    ScenarioStep::VerifyOperatorArtifact { .. } => "verifyOperatorArtifact",
                     ScenarioStep::ObserveRegistry { .. } => "observeRegistry",
                     ScenarioStep::OperatorCheckpoint { .. } => "operatorCheckpoint",
                     ScenarioStep::GracefulClose => "gracefulClose",

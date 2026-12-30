@@ -98,7 +98,14 @@
               <div id="msiTestInteractive" class="hidden">
                 <label class="field">Minutes to use the app<input id="msiTestMinutes" type="number" min="0.5" max="10" step="0.5" value="2"></label>
                 <label class="field">What will you try?<input id="msiTestTask" maxlength="256" autocomplete="off" placeholder="For example, open a document and try editing it"></label>
-                <p class="helper">Use the app in the Sandbox and close it before the time limit. AIW observes the window, process exit and cleanup, not whether the intended task succeeded.</p>
+                <p class="helper">Use the app in the Sandbox and close it before the time limit. AIW observes the window, process exit and cleanup.</p>
+                <label class="field"><span><input id="msiTestArtifactEnabled" type="checkbox"> Verify a file I produce</span></label>
+                <div id="msiTestArtifactPanel" class="hidden">
+                  <label class="field">Input file (optional)<div class="input-action"><input id="msiTestArtifactInput" readonly placeholder="No input file"><button id="chooseMsiTestArtifactInput" type="button" class="secondary">Choose file</button><button id="clearMsiTestArtifactInput" type="button" class="secondary">Clear</button></div></label>
+                  <label class="field">Reference file with the expected bytes<div class="input-action"><input id="msiTestArtifactReference" readonly><button id="chooseMsiTestArtifactReference" type="button" class="secondary">Choose file</button></div></label>
+                  <label class="field">Output filename in the Sandbox<input id="msiTestArtifactLeaf" autocomplete="off" placeholder="result.ext"></label>
+                  <p class="helper">The reference is hashed here, never sent to the Sandbox. The optional input and distinct output use ordinary files under the displayed guest-local scratch folder. Files must be below 16 MiB. Save the output there and close the app. Only matching output bytes are retained in the evidence folder; nothing is automatically exported elsewhere.</p>
+                </div>
               </div>
             </div>
             <button id="prepareMsiTest" class="primary" type="button" disabled>Prepare test for review</button>
@@ -129,6 +136,7 @@
             <div class="result-fact" id="reviewedMsiDocumentFact"><span>Guest-local document edit</span><strong id="reviewedMsiEditStatus"></strong></div>
             <div class="result-fact hidden" id="reviewedMsiTaskFact"><span>Requested task (not measured)</span><strong id="reviewedMsiTask"></strong></div>
             <div class="result-fact hidden" id="reviewedMsiLimitFact"><span>Operator session limit</span><strong id="reviewedMsiLimit"></strong></div>
+            <div class="result-fact hidden" id="reviewedMsiArtifactFact"><span>Verified output artifact</span><strong id="reviewedMsiArtifact"></strong></div>
           </div>
           <div id="reviewedMsiEdit" class="result-grid hidden">
             <div class="result-fact"><span>Observed initial SHA-256</span><strong id="reviewedMsiInitialHash" class="mono"></strong></div>

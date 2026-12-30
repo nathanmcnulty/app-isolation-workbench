@@ -827,13 +827,31 @@ struct HeldInteractiveDocumentInput {
     file: File,
     sha256: String,
     size_bytes: u64,
+    maximum_bytes: u64,
+    text_only: bool,
 }
 
 impl HeldInteractiveDocumentInput {
     fn open(
         contract: &aiw_provider_wsb::InteractiveDocumentTransfer,
     ) -> Result<Self, GuestMsiExecutionError> {
-        let path = PathBuf::from(aiw_provider_wsb::INTERACTIVE_DOCUMENT_INPUT_PATH);
+        Self::open_bound(
+            aiw_provider_wsb::INTERACTIVE_DOCUMENT_INPUT_PATH,
+            &contract.input_sha256,
+            contract.input_size_bytes,
+            aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES,
+            true,
+        )
+    }
+
+    fn open_bound(
+        path: &str,
+        digest: &str,
+        size: u64,
+        maximum_bytes: u64,
+        text_only: bool,
+    ) -> Result<Self, GuestMsiExecutionError> {
+        let path = PathBuf::from(path);
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
             GuestMsiExecutionError::Process(format!("inspect interactive document input: {error}"))
         })?;
@@ -855,8 +873,10 @@ impl HeldInteractiveDocumentInput {
         let mut value = Self {
             path,
             file,
-            sha256: contract.input_sha256.clone(),
-            size_bytes: contract.input_size_bytes,
+            sha256: digest.to_owned(),
+            size_bytes: size,
+            maximum_bytes,
+            text_only,
         };
         value.verify()?;
         Ok(value)
@@ -876,7 +896,7 @@ impl HeldInteractiveDocumentInput {
             || !metadata.is_file()
             || metadata.file_attributes() & 0x0400 != 0
             || metadata.len() != self.size_bytes
-            || metadata.len() > aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES
+            || metadata.len() > self.maximum_bytes
         {
             return Err(GuestMsiExecutionError::Process(
                 "held interactive document input identity changed".to_owned(),
@@ -887,7 +907,7 @@ impl HeldInteractiveDocumentInput {
             .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
         let mut bytes = Vec::with_capacity(self.size_bytes as usize);
         (&mut self.file)
-            .take(aiw_provider_wsb::MAX_INTERACTIVE_DOCUMENT_BYTES + 1)
+            .take(self.maximum_bytes + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
         if bytes.len() as u64 != self.size_bytes {
@@ -900,7 +920,9 @@ impl HeldInteractiveDocumentInput {
 
     fn verify(&mut self) -> Result<(), GuestMsiExecutionError> {
         let bytes = self.read_bytes()?;
-        validate_interactive_document_bytes(&bytes)?;
+        if self.text_only {
+            validate_interactive_document_bytes(&bytes)?;
+        }
         if sha256(&bytes) != self.sha256 {
             return Err(GuestMsiExecutionError::Process(
                 "interactive document input hash does not match the approved contract".to_owned(),
@@ -912,6 +934,25 @@ impl HeldInteractiveDocumentInput {
     fn revalidate(&mut self) -> Result<(), GuestMsiExecutionError> {
         self.verify()
     }
+}
+
+pub(crate) fn read_reviewed_operator_input(
+    contract: &aiw_provider_wsb::OperatorArtifactFile,
+) -> Result<Vec<u8>, GuestMsiExecutionError> {
+    let mut input = HeldInteractiveDocumentInput::open_bound(
+        aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_PATH,
+        &contract.sha256,
+        contract.size_bytes,
+        aiw_provider_wsb::MAX_OPERATOR_ARTIFACT_BYTES,
+        false,
+    )?;
+    let bytes = input.read_bytes()?;
+    if sha256(&bytes) != contract.sha256 {
+        return Err(GuestMsiExecutionError::Process(
+            "reviewed operator input hash changed".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn prepare_interactive_document(

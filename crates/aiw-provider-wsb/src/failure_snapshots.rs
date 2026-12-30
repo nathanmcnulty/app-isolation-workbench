@@ -204,6 +204,7 @@ mod tests {
                     })
                 },
                 interactive_document: None,
+                operator_artifact: None,
                 reviewed_entry_point: None,
             },
             "c".repeat(64),

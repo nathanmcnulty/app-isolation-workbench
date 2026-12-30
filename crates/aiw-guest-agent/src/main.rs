@@ -441,14 +441,27 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
             request.installer_size_bytes,
         )?;
         installer.revalidate()?;
-        let result = ImportedMsiScenarioResult::reviewed_launch_with_edit(
-            request,
-            outcome.discovery,
-            outcome.process_id,
-            outcome.exit_code,
-            outcome.graceful_close_requested,
-            outcome.document_edit,
-        )?;
+        let artifact_bytes;
+        let result = if let Some((observed, bytes)) = outcome.operator_artifact {
+            artifact_bytes = Some(bytes);
+            ImportedMsiScenarioResult::reviewed_launch_with_artifact(
+                request,
+                outcome.discovery,
+                outcome.process_id,
+                outcome.exit_code,
+                observed,
+            )?
+        } else {
+            artifact_bytes = None;
+            ImportedMsiScenarioResult::reviewed_launch_with_edit(
+                request,
+                outcome.discovery,
+                outcome.process_id,
+                outcome.exit_code,
+                outcome.graceful_close_requested,
+                outcome.document_edit,
+            )?
+        };
         let token = aiw_provider_wsb::ImportedMsiApplicationToken::new(
             request,
             &result,
@@ -484,7 +497,7 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
             &result,
             evidence,
             CompletionStatus::Succeeded,
-            None,
+            artifact_bytes,
         );
     }
 
@@ -1020,20 +1033,29 @@ fn publish_msi_result(
         bail!("guest application evidence exceeded its bound");
     }
     write_new_bytes(&evidence_path, &bytes)?;
-    let document_path =
-        if request.scenario.requires_document_transfer() && status == CompletionStatus::Succeeded {
-            let bytes = document_output
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("interactive document output is missing"))?;
-            let path = output_path(&root, "document-output.txt")?;
-            write_new_raw_bytes(&path, bytes)?;
-            Some(path)
+    let output_contract = if status == CompletionStatus::Succeeded {
+        if request.scenario.is_reviewed_operator_artifact() {
+            Some((
+                aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
+                "application/octet-stream",
+            ))
+        } else if request.scenario.requires_document_transfer() {
+            Some(("document-output.txt", "text/plain"))
         } else {
-            if document_output.is_some() {
-                bail!("non-transfer MSI profile produced document output")
-            }
             None
-        };
+        }
+    } else {
+        None
+    };
+    let document_path = match (output_contract, document_output.as_deref()) {
+        (Some((leaf, media_type)), Some(bytes)) => {
+            let path = output_path(&root, leaf)?;
+            write_new_raw_bytes(&path, bytes)?;
+            Some((path, leaf, media_type))
+        }
+        (None, None) => None,
+        _ => bail!("MSI output artifact presence differs from the reviewed contract"),
+    };
 
     let mut artifacts = vec![
         completion_artifact(
@@ -1049,12 +1071,12 @@ fn publish_msi_result(
             "application/x-ndjson",
         )?,
     ];
-    if let Some(path) = document_path {
+    if let Some((path, leaf, media_type)) = document_path {
         artifacts.push(completion_artifact(
             &path,
-            "document-output.txt",
+            leaf,
             ArtifactRole::ScenarioResults,
-            "text/plain",
+            media_type,
         )?);
     }
     let receipt = WindowsSandboxCompletionReceipt {
@@ -1945,6 +1967,7 @@ mod tests {
                 interactive_session_seconds: None,
                 document_exercise: None,
                 interactive_document: None,
+                operator_artifact: None,
                 reviewed_entry_point: None,
             },
             "a".repeat(64),

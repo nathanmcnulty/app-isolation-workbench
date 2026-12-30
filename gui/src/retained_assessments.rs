@@ -27,6 +27,8 @@ pub struct ReviewedMsiSession {
     requested_task: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_limit_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_artifact: Option<aiw_admin_workflow::msi_replay_package::OperatorArtifactContract>,
     #[serde(flatten)]
     observation: ReviewedMsiObservation,
 }
@@ -229,6 +231,7 @@ pub fn load_reviewed_msi_session(
                     == aiw_admin_workflow::msi_replay_package::GUIDED_MSI_LAUNCH_SCENARIO
             }),
             session_limit_seconds: Some(report.session_limit_seconds),
+            verified_artifact: report.scenario.operator_artifact.clone(),
             observation: ReviewedMsiObservation::InteractiveSession {
                 launch_exit_code: report.scenario.launch_exit_code,
                 document_edit: report
@@ -260,6 +263,7 @@ pub fn load_reviewed_msi_session(
                 requested_task: requested_task
                     .filter(|_| report.interactive_session_seconds.is_some()),
                 session_limit_seconds: report.interactive_session_seconds,
+                verified_artifact: None,
                 observation: ReviewedMsiObservation::UnsuccessfulAttempt {
                     outcome_recorded: report.outcome,
                     diagnostic,
@@ -278,6 +282,7 @@ pub fn load_reviewed_msi_session(
                 cleanup_verified: report.recorded_cleanup_verified,
                 requested_task: None,
                 session_limit_seconds: None,
+                verified_artifact: None,
                 observation: ReviewedMsiObservation::BasicClose {
                     launch_exit_code: report.scenario.launch_exit_code,
                 },
