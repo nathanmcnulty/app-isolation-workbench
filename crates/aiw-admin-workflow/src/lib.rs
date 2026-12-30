@@ -566,7 +566,17 @@ fn packaged_asset_root(product_directory: &str) -> Result<PathBuf> {
     let parent = executable
         .parent()
         .ok_or_else(|| anyhow!("installed AIW executable has no package directory"))?;
-    Ok(parent.join("product").join(product_directory))
+    legacy_asset_root(parent, product_directory)
+}
+
+fn legacy_asset_root(parent: &Path, product_directory: &str) -> Result<PathBuf> {
+    let root = parent.join("product").join(product_directory);
+    if !root.join("manifest.json").try_exists()? {
+        bail!(
+            "Legacy fixed-workflow assets are missing. For retained fixed reports or exports, reopen the original verified historical AIW package for that run. For new work, use the generic application assessment."
+        );
+    }
+    Ok(root)
 }
 
 #[cfg(any(windows, test))]
@@ -1879,6 +1889,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn missing_legacy_assets_explain_original_package_requirement() {
+        let root = std::env::temp_dir().join(format!("aiw-legacy-assets-{}", nonce()));
+        std::fs::create_dir(&root).unwrap();
+        let expected = root.join("product").join("historical");
+        let error = legacy_asset_root(&root, "historical").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("original verified historical AIW package")
+        );
+        std::fs::create_dir_all(&expected).unwrap();
+        std::fs::write(expected.join("manifest.json"), b"fixture").unwrap();
+        assert_eq!(legacy_asset_root(&root, "historical").unwrap(), expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn missing_evidence_parent_gives_specific_safe_action() {
         let missing = std::env::temp_dir().join(format!(
