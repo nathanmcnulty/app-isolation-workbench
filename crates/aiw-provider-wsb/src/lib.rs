@@ -16,6 +16,11 @@ pub use job_observation::{
     SampledJobMember, SampledJobMembers, SampledJobToken,
 };
 pub mod operator_session;
+pub mod operator_state;
+pub use operator_state::{
+    OperatorFilesystemObservation, OperatorStateChanges, OperatorStateObservation,
+    OperatorStatePhase,
+};
 
 pub mod sevenzip;
 pub use sevenzip::{SevenZipComparison, SevenZipRequest, SevenZipResult};

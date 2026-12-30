@@ -523,6 +523,63 @@ impl OperatorArtifactContract {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum OperatorStateFileRoot {
+    LocalAppData,
+    RoamingAppData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorStateFileScope {
+    pub root: OperatorStateFileRoot,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorStateScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filesystem: Option<OperatorStateFileScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_software_subtree: Option<String>,
+}
+
+impl OperatorStateScope {
+    pub fn valid(&self) -> bool {
+        (self.filesystem.is_some() || self.registry_software_subtree.is_some())
+            && self
+                .filesystem
+                .as_ref()
+                .is_none_or(|scope| valid_operator_state_relative_path(&scope.relative_path))
+            && self
+                .registry_software_subtree
+                .as_deref()
+                .is_none_or(valid_operator_state_relative_path)
+    }
+}
+
+/// A reviewed non-root subtree relative to the dedicated user's fixed anchor.
+/// This is not an arbitrary path, hive, view, or host access grant.
+pub fn valid_operator_state_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 240
+        && path.is_ascii()
+        && !path.contains('/')
+        && path.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        && is_safe_relative_path(path)
+        && path.split('\\').all(|segment| {
+            let stem = segment
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(' ');
+            !segment.starts_with(' ')
+                && !is_reserved_windows_name(stem)
+                && !matches!(stem.to_ascii_uppercase().as_str(), "CONIN$" | "CONOUT$")
+        })
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(
     tag = "type",
@@ -556,6 +613,9 @@ pub enum ScenarioStep {
     },
     WaitForUserClose {
         timeout_seconds: u32,
+    },
+    ObserveOperatorState {
+        scope: OperatorStateScope,
     },
     VerifyOperatorArtifact {
         contract: OperatorArtifactContract,
@@ -1734,6 +1794,24 @@ fn validate_scenario_steps(
                     );
                 }
             }
+            ScenarioStep::ObserveOperatorState { scope } => {
+                if !matches!(
+                    application,
+                    ApplicationSource::PortableDirectory(_) | ApplicationSource::Exe(_)
+                ) || !scope.valid()
+                    || !matches!(
+                        step_index.checked_sub(1).and_then(|i| steps.get(i)),
+                        Some(ScenarioStep::WaitForUserClose { .. })
+                    )
+                {
+                    issue(
+                        issues,
+                        &path,
+                        "invalidOperatorState",
+                        "state observation requires a reviewed relative user subtree after the operator wait",
+                    );
+                }
+            }
             ScenarioStep::VerifyOperatorArtifact { contract } => {
                 if !matches!(
                     application,
@@ -1743,7 +1821,10 @@ fn validate_scenario_steps(
                 ) || !contract.valid()
                     || !matches!(
                         step_index.checked_sub(1).and_then(|i| steps.get(i)),
-                        Some(ScenarioStep::WaitForUserClose { .. })
+                        Some(
+                            ScenarioStep::WaitForUserClose { .. }
+                                | ScenarioStep::ObserveOperatorState { .. }
+                        )
                     )
                 {
                     issue(

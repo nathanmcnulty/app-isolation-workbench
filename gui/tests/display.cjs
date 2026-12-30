@@ -155,3 +155,29 @@ test("sampled owned-job evidence keeps bounded attempts, gaps and latest lifetim
     assert.deepEqual(unavailable.members,[]);
   }
 });
+
+test("optional state summary reports only measured scopes and suppresses incomplete changes",()=>{
+  const {operatorStateSummary,retainedOperatorStateSummary}=require("../ui/display.js");
+  const scope={filesystem:{root:"localAppData",relativePath:"Vendor\\Tool"},registrySoftwareSubtree:"Vendor\\Tool"};
+  const before={filesystem:{rootPresent:false,snapshot:{entries:[],issues:[]}},registry:{keys:[],values:[],absentRoots:[{root:"userApplication",view:"registry64"},{root:"userApplication",view:"registry32"}],issues:[]}};
+  const after={filesystem:{rootPresent:true,snapshot:{entries:[{path:"settings.json"}],issues:[]}},registry:{keys:[],values:[],absentRoots:[],issues:[{root:"userApplication",view:"registry32",reason:"limitExceeded"}]}};
+  const changes={filesystem:{incompleteRoots:[],diffs:[{kind:"added",before:null,after:{path:"settings.json",sha256:"a".repeat(64)}}]},
+    registry:{incompleteScopes:[{root:"userApplication",view:"registry32"}],keyChanges:[{kind:"added",entry:{view:"registry64",path:"Preferences"}}],
+      valueChanges:[{kind:"modified",after:{view:"registry64",path:"Preferences",name:"Theme",sha256:"b".repeat(64)}}]}};
+  const read=operatorStateSummary(scope,{scope,before,after},changes);
+  assert.equal(read.length,3);
+  assert.match(read[0].summary,/Before: absent. After: present. 1 added, 0 removed, 0 changed file/);
+  assert.deepEqual(read[0].details,[{kind:"added",name:"settings.json"}]);
+  assert.match(read[1].summary,/1 added, 0 removed, 0 changed keys/);
+  assert.equal(read[1].details[1].name,"Value: Preferences : Theme");
+  assert.match(read[2].summary,/incomplete or not measured/);
+  assert.deepEqual(read[2].details,[]);
+  const unavailable=operatorStateSummary(scope,{scope,before,after:null},null);
+  assert.ok(unavailable.every(item=>/not recorded|not measured/.test(item.summary) && item.details.length===0));
+  assert.equal(operatorStateSummary(null,null,null),null);
+  const report={schemaVersion:"aiw.dev/wsb-portable-operator-session-report/v6",runId:"sample",requestedStateScope:scope,observation:{state:{scope,before,after}},stateChanges:changes};
+  assert.deepEqual(retainedOperatorStateSummary(JSON.stringify(report),"sample"),read);
+  assert.equal(retainedOperatorStateSummary(JSON.stringify(report),"not sample"),null);
+  assert.equal(retainedOperatorStateSummary(JSON.stringify({...report,schemaVersion:"unknown"}),"sample"),null);
+  assert.doesNotMatch(JSON.stringify(read),/sha256|aaaaaa|bbbbbb/);
+});

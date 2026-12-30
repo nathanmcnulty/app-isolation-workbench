@@ -1,6 +1,7 @@
-//! Read-only filesystem evidence for the fixed Notepad++ guest profile.
+//! Bounded read-only filesystem evidence for reviewed guest profile scopes.
 //!
-//! The public entry point has no caller-controlled path.  Every directory and
+//! Callers resolve typed scopes below the independently measured user profile.
+//! Historical fixed-profile wrappers retain their original scope. Every directory and
 //! file is opened relative to a retained parent handle with write and delete
 //! sharing excluded, and reparse points are recorded as incomplete evidence
 //! rather than traversed.
@@ -25,8 +26,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::exact_dispose::{
-    basic_info, file_size, filesystem_capture_directory_entries, hash_file, stable_id,
-    standard_info,
+    basic_info, file_size, filesystem_capture_directory_entries, hash_file,
+    reject_case_sensitive_directory, stable_id, standard_info,
 };
 use crate::workspace::raw_handle;
 
@@ -101,6 +102,9 @@ struct CaptureLimits {
     maximum_files: usize,
     maximum_total_bytes: u64,
     maximum_file_bytes: u64,
+    maximum_path_bytes: usize,
+    maximum_nodes: usize,
+    strict_operator_scope: bool,
     timeout: Duration,
 }
 
@@ -108,7 +112,20 @@ const FIXED_LIMITS: CaptureLimits = CaptureLimits {
     maximum_files: MAXIMUM_FILES,
     maximum_total_bytes: MAXIMUM_TOTAL_BYTES,
     maximum_file_bytes: MAXIMUM_FILE_BYTES,
+    maximum_path_bytes: MAXIMUM_RELATIVE_PATH_BYTES,
+    maximum_nodes: usize::MAX,
+    strict_operator_scope: false,
     timeout: SNAPSHOT_TIMEOUT,
+};
+
+const OPERATOR_LIMITS: CaptureLimits = CaptureLimits {
+    maximum_files: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_FILES,
+    maximum_total_bytes: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_TOTAL_FILE_BYTES,
+    maximum_file_bytes: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_FILE_BYTES,
+    maximum_path_bytes: aiw_provider_wsb::operator_state::OPERATOR_STATE_MAX_METADATA_PATH,
+    maximum_nodes: 256,
+    strict_operator_scope: true,
+    timeout: Duration::from_secs(10),
 };
 
 struct CaptureState {
@@ -117,6 +134,7 @@ struct CaptureState {
     entries: Vec<ApplicationFileEntry>,
     issues: BTreeSet<(ApplicationFileRoot, FilesystemCaptureIssueReason)>,
     total_bytes: u64,
+    visited_nodes: usize,
 }
 
 impl CaptureState {
@@ -127,6 +145,7 @@ impl CaptureState {
             entries: Vec::new(),
             issues: BTreeSet::new(),
             total_bytes: 0,
+            visited_nodes: 0,
         }
     }
 
@@ -138,7 +157,7 @@ impl CaptureState {
         self.started.elapsed() > self.limits.timeout
     }
 
-    fn finish(mut self) -> ApplicationFilesystemSnapshot {
+    fn finish(mut self, roots: &[ApplicationFileRoot]) -> ApplicationFilesystemSnapshot {
         self.entries.sort_by(|left, right| {
             (left.root, left.path.to_ascii_lowercase())
                 .cmp(&(right.root, right.path.to_ascii_lowercase()))
@@ -160,8 +179,9 @@ impl CaptureState {
             // all-incomplete snapshot preserves the fail-closed meaning.
             ApplicationFilesystemSnapshot {
                 entries: Vec::new(),
-                issues: FIXED_ROOTS
-                    .into_iter()
+                issues: roots
+                    .iter()
+                    .copied()
                     .map(|root| FilesystemCaptureIssue {
                         root,
                         reason: FilesystemCaptureIssueReason::Unreadable,
@@ -286,7 +306,83 @@ fn snapshot_roots_with(
             state.incomplete(*root, FilesystemCaptureIssueReason::LimitExceeded);
         }
     }
-    state.finish()
+    state.finish(&FIXED_ROOTS)
+}
+
+/// Observe exactly the ordinary profile directory named in the reviewed
+/// operator scope (including in a restricted run). This is not a discovery of
+/// AppContainer redirection or all application files. The user context comes
+/// from the measured standard-user session, not from environment strings or
+/// an application-controlled path. Never capture a hard-linked file in this
+/// generic scope.
+pub(crate) fn snapshot_operator_files(
+    scope: &aiw_schema::OperatorStateFileScope,
+    context: &aiw_provider_wsb::StandardUserRuntimeContext,
+) -> aiw_provider_wsb::OperatorFilesystemObservation {
+    let root = aiw_provider_wsb::operator_state::file_root(scope.root);
+    let base = match root {
+        ApplicationFileRoot::RoamingAppData => &context.roaming_app_data,
+        ApplicationFileRoot::LocalAppData => &context.local_app_data,
+        ApplicationFileRoot::Installation => {
+            unreachable!("operator file root enum is profile-only")
+        }
+    };
+    let path = if context.validate().is_ok()
+        && aiw_schema::valid_operator_state_relative_path(&scope.relative_path)
+    {
+        Ok(Path::new(base).join(&scope.relative_path))
+    } else {
+        Err(())
+    };
+    snapshot_operator_root(
+        root,
+        path.as_deref().map_err(|_| ()),
+        open_reviewed_operator_root,
+    )
+}
+
+pub(crate) fn unavailable_operator_files(
+    scope: &aiw_schema::OperatorStateFileScope,
+) -> aiw_provider_wsb::OperatorFilesystemObservation {
+    snapshot_operator_root(
+        aiw_provider_wsb::operator_state::file_root(scope.root),
+        Err(()),
+        open_reviewed_operator_root,
+    )
+}
+
+fn snapshot_operator_root(
+    root: ApplicationFileRoot,
+    path: Result<&Path, ()>,
+    open: fn(&Path) -> Result<Option<File>, FilesystemCaptureIssueReason>,
+) -> aiw_provider_wsb::OperatorFilesystemObservation {
+    let mut state = CaptureState::new(OPERATOR_LIMITS);
+    let present = match path
+        .map_err(|_| FilesystemCaptureIssueReason::Unreadable)
+        .and_then(open)
+    {
+        Ok(Some(directory)) => {
+            capture_directory(root, &directory, "", 0, &mut state);
+            Some(true)
+        }
+        Ok(None) => Some(false),
+        Err(reason) => {
+            state.incomplete(root, reason);
+            None
+        }
+    };
+    if state.expired() {
+        state.incomplete(root, FilesystemCaptureIssueReason::LimitExceeded);
+    }
+    let snapshot = state.finish(&[root]);
+    aiw_provider_wsb::OperatorFilesystemObservation {
+        root_present: if present == Some(false) && !snapshot.issues.is_empty() {
+            None
+        } else {
+            present
+        },
+        snapshot,
+    }
 }
 
 #[cfg(test)]
@@ -312,6 +408,17 @@ fn open_fixture_root(path: &Path) -> Result<Option<File>, FilesystemCaptureIssue
 }
 
 fn open_root(path: &Path) -> Result<Option<File>, FilesystemCaptureIssueReason> {
+    open_root_with_policy(path, false)
+}
+
+fn open_reviewed_operator_root(path: &Path) -> Result<Option<File>, FilesystemCaptureIssueReason> {
+    open_root_with_policy(path, true)
+}
+
+fn open_root_with_policy(
+    path: &Path,
+    require_canonical: bool,
+) -> Result<Option<File>, FilesystemCaptureIssueReason> {
     if !safe_guest_absolute_path(path) {
         return Err(FilesystemCaptureIssueReason::Unreadable);
     }
@@ -331,10 +438,16 @@ fn open_root(path: &Path) -> Result<Option<File>, FilesystemCaptureIssueReason> 
     if root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(FilesystemCaptureIssueReason::Unreadable);
     }
+    if require_canonical {
+        reject_case_sensitive_directory(&directory)
+            .map_err(|_| FilesystemCaptureIssueReason::Unreadable)?;
+    }
     let value = path
         .to_str()
         .ok_or(FilesystemCaptureIssueReason::Unreadable)?;
+    let mut expected = PathBuf::from(r"C:\");
     for component in value.split('\\').skip(1) {
+        expected.push(component);
         directory = match open_child(&directory, component, true) {
             Ok(child) => child,
             Err(OpenChildError::NotFound) => return Ok(None),
@@ -346,6 +459,18 @@ fn open_root(path: &Path) -> Result<Option<File>, FilesystemCaptureIssueReason> 
         }
         if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
             return Err(FilesystemCaptureIssueReason::Unreadable);
+        }
+        // A reviewed lexical component must name its actual held long path,
+        // not a short-name alias. Check before opening the next descendant.
+        // Historical fixed-profile behavior remains unchanged.
+        if require_canonical {
+            reject_case_sensitive_directory(&directory)
+                .map_err(|_| FilesystemCaptureIssueReason::Unreadable)?;
+            let actual = crate::workspace::final_path(&directory)
+                .map_err(|_| FilesystemCaptureIssueReason::Unreadable)?;
+            if !crate::workspace::same_path(actual, &expected) {
+                return Err(FilesystemCaptureIssueReason::Unreadable);
+            }
         }
     }
     Ok(Some(directory))
@@ -360,6 +485,10 @@ fn capture_directory(
 ) {
     if state.expired() {
         state.incomplete(root, FilesystemCaptureIssueReason::LimitExceeded);
+        return;
+    }
+    if state.limits.strict_operator_scope && reject_case_sensitive_directory(directory).is_err() {
+        state.incomplete(root, FilesystemCaptureIssueReason::Unreadable);
         return;
     }
     let entries = match filesystem_capture_directory_entries(directory) {
@@ -381,7 +510,16 @@ fn capture_directory(
             state.incomplete(root, FilesystemCaptureIssueReason::LimitExceeded);
             return;
         }
-        if !safe_leaf(&entry.name) || !names.insert(entry.name.to_ascii_lowercase()) {
+        if state.visited_nodes >= state.limits.maximum_nodes {
+            state.incomplete(root, FilesystemCaptureIssueReason::LimitExceeded);
+            return;
+        }
+        state.visited_nodes = state.visited_nodes.saturating_add(1);
+        if !safe_leaf(&entry.name)
+            || (state.limits.strict_operator_scope
+                && !entry.name.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+            || !names.insert(entry.name.to_ascii_lowercase())
+        {
             state.incomplete(root, FilesystemCaptureIssueReason::Unreadable);
             continue;
         }
@@ -394,7 +532,7 @@ fn capture_directory(
         } else {
             format!("{relative}/{}", entry.name)
         };
-        if path.len() > MAXIMUM_RELATIVE_PATH_BYTES {
+        if path.len() > state.limits.maximum_path_bytes {
             state.incomplete(root, FilesystemCaptureIssueReason::LimitExceeded);
             continue;
         }
@@ -468,6 +606,10 @@ fn capture_file(
             return;
         }
     };
+    if state.limits.strict_operator_scope && before_standard.NumberOfLinks != 1 {
+        state.incomplete(root, FilesystemCaptureIssueReason::Unreadable);
+        return;
+    }
     let size_bytes = match file_size(file) {
         Ok(size) => size,
         Err(_) => {
@@ -675,6 +817,146 @@ mod tests {
     }
 
     #[test]
+    fn operator_files_observe_absent_present_and_exact_metadata_changes() {
+        let fixture = fixture_root("operator-state");
+        std::fs::create_dir(&fixture).unwrap();
+        let subtree = fixture.join("reviewed");
+        let root = ApplicationFileRoot::LocalAppData;
+        let before = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(before.root_present, Some(false));
+        assert!(before.snapshot.entries.is_empty() && before.snapshot.issues.is_empty());
+
+        std::fs::create_dir(&subtree).unwrap();
+        std::fs::write(subtree.join("settings.txt"), b"synthetic state").unwrap();
+        let after = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(after.root_present, Some(true));
+        assert_eq!(after.snapshot.entries.len(), 1);
+        let entry = &after.snapshot.entries[0];
+        assert_eq!(entry.path, "settings.txt");
+        assert_eq!(entry.root, root);
+        assert_eq!(entry.size_bytes, 15);
+        assert!(after.snapshot.issues.is_empty());
+        assert_eq!(
+            entry.sha256,
+            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"synthetic state"))
+        );
+        std::fs::write(subtree.join("settings.txt"), b"changed").unwrap();
+        let changed = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(changed.root_present, Some(true));
+        assert_eq!(changed.snapshot.entries.len(), 1);
+        assert_ne!(changed.snapshot.entries[0].sha256, entry.sha256);
+        std::fs::remove_file(subtree.join("settings.txt")).unwrap();
+        let empty = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(empty.root_present, Some(true));
+        assert!(empty.snapshot.entries.is_empty() && empty.snapshot.issues.is_empty());
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn operator_files_refuse_hardlinks_and_capture_limits_without_reading_outside_scope() {
+        let fixture = fixture_root("operator-state-links");
+        let subtree = fixture.join("reviewed");
+        std::fs::create_dir_all(&subtree).unwrap();
+        let outside = fixture.join("outside.txt");
+        std::fs::write(&outside, b"outside fixture").unwrap();
+        std::fs::hard_link(&outside, subtree.join("alias.txt")).unwrap();
+        let root = ApplicationFileRoot::RoamingAppData;
+        let partial = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(partial.root_present, Some(true));
+        assert!(partial.snapshot.entries.is_empty());
+        assert_eq!(
+            partial.snapshot.issues,
+            vec![FilesystemCaptureIssue {
+                root,
+                reason: FilesystemCaptureIssueReason::Unreadable
+            }]
+        );
+        std::fs::remove_file(subtree.join("alias.txt")).unwrap();
+
+        for index in 0..=OPERATOR_LIMITS.maximum_files {
+            std::fs::write(subtree.join(format!("file-{index:03}.txt")), b"in scope").unwrap();
+        }
+        let bounded = snapshot_operator_root(root, Ok(&subtree), open_fixture_root);
+        assert_eq!(bounded.root_present, Some(true));
+        assert_eq!(
+            bounded.snapshot.entries.len(),
+            OPERATOR_LIMITS.maximum_files
+        );
+        assert!(
+            bounded
+                .snapshot
+                .issues
+                .iter()
+                .any(|issue| issue.root == root
+                    && issue.reason == FilesystemCaptureIssueReason::LimitExceeded)
+        );
+        let unknown = snapshot_operator_root(root, Err(()), open_fixture_root);
+        assert_eq!(unknown.root_present, None);
+        assert!(unknown.snapshot.entries.is_empty());
+        assert_eq!(unknown.snapshot.issues.len(), 1);
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn reviewed_operator_root_refuses_a_real_intermediate_junction() {
+        let fixture = fixture_root("operator-state-junction");
+        std::fs::create_dir(&fixture).unwrap();
+        let canonical = std::fs::canonicalize(&fixture).unwrap();
+        let canonical = PathBuf::from(
+            canonical
+                .to_str()
+                .unwrap()
+                .strip_prefix(r"\\?\")
+                .unwrap_or(canonical.to_str().unwrap()),
+        );
+        let ordinary = canonical.join("ordinary");
+        let outside = canonical.join("outside");
+        std::fs::create_dir(&ordinary).unwrap();
+        std::fs::create_dir_all(outside.join("interior")).unwrap();
+        std::fs::write(
+            outside.join("interior").join("secret.txt"),
+            b"synthetic outside",
+        )
+        .unwrap();
+        std::fs::write(ordinary.join("state.txt"), b"synthetic inside").unwrap();
+        let root = ApplicationFileRoot::LocalAppData;
+        let ordinary_state =
+            snapshot_operator_root(root, Ok(&ordinary), open_reviewed_operator_root);
+        assert_eq!(ordinary_state.root_present, Some(true));
+        assert_eq!(ordinary_state.snapshot.entries.len(), 1);
+        assert!(ordinary_state.snapshot.issues.is_empty());
+
+        let junction = canonical.join("redirect");
+        let output = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let redirected = snapshot_operator_root(
+            root,
+            Ok(&junction.join("interior")),
+            open_reviewed_operator_root,
+        );
+        std::fs::remove_dir(&junction).unwrap();
+        assert_eq!(redirected.root_present, None);
+        assert!(redirected.snapshot.entries.is_empty());
+        assert_eq!(
+            redirected.snapshot.issues,
+            vec![FilesystemCaptureIssue {
+                root,
+                reason: FilesystemCaptureIssueReason::ReparsePoint
+            }]
+        );
+        assert_eq!(
+            std::fs::read(outside.join("interior").join("secret.txt")).unwrap(),
+            b"synthetic outside"
+        );
+        std::fs::remove_dir_all(&fixture).unwrap();
+    }
+
+    #[test]
     fn treats_unrepresentable_names_as_incomplete_evidence() {
         let root = fixture_root("non-ascii");
         std::fs::create_dir_all(&root).expect("fixture directory should exist");
@@ -702,7 +984,7 @@ mod tests {
                 maximum_files: 1,
                 maximum_total_bytes: 1024,
                 maximum_file_bytes: 1,
-                timeout: SNAPSHOT_TIMEOUT,
+                ..FIXED_LIMITS
             },
         );
         assert!(snapshot.entries.is_empty());

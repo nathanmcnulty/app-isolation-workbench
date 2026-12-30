@@ -2577,8 +2577,8 @@ fn build_execution_context(
     if request.bambu.is_some() {
         add_bambu_artifact_expectation(&mut completion);
     }
-    if request.portable_operator_session.is_some() {
-        portable_operator_report::configure_completion(&mut completion);
+    if let Some(operator) = &request.portable_operator_session {
+        portable_operator_report::configure_completion(&mut completion, &operator.compiled);
     }
     if request.exe_install_capture.is_some() {
         exe_install_capture_report::configure_completion(&mut completion);
@@ -3576,6 +3576,12 @@ fn ensure_approval(
                 })
                 .count()
                 != 1
+            || plan
+                .trust_deltas
+                .iter()
+                .filter(|v| v.as_str() == aiw_orchestrator::PORTABLE_OPERATOR_STATE_TRUST_DELTA)
+                .count()
+                != usize::from(operator.compiled.state_scope.is_some())
             || intake_receipt_sha256 != &operator.intake_receipt_sha256
             || source_manifest_sha256 != &operator.compiled.portable_manifest_sha256
             || session_sha256

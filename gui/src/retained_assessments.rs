@@ -456,7 +456,8 @@ fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value 
     });
     json!({"runId":report.run_id,"mode":report.requested_mode,"workflowStatus":status,"cleanupVerified":report.recorded_cleanup_verified,"observedDetail":detail,
         "sampledJobMembers":observation.and_then(|o|o.sampled_job_members.as_ref()),
-        "sampledJobRootContext":sampled_job_root_context})
+        "sampledJobRootContext":sampled_job_root_context,
+        "requestedStateScope":report.requested_state_scope,"stateObservation":observation.and_then(|o|o.state.as_ref()),"stateChanges":report.state_changes})
 }
 
 fn assessment_row(report: &GenericApplicationRunReport) -> Value {

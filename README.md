@@ -17,7 +17,7 @@ Users obtain applications from their publishers and keep installers, application
 
 AIW is experimental alpha software with a Windows desktop app and CLI.
 
-- **Assess a Windows installer.** [Start with an MSI in Workbench](docs/APPLICATION-ASSESSMENT.md#start-with-an-msi-in-workbench), choose a known x64 MSI and its intended install scope, then review and approve the plan. A separate **Start** runs the installation. **View install results** reopens verified evidence without rerunning the installer. Current-user assessment checks installation only.
+- **Assess a Windows installer.** [Start with an MSI in Workbench](docs/APPLICATION-ASSESSMENT.md#start-with-an-msi-in-workbench), choose a known x64 MSI and its intended install scope, then review and approve the plan. A separate **Start** runs the installation. **View install results** reopens verified evidence without rerunning the installer. Registration-only is the default for current-user assessment; choose **Capture installed files** to capture a reviewed subtree.
 - **Export a reviewed replay.** A verified machine install with an eligible executable can [export a replay bundle](docs/APPLICATION-ASSESSMENT.md#package-and-replay-a-reviewed-msi) using the original MSI. Choose the built-in open-and-close check or supply your own project. Export does not run the check, and the bundle is not an installable MSIX.
 - **Compare a portable app.** The [application-neutral CLI](docs/APPLICATION-ASSESSMENT.md) takes an administrator-supplied x64 portable application, offline workflow and test inputs. It records bounded process and output evidence, reopens retained reports, and can create data-only replay packages.
 
