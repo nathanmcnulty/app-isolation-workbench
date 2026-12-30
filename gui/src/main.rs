@@ -784,6 +784,45 @@ mod desktop {
         Ok(())
     }
     #[tauri::command]
+    fn prepare_installed_current_user_msi_operator(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        inputs: aiw_desktop::exe_install_capture::InstalledExeOperatorInputs,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "Current-user MSI installed application test".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::msi_capture::run_installed_operator(inputs, &gate)
+        });
+        Ok(())
+    }
+    #[tauri::command]
+    async fn load_installed_current_user_msi_operator(
+        workspace: PathBuf,
+        run_id: String,
+        project: PathBuf,
+        guest_agent_sha256: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::msi_capture::load_installed_operator(
+                &workspace,
+                &run_id,
+                &project,
+                &guest_agent_sha256,
+            )
+            .map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| {
+            "The desktop could not verify the installed MSI application test.".to_owned()
+        })?
+    }
+    #[tauri::command]
     async fn load_exe_install_capture(
         workspace: PathBuf,
         run_id: String,
@@ -1219,6 +1258,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1268,6 +1308,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1318,6 +1359,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1404,6 +1446,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1434,6 +1477,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1455,6 +1499,7 @@ mod desktop {
                     live_generic_assessment: false,
                     msi_discovery: None,
                     msi_capture: None,
+                    msi_installed_operator: None,
                     exe_install_capture: None,
                     exe_installed_operator: None,
                     assessment_report_run: None,
@@ -1594,6 +1639,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1625,6 +1671,7 @@ mod desktop {
                     live_generic_assessment: false,
                     msi_discovery: None,
                     msi_capture: None,
+                    msi_installed_operator: None,
                     exe_install_capture: None,
                     exe_installed_operator: None,
                     assessment_report_run: None,
@@ -1717,6 +1764,7 @@ mod desktop {
                     live_generic_assessment: false,
                     msi_discovery: None,
                     msi_capture: None,
+                    msi_installed_operator: None,
                     exe_install_capture: None,
                     exe_installed_operator: None,
                     assessment_report_run: None,
@@ -1790,6 +1838,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: Some(run),
@@ -1822,6 +1871,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1854,6 +1904,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1880,6 +1931,7 @@ mod desktop {
                         live_generic_assessment: false,
                         msi_discovery: None,
                         msi_capture: None,
+                        msi_installed_operator: None,
                         exe_install_capture: None,
                         exe_installed_operator: None,
                         assessment_report_run: None,
@@ -1902,7 +1954,7 @@ mod desktop {
                 return Ok((Phase::Completed, ResultView {
                     portable_operator_mode: None,
                     live_generic_assessment: false,
-                    msi_discovery: None, msi_capture: None, exe_install_capture: None, exe_installed_operator: None,
+                    msi_discovery: None, msi_capture: None, msi_installed_operator: None, exe_install_capture: None, exe_installed_operator: None,
                     assessment_report_run: None,
                     outcome: bambu_report_outcome(&report),
                     run_id,
@@ -1919,7 +1971,7 @@ mod desktop {
                 service::report_assessment(Path::new(&workspace), &run_id)?
             };
             let markdown = report.to_markdown();
-            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, msi_capture: None, exe_install_capture: None, exe_installed_operator: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
+            Ok((Phase::Completed, ResultView { portable_operator_mode: None, live_generic_assessment: false, msi_discovery: None, msi_capture: None, msi_installed_operator: None, exe_install_capture: None, exe_installed_operator: None, assessment_report_run: None, outcome: report_outcome(&report), run_id, evidence_root: "Not recorded by this retained-report selection".into(), workspace, summary: "Retained report reverified. Loading did not start or recover Sandbox. Read the verified function and cleanup results below.".into(), can_export_document: export_eligible(&report), report_markdown: markdown }))
         });
         Ok(())
     }
@@ -1960,6 +2012,8 @@ mod desktop {
                 prepare_reviewed_msi_launch,
                 prepare_exe_install_capture,
                 prepare_installed_exe_operator,
+                prepare_installed_current_user_msi_operator,
+                load_installed_current_user_msi_operator,
                 load_exe_install_capture,
                 export_exe_install_capture,
                 prepare_reviewed_msi_capture,

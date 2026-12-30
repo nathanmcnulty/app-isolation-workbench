@@ -13,8 +13,9 @@ mod guest_assessment;
 #[cfg(windows)]
 pub use guest_assessment::{
     bootstrap_system_assessment, execute_assessment, execute_authenticated_assessment,
-    execute_fixed_installed_operator_launcher, execute_fixed_restricted_operator_launcher,
-    execute_portable_operator_session, execution_architecture, publish_assessment_completion,
+    execute_fixed_installed_msi_operator_launcher, execute_fixed_installed_operator_launcher,
+    execute_fixed_restricted_operator_launcher, execute_portable_operator_session,
+    execution_architecture, publish_assessment_completion,
 };
 
 #[cfg(all(windows, feature = "research-sevenzip"))]
@@ -247,6 +248,8 @@ mod guest_filesystem;
 #[cfg(windows)]
 mod guest_exe_install_capture;
 #[cfg(windows)]
+mod guest_installed_operator;
+#[cfg(windows)]
 mod guest_msi_capture;
 #[cfg(windows)]
 pub use guest_exe_install_capture::execute_exe_install_capture;
@@ -256,7 +259,8 @@ mod guest_msi_product;
 pub use guest_msi_capture::{ReviewedMsiCaptureOutcome, execute_reviewed_msi_capture};
 #[cfg(windows)]
 pub use guest_msi_product::{
-    CurrentUserMsiCaptureOutcome, ReviewedMsiNativeOutcome, execute_current_user_msi_capture,
+    CurrentUserMsiCaptureOutcome, CurrentUserMsiInstalledOperatorOutcome, ReviewedMsiNativeOutcome,
+    execute_current_user_msi_capture, execute_current_user_msi_installed_operator,
     execute_generic_msi_install, execute_reviewed_msi_launch,
 };
 #[cfg(windows)]

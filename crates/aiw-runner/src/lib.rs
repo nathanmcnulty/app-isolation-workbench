@@ -138,6 +138,16 @@ pub use exe_install_capture_report::{
 };
 pub use installed_payload::WsbInstalledPayloadSource;
 mod msi_capture;
+mod msi_installed_operator;
+#[cfg(windows)]
+pub use msi_installed_operator::{
+    WsbCurrentUserMsiInstalledOperatorPrepareInput,
+    prepare_verified_current_user_msi_installed_operator,
+    report_windows_sandbox_current_user_msi_installed_operator,
+};
+pub use msi_installed_operator::{
+    WsbCurrentUserMsiInstalledOperatorReport, installed_current_user_msi_operator_project,
+};
 mod msi_document;
 mod operator_artifact;
 #[cfg(windows)]
@@ -1392,7 +1402,11 @@ fn execute_wsb_golden_probe_with_channel(
                 "Portable operator session ended with incomplete or failed observations; exact receipt-bound details are retained."
             }
         } else {
-            "Approved Windows Sandbox lifecycle completed; containment conclusions require host-side process, token, trace, and canary evidence."
+            if request.msi.as_ref().is_some_and(|msi| msi.scenario.is_current_user_installed_operator()) {
+                "Fresh ordinary MSI installed-context test observed exact same-user registration and same-logon installer/application natural exits, visible application window, owned jobs and one verified account cleanup; task success, outside-client service/custom-action behavior, compatibility and isolation are unmeasured."
+            } else {
+                "Approved Windows Sandbox lifecycle completed; containment conclusions require host-side process, token, trace, and canary evidence."
+            }
         },
     )
     .map_err(journal_error)?;
@@ -3689,7 +3703,9 @@ fn ensure_approval(
             {
                 msi.validate(&request.workspace)
                     .map_err(|_| RunnerError::ApprovalBinding)?;
-                if msi.scenario.is_current_user_capture() {
+                if msi.scenario.is_current_user_capture()
+                    || msi.scenario.is_current_user_installed_operator()
+                {
                     let expected = preparation::msi_trust_delta(msi);
                     if plan
                         .trust_deltas
@@ -4043,7 +4059,9 @@ fn completion_expectation(
 
 #[cfg(windows)]
 fn msi_execution_schema(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> &'static str {
-    if scenario.requires_document_transfer() {
+    if scenario.is_current_user_installed_operator() {
+        "aiw.dev/wsb-current-user-msi-installed-operator-execution/v1"
+    } else if scenario.requires_document_transfer() {
         "aiw.dev/wsb-interactive-msi-execution/v0alpha2"
     } else if scenario.interactive_session_seconds.is_some() {
         "aiw.dev/wsb-interactive-msi-execution/v0alpha1"

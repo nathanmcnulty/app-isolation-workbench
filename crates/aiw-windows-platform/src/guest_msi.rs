@@ -1480,7 +1480,9 @@ struct HeldBrokerMember {
     process: OwnedHandle,
 }
 
-fn held_process_identity(process: &OwnedHandle) -> Result<(u32, u64), GuestMsiExecutionError> {
+pub(crate) fn held_process_identity(
+    process: &OwnedHandle,
+) -> Result<(u32, u64), GuestMsiExecutionError> {
     use windows::Win32::{
         Foundation::FILETIME,
         System::Threading::{GetProcessId, GetProcessTimes},

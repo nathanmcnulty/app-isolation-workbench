@@ -102,6 +102,18 @@ pub(crate) fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     }
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
+    if let Some(contract) = &msi.scenario.current_user_installed_operator {
+        return format!(
+            "repeats the exact approved current-user MSI in one fresh ordinary logon inside an offline disposable Windows Sandbox for up to {} seconds; verifies ProductCode {} same-user unmanaged registration (no managed or machine registration), fresh LocalAppData Programs subtree {}, and selected x64 executable {} (SHA-256 {}) from settled capture {}; uses the exact selected installed application in the same ordinary logon for up to {} seconds after an owned visible window, requires natural installer/application exits, empty owned jobs and one verified account/profile cleanup; no elevation, fallback, host install, capture ZIP or automatic export; installer service/custom-action behavior outside the owned client job, task success, dependencies, compatibility and isolation are unmeasured",
+            msi.scenario.install_timeout_seconds,
+            contract.source_product_code,
+            contract.root_relative_path,
+            contract.operator.selected.relative_path,
+            contract.operator.selected.sha256,
+            contract.operator.source_run_id,
+            contract.operator.operator_session_seconds,
+        );
+    }
     if msi.scenario.is_current_user_capture()
         && let Some(root) = msi.scenario.capture_root_relative_path.as_deref()
     {
@@ -356,12 +368,12 @@ impl WsbMsiApplication {
         &self,
         workspace: &WorkspaceBindingEvidence,
     ) -> Result<(), WsbPreparationError> {
-        if self.scenario.is_capture()
+        if (self.scenario.is_capture() || self.scenario.is_current_user_installed_operator())
             && (self.launch_profile.is_some()
                 || self.required_observations.is_some()
                 || self.staged_document.is_some())
         {
-            return Err(WsbPreparationError::Contract("reviewed MSI capture cannot request launch, auxiliary input, profile or observation overrides".into()));
+            return Err(WsbPreparationError::Contract("reviewed MSI subtree operation cannot request auxiliary input, legacy launch profile or observation overrides".into()));
         }
         if self.scenario.is_reviewed_launch()
             && (self.launch_profile.is_some()
@@ -1214,21 +1226,22 @@ pub fn build_wsb_msi_preparation(
     msi: WsbMsiApplication,
 ) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
     msi.validate(workspace)?;
-    let compiled = if msi.scenario.is_capture() {
-        recompile_msi_capture(&msi.scenario, project, run_id)
-    } else if msi.scenario.reviewed_entry_point.is_some() {
-        msi.scenario.recompile_reviewed_launch(project, run_id)
-    } else if let Some(document) = &msi.staged_document {
-        aiw_provider_wsb::compile_notepad_plus_plus_msi_scenario_with_document(
-            project,
-            &msi.scenario.scenario_id,
-            &document.staged_payload.sha256,
-            document.staged_payload.size_bytes,
-        )
-    } else {
-        aiw_provider_wsb::compile_imported_msi_scenario(project, &msi.scenario.scenario_id)
-    }
-    .map_err(|e| WsbPreparationError::Project(e.to_string()))?;
+    let compiled =
+        if msi.scenario.is_capture() || msi.scenario.is_current_user_installed_operator() {
+            recompile_msi_subtree_operation(&msi.scenario, project, run_id)
+        } else if msi.scenario.reviewed_entry_point.is_some() {
+            msi.scenario.recompile_reviewed_launch(project, run_id)
+        } else if let Some(document) = &msi.staged_document {
+            aiw_provider_wsb::compile_notepad_plus_plus_msi_scenario_with_document(
+                project,
+                &msi.scenario.scenario_id,
+                &document.staged_payload.sha256,
+                document.staged_payload.size_bytes,
+            )
+        } else {
+            aiw_provider_wsb::compile_imported_msi_scenario(project, &msi.scenario.scenario_id)
+        }
+        .map_err(|e| WsbPreparationError::Project(e.to_string()))?;
     if compiled != msi.scenario {
         return Err(WsbPreparationError::Project(
             "compiled scenario differs from project".to_owned(),
@@ -1756,11 +1769,23 @@ pub struct WsbMsiCapturePreparationInput<'a> {
     pub capture_root_relative_path: &'a str,
 }
 
-pub(crate) fn recompile_msi_capture(
+pub(crate) fn recompile_msi_subtree_operation(
     scenario: &aiw_provider_wsb::CompiledMsiScenario,
     project: &Project,
     run_id: &str,
 ) -> Result<aiw_provider_wsb::CompiledMsiScenario, aiw_provider_wsb::ScenarioCompileError> {
+    if scenario.is_current_user_installed_operator() {
+        let contract = scenario
+            .current_user_installed_operator
+            .as_ref()
+            .ok_or(aiw_provider_wsb::ScenarioCompileError::InvalidCompiledProfile)?;
+        return aiw_provider_wsb::compile_current_user_msi_installed_operator(
+            project,
+            &scenario.scenario_id,
+            run_id,
+            contract,
+        );
+    }
     if scenario.is_current_user_capture() {
         let root = scenario
             .capture_root_relative_path
@@ -1797,6 +1822,7 @@ pub struct WsbCurrentUserMsiCapturePreparationInput<'a> {
 enum MsiCaptureProfile<'a> {
     ReviewedMachine(&'a str),
     CurrentUser(&'a str),
+    CurrentUserInstalledOperator(&'a aiw_provider_wsb::CurrentUserMsiInstalledOperatorContract),
 }
 
 #[cfg(windows)]
@@ -1918,6 +1944,41 @@ pub fn prepare_windows_sandbox_current_user_msi_capture(
     )
 }
 
+/// Only the retained-capture verifier may call this fresh installed-use profile.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_current_user_msi_installed_operator(
+    run_id: &str,
+    project: &Project,
+    guest_agent_source: &Path,
+    expected_guest_agent_sha256: &str,
+    workspace_parent: &Path,
+    created_at: &str,
+    import_receipt: &aiw_probe::ApplicationFileImportReceipt,
+    scenario_id: &str,
+    contract: &aiw_provider_wsb::CurrentUserMsiInstalledOperatorContract,
+) -> Result<PreparedWsbArtifacts, WsbPreparationError> {
+    prepare_bundle(
+        run_id,
+        project,
+        guest_agent_source,
+        expected_guest_agent_sha256,
+        workspace_parent,
+        run_id,
+        created_at,
+        Some(WsbPreparationApplicationInput::Msi(
+            WsbMsiPreparationInput {
+                import_receipt,
+                scenario_id,
+                reviewed_entry_point: None,
+                document_input: None,
+                launch_profile: None,
+            },
+            Some(MsiCaptureProfile::CurrentUserInstalledOperator(contract)),
+        )),
+    )
+}
+
 #[cfg(windows)]
 pub fn prepare_windows_sandbox_bambu_bundle(
     run_id: &str,
@@ -1975,7 +2036,14 @@ fn prepare_bundle(
     };
     let mut held_application = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input, capture_root)) => {
-            let scenario = if let Some(MsiCaptureProfile::CurrentUser(root)) = capture_root {
+            let scenario = if let Some(MsiCaptureProfile::CurrentUserInstalledOperator(contract)) = capture_root {
+                if input.reviewed_entry_point.is_some() || input.launch_profile.is_some() || input.document_input.is_some() {
+                    return Err(WsbPreparationError::Contract("Current-user installed use accepts no legacy selection, profile or auxiliary options.".into()));
+                }
+                aiw_provider_wsb::compile_current_user_msi_installed_operator(
+                    project, input.scenario_id, run_id, contract,
+                )
+            } else if let Some(MsiCaptureProfile::CurrentUser(root)) = capture_root {
                 if input.reviewed_entry_point.is_some() || input.launch_profile.is_some() || input.document_input.is_some() {
                     return Err(WsbPreparationError::Contract("Current-user capture accepts no discovery selection, launch or auxiliary options.".into()));
                 }
@@ -2581,8 +2649,10 @@ fn open_verified_preparation_with_inspector(
         .msi
         .as_ref()
         .map(|msi| {
-            let compiled = if msi.scenario.is_capture() {
-                recompile_msi_capture(&msi.scenario, project, &receipt.run_id)
+            let compiled = if msi.scenario.is_capture()
+                || msi.scenario.is_current_user_installed_operator()
+            {
+                recompile_msi_subtree_operation(&msi.scenario, project, &receipt.run_id)
             } else if msi.scenario.reviewed_entry_point.is_some() {
                 msi.scenario
                     .recompile_reviewed_launch(project, &receipt.run_id)
@@ -5079,6 +5149,120 @@ pub(crate) mod tests {
         assert!(downgraded.validate().is_err());
         let mut forged = required;
         forged.run_plan = legacy.run_plan;
+        forged.receipt.run_plan_sha256 = forged.run_plan.hash().unwrap();
+        assert!(forged.validate().is_err());
+    }
+
+    #[test]
+    fn current_user_msi_installed_operator_approval_binds_prior_selection_and_task() {
+        use aiw_provider_wsb::{
+            CurrentUserMsiInstalledOperatorContract, InstalledExeCandidate,
+            InstalledExeOperatorContract,
+        };
+        let mut prior_project = msi_project();
+        prior_project.scenarios[0].steps =
+            vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
+                timeout_seconds: 300,
+            }];
+        let id = prior_project.scenarios[0].id.clone();
+        let mut binding = fake_msi_application();
+        binding.scenario = aiw_provider_wsb::compile_current_user_msi_capture(
+            &prior_project,
+            &id,
+            r"Vendor\Product",
+        )
+        .unwrap();
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let old = build_wsb_msi_preparation(
+            "run-one",
+            &prior_project,
+            &readiness(),
+            &workspace(),
+            &guest(),
+            "now",
+            binding.clone(),
+        )
+        .unwrap();
+        assert!(
+            serde_json::to_value(&binding.scenario)
+                .unwrap()
+                .get("currentUserInstalledOperator")
+                .is_none()
+        );
+        let task = "Open the installed program and close it normally.";
+        let project =
+            crate::installed_current_user_msi_operator_project(&prior_project, task).unwrap();
+        let contract = CurrentUserMsiInstalledOperatorContract {
+            root_relative_path: r"Vendor\Product".into(),
+            source_product_code: "{AAA6B4DB-7254-4D4D-AF72-4576195E8824}".into(),
+            source_project_revision_sha256: aiw_orchestrator::project_revision_hash(&prior_project)
+                .unwrap(),
+            source_installer_sha256: binding.scenario.application_sha256.clone(),
+            operator: InstalledExeOperatorContract {
+                source_run_id: "prior-run".into(),
+                source_receipt_sha256: "b".repeat(64),
+                source_evidence_root_hash: "c".repeat(64),
+                source_guest_agent_sha256: "d".repeat(64),
+                selected: InstalledExeCandidate {
+                    relative_path: "control.exe".into(),
+                    sha256: "e".repeat(64),
+                    size_bytes: 1024,
+                    architecture: aiw_schema::ApplicationArchitecture::X64,
+                },
+                task: task.into(),
+                arguments: vec![],
+                window_wait_seconds: 30,
+                operator_session_seconds: 120,
+            },
+        };
+        let compile = |contract: &CurrentUserMsiInstalledOperatorContract| {
+            aiw_provider_wsb::compile_current_user_msi_installed_operator(
+                &project, &id, "run-one", contract,
+            )
+            .unwrap()
+        };
+        binding.scenario = compile(&contract);
+        binding.scenario_sha256 = canonical_hash(&binding.scenario).unwrap();
+        let next = build_wsb_msi_preparation(
+            "run-one",
+            &project,
+            &readiness(),
+            &workspace(),
+            &guest(),
+            "now",
+            binding,
+        )
+        .unwrap();
+        next.validate().unwrap();
+        assert_eq!(next.wsb_plan, old.wsb_plan);
+        assert_ne!(next.run_plan.hash().unwrap(), old.run_plan.hash().unwrap());
+        let scenario = &next.receipt.msi.as_ref().unwrap().scenario;
+        assert!(scenario.is_current_user_installed_operator());
+        assert!(!scenario.is_capture());
+        assert!(!scenario.is_reviewed_launch());
+        assert!(!scenario.is_generic_install_only());
+        assert!(crate::installed_current_user_msi_operator_project(&project, task).is_err());
+        assert!(next.run_plan.trust_deltas.iter().any(
+            |delta| delta.contains("same ordinary logon")
+                && delta.contains("control.exe")
+                && delta.contains(&contract.source_product_code)
+        ));
+        for change in 0..3 {
+            let mut changed = contract.clone();
+            // Each tampered contract must require a separate approval.
+            match change {
+                0 => changed.operator.source_receipt_sha256 = "f".repeat(64),
+                1 => changed.root_relative_path = "Other".into(),
+                _ => changed.operator.selected.sha256 = "f".repeat(64),
+            }
+            let mut forged = next.clone();
+            let msi = forged.receipt.msi.as_mut().unwrap();
+            msi.scenario = compile(&changed);
+            msi.scenario_sha256 = canonical_hash(&msi.scenario).unwrap();
+            assert!(forged.validate().is_err());
+        }
+        let mut forged = next;
+        forged.run_plan.trust_deltas = old.run_plan.trust_deltas;
         forged.receipt.run_plan_sha256 = forged.run_plan.hash().unwrap();
         assert!(forged.validate().is_err());
     }

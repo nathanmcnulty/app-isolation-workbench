@@ -91,6 +91,8 @@ pub struct CompiledMsiScenario {
     pub reviewed_entry_point: Option<crate::MsiReviewedEntryPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_root_relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_user_installed_operator: Option<crate::CurrentUserMsiInstalledOperatorContract>,
 }
 
 /// The only caller supplied value admitted by the interactive transfer
@@ -180,6 +182,10 @@ const CURRENT_USER_MSI_CAPTURE_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-capture/v0alpha1";
 const CURRENT_USER_MSI_CAPTURE_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha20";
+const CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE: &str =
+    "aiw.dev/windows-sandbox/msi-current-user-installed-operator/v0alpha1";
+pub const CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha21";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
 const MAX_LEGACY_MSI_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_GENERIC_MSI_BYTES: u64 = 512 * 1024 * 1024;
@@ -284,6 +290,41 @@ pub fn compile_current_user_msi_capture(
     operation.profile = CURRENT_USER_MSI_CAPTURE_PROFILE.into();
     operation.schema_version = CURRENT_USER_MSI_CAPTURE_VERSION.into();
     operation.capture_root_relative_path = Some(root_relative_path.into());
+    operation.validate()?;
+    Ok(operation)
+}
+/// Repeat a verified current-user MSI installation and then use its exact
+/// previously measured selected executable under the same ordinary account.
+/// The runner independently reopens the prior capture before approval.
+pub fn compile_current_user_msi_installed_operator(
+    project: &Project,
+    scenario_id: &str,
+    run_id: &str,
+    contract: &crate::CurrentUserMsiInstalledOperatorContract,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    let scenario = project
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.id == scenario_id)
+        .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    let [
+        ScenarioStep::InstallMsiForCurrentUser { timeout_seconds },
+        ScenarioStep::OperatorCheckpoint { prompt },
+    ] = scenario.steps.as_slice()
+    else {
+        return Err(ScenarioCompileError::UnsupportedScenario);
+    };
+    if prompt != &contract.operator.task
+        || !valid_id(run_id)
+        || run_id == contract.operator.source_run_id
+    {
+        return Err(ScenarioCompileError::UnsupportedScenario);
+    }
+    let mut operation = generic_msi_operation(project, scenario_id, *timeout_seconds, true)?;
+    operation.profile = CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE.into();
+    operation.schema_version = CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION.into();
+    operation.install_arguments = current_user_msi_arguments();
+    operation.current_user_installed_operator = Some(contract.clone());
     operation.validate()?;
     Ok(operation)
 }
@@ -484,6 +525,7 @@ fn generic_msi_operation(
         operator_artifact: None,
         reviewed_entry_point: None,
         capture_root_relative_path: None,
+        current_user_installed_operator: None,
     })
 }
 
@@ -520,7 +562,10 @@ impl CompiledMsiScenario {
     }
 
     pub fn uses_generic_installer(&self) -> bool {
-        self.is_generic_install_only() || self.is_reviewed_launch() || self.is_capture()
+        self.is_generic_install_only()
+            || self.is_reviewed_launch()
+            || self.is_capture()
+            || self.is_current_user_installed_operator()
     }
 
     /// Installer extent limit for this compiled operation.
@@ -544,8 +589,14 @@ impl CompiledMsiScenario {
         self.is_reviewed_capture() || self.is_current_user_capture()
     }
 
+    pub fn is_current_user_installed_operator(&self) -> bool {
+        self.profile == CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE
+    }
+
     pub fn uses_current_user_install(&self) -> bool {
-        self.is_current_user_msi() || self.is_current_user_capture()
+        self.is_current_user_msi()
+            || self.is_current_user_capture()
+            || self.is_current_user_installed_operator()
     }
     pub fn is_reviewed_launch(&self) -> bool {
         self.profile == REVIEWED_MSI_LAUNCH_PROFILE
@@ -688,6 +739,27 @@ impl CompiledMsiScenario {
     /// Validates the fixed profile constants and the copied source binding.
     pub fn validate(&self) -> Result<(), ScenarioCompileError> {
         if self.operator_artifact.is_some() && !self.is_reviewed_operator_artifact() {
+            return Err(ScenarioCompileError::InvalidCompiledProfile);
+        }
+        if self.is_current_user_installed_operator() {
+            let contract = self
+                .current_user_installed_operator
+                .as_ref()
+                .ok_or(ScenarioCompileError::InvalidCompiledProfile)?;
+            if self.schema_version != CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+                || self.reviewed_entry_point.is_some()
+                || self.capture_root_relative_path.is_some()
+                || !contract.valid_for_installer(&self.application_sha256)
+            {
+                return Err(ScenarioCompileError::InvalidCompiledProfile);
+            }
+            let mut install = self.clone();
+            install.schema_version = CURRENT_USER_MSI_SCENARIO_VERSION.into();
+            install.profile = CURRENT_USER_MSI_INSTALL_PROFILE.into();
+            install.current_user_installed_operator = None;
+            return install.validate_generic_install();
+        }
+        if self.current_user_installed_operator.is_some() {
             return Err(ScenarioCompileError::InvalidCompiledProfile);
         }
         if self.is_current_user_capture() {
@@ -1108,6 +1180,7 @@ pub fn compile_notepad_plus_plus_msi_scenario(
         operator_artifact: None,
         reviewed_entry_point: None,
         capture_root_relative_path: None,
+        current_user_installed_operator: None,
     };
     if interactive_seconds.is_some() {
         compiled.schema_version = "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha7".into();
@@ -1731,6 +1804,230 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn current_user_msi_installed_operator_binds_prior_capture_same_logon_and_receipt() {
+        use crate::{
+            CurrentUserMsiInstalledOperatorContract, CurrentUserMsiInstalledOperatorObservation,
+            InstalledExeOperatorContract, InstalledExeOperatorObservation,
+            assessment_observation::AssessmentAccountCleanup,
+            operator_execution::OperatorProcessObservation,
+        };
+        let mut project = project();
+        project.scenarios[0].steps = vec![ScenarioStep::InstallMsiForCurrentUser {
+            timeout_seconds: 300,
+        }];
+        let prior = compile_current_user_msi_capture(&project, "first-run", "Vendor").unwrap();
+        let discovery = current_user_discovery_fixture();
+        let contract = CurrentUserMsiInstalledOperatorContract {
+            root_relative_path: "Vendor".into(),
+            source_product_code: discovery.product_code.clone(),
+            source_project_revision_sha256: "b".repeat(64),
+            source_installer_sha256: prior.application_sha256.clone(),
+            operator: InstalledExeOperatorContract {
+                source_run_id: "prior".into(),
+                source_receipt_sha256: "c".repeat(64),
+                source_evidence_root_hash: "d".repeat(64),
+                source_guest_agent_sha256: "e".repeat(64),
+                selected: crate::InstalledExeCandidate {
+                    relative_path: "bin/tool.exe".into(),
+                    sha256: "f".repeat(64),
+                    size_bytes: 512,
+                    architecture: ApplicationArchitecture::X64,
+                },
+                task: "Use and naturally close the app".into(),
+                arguments: vec!["--literal".into()],
+                window_wait_seconds: 30,
+                operator_session_seconds: 120,
+            },
+        };
+        project.scenarios[0]
+            .steps
+            .push(ScenarioStep::OperatorCheckpoint {
+                prompt: contract.operator.task.clone(),
+            });
+        assert!(aiw_schema::validate_project_for_planning(&project).is_empty());
+        let mut extra_step = project.clone();
+        extra_step.scenarios[0].steps.push(ScenarioStep::Uninstall);
+        assert!(!aiw_schema::validate_project_for_planning(&extra_step).is_empty());
+        assert!(
+            compile_current_user_msi_installed_operator(
+                &extra_step,
+                "first-run",
+                "fresh",
+                &contract,
+            )
+            .is_err()
+        );
+        let compiled =
+            compile_current_user_msi_installed_operator(&project, "first-run", "fresh", &contract)
+                .unwrap();
+        assert_eq!(
+            compiled.schema_version,
+            CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+        );
+        assert!(
+            compiled.is_current_user_installed_operator()
+                && compiled.uses_current_user_install()
+                && compiled.uses_generic_installer()
+        );
+        assert!(
+            !compiled.is_capture()
+                && !compiled.is_generic_install_only()
+                && !compiled.is_reviewed_launch()
+        );
+        assert_eq!(compiled.install_arguments, prior.install_arguments);
+        assert!(compiled.launch_path.is_empty() && compiled.capture_root_relative_path.is_none());
+        assert!(
+            serde_json::to_value(&prior)
+                .unwrap()
+                .get("currentUserInstalledOperator")
+                .is_none()
+        );
+        assert_ne!(
+            compiled.canonical_sha256().unwrap(),
+            prior.canonical_sha256().unwrap()
+        );
+        assert!(
+            compile_current_user_msi_installed_operator(&project, "first-run", "prior", &contract)
+                .is_err()
+        );
+        assert!(compile_current_user_msi_capture(&project, "first-run", "Vendor").is_err());
+        let mut wrong = contract.clone();
+        wrong.source_installer_sha256 = "9".repeat(64);
+        assert!(
+            compile_current_user_msi_installed_operator(&project, "first-run", "fresh", &wrong)
+                .is_err()
+        );
+        let mut wrong = contract.clone();
+        wrong.root_relative_path = r"C:\elsewhere".into();
+        assert!(
+            compile_current_user_msi_installed_operator(&project, "first-run", "fresh", &wrong)
+                .is_err()
+        );
+        let mut wrong = prior.clone();
+        wrong.current_user_installed_operator = Some(contract.clone());
+        assert!(wrong.validate().is_err());
+        let bind = |run, operation| {
+            crate::ImportedMsiGuestRequest::new(
+                run,
+                "00112233-4455-6677-8899-aabbccddeeff",
+                "b".repeat(64),
+                "a".repeat(64),
+                operation,
+                "a".repeat(64),
+                4096,
+                "d".repeat(64),
+            )
+        };
+        assert!(bind("prior", compiled.clone()).is_err());
+        let request = bind("fresh", compiled).unwrap();
+        let prior_request = bind("prior", prior).unwrap();
+        assert_eq!(
+            request.schema_version,
+            crate::CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+        );
+        let user = discovery.current_user.as_ref().unwrap();
+        let mut app_token = user.installer_token.clone();
+        app_token.process_id = 43;
+        let observation = CurrentUserMsiInstalledOperatorObservation {
+            installer_creation_time_100ns: "12345".into(),
+            installer_authentication_id: "0000000000001234".into(),
+            installer_image_path: crate::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.into(),
+            process_session_id: 1,
+            token_session_id: 1,
+            agent_session_id: 1,
+            agent_user_sid: "S-1-5-21-1-2-3-1001".into(),
+            job_empty: true,
+            root_absent_before: true,
+            candidate_scan_complete: true,
+            operator: InstalledExeOperatorObservation {
+                selected: Some(contract.operator.selected.clone()),
+                authentication_id: Some("0000000000001234".into()),
+                standard_context: None,
+                process: Some(OperatorProcessObservation {
+                    process_id: 43,
+                    creation_time_100ns: "23456".into(),
+                    process_session_id: 1,
+                    token_session_id: 1,
+                    image_sha256: contract.operator.selected.sha256.clone(),
+                    image_size_bytes: contract.operator.selected.size_bytes,
+                    token: app_token,
+                    administrator_group_present: None,
+                    wow64_architecture: None,
+                }),
+                window_observed: true,
+                exit_code: Some(0),
+                job_empty: Some(true),
+                account_cleanup: AssessmentAccountCleanup::default(),
+            },
+            account_cleanup: AssessmentAccountCleanup {
+                environment_destroyed: Some(true),
+                profile_unloaded: Some(true),
+                account_deleted: Some(true),
+                errors: vec![],
+            },
+        };
+        assert!(observation.same_logon_verified(&discovery));
+        assert!(crate::ImportedMsiScenarioResult::discovered(&request, discovery.clone()).is_err());
+        let result = crate::ImportedMsiScenarioResult::current_user_installed_operator(
+            &request,
+            discovery.clone(),
+            observation,
+        )
+        .unwrap();
+        assert_eq!(
+            result.schema_version,
+            crate::CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION
+        );
+        assert!(result.successful() && result.captured_payload.is_none());
+        assert!(result.validate_for_request(&prior_request).is_err());
+        for change in 0..11 {
+            let mut wrong = result.clone();
+            let obs = wrong.current_user_installed_operator.as_mut().unwrap();
+            match change {
+                0 => obs.installer_authentication_id = "0000000000000000".into(),
+                1 => obs.operator.authentication_id = Some("0000000000005678".into()),
+                2 => obs.operator.process.as_mut().unwrap().token_session_id = 2,
+                3 => obs.operator.process.as_mut().unwrap().token.is_elevated = true,
+                4 => obs.account_cleanup.account_deleted = Some(false),
+                5 => obs.operator.account_cleanup.account_deleted = Some(true),
+                6 => obs.job_empty = false,
+                7 => obs.root_absent_before = false,
+                8 => obs.operator.window_observed = false,
+                9 => obs.operator.selected.as_mut().unwrap().sha256 = "0".repeat(64),
+                _ => obs.installer_image_path = r"C:\temp\msiexec.exe".into(),
+            }
+            assert!(
+                wrong.validate_for_request(&request).is_err(),
+                "change {change}"
+            );
+            assert!(!wrong.successful(), "change {change}");
+        }
+        let mut mismatch = result.clone();
+        mismatch.install_discovery.as_mut().unwrap().product_code =
+            "{00000000-0000-0000-0000-000000000001}".into();
+        assert!(mismatch.validate_for_request(&request).is_err());
+        let mut log = aiw_evidence::EvidenceLog::new();
+        log.append(aiw_evidence::EvidenceEvent {
+            observed_utc: "2026-12-31T00:00:00Z".into(),
+            kind: "importedMsiScenario".into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result).unwrap(),
+        })
+        .unwrap();
+        let mut bytes = Vec::new();
+        for record in log.records() {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        let root = log.manifest().unwrap().root_hash;
+        crate::verify_msi_install_discovery(&bytes, &root, &request, &result).unwrap();
+        assert!(
+            crate::verify_msi_install_discovery(&bytes, &"0".repeat(64), &request, &result)
+                .is_err()
+        );
+    }
+
     #[test]
     fn current_user_msi_evidence_rejects_scope_sid_and_candidate_drift() {
         use crate::MsiMachineProductState::Installed;

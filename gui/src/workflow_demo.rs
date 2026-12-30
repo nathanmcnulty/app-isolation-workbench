@@ -157,6 +157,7 @@ fn demonstrate_paired_workflow() {
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,
+            msi_installed_operator: None,
             exe_install_capture: None,
             exe_installed_operator: None,
             assessment_report_run: None,

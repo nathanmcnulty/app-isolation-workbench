@@ -334,6 +334,7 @@ fn operator_result_view(
         live_generic_assessment: false,
         msi_discovery: None,
         msi_capture: None,
+        msi_installed_operator: None,
         exe_install_capture: None,
         exe_installed_operator: None,
         assessment_report_run: None,
@@ -911,6 +912,7 @@ fn run_prepared_msi(
                 outcome,
                 live_generic_assessment: false,
                 msi_capture: None,
+                msi_installed_operator: None,
                 exe_install_capture: None,
                 exe_installed_operator: None,
                 msi_discovery: discovery.map(|verified| crate::MsiDiscoveryLocator {
@@ -1111,6 +1113,7 @@ fn assessment_result(
             live_generic_assessment: true,
             msi_discovery: None,
             msi_capture: None,
+            msi_installed_operator: None,
             exe_install_capture: None,
             exe_installed_operator: None,
             assessment_report_run,
@@ -1964,6 +1967,8 @@ mod tests {
         // Optional completed capture: verify and export only, never Start.
         #[serde(default)]
         retained_capture: Option<NativeRetainedMsiRun>,
+        #[serde(default)]
+        installed_operator: Option<NativeInstalledExeOperator>,
     }
 
     #[derive(serde::Deserialize)]
@@ -1972,6 +1977,8 @@ mod tests {
         workspace: PathBuf,
         run_id: String,
         project: PathBuf,
+        #[serde(default)]
+        guest_agent_sha256: Option<String>,
     }
     /// Real development worker control: verified discovery (fresh or retained)
     /// and a distinct explicitly reviewed fresh capture; no application launch. Ordinary replay
@@ -2127,6 +2134,19 @@ mod tests {
         );
         // Read-only retained reruns deliberately do not start the provider.
         if let Some(retained) = &fixture.retained_capture {
+            if fixture.installed_operator.is_some() {
+                native_current_user_msi_installed_context(
+                    &fixture,
+                    &retained.workspace,
+                    &retained.run_id,
+                    &retained.project,
+                    retained
+                        .guest_agent_sha256
+                        .as_deref()
+                        .unwrap_or(&fixture.guest_agent_sha256),
+                );
+                return;
+            }
             native_capture_to_portable_candidate(
                 &fixture,
                 &retained.workspace,
@@ -2171,6 +2191,16 @@ mod tests {
             .msi_capture
             .as_ref()
             .expect("verified direct current-user capture locator");
+        if fixture.installed_operator.is_some() {
+            native_current_user_msi_installed_context(
+                &fixture,
+                Path::new(&captured.workspace),
+                &captured.run_id,
+                &locator.project,
+                &locator.guest_agent_sha256,
+            );
+            return;
+        }
         native_capture_to_portable_candidate(
             &fixture,
             Path::new(&captured.workspace),
@@ -2178,6 +2208,111 @@ mod tests {
             &locator.project,
             Some(locator),
         );
+    }
+
+    fn native_current_user_msi_installed_context(
+        fixture: &NativeMsiCaptureFixture,
+        workspace: &Path,
+        run_id: &str,
+        project: &Path,
+        prior_pin: &str,
+    ) {
+        let check = fixture.installed_operator.as_ref().unwrap();
+        let prior = crate::msi_capture::load(workspace, run_id, project, prior_pin).unwrap();
+        assert_eq!(prior["reportKind"], "completedCurrentUserCapture");
+        assert_eq!(prior["recordedCleanupVerified"], true);
+        let selected = prior["currentUserCapture"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["relativePath"] == fixture.entry_point)
+            .unwrap();
+        assert_eq!(
+            selected["sha256"],
+            fixture.entry_point_sha256.as_ref().unwrap().as_str()
+        );
+        let prior_receipt = &prior["receiptSha256"];
+        let prior_evidence = &prior["evidenceRootHash"];
+        let mut raw = json!({"workspace":workspace,"runId":run_id,"project":project,"guestAgentSha256":prior_pin,"receiptSha256":prior_receipt,"evidenceRootHash":prior_evidence,"entryPoint":fixture.entry_point,"task":check.task,"arguments":check.arguments,"windowWaitSeconds":check.window_wait_seconds,"operatorSessionSeconds":check.operator_session_seconds,"operator":fixture.operator});
+        if prior_pin != fixture.guest_agent_sha256 {
+            raw["currentGuestAgent"] = json!(fixture.guest_agent);
+            raw["currentGuestAgentSha256"] = json!(fixture.guest_agent_sha256);
+        }
+        let gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        let input =
+            serde_json::from_value::<crate::exe_install_capture::InstalledExeOperatorInputs>(raw)
+                .unwrap();
+        let (phase, result) = crate::msi_capture::run_installed_operator(input, &gate).unwrap();
+        assert!(gate.offered_start.get());
+        assert_eq!(phase, Phase::Completed, "{}", result.report_markdown);
+        assert_eq!(
+            result.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            result.report_markdown
+        );
+        assert!(result.msi_capture.is_none());
+        assert!(result.exe_installed_operator.is_none());
+        let locator = result.msi_installed_operator.as_ref().unwrap();
+        assert_eq!(locator.guest_agent_sha256, fixture.guest_agent_sha256);
+        let reopened = crate::msi_capture::load_installed_operator(
+            Path::new(&result.workspace),
+            &result.run_id,
+            &locator.project,
+            &locator.guest_agent_sha256,
+        )
+        .unwrap();
+        assert_eq!(reopened["reportKind"], "completedInstalledOperator");
+        assert_eq!(reopened["recordedCleanupVerified"], true);
+        let contract = &reopened["currentUserInstalledOperatorContract"]["operator"];
+        assert_eq!(contract["sourceRunId"], run_id);
+        assert_eq!(&contract["sourceReceiptSha256"], prior_receipt);
+        assert_eq!(&contract["sourceEvidenceRootHash"], prior_evidence);
+        assert_eq!(contract["sourceGuestAgentSha256"], prior_pin);
+        assert_eq!(&contract["selected"], selected);
+        let scenario = &reopened["scenario"];
+        let obs = &scenario["currentUserInstalledOperator"];
+        let app = &obs["operator"];
+        let user = &scenario["installDiscovery"]["currentUser"];
+        assert_eq!(scenario["installerSha256"], fixture.installer_sha256);
+        assert_eq!(scenario["installExitCode"], 0);
+        assert_eq!(user["before"]["status"], "notRegistered");
+        assert_eq!(user["after"]["status"], "installed");
+        assert_eq!(obs["rootAbsentBefore"], true);
+        assert_eq!(obs["candidateScanComplete"], true);
+        assert_eq!(obs["jobEmpty"], true);
+        assert_eq!(
+            user["installerToken"]["userSid"],
+            app["process"]["token"]["userSid"]
+        );
+        assert_eq!(
+            user["context"]["userSid"],
+            user["installerToken"]["userSid"]
+        );
+        assert_eq!(user["installerToken"]["isElevated"], false);
+        assert_eq!(app["process"]["token"]["isElevated"], false);
+        assert_eq!(user["installerToken"]["integrity"]["rid"], 8192);
+        assert_eq!(app["process"]["token"]["integrity"]["rid"], 8192);
+        assert_eq!(obs["processSessionId"], app["process"]["processSessionId"]);
+        assert_eq!(obs["tokenSessionId"], app["process"]["tokenSessionId"]);
+        let luid = obs["installerAuthenticationId"].as_str().unwrap();
+        assert_eq!(luid.len(), 16);
+        assert_ne!(luid, "0000000000000000");
+        assert_eq!(app["authenticationId"], luid);
+        assert_eq!(app["windowObserved"], true);
+        assert_eq!(app["exitCode"], 0);
+        assert_eq!(app["jobEmpty"], true);
+        assert_eq!(obs["accountCleanup"]["environmentDestroyed"], true);
+        assert_eq!(obs["accountCleanup"]["profileUnloaded"], true);
+        assert_eq!(obs["accountCleanup"]["accountDeleted"], true);
+        assert!(app["accountCleanup"]["accountDeleted"].is_null());
+        assert!(scenario["capturedPayload"].is_null());
+        let prior_again = crate::msi_capture::load(workspace, run_id, project, prior_pin).unwrap();
+        assert_eq!(prior, prior_again);
     }
 
     #[derive(serde::Deserialize)]

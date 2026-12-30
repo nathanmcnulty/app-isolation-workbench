@@ -47,6 +47,123 @@ pub struct VerifiedMsiReplay {
     held: HeldPortableDirectory,
 }
 
+/// Shared retained installer inputs; this path binds a current-user MSI capture.
+pub type InstalledCurrentUserMsiOperatorPrepareInput<'a> =
+    crate::exe_install_capture::InstalledExeOperatorPrepareInput<'a>;
+
+pub struct PreparedCurrentUserMsiInstalledOperator {
+    pub review: ApprovalReview,
+    pub project: PathBuf,
+}
+
+pub fn prepare_installed_current_user_msi_operator(
+    input: InstalledCurrentUserMsiOperatorPrepareInput<'_>,
+) -> Result<PreparedCurrentUserMsiInstalledOperator> {
+    if input.operator.trim().is_empty() || !valid_sha256(input.guest_agent_sha256) {
+        bail!("Enter the operator identity and independently enrolled guest-agent SHA-256.");
+    }
+    let current_agent = match (input.current_guest_agent, input.current_guest_agent_sha256) {
+        (None, None) => None,
+        (Some(path), Some(pin)) if valid_sha256(pin) => Some((path, pin)),
+        _ => bail!(
+            "Choose a current guest-agent file and its independently enrolled SHA-256 together."
+        ),
+    };
+    let fresh_pin = current_agent.map_or(input.guest_agent_sha256, |(_, pin)| pin);
+    let prior = aiw_runner::report_windows_sandbox_msi_capture(
+        input.workspace,
+        input.run_id,
+        input.project,
+        input.guest_agent_sha256,
+    )?;
+    let aiw_runner::WsbMsiCaptureRunReport::CompletedCurrentUserCapture(prior) = prior else {
+        bail!("Choose a verified completed current-user MSI capture.");
+    };
+    if !prior.recorded_cleanup_verified
+        || prior.receipt_sha256 != input.receipt_sha256
+        || prior.evidence_root_hash != input.evidence_root_hash
+        || !prior
+            .current_user_capture
+            .candidates
+            .iter()
+            .any(|candidate| candidate.relative_path == input.selected_entrypoint)
+    {
+        bail!("Reopen the verified MSI capture and select its measured executable again.");
+    }
+    let task = input.task.trim();
+    let project = aiw_runner::installed_current_user_msi_operator_project(input.project, task)?;
+    let run_id = format!("msi-installed-operator-{}", nonce());
+    let root = CreatedWorkspaceDirectory::create_protected(input.evidence_parent, &run_id)?;
+    let evidence_root = root.final_path().to_path_buf();
+    let project_path = evidence_root.join("project.json");
+    {
+        let mut file = root.create_file_new("project.json")?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &project)?;
+        file.as_file_mut().sync_all()?;
+    }
+    root.revalidate()?;
+    drop(root);
+    let prepared = aiw_runner::prepare_verified_current_user_msi_installed_operator(
+        aiw_runner::WsbCurrentUserMsiInstalledOperatorPrepareInput {
+            workspace: input.workspace,
+            run_id: input.run_id,
+            project: input.project,
+            expected_agent: input.guest_agent_sha256,
+            current_agent,
+            receipt_sha256: input.receipt_sha256,
+            evidence_root_hash: input.evidence_root_hash,
+            selected_entrypoint: input.selected_entrypoint,
+            task,
+            arguments: input.arguments,
+            window_wait_seconds: input.window_wait_seconds,
+            operator_session_seconds: input.operator_session_seconds,
+            workspace_parent: &evidence_root,
+            new_run_id: &run_id,
+            new_project: &project,
+            created_at: &now_rfc3339(),
+        },
+    )?;
+    let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
+    aiw_runner::import_windows_sandbox_preparation(
+        &workspace,
+        &project,
+        fresh_pin,
+        &now_rfc3339(),
+    )?;
+    let scenario = &prepared
+        .receipt
+        .msi
+        .as_ref()
+        .ok_or_else(|| anyhow!("Prepared MSI workflow is missing."))?
+        .scenario;
+    let contract = scenario
+        .current_user_installed_operator
+        .as_ref()
+        .ok_or_else(|| anyhow!("Fresh review is not a current-user installed-app test."))?;
+    let recipe = serde_json::json!({
+        "schemaVersion":"aiw.dev/msi-current-user-installed-operator-review/v0alpha1",
+        "contract":contract,
+        "guestAgentSha256":fresh_pin,
+        "installTimeoutSeconds":scenario.install_timeout_seconds,
+        "mappings":prepared.wsb_plan.mappings,
+    });
+    let review = ApprovalReview {
+        run_id,
+        workspace,
+        evidence_root,
+        recipe,
+        proposed_approval: ApprovalRecord::for_plan(
+            &prepared.run_plan,
+            input.operator.trim(),
+            prepared.receipt.created_at,
+        )?,
+        plan: prepared.run_plan,
+    };
+    Ok(PreparedCurrentUserMsiInstalledOperator {
+        review,
+        project: project_path,
+    })
+}
 fn exact_hex(value: &str) -> bool {
     value.len() == 64
         && value

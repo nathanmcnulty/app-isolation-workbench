@@ -2023,6 +2023,44 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
+test("current-user MSI capture selects a separate installed-context test, binds prior and new agent, and reopens measured same logon",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),fresh="d".repeat(64),nextReceipt="e".repeat(64),nextEvidence="f".repeat(64);
+  const selected={relativePath:"control.exe",sha256:pin,architecture:"x64",sizeBytes:3},sid="S-1-5-21-1-2-3-1001",product="{A0000000-0000-0000-0000-000000000000}";
+  const token={userSid:sid,isElevated:false,isAppContainer:false,integrity:{rid:8192}}, context={userSid:sid,administratorsEnabled:false};
+  const user={before:{status:"notRegistered"},after:{status:"installed"},installerToken:token,context};
+  const cleanup={environmentDestroyed:true,profileUnloaded:true,accountDeleted:true,errors:[]};
+  const operator={sourceRunId:"capt",sourceReceiptSha256:receipt,sourceEvidenceRootHash:evidence,sourceGuestAgentSha256:pin,selected,task:"Open the app",arguments:["literal"],windowWaitSeconds:30,operatorSessionSeconds:120};
+  const contract={sourceProductCode:product,sourceInstallerSha256:pin,sourceProjectRevisionSha256:evidence,rootRelativePath:"Vendor",operator};
+  let snapshot={phase:"completed",workflowId:"capt-workflow",result:{outcome:"verified",runId:"capt",workspace:"C:\\capture",msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};
+  let mismatch=false,failed=false;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return "C:\\fresh-agent.exe";
+    if(name==="load_msi_capture")return {runId:"capt",reportKind:"completedCurrentUserCapture",recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
+      discovery:{currentUser:user},currentUserCapture:{rootAbsentBefore:true,jobEmpty:true,processSessionId:2,tokenSessionId:2,agentSessionId:2,candidateScanComplete:true,candidates:[selected],accountCleanup:cleanup},capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:3}}};
+    if(name==="prepare_installed_current_user_msi_operator")return null;
+    if(name==="load_installed_current_user_msi_operator")return failed?{runId:"test",reportKind:"unsuccessfulAttempt",recordedCleanupVerified:false,currentUserInstalledOperatorContract:contract,diagnostic:{receiptBound:false,summary:"Guest stopped"}}:
+      {runId:"test",reportKind:"completedInstalledOperator",evidenceStatus:"receiptBound",recordedCleanupVerified:true,receiptSha256:nextReceipt,evidenceRootHash:nextEvidence,currentUserInstalledOperatorContract:contract,
+      scenario:{installExitCode:0,installDiscovery:{productCode:product,currentUser:user},currentUserInstalledOperator:{processSessionId:2,tokenSessionId:2,agentSessionId:2,agentUserSid:"S-1-5-21-1-2-3-1000",jobEmpty:true,rootAbsentBefore:true,candidateScanComplete:true,installerAuthenticationId:"0000000000001234",accountCleanup:cleanup,
+      operator:{selected,process:{token,processSessionId:2,tokenSessionId:2},authenticationId:mismatch?"0000000000009999":"0000000000001234",windowObserved:true,exitCode:0,jobEmpty:true}}}};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();const set=(id,v)=>{element(id).value=v;element(id).handlers.input();};
+  await poll();await click("viewCaptureResults");
+  assert.equal(element("exeInstalledOperatorPanel").hidden,false);
+  assert.equal(element("msiCaptureExportPanel").hidden,false);
+  set("exeInstalledTask","Open the app");set("exeInstalledArgs",'["literal"]');set("exeInstalledOperator","operator");
+  await click("chooseExeInstalledNewAgent");assert.equal(element("prepareInstalledExeOperator").disabled,true);set("exeInstalledNewAgentPin",fresh);await click("prepareInstalledExeOperator");
+  const sent=calls.find(c=>c.name==="prepare_installed_current_user_msi_operator").args.inputs;
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)),{workspace:"C:\\capture",runId:"capt",project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,entryPoint:"control.exe",task:"Open the app",arguments:["literal"],windowWaitSeconds:30,operatorSessionSeconds:120,operator:"operator",currentGuestAgent:"C:\\fresh-agent.exe",currentGuestAgentSha256:fresh});
+  snapshot={phase:"review",workflowId:"fresh-test",review:{challengeId:"review",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/msi-current-user-installed-operator-review/v0alpha1",contract,guestAgentSha256:fresh,installTimeoutSeconds:300}),approvalJson:JSON.stringify({trustDeltas:["Reviewed current-user test"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/current-user MSI.*ordinary client/);assert.match(element("reviewExecution").textContent,/LocalAppData\\Programs\\Vendor/);assert.match(element("reviewExecution").textContent,/same measured ordinary user and logon/);
+  snapshot={phase:"completed",workflowId:"fresh-test",result:{outcome:"verified",runId:"test",workspace:"C:\\run",msiInstalledOperator:{project:"C:\\new.json",guestAgentSha256:fresh,receiptSha256:nextReceipt,evidenceRootHash:nextEvidence}}};await poll();await click("viewMsiInstalledOperatorResults");
+  assert.match(element("msiCaptureSummary").textContent,/Same measured ordinary account, session and logon: verified/);assert.equal(element("msiCaptureExportPanel").hidden,true);assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  mismatch=true;await click("viewMsiInstalledOperatorResults");assert.match(element("msiCaptureSummary").textContent,/incomplete or unverified.*Same measured ordinary account, session and logon: not verified/);
+  failed=true;await click("openMsiInstalledOperator");assert.match(element("msiCaptureSummary").textContent,/Unverified guest diagnostic: Guest stopped/);
+  assert.ok(!calls.some(c=>c.name==="prepare_installed_exe_operator"||c.name==="export_msi_capture"||c.name.includes("approval")||c.name.startsWith("start_")));
+});
 test("measured x86 portable choice automatically uses interactive mode and opens packaging-only MSIX source from Results",async()=>{
   const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
   let snapshot={phase:"idle"}, sent;

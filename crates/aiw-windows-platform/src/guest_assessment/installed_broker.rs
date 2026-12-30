@@ -4,8 +4,8 @@
 use super::{
     Result, files, fixed_image, guard_no_impersonation, operator,
     operator_broker::{
-        BrokerError, FixedBrokerRole, MAX_FRAME, StagedRole, SuspendedResult, read_json,
-        stage_fixed_role, wait_message, write_json,
+        BrokerError, FixedBrokerResource, FixedBrokerRole, MAX_FRAME, StagedRole, SuspendedResult,
+        read_json, stage_fixed_role, wait_message, write_json,
     },
 };
 use crate::{
@@ -17,10 +17,10 @@ use crate::{
     primary_interactive_user::ordinary_held_process_logon,
 };
 use aiw_provider_wsb::{
-    StandardUserRuntimeContext,
+    ImportedMsiGuestRequest, StandardUserRuntimeContext,
     exe_install_capture::{
         EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH, ExeInstallCaptureGuestRequest,
-        MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES,
+        InstalledExeOperatorContract, MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES,
     },
 };
 use aiw_schema::ApplicationArchitecture;
@@ -47,26 +47,111 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
-const ROLE: &str = "--installed-operator-launcher";
-const CONTROL: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher";
-const LAUNCHER: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe";
-const REQUEST: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\request.json";
-const TRANSFER: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer";
-const INSTALLER_READY: &str =
-    r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer\installer-ready.json";
-const INSTALLER_ACK: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\installer-ack.json";
-const INSTALLER_RELEASED: &str =
-    r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer\installer-released.json";
-const APPLICATION_GO: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\application-go.json";
-const APPLICATION_READY: &str =
-    r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer\application-ready.json";
-const APPLICATION_ACK: &str = r"C:\AIW\ExeInstallCapture\OperatorLauncher\application-ack.json";
+const EXE_ROLE: &str = "--installed-operator-launcher";
+const MSI_ROLE: &str = "--installed-msi-operator-launcher";
 const MAX_REQUEST: u64 = MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES + 4096;
+
+/// Closed, independently validated parent-reviewed operations. The ordinary
+/// broker never receives an executable, argument list or new path in GO.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "request",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+enum InstalledBrokerPlan {
+    Exe(Box<ExeInstallCaptureGuestRequest>),
+    Msi(Box<ImportedMsiGuestRequest>),
+}
+
+impl InstalledBrokerPlan {
+    fn role(&self) -> FixedBrokerRole {
+        match self {
+            Self::Exe(_) => FixedBrokerRole::CurrentUserInstalled,
+            Self::Msi(_) => FixedBrokerRole::CurrentUserMsiInstalled,
+        }
+    }
+    fn agent_sha256(&self) -> &str {
+        match self {
+            Self::Exe(request) => &request.agent_sha256,
+            Self::Msi(request) => &request.agent_sha256,
+        }
+    }
+    fn request_sha256(&self) -> &str {
+        match self {
+            Self::Exe(request) => &request.request_sha256,
+            Self::Msi(request) => &request.request_sha256,
+        }
+    }
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Exe(request) => {
+                request.validate()?;
+                if !request.capture.is_current_user_installed_operator() {
+                    return Err("fixed installed EXE broker requires reviewed ordinary V4".into());
+                }
+            }
+            Self::Msi(request) => {
+                request.validate().map_err(|e| e.to_string())?;
+                if !request.scenario.is_current_user_installed_operator() {
+                    return Err(
+                        "fixed installed MSI broker requires reviewed ordinary installed profile"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    fn operator(&self) -> Result<(&str, &InstalledExeOperatorContract)> {
+        match self {
+            Self::Exe(request) => Ok((
+                &request.capture.root_relative_path,
+                request
+                    .capture
+                    .operator
+                    .as_ref()
+                    .ok_or("installed EXE operator missing")?,
+            )),
+            Self::Msi(request) => {
+                let contract = request
+                    .scenario
+                    .current_user_installed_operator
+                    .as_ref()
+                    .ok_or("installed MSI operator missing")?;
+                Ok((&contract.root_relative_path, &contract.operator))
+            }
+        }
+    }
+    fn timeout_seconds(&self) -> u64 {
+        match self {
+            Self::Exe(request) => request.capture.timeout_seconds.into(),
+            Self::Msi(request) => request.scenario.install_timeout_seconds.into(),
+        }
+    }
+}
+
+fn role_argument(role: FixedBrokerRole) -> Result<&'static str> {
+    match role {
+        FixedBrokerRole::CurrentUserInstalled => Ok(EXE_ROLE),
+        FixedBrokerRole::CurrentUserMsiInstalled => Ok(MSI_ROLE),
+        FixedBrokerRole::Restricted => Err("restricted role cannot enter installed broker".into()),
+    }
+}
+
+fn control_message(role: FixedBrokerRole, leaf: &str) -> PathBuf {
+    Path::new(role.resource(FixedBrokerResource::Control)).join(leaf)
+}
+
+fn transfer_message(role: FixedBrokerRole, leaf: &str) -> PathBuf {
+    Path::new(role.resource(FixedBrokerResource::Transfer)).join(leaf)
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InstalledBrokerRequest {
-    request: ExeInstallCaptureGuestRequest,
+    request: InstalledBrokerPlan,
     context: StandardUserRuntimeContext,
     session: u32,
 }
@@ -74,13 +159,12 @@ impl InstalledBrokerRequest {
     fn validate(&self) -> Result<()> {
         self.request.validate()?;
         self.context.validate()?;
-        if !self.request.capture.is_current_user_installed_operator() || self.session == 0 {
-            return Err("fixed installed broker requires one reviewed V4 ordinary session".into());
+        if self.session == 0 {
+            return Err("fixed installed broker requires a reviewed interactive session".into());
         }
         Ok(())
     }
 }
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Stage {
@@ -88,17 +172,23 @@ enum Stage {
     Application,
 }
 impl Stage {
-    fn ready(self) -> &'static str {
-        match self {
-            Self::Installer => INSTALLER_READY,
-            Self::Application => APPLICATION_READY,
-        }
+    fn ready(self, role: FixedBrokerRole) -> PathBuf {
+        transfer_message(
+            role,
+            match self {
+                Self::Installer => "installer-ready.json",
+                Self::Application => "application-ready.json",
+            },
+        )
     }
-    fn ack(self) -> &'static str {
-        match self {
-            Self::Installer => INSTALLER_ACK,
-            Self::Application => APPLICATION_ACK,
-        }
+    fn ack(self, role: FixedBrokerRole) -> PathBuf {
+        control_message(
+            role,
+            match self {
+                Self::Installer => "installer-ack.json",
+                Self::Application => "application-ack.json",
+            },
+        )
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -183,6 +273,7 @@ enum Phase {
 }
 pub(crate) struct InstalledBroker {
     staged: StagedRole,
+    role: FixedBrokerRole,
     broker: GuestProcess,
     request_sha256: String,
     context: StandardUserRuntimeContext,
@@ -201,8 +292,45 @@ impl InstalledBroker {
         agent: &mut files::AgentHold,
         deadline: Instant,
     ) -> std::result::Result<Self, BrokerError> {
+        Self::establish_plan(
+            user,
+            InstalledBrokerPlan::Exe(Box::new(request.clone())),
+            session,
+            agent,
+            deadline,
+        )
+    }
+
+    pub(crate) fn establish_msi(
+        user: &StandardUserSession,
+        request: &ImportedMsiGuestRequest,
+        session: u32,
+        agent: &mut files::AgentHold,
+        deadline: Instant,
+    ) -> std::result::Result<Self, BrokerError> {
+        Self::establish_plan(
+            user,
+            InstalledBrokerPlan::Msi(Box::new(request.clone())),
+            session,
+            agent,
+            deadline,
+        )
+    }
+
+    fn establish_plan(
+        user: &StandardUserSession,
+        request: InstalledBrokerPlan,
+        session: u32,
+        agent: &mut files::AgentHold,
+        deadline: Instant,
+    ) -> std::result::Result<Self, BrokerError> {
+        let role = request.role();
+        let argument = role_argument(role).map_err(|message| BrokerError {
+            message,
+            cleanup_proven: true,
+        })?;
         let input = InstalledBrokerRequest {
-            request: request.clone(),
+            request,
             context: user.context().clone(),
             session,
         };
@@ -212,9 +340,9 @@ impl InstalledBroker {
         })?;
         let staged = stage_fixed_role(
             agent,
-            FixedBrokerRole::CurrentUserInstalled,
+            role,
             &input.context.user_sid,
-            &request.agent_sha256,
+            input.request.agent_sha256(),
             &input,
             MAX_REQUEST,
         )
@@ -229,8 +357,11 @@ impl InstalledBroker {
             });
         }
         let mut initial_logon = None;
-        let (broker, token) =
-            GuestProcess::start_standard_user_checked(LAUNCHER, &[ROLE.into()], user, |handle| {
+        let (broker, token) = GuestProcess::start_standard_user_checked(
+            role.resource(FixedBrokerResource::Launcher),
+            &[argument.into()],
+            user,
+            |handle| {
                 let measured =
                     operator::observe_held_process(handle, &staged.launcher, session, false)
                         .map_err(GuestMsiExecutionError::Process)?;
@@ -248,11 +379,12 @@ impl InstalledBroker {
                     ));
                 }
                 Ok(())
-            })
-            .map_err(|error| BrokerError {
-                message: error.to_string(),
-                cleanup_proven: false,
-            })?;
+            },
+        )
+        .map_err(|error| BrokerError {
+            message: error.to_string(),
+            cleanup_proven: false,
+        })?;
         let admitted = (|| -> Result<String> {
             let actual =
                 ordinary_held_process_logon(broker.held_process(), user.context(), session)
@@ -280,8 +412,9 @@ impl InstalledBroker {
         };
         Ok(Self {
             staged,
+            role,
             broker,
-            request_sha256: request.request_sha256.clone(),
+            request_sha256: input.request.request_sha256().to_owned(),
             context: input.context,
             session,
             authentication_id,
@@ -309,7 +442,7 @@ impl InstalledBroker {
         deadline: Instant,
         check: impl FnOnce(&OwnedHandle, &str) -> std::result::Result<(), GuestMsiExecutionError>,
     ) -> Result<(NestedOperatorChild, TokenEvidence, String, Handoff)> {
-        let ready = wait_message(Path::new(stage.ready()), deadline)?;
+        let ready = wait_message(&stage.ready(self.role), deadline)?;
         let frame: Frame = read_json(&ready, MAX_FRAME)?;
         frame.validate(&self.request_sha256, stage, self.broker.process_id())?;
         let (ph, th, pid, tid) = match frame.result {
@@ -360,7 +493,7 @@ impl InstalledBroker {
             launcher_pid: self.broker.process_id(),
             process_id: pid,
         };
-        let ack = write_json(Path::new(stage.ack()), &record, MAX_FRAME)?;
+        let ack = write_json(&stage.ack(self.role), &record, MAX_FRAME)?;
         Ok((nested, token, actual, Handoff { ready, ack, record }))
     }
 
@@ -374,7 +507,10 @@ impl InstalledBroker {
         }
         self.phase = Phase::InstallerAttempted;
         let (nested, token, actual, handoff) = self.admit(Stage::Installer, deadline, check)?;
-        let release = wait_message(Path::new(INSTALLER_RELEASED), deadline)?;
+        let release = wait_message(
+            &transfer_message(self.role, "installer-released.json"),
+            deadline,
+        )?;
         let record: InstallerRelease = read_json(&release, MAX_FRAME)?;
         let expected = InstallerRelease {
             ack: handoff.record.clone(),
@@ -441,12 +577,16 @@ impl InstalledBroker {
         // The same ordinary account could have written a stale ready frame
         // while the installer was running. Outer membership is reconciled
         // against the held pre-resume baseline; refuse occupied stage paths.
-        require_absent_message(Path::new(APPLICATION_READY))?;
-        require_absent_message(Path::new(APPLICATION_ACK))?;
+        require_absent_message(&Stage::Application.ready(self.role))?;
+        require_absent_message(&Stage::Application.ack(self.role))?;
         // A create-new parent-controlled file is the sole second-stage
         // permission; it contains no path, arguments, or new execution data.
         self.unknown_child = true;
-        let gate_file = write_json(Path::new(APPLICATION_GO), &gate, MAX_FRAME)?;
+        let gate_file = write_json(
+            &control_message(self.role, "application-go.json"),
+            &gate,
+            MAX_FRAME,
+        )?;
         let (nested, token, actual, handoff) = self.admit(Stage::Application, deadline, check)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero()
@@ -534,14 +674,9 @@ struct Child {
 }
 /// Return a specific no-child flag only for a native refusal with zeroed
 /// output handles; ambiguous creation cannot authorize account cleanup.
-fn create_suspended(
-    image: &HeldApplicationFile,
-    arguments: &[String],
-) -> std::result::Result<Child, (String, bool)> {
-    // Retain the ordinary DOS spelling used by the existing installed path;
-    // the supplied application and cwd still derive only from the held image.
-    let canonical = &image.observation().canonical_path;
-    let dos = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
+fn create_suspended(dos: &str, arguments: &[String]) -> std::result::Result<Child, (String, bool)> {
+    // The closed stage supplies either the exact held ordinary DOS PE or
+    // fixed System32 MSI client. Never derive a command from a message.
     let path = Path::new(dos);
     let cwd = path
         .parent()
@@ -602,7 +737,7 @@ fn send_no_child(input: &InstalledBrokerRequest, stage: Stage, error: &str) -> R
         .take(256)
         .collect();
     let frame = Frame {
-        request_sha256: input.request.request_sha256.clone(),
+        request_sha256: input.request.request_sha256().to_owned(),
         stage,
         launcher_pid: std::process::id(),
         result: SuspendedResult::Failed {
@@ -613,7 +748,7 @@ fn send_no_child(input: &InstalledBrokerRequest, stage: Stage, error: &str) -> R
             },
         },
     };
-    let _held = write_json(Path::new(stage.ready()), &frame, MAX_FRAME)?;
+    let _held = write_json(&stage.ready(input.request.role()), &frame, MAX_FRAME)?;
     Ok(())
 }
 fn broker_handoff(
@@ -630,19 +765,40 @@ fn broker_handoff(
             files::Directories::hold(path.parent().ok_or("installed image parent absent")?)?;
         let image =
             HeldApplicationFile::open_bounded(path, expected_size).map_err(|e| e.to_string())?;
+        let canonical = &image.observation().canonical_path;
+        let dos = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
         if image.observation().sha256 != expected_sha
             || image.observation().size_bytes != expected_size
-            || image.execution_architecture()? != ApplicationArchitecture::X64
         {
-            return Err("fixed installed stage image differs from reviewed x64 PE bytes".into());
+            return Err("fixed installed stage input differs from reviewed bytes".into());
         }
+        let launch_path =
+            if stage == Stage::Installer && matches!(&input.request, InstalledBrokerPlan::Msi(_)) {
+                // The MSI package is held as exact reviewed data separately.
+                // The only native execution image is the fixed System32 client.
+                // Windows-serviced system PE hardlinks do not weaken the
+                // single-link application/package custody policy.
+                if path != Path::new(aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE)
+                    || !dos.eq_ignore_ascii_case(aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE)
+                {
+                    return Err("fixed ordinary MSI package path differs".into());
+                }
+                aiw_provider_wsb::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.to_owned()
+            } else {
+                if image.execution_architecture()? != ApplicationArchitecture::X64 {
+                    return Err(
+                        "fixed installed stage image differs from reviewed x64 PE bytes".into(),
+                    );
+                }
+                dos.to_owned()
+            };
         parent.revalidate()?;
         if Instant::now() >= deadline {
             return Err("fixed installed stage deadline elapsed".into());
         }
-        Ok((parent, image))
+        Ok((parent, image, launch_path))
     })();
-    let (parent, image) = match prepared {
+    let (parent, image, launch_path) = match prepared {
         Ok(value) => value,
         Err(error) => {
             send_no_child(input, stage, &error)?;
@@ -654,7 +810,7 @@ fn broker_handoff(
         thread,
         pid,
         tid,
-    } = match create_suspended(&image, arguments) {
+    } = match create_suspended(&launch_path, arguments) {
         Ok(value) => value,
         Err((error, no_child)) => {
             if no_child {
@@ -664,7 +820,7 @@ fn broker_handoff(
         }
     };
     let frame = Frame {
-        request_sha256: input.request.request_sha256.clone(),
+        request_sha256: input.request.request_sha256().to_owned(),
         stage,
         launcher_pid: std::process::id(),
         result: SuspendedResult::Created {
@@ -675,8 +831,8 @@ fn broker_handoff(
         },
     };
     let exchanged = (|| -> Result<Handoff> {
-        let ready = write_json(Path::new(stage.ready()), &frame, MAX_FRAME)?;
-        let ack = wait_message(Path::new(stage.ack()), deadline)?;
+        let ready = write_json(&stage.ready(input.request.role()), &frame, MAX_FRAME)?;
+        let ack = wait_message(&stage.ack(input.request.role()), deadline)?;
         let record: Ack = read_json(&ack, MAX_FRAME)?;
         let expected = Ack {
             request_sha256: frame.request_sha256.clone(),
@@ -717,19 +873,32 @@ fn broker_handoff(
 /// The only dynamic second-stage input is a protected acknowledgement of the
 /// pre-reviewed stage. Actual executable/argv are never supplied by a frame.
 pub fn execute_fixed_installed_operator_launcher() -> Result<()> {
+    execute_fixed_installed_launcher(FixedBrokerRole::CurrentUserInstalled)
+}
+
+pub fn execute_fixed_installed_msi_operator_launcher() -> Result<()> {
+    execute_fixed_installed_launcher(FixedBrokerRole::CurrentUserMsiInstalled)
+}
+
+fn execute_fixed_installed_launcher(role: FixedBrokerRole) -> Result<()> {
     guard_no_impersonation()?;
+    role_argument(role)?;
     if !fixed_image(
         &std::env::current_exe().map_err(|e| e.to_string())?,
-        LAUNCHER,
+        role.resource(FixedBrokerResource::Launcher),
     ) {
         return Err("fixed installed launcher executable path refused".into());
     }
-    let root = files::Directories::hold(Path::new(CONTROL))?;
-    let transfer = files::Directories::hold(Path::new(TRANSFER))?;
-    let request_file = HeldApplicationFile::open_bounded(Path::new(REQUEST), MAX_REQUEST)
+    let root = files::Directories::hold(Path::new(role.resource(FixedBrokerResource::Control)))?;
+    let transfer =
+        files::Directories::hold(Path::new(role.resource(FixedBrokerResource::Transfer)))?;
+    let request_file = HeldApplicationFile::open_bounded(Path::new(role.request()), MAX_REQUEST)
         .map_err(|e| e.to_string())?;
     let input: InstalledBrokerRequest = read_json(&request_file, MAX_REQUEST)?;
     input.validate()?;
+    if input.request.role() != role {
+        return Err("fixed installed role and request differ".into());
+    }
     let current = aiw_token::collect_current_process_token().map_err(|e| e.to_string())?;
     input.context.validate_token(&current)?;
     if current.user_sid
@@ -744,43 +913,60 @@ pub fn execute_fixed_installed_operator_launcher() -> Result<()> {
     if session != input.session {
         return Err("fixed installed broker physical session differs".into());
     }
-    let self_image = HeldApplicationFile::open_bounded(Path::new(LAUNCHER), 128 * 1024 * 1024)
-        .map_err(|e| e.to_string())?;
-    if self_image.observation().sha256 != input.request.agent_sha256 {
+    let self_image = HeldApplicationFile::open_bounded(
+        Path::new(role.resource(FixedBrokerResource::Launcher)),
+        128 * 1024 * 1024,
+    )
+    .map_err(|e| e.to_string())?;
+    if self_image.observation().sha256 != input.request.agent_sha256() {
         return Err("fixed installed broker enrolled agent hash differs".into());
     }
     root.revalidate()?;
     transfer.revalidate()?;
     request_file.revalidate().map_err(|e| e.to_string())?;
-    let capture = &input.request.capture;
-    let contract = capture
-        .operator
-        .as_ref()
-        .ok_or("installed operator contract missing")?;
+    let (relative_root, contract) = input.request.operator()?;
     let deadline = Instant::now()
-        .checked_add(Duration::from_secs(capture.timeout_seconds.into()))
+        .checked_add(Duration::from_secs(input.request.timeout_seconds()))
         .ok_or("installer broker deadline overflow")?;
+    let (path, arguments, sha, size) = match &input.request {
+        InstalledBrokerPlan::Exe(request) => (
+            EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH,
+            &request.capture.arguments,
+            &request.capture.installer_sha256,
+            request.capture.installer_size_bytes,
+        ),
+        InstalledBrokerPlan::Msi(request) => (
+            aiw_provider_wsb::GENERIC_MSI_LOCAL_PACKAGE,
+            &request.scenario.install_arguments,
+            &request.installer_sha256,
+            request.installer_size_bytes,
+        ),
+    };
     let installer = broker_handoff(
         &input,
         Stage::Installer,
-        Path::new(EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH),
-        &capture.arguments,
-        &capture.installer_sha256,
-        capture.installer_size_bytes,
+        Path::new(path),
+        arguments,
+        sha,
+        size,
         deadline,
     )?;
     let record = InstallerRelease {
         ack: installer.handoff.record.clone(),
         ack_sha256: installer.handoff.ack.observation().sha256.clone(),
     };
-    let release = write_json(Path::new(INSTALLER_RELEASED), &record, MAX_FRAME)?;
+    let release = write_json(
+        &transfer_message(role, "installer-released.json"),
+        &record,
+        MAX_FRAME,
+    )?;
     // Parent controls the reviewed installer timeout and application window
     // deadline independently. Allow its bounded payload verification between
     // phases, without granting a longer execution window to either process.
     let gate_deadline = deadline
         .checked_add(Duration::from_secs(600))
         .ok_or("installed stage authorization deadline overflow")?;
-    let gate_file = wait_message(Path::new(APPLICATION_GO), gate_deadline)?;
+    let gate_file = wait_message(&control_message(role, "application-go.json"), gate_deadline)?;
     let received: ApplicationAuthorization = read_json(&gate_file, MAX_FRAME)?;
     let expected = ApplicationAuthorization {
         release: record,
@@ -798,7 +984,7 @@ pub fn execute_fixed_installed_operator_launcher() -> Result<()> {
     gate_file.revalidate().map_err(|e| e.to_string())?;
     let app_path = PathBuf::from(&input.context.local_app_data)
         .join("Programs")
-        .join(&capture.root_relative_path)
+        .join(relative_root)
         .join(contract.selected.relative_path.replace('/', "\\"));
     let app_deadline = Instant::now()
         .checked_add(Duration::from_secs(contract.window_wait_seconds.into()))
@@ -850,6 +1036,34 @@ mod tests {
         std::fs::remove_dir(&root).unwrap();
     }
 
+    #[test]
+    fn installed_broker_roles_have_disjoint_fixed_stage_paths() {
+        let exe = FixedBrokerRole::CurrentUserInstalled;
+        let msi = FixedBrokerRole::CurrentUserMsiInstalled;
+        assert_eq!(role_argument(exe).unwrap(), "--installed-operator-launcher");
+        assert_eq!(
+            role_argument(msi).unwrap(),
+            "--installed-msi-operator-launcher"
+        );
+        assert!(role_argument(FixedBrokerRole::Restricted).is_err());
+        assert_eq!(
+            Stage::Installer.ready(exe),
+            Path::new(r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer\installer-ready.json")
+        );
+        assert_eq!(
+            Stage::Installer.ready(msi),
+            Path::new(r"C:\AIW\InstallerStage\OperatorLauncher\Transfer\installer-ready.json")
+        );
+        assert_eq!(
+            Stage::Application.ack(msi),
+            Path::new(r"C:\AIW\InstallerStage\OperatorLauncher\application-ack.json")
+        );
+        assert_eq!(
+            control_message(msi, "application-go.json"),
+            Path::new(r"C:\AIW\InstallerStage\OperatorLauncher\application-go.json")
+        );
+        assert_ne!(Stage::Application.ready(exe), Stage::Application.ready(msi));
+    }
     #[test]
     fn installed_frames_and_gate_are_stage_and_receipt_bound() {
         let request = "a".repeat(64);

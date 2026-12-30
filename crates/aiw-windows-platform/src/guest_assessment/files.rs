@@ -60,7 +60,7 @@ pub(super) fn set_acl(path: &Path, sddl: &str, label: bool) -> Result<()> {
     }
     apply_acl(path, sddl, label)
 }
-// The two fixed broker roles are closed guest-local resources, never input
+// Fixed broker roles are closed guest-local resources, never input
 // paths. Keep every other ACL caller restricted to the existing Assessment root.
 pub(super) fn set_fixed_broker_acl(
     role: super::operator_broker::FixedBrokerRole,
@@ -71,7 +71,8 @@ pub(super) fn set_fixed_broker_acl(
     let path = Path::new(role.resource(resource));
     match role {
         super::operator_broker::FixedBrokerRole::Restricted => set_acl(path, sddl, label),
-        super::operator_broker::FixedBrokerRole::CurrentUserInstalled => {
+        super::operator_broker::FixedBrokerRole::CurrentUserInstalled
+        | super::operator_broker::FixedBrokerRole::CurrentUserMsiInstalled => {
             apply_acl(path, sddl, label)
         }
     }

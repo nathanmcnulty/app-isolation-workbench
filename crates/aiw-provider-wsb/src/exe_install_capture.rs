@@ -150,14 +150,14 @@ fn arguments_ok(arguments: &[String]) -> bool {
             .sum::<usize>()
             <= 16000
 }
-fn authentication_id_ok(value: &str) -> bool {
+pub(crate) fn authentication_id_ok(value: &str) -> bool {
     value.len() == 16
         && value
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && value != "0000000000000000"
 }
-fn account_cleanup_passed(cleanup: &AssessmentAccountCleanup) -> bool {
+pub(crate) fn account_cleanup_passed(cleanup: &AssessmentAccountCleanup) -> bool {
     cleanup.environment_destroyed == Some(true)
         && cleanup.profile_unloaded == Some(true)
         && cleanup.account_deleted == Some(true)
@@ -709,7 +709,7 @@ impl InstalledExeOperatorObservation {
             && self.standard_context.is_some()
             && account_cleanup_passed(&self.account_cleanup)
     }
-    fn complete_app(&self) -> bool {
+    pub(crate) fn complete_app(&self) -> bool {
         self.selected.is_some()
             && self.process.is_some()
             && self.window_observed

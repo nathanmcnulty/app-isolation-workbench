@@ -314,14 +314,15 @@ fn stage_generic_msi(
     let native = |error: io::Error| GuestMsiExecutionError::Process(error.to_string());
     fs::create_dir(GENERIC_MSI_LOCAL_ROOT).map_err(native)?;
     let mut source = fs::File::open(&operation.installer_path).map_err(native)?;
-    let stage = if operation.is_current_user_capture() {
-        Some(
-            crate::guest_assessment::Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT))
-                .map_err(GuestMsiExecutionError::Process)?,
-        )
-    } else {
-        None
-    };
+    let stage =
+        if operation.is_current_user_capture() || operation.is_current_user_installed_operator() {
+            Some(
+                crate::guest_assessment::Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT))
+                    .map_err(GuestMsiExecutionError::Process)?,
+            )
+        } else {
+            None
+        };
     let mut output = if let Some(stage) = &stage {
         stage
             .create_measured_file("application.msi")
@@ -424,6 +425,7 @@ fn execute_current_user_msi_install(
         capture,
         &session,
         None,
+        None,
         &mut launch_unsettled,
     )
     .map(|result| result.discovery)
@@ -470,6 +472,14 @@ struct CurrentUserMsiInstallNativeOutcome {
     discovery: aiw_provider_wsb::MsiInstallDiscovery,
     observed_client: Option<ObservedMsiClient>,
     job_empty: bool,
+    retained_installer: Option<crate::guest_msi::GuestProcess>,
+    installer_logon: Option<(String, String)>,
+}
+
+struct CurrentUserBrokerLaunch<'a> {
+    request: &'a aiw_provider_wsb::ImportedMsiGuestRequest,
+    agent: &'a mut crate::guest_assessment::AgentHold,
+    broker: &'a mut Option<crate::guest_assessment::InstalledBroker>,
 }
 
 /// System32 binaries may have Windows servicing hardlinks. This is a held
@@ -532,6 +542,7 @@ fn execute_current_user_msi_install_in_session(
     capture: ProductCapture,
     session: &crate::guest_standard_user::StandardUserSession,
     reviewed_capture: Option<&CurrentUserCaptureGuard<'_>>,
+    broker_launch: Option<CurrentUserBrokerLaunch<'_>>,
     launch_unsettled: &mut bool,
 ) -> Result<CurrentUserMsiInstallNativeOutcome, GuestMsiExecutionError> {
     use crate::guest_msi::GuestProcess;
@@ -595,38 +606,89 @@ fn execute_current_user_msi_install_in_session(
             None
         };
     let mut observed_client = None;
-    *launch_unsettled = true;
+    let mut installer_logon = None;
+    let same_user = broker_launch.is_some();
     let (process, installer_token) = if let Some(guard) = reviewed_capture {
-        GuestProcess::start_standard_user_checked(
-            MSI_CLIENT,
-            &operation.install_arguments,
-            session,
-            |handle| {
-                let client =
-                    observe_current_user_msi_client(handle, &context, guard.agent_session_id)?;
-                // Still suspended: recheck the ordinary account's policy, exact
-                // fresh registration contexts and held reviewed filesystem root.
-                refuse_elevated_installer_policy(&context)?;
-                let ordinary = user_state();
-                let managed = managed_state();
-                let machine = machine_state(&capture.product_code);
-                if ordinary != NotRegistered || managed != NotRegistered || machine != NotRegistered
-                {
-                    return Err(GuestMsiExecutionError::Process(format!(
-                        "registration changed before ordinary installer resume: ordinary={ordinary:?}, managed={managed:?}, machine={machine:?}"
-                    )));
-                }
-                guard.require_fresh_root(local)?;
-                if deadline.is_some_and(|end| Instant::now() >= end) {
+        let mut check = |handle: &std::os::windows::io::OwnedHandle, auth: Option<&str>| {
+            let client = observe_current_user_msi_client(handle, &context, guard.agent_session_id)?;
+            // Still suspended: recheck the ordinary account's policy, exact
+            // fresh registration contexts and held reviewed filesystem root.
+            refuse_elevated_installer_policy(&context)?;
+            let ordinary = user_state();
+            let managed = managed_state();
+            let machine = machine_state(&capture.product_code);
+            if ordinary != NotRegistered || managed != NotRegistered || machine != NotRegistered {
+                return Err(GuestMsiExecutionError::Process(format!(
+                    "registration changed before ordinary installer resume: ordinary={ordinary:?}, managed={managed:?}, machine={machine:?}"
+                )));
+            }
+            guard.require_fresh_root(local)?;
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err(GuestMsiExecutionError::Process(
+                    "ordinary MSI capture deadline elapsed before resume".into(),
+                ));
+            }
+            if same_user {
+                let actual = crate::primary_interactive_user::ordinary_held_process_logon(
+                    handle,
+                    &context,
+                    guard.agent_session_id,
+                )?;
+                let (pid, birth) = crate::guest_msi::held_process_identity(handle)?;
+                if auth != Some(actual.as_str()) || pid != client.token.process_id {
                     return Err(GuestMsiExecutionError::Process(
-                        "ordinary MSI capture deadline elapsed before resume".into(),
+                        "ordinary MSI installer logon or lifetime differs from admitted broker"
+                            .into(),
                     ));
                 }
-                observed_client = Some(client);
-                Ok(())
-            },
-        )?
+                installer_logon = Some((birth.to_string(), actual));
+            }
+            observed_client = Some(client);
+            Ok(())
+        };
+        if let Some(launch) = broker_launch {
+            let deadline = deadline.ok_or_else(|| {
+                GuestMsiExecutionError::Process("installed MSI requires reviewed deadline".into())
+            })?;
+            match crate::guest_assessment::InstalledBroker::establish_msi(
+                session,
+                launch.request,
+                guard.agent_session_id,
+                launch.agent,
+                deadline,
+            ) {
+                Ok(broker) => *launch.broker = Some(broker),
+                Err(error) => {
+                    *launch_unsettled = !error.cleanup_proven;
+                    return Err(GuestMsiExecutionError::Process(error.message));
+                }
+            }
+            *launch_unsettled = true;
+            let (process, token, _) = launch
+                .broker
+                .as_mut()
+                .ok_or_else(|| {
+                    GuestMsiExecutionError::Process("installed MSI broker absent".into())
+                })?
+                .install(deadline, |handle, id| check(handle, Some(id)))
+                .map_err(GuestMsiExecutionError::Process)?;
+            (process, token)
+        } else {
+            *launch_unsettled = true;
+            GuestProcess::start_standard_user_checked(
+                MSI_CLIENT,
+                &operation.install_arguments,
+                session,
+                |handle| check(handle, None),
+            )?
+        }
     } else {
+        if same_user {
+            return Err(GuestMsiExecutionError::Process(
+                "installed MSI broker requires reviewed fresh capture guard".into(),
+            ));
+        }
+        *launch_unsettled = true;
         GuestProcess::start_standard_user_measured(
             MSI_CLIENT,
             &operation.install_arguments,
@@ -691,6 +753,8 @@ fn execute_current_user_msi_install_in_session(
     Ok(CurrentUserMsiInstallNativeOutcome {
         observed_client,
         job_empty,
+        retained_installer: same_user.then_some(process),
+        installer_logon,
         discovery: aiw_provider_wsb::MsiInstallDiscovery {
             product_code: capture.product_code,
             before_install: capture.before_install,
@@ -807,6 +871,7 @@ pub fn execute_current_user_msi_capture(
             capture,
             &session,
             Some(&guard),
+            None,
             &mut launch_unsettled,
         )?;
         (|| {
@@ -881,6 +946,262 @@ pub fn execute_current_user_msi_capture(
     })
 }
 
+pub struct CurrentUserMsiInstalledOperatorOutcome {
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    pub observation: aiw_provider_wsb::CurrentUserMsiInstalledOperatorObservation,
+}
+
+/// Repeat the exact reviewed per-user MSI capture in one fresh ordinary
+/// account, verify fresh ProductCode/registration and selected held image,
+/// then use the same ordinary logon through the already admitted fixed broker.
+/// No captured ZIP is created or used; no different account or elevation.
+pub fn execute_current_user_msi_installed_operator(
+    request: &aiw_provider_wsb::ImportedMsiGuestRequest,
+) -> Result<CurrentUserMsiInstalledOperatorOutcome, GuestMsiExecutionError> {
+    use crate::{
+        guest_assessment::{self, CaptureInstallerStage, Directories, InstalledBroker},
+        guest_installed_operator::{
+            InstalledOperatorContext, execute_installed_operator_in_session,
+            hold_reviewed_installed_entry,
+        },
+        guest_msi_capture::{
+            InstalledCaptureAnchor, hold_installed_payload_at, measured_candidates,
+        },
+        guest_standard_user::StandardUserSession,
+    };
+    use MsiMachineProductState::{Installed, NotRegistered};
+    use aiw_provider_wsb::exe_install_capture::InstalledExeOperatorObservation;
+    use aiw_provider_wsb::{CurrentUserMsiInstalledOperatorObservation, GENERIC_MSI_LOCAL_ROOT};
+    use aiw_token::{IntegrityLevel, TokenType};
+    use std::path::Path;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+    let native = GuestMsiExecutionError::Process;
+    request.validate().map_err(|e| native(e.to_string()))?;
+    let operation = &request.scenario;
+    let contract = operation
+        .current_user_installed_operator
+        .as_ref()
+        .filter(|_| operation.is_current_user_installed_operator())
+        .ok_or_else(|| {
+            native("reviewed current-user MSI installed operator contract required".into())
+        })?;
+    let relative = contract.root_relative_path.as_str();
+    guest_assessment::guard_no_impersonation().map_err(native)?;
+    let agent = aiw_token::collect_current_process_token().map_err(|e| native(e.to_string()))?;
+    if !agent.is_elevated
+        || agent.is_app_container
+        || agent.token_type != TokenType::Primary
+        || !matches!(
+            agent.integrity.level,
+            IntegrityLevel::High | IntegrityLevel::System
+        )
+    {
+        return Err(native(
+            "native elevated interactive setup agent required for fresh ordinary MSI".into(),
+        ));
+    }
+    let (agent_session_id, _) =
+        guest_assessment::session_ids(unsafe { GetCurrentProcess() }, unsafe {
+            GetCurrentProcessId()
+        })
+        .map_err(native)?;
+    let mut agent_hold = guest_assessment::hold_agent(&request.agent_sha256).map_err(native)?;
+    let local = stage_generic_msi(operation, request.installer_size_bytes)?;
+    if local.observation().sha256 != request.installer_sha256
+        || local.observation().sha256 != contract.source_installer_sha256
+    {
+        return Err(native(
+            "fresh staged MSI differs from prior verified capture".into(),
+        ));
+    }
+    let stage = Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).map_err(native)?;
+    let capture = ProductCapture::before_install()?;
+    if capture.before_install != NotRegistered
+        || capture.product_code != contract.source_product_code
+    {
+        return Err(native(
+            "fresh MSI ProductCode or machine registration differs from prior verified capture"
+                .into(),
+        ));
+    }
+    let session = StandardUserSession::establish_assessment().map_err(|(error, cleanup)| {
+        native(format!(
+            "ordinary MSI account establishment: {error}; partial account cleanup={cleanup:?}"
+        ))
+    })?;
+    let mut launch_unsettled = false;
+    let mut broker: Option<InstalledBroker> = None;
+    let mut result = (|| {
+        let context = session.context();
+        context.validate().map_err(native)?;
+        if context.user_sid == agent.user_sid {
+            return Err(native(
+                "fresh ordinary MSI account matches elevated setup agent".into(),
+            ));
+        }
+        guest_assessment::protect_current_user_installer_stage(
+            CaptureInstallerStage::Msi,
+            &session,
+            &local,
+        )
+        .map_err(native)?;
+        let anchor_hold = Directories::hold(session.local_app_data()).map_err(native)?;
+        let anchor = InstalledCaptureAnchor::CurrentUserPrograms(session.local_app_data());
+        let guard = CurrentUserCaptureGuard {
+            anchor,
+            anchor_hold: &anchor_hold,
+            stage: &stage,
+            relative,
+            agent_session_id,
+        };
+        let installed = execute_current_user_msi_install_in_session(
+            operation,
+            &local,
+            capture,
+            &session,
+            Some(&guard),
+            Some(CurrentUserBrokerLaunch {
+                request,
+                agent: &mut agent_hold,
+                broker: &mut broker,
+            }),
+            &mut launch_unsettled,
+        )?;
+        let client = installed
+            .observed_client
+            .ok_or_else(|| native("actual ordinary MSI client observation absent".into()))?;
+        let installer = installed
+            .retained_installer
+            .ok_or_else(|| native("actual held ordinary MSI installer job absent".into()))?;
+        let (birth, authentication_id) = installed
+            .installer_logon
+            .ok_or_else(|| native("actual MSI installer logon absent".into()))?;
+        if !installed.job_empty {
+            return Err(native("ordinary MSI installer owned job unresolved".into()));
+        }
+        let discovery = installed.discovery;
+        // Recheck the actual registration/policy before the fixed stage2 GO
+        // and again after application use, in the same admitted user context.
+        let require_registration = || -> Result<(), GuestMsiExecutionError> {
+            let ordinary = scoped_product_state(
+                &discovery.product_code,
+                Some(&context.user_sid),
+                MSIINSTALLCONTEXT_USERUNMANAGED,
+            );
+            let managed = scoped_product_state(
+                &discovery.product_code,
+                Some(&context.user_sid),
+                MSIINSTALLCONTEXT_USERMANAGED,
+            );
+            let machine = machine_state(&discovery.product_code);
+            if ordinary != Installed || managed != NotRegistered || machine != NotRegistered {
+                return Err(native(format!(
+                    "ordinary MSI registration differs in installed context: ordinary={ordinary:?}, managed={managed:?}, machine={machine:?}"
+                )));
+            }
+            refuse_elevated_installer_policy(context)
+        };
+        require_registration()?;
+        anchor_hold.revalidate().map_err(native)?;
+        stage.revalidate().map_err(native)?;
+        let (held, manifest) = hold_installed_payload_at(anchor, relative)?;
+        let candidates = measured_candidates(&held, &manifest).map_err(native)?;
+        let root = session.local_app_data().join("Programs").join(relative);
+        let (entry_parent, selected) =
+            hold_reviewed_installed_entry(&held, &candidates, &root, &contract.operator.selected)
+                .map_err(native)?;
+        drop(held);
+        let broker = broker
+            .as_mut()
+            .ok_or_else(|| native("admitted MSI broker absent".into()))?;
+        let mut observed = InstalledExeOperatorObservation::empty();
+        observed.selected = Some(contract.operator.selected.clone());
+        let mut child_unsettled = false;
+        require_registration()?;
+        let used = execute_installed_operator_in_session(
+            &contract.operator,
+            &mut observed,
+            &entry_parent,
+            &selected,
+            InstalledOperatorContext {
+                user: &session,
+                broker: Some((broker, &installer)),
+                installer_authentication_id: Some(&authentication_id),
+                agent_session_id,
+                agent_user_sid: &agent.user_sid,
+            },
+            &mut child_unsettled,
+        );
+        launch_unsettled = child_unsettled;
+        used.map_err(|e| native(format!("ordinary MSI installer registration and selected image verified; installed app use: {e}")))?;
+        require_registration()?;
+        selected.revalidate().map_err(|e| native(e.to_string()))?;
+        entry_parent.revalidate().map_err(native)?;
+        local.revalidate().map_err(|e| native(e.to_string()))?;
+        anchor_hold.revalidate().map_err(native)?;
+        stage.revalidate().map_err(native)?;
+        agent_hold.revalidate().map_err(native)?;
+        Ok((
+            discovery,
+            CurrentUserMsiInstalledOperatorObservation {
+                installer_creation_time_100ns: birth,
+                installer_authentication_id: authentication_id,
+                installer_image_path: client.image_path,
+                process_session_id: client.process_session_id,
+                token_session_id: client.token_session_id,
+                agent_session_id: client.agent_session_id,
+                agent_user_sid: agent.user_sid.clone(),
+                job_empty: installed.job_empty,
+                root_absent_before: true,
+                candidate_scan_complete: true,
+                operator: observed,
+                account_cleanup: Default::default(),
+            },
+        ))
+    })();
+    if let Some(broker) = broker.take() {
+        match broker.settle(result.is_ok()) {
+            Ok(()) => launch_unsettled = false,
+            Err(error) => {
+                launch_unsettled = !error.cleanup_proven;
+                result = Err(match result {
+                    Ok(_) => native(format!(
+                        "installed MSI broker settlement: {}",
+                        error.message
+                    )),
+                    Err(prior) => native(format!(
+                        "{prior}; installed MSI broker settlement: {}",
+                        error.message
+                    )),
+                });
+            }
+        }
+    }
+    let cleanup = if launch_unsettled {
+        session.defer_assessment_cleanup()
+    } else {
+        session.cleanup_assessment()
+    };
+    let (discovery, mut observation) = result.map_err(|e: GuestMsiExecutionError| {
+        native(format!("{e}; one ordinary MSI account cleanup={cleanup:?}"))
+    })?;
+    if cleanup.environment_destroyed != Some(true)
+        || cleanup.profile_unloaded != Some(true)
+        || cleanup.account_deleted != Some(true)
+        || !cleanup.errors.is_empty()
+    {
+        return Err(native(format!(
+            "one ordinary MSI account cleanup not verified: {cleanup:?}"
+        )));
+    }
+    observation.account_cleanup = cleanup;
+    local.revalidate().map_err(|e| native(e.to_string()))?;
+    stage.revalidate().map_err(native)?;
+    Ok(CurrentUserMsiInstalledOperatorOutcome {
+        discovery,
+        observation,
+    })
+}
 fn complete_install_wait(
     install_only: bool,
     mut exit: Result<i32, GuestMsiExecutionError>,

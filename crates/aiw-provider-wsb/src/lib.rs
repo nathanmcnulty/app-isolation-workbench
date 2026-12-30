@@ -43,6 +43,10 @@ pub use imported_bambu::{
 };
 mod bambu_scenario;
 mod completion;
+mod current_user_msi_operator;
+pub use current_user_msi_operator::{
+    CurrentUserMsiInstalledOperatorContract, CurrentUserMsiInstalledOperatorObservation,
+};
 mod failure_snapshots;
 mod imported_msi;
 pub mod msi_diagnostics;
@@ -98,7 +102,8 @@ pub use failure_snapshots::{
 };
 pub use imported_msi::{
     CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION, CURRENT_USER_MSI_CAPTURE_RESULT_VERSION,
-    CURRENT_USER_MSI_CLIENT_IMAGE_PATH, CurrentUserMsiCaptureObservation,
+    CURRENT_USER_MSI_CLIENT_IMAGE_PATH, CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION,
+    CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION, CurrentUserMsiCaptureObservation,
     GENERIC_INSTALL_REQUEST_VERSION, IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION,
     IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION, IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION,
     IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, INSTALLED_CAPTURE_ARCHIVE_LEAF,
@@ -137,7 +142,8 @@ pub use runtime_context::{
 pub use scenario::{
     COMPILED_MSI_INTERACTIVE_DOCUMENT_SCENARIO_SCHEMA_VERSION,
     COMPILED_MSI_LOCAL_SETTINGS_SCENARIO_SCHEMA_VERSION, COMPILED_MSI_SCENARIO_SCHEMA_VERSION,
-    CompiledMsiScenario, FixedDocumentExercise, GENERIC_MSI_INSTALL_PROFILE, GENERIC_MSI_LOCAL_LOG,
+    CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION, CompiledMsiScenario,
+    FixedDocumentExercise, GENERIC_MSI_INSTALL_PROFILE, GENERIC_MSI_LOCAL_LOG,
     GENERIC_MSI_LOCAL_PACKAGE, GENERIC_MSI_LOCAL_ROOT, INTERACTIVE_DOCUMENT_INPUT_PATH,
     INTERACTIVE_DOCUMENT_OUTPUT_PATH, INTERACTIVE_MSI_INSTALL_LOG_PATH,
     InteractiveDocumentTransfer, MAX_GENERIC_MSI_BYTES, MAX_INTERACTIVE_DOCUMENT_BYTES,
@@ -147,9 +153,10 @@ pub use scenario::{
     OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE, OPERATOR_ARTIFACT_INPUT_PATH,
     OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, capture_entry_relative,
     compile_current_user_msi_capture, compile_current_user_msi_install,
-    compile_generic_msi_install, compile_imported_msi_scenario,
-    compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
-    compile_reviewed_msi_capture, compile_reviewed_msi_launch,
+    compile_current_user_msi_installed_operator, compile_generic_msi_install,
+    compile_imported_msi_scenario, compile_notepad_plus_plus_msi_scenario,
+    compile_notepad_plus_plus_msi_scenario_with_document, compile_reviewed_msi_capture,
+    compile_reviewed_msi_launch,
 };
 pub use stage_progress::{
     IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA, IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA_VERSION,

@@ -119,8 +119,16 @@ enum ControlRole {
     Launcher,
     RestrictedOperatorLauncher,
     InstalledOperatorLauncher,
+    InstalledMsiOperatorLauncher,
 }
 fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
+    if args
+        == [std::ffi::OsString::from(
+            "--installed-msi-operator-launcher",
+        )]
+    {
+        return ControlRole::InstalledMsiOperatorLauncher;
+    }
     if args == [std::ffi::OsString::from("--installed-operator-launcher")] {
         return ControlRole::InstalledOperatorLauncher;
     }
@@ -143,6 +151,7 @@ fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
             || s == "--paired-control-launcher"
             || s == "--restricted-operator-launcher"
             || s == "--installed-operator-launcher"
+            || s == "--installed-msi-operator-launcher"
     }) {
         ControlRole::Rejected
     } else {
@@ -168,6 +177,9 @@ fn restrict_role_executable(path: Option<&Path>, role: ControlRole) -> ControlRo
         ControlRole::InstalledOperatorLauncher => {
             r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe"
         }
+        ControlRole::InstalledMsiOperatorLauncher => {
+            r"C:\AIW\InstallerStage\OperatorLauncher\launcher.exe"
+        }
         ControlRole::Rejected => return ControlRole::Rejected,
     };
     if path.eq_ignore_ascii_case(expected) {
@@ -182,6 +194,11 @@ fn run_fixed_control_role(role: ControlRole) -> Result<ExitCode> {
         ControlRole::Fixture(mode) => {
             aiw_windows_platform::validate_fixed_paired_fixture_role(&mode)?;
             Ok(aiw_control_fixture::control_main())
+        }
+        ControlRole::InstalledMsiOperatorLauncher => {
+            aiw_windows_platform::execute_fixed_installed_msi_operator_launcher()
+                .map_err(anyhow::Error::msg)?;
+            Ok(ExitCode::SUCCESS)
         }
         ControlRole::InstalledOperatorLauncher => {
             aiw_windows_platform::execute_fixed_installed_operator_launcher()
@@ -468,6 +485,30 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
     ensure_output_root(&root)?;
     installer.revalidate()?;
 
+    if request.scenario.is_current_user_installed_operator() {
+        let outcome = aiw_windows_platform::execute_current_user_msi_installed_operator(request)?;
+        installer.revalidate()?;
+        let result = ImportedMsiScenarioResult::current_user_installed_operator(
+            request,
+            outcome.discovery,
+            outcome.observation,
+        )?;
+        result.validate_for_request(request)?;
+        let mut evidence = EvidenceLog::new();
+        evidence.append(EvidenceEvent {
+            observed_utc: "guest-agent-time-not-trusted".into(),
+            kind: "importedMsiScenario".into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result)?,
+        })?;
+        return publish_msi_result(
+            request,
+            &result,
+            evidence,
+            CompletionStatus::Succeeded,
+            None,
+        );
+    }
     if request.scenario.is_reviewed_launch() {
         let outcome = aiw_windows_platform::execute_reviewed_msi_launch(
             &request.scenario,
@@ -1513,7 +1554,8 @@ fn read_request_with_exe_reader(
             | aiw_provider_wsb::GENERIC_INSTALL_REQUEST_VERSION
             | aiw_provider_wsb::REVIEWED_MSI_LAUNCH_REQUEST_VERSION
             | aiw_provider_wsb::REVIEWED_MSI_CAPTURE_REQUEST_VERSION
-            | aiw_provider_wsb::CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION,
+            | aiw_provider_wsb::CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+            | aiw_provider_wsb::CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION,
         ) => serde_json::from_value(value)
             .map(Box::new)
             .map(GuestRequest::ImportedMsi)
@@ -2025,6 +2067,39 @@ mod tests {
             classify_control_role(&os(&["--installed-operator-launcher", "extra"])),
             ControlRole::Rejected
         );
+        assert_eq!(
+            classify_control_role(&os(&["--installed-msi-operator-launcher"])),
+            ControlRole::InstalledMsiOperatorLauncher
+        );
+        assert_eq!(
+            classify_control_role(&os(&["--installed-msi-operator-launcher", "extra"])),
+            ControlRole::Rejected
+        );
+        let installed_msi = Path::new(r"C:\AIW\InstallerStage\OperatorLauncher\launcher.exe");
+        assert_eq!(
+            restrict_role_executable(
+                Some(installed_msi),
+                ControlRole::InstalledMsiOperatorLauncher
+            ),
+            ControlRole::InstalledMsiOperatorLauncher
+        );
+        assert_eq!(
+            restrict_role_executable(Some(installed_msi), ControlRole::InstalledOperatorLauncher),
+            ControlRole::Rejected
+        );
+        assert_eq!(
+            restrict_role_executable(Some(installed_msi), ControlRole::None),
+            ControlRole::Rejected
+        );
+        assert_eq!(
+            restrict_role_executable(
+                Some(Path::new(
+                    r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe"
+                )),
+                ControlRole::InstalledMsiOperatorLauncher
+            ),
+            ControlRole::Rejected
+        );
         let installed = Path::new(r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe");
         assert_eq!(
             restrict_role_executable(Some(installed), ControlRole::InstalledOperatorLauncher),
@@ -2457,6 +2532,7 @@ mod tests {
                 operator_artifact: None,
                 reviewed_entry_point: None,
                 capture_root_relative_path: None,
+                current_user_installed_operator: None,
             },
             "a".repeat(64),
             1024,
@@ -2508,12 +2584,15 @@ mod tests {
     #[test]
     fn current_user_msi_capture_request_dispatches_only_exact_supported_schema() {
         use aiw_provider_wsb::{
-            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION, compile_current_user_msi_capture,
-            compile_current_user_msi_install,
+            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION,
+            CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION,
+            CurrentUserMsiInstalledOperatorContract, InstalledExeCandidate,
+            InstalledExeOperatorContract, compile_current_user_msi_capture,
+            compile_current_user_msi_install, compile_current_user_msi_installed_operator,
         };
         let root = test_root("current-user-msi-capture-request");
         let path = root.join("request.json");
-        let project = serde_json::from_value(serde_json::json!({
+        let mut project_json = serde_json::json!({
             "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
             "metadata":{"name":"aiw-current-user-control","displayName":"Current-user capture control","owner":"test"},
             "application":{"type":"msi","path":"inputs/control.msi","sha256":"a".repeat(64),"silentArguments":[],"entryPoints":[],"architecture":"x64","mayReboot":false},
@@ -2521,7 +2600,8 @@ mod tests {
             "candidates":[{"id":"baseline","type":"unpackagedBaseline","config":{"type":"baseline"}}],
             "scenarios":[{"id":"first-run","description":"Install once in the ordinary user's Programs directory.","required":true,"steps":[{"type":"installMsiForCurrentUser","timeoutSeconds":300}]}],
             "assertions":{"requireEffectiveBackendMatch":false,"requireTargetTokenEvidence":false,"requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":false}
-        })).unwrap();
+        });
+        let project = serde_json::from_value(project_json.clone()).unwrap();
         let bind = |scenario| {
             ImportedMsiGuestRequest::new(
                 "run-1",
@@ -2546,12 +2626,57 @@ mod tests {
         );
         assert!(capture.scenario.is_current_user_capture());
         assert!(!install_only.scenario.is_capture());
-        for request in [&install_only, &capture] {
+        let contract = CurrentUserMsiInstalledOperatorContract {
+            root_relative_path: "AIW-PerUserMsiCapture".into(),
+            source_product_code: "{12345678-1234-1234-1234-123456789ABC}".into(),
+            source_project_revision_sha256: "1".repeat(64),
+            source_installer_sha256: "a".repeat(64),
+            operator: InstalledExeOperatorContract {
+                source_run_id: "prior".into(),
+                source_receipt_sha256: "2".repeat(64),
+                source_evidence_root_hash: "3".repeat(64),
+                source_guest_agent_sha256: "4".repeat(64),
+                selected: InstalledExeCandidate {
+                    relative_path: "control.exe".into(),
+                    sha256: "5".repeat(64),
+                    size_bytes: 512,
+                    architecture: serde_json::from_value(serde_json::json!("x64")).unwrap(),
+                },
+                task: "Use and close normally".into(),
+                arguments: vec![],
+                window_wait_seconds: 60,
+                operator_session_seconds: 120,
+            },
+        };
+        project_json["scenarios"][0]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "type":"operatorCheckpoint", "prompt":contract.operator.task
+            }));
+        let project = serde_json::from_value(project_json).unwrap();
+        let installed = bind(
+            compile_current_user_msi_installed_operator(&project, "first-run", "run-1", &contract)
+                .unwrap(),
+        );
+        assert_eq!(
+            installed.schema_version,
+            CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+        );
+        assert!(installed.scenario.is_current_user_installed_operator());
+        assert!(!installed.scenario.is_capture());
+        for request in [&install_only, &capture, &installed] {
             fs::write(&path, serde_json::to_vec(request).unwrap()).unwrap();
             assert!(
                 matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_ok() && *decoded == *request)
             );
         }
+        let mut wrong_installed = serde_json::to_value(&installed).unwrap();
+        wrong_installed["schemaVersion"] = serde_json::json!(capture.schema_version);
+        fs::write(&path, serde_json::to_vec(&wrong_installed).unwrap()).unwrap();
+        assert!(
+            matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_err())
+        );
         let mut wrong = serde_json::to_value(&capture).unwrap();
         wrong["schemaVersion"] = serde_json::json!(install_only.schema_version);
         fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();

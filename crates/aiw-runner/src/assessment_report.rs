@@ -9,8 +9,8 @@ fn verify_historical_scenario(
     recorded
         .validate()
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let generic = if recorded.is_capture() {
-        Some(preparation::recompile_msi_capture(
+    let generic = if recorded.is_capture() || recorded.is_current_user_installed_operator() {
+        Some(preparation::recompile_msi_subtree_operation(
             recorded, project, run_id,
         ))
     } else if recorded.is_current_user_msi() {
@@ -91,6 +91,10 @@ fn verify_historical_scenario(
 #[serde(rename_all = "camelCase")]
 pub struct WsbMsiAssessmentReport {
     pub schema_version: String,
+    /// Explicit reviewed installed-context contract, never a compatibility verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_user_installed_operator_contract:
+        Option<aiw_provider_wsb::CurrentUserMsiInstalledOperatorContract>,
     /// Identity bound into the recorded preparation and run approval. Historical
     /// reporting does not re-open the profile's source workspaces.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -207,6 +211,7 @@ impl WsbMsiAssessmentReport {
             .filter(|_| {
                 self.recorded_cleanup_verified
                     && self.scenario.captured_payload.is_none()
+                    && self.scenario.current_user_installed_operator.is_none()
                     && self.scenario.launch_process_id == 0
                     && self.scenario.status
                         == aiw_provider_wsb::ImportedMsiScenarioStatus::Succeeded
@@ -746,6 +751,10 @@ fn windows_path_contains(parent: &Path, child: &Path) -> bool {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WsbMsiUnsuccessfulReport {
+    /// Approved installed-context request, not evidence of execution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_user_installed_operator_contract:
+        Option<aiw_provider_wsb::CurrentUserMsiInstalledOperatorContract>,
     /// Requested subtree for a new direct current-user capture; not observed output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_user_capture_root_relative_path: Option<String>,
@@ -885,6 +894,7 @@ pub(crate) enum MsiRunReportScope<'a> {
     ReviewedOperatorSession,
     ReviewedLaunch,
     Capture,
+    CurrentUserInstalledOperator,
     Bundle(
         &'a aiw_probe::ApplicationFileImportReceipt,
         &'a aiw_provider_wsb::CompiledMsiScenario,
@@ -899,6 +909,29 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
     expected_guest_agent_sha256: &str,
     scope: MsiRunReportScope<'_>,
 ) -> Result<WsbMsiRunReport, RunnerError> {
+    with_bound_msi_report(
+        root,
+        run_id,
+        project,
+        expected_guest_agent_sha256,
+        scope,
+        |report, _, _| Ok(report),
+    )
+}
+
+/// Use an already reverified terminal MSI report while its original input,
+/// result and archive handles remain held. This is not a preparation entry
+/// point: callers must use the explicit typed profile and construct a fresh
+/// approval. Ordinary report readers keep the identical read-only path.
+#[cfg(windows)]
+pub(crate) fn with_bound_msi_report<T>(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_guest_agent_sha256: &str,
+    scope: MsiRunReportScope<'_>,
+    use_report: impl FnOnce(WsbMsiRunReport, &WsbMsiApplication, &Path) -> Result<T, RunnerError>,
+) -> Result<T, RunnerError> {
     if !aiw_schema::validate_project_for_planning(project).is_empty() {
         return Err(RunnerError::ApprovalBinding);
     }
@@ -994,6 +1027,13 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
         MsiRunReportScope::Capture if !msi.scenario.is_capture() => {
             return Err(RunnerError::Receipt(
                 "run does not use reviewed MSI captured payload".into(),
+            ));
+        }
+        MsiRunReportScope::CurrentUserInstalledOperator
+            if !msi.scenario.is_current_user_installed_operator() =>
+        {
+            return Err(RunnerError::Receipt(
+                "run does not use reviewed current-user MSI installed-context operation".into(),
             ));
         }
         MsiRunReportScope::ReviewedLaunch if !msi.scenario.is_reviewed_launch() => {
@@ -1119,46 +1159,53 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
             read_unverified_diagnostic(&held.output_path().join("guest-failure.json"));
         let failure_progress = read_failure_progress(&held.output_path(), &expectation, &request);
         revalidate()?;
-        return Ok(WsbMsiRunReport::UnsuccessfulAttempt(Box::new(
-            WsbMsiUnsuccessfulReport {
-                current_user_capture_root_relative_path: if msi.scenario.is_current_user_capture() {
-                    msi.scenario.capture_root_relative_path.clone()
-                } else {
-                    None
-                },
-                approved_document_transfer: msi.scenario.interactive_document.clone(),
-                interactive_session_seconds: msi.scenario.interactive_session_seconds,
-                schema_version: if msi.scenario.is_current_user_capture() {
-                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha6"
-                } else if msi.scenario.requires_document_transfer() {
-                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha5"
-                } else if failure_progress_has_snapshots(&failure_progress) {
-                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha4"
-                } else if msi.import_receipt.download_metadata_archive.is_some() {
-                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha3"
-                } else {
-                    "aiw.dev/wsb-msi-unsuccessful-report/v0alpha2"
-                }
-                .to_owned(),
-                run_id: run_id.to_owned(),
-                project_revision_sha256: artifacts.receipt.project_revision_sha256.clone(),
-                outcome: before.result.outcome,
-                recorded_cleanup_verified: true,
-                download_metadata_policy: msi
-                    .import_receipt
-                    .download_metadata_archive
-                    .as_ref()
-                    .map(|archive| archive.policy.clone()),
-                session_id: transaction.session_id.clone(),
-                request_sha256: request.request_sha256.clone(),
-                installer_sha256: msi.staged_payload.sha256.clone(),
-                guest_agent_sha256: expected_guest_agent_sha256.to_owned(),
-                scenario_sha256: request.scenario_sha256.clone(),
-                lifecycle: transaction.transitions.clone(),
-                guest_diagnostic,
-                failure_progress,
+        let report = WsbMsiRunReport::UnsuccessfulAttempt(Box::new(WsbMsiUnsuccessfulReport {
+            current_user_installed_operator_contract: msi
+                .scenario
+                .current_user_installed_operator
+                .clone(),
+            current_user_capture_root_relative_path: if msi.scenario.is_current_user_capture() {
+                msi.scenario.capture_root_relative_path.clone()
+            } else {
+                None
             },
-        )));
+            approved_document_transfer: msi.scenario.interactive_document.clone(),
+            interactive_session_seconds: msi.scenario.interactive_session_seconds,
+            schema_version: if msi.scenario.is_current_user_installed_operator() {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha7"
+            } else if msi.scenario.is_current_user_capture() {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha6"
+            } else if msi.scenario.requires_document_transfer() {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha5"
+            } else if failure_progress_has_snapshots(&failure_progress) {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha4"
+            } else if msi.import_receipt.download_metadata_archive.is_some() {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha3"
+            } else {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha2"
+            }
+            .to_owned(),
+            run_id: run_id.to_owned(),
+            project_revision_sha256: artifacts.receipt.project_revision_sha256.clone(),
+            outcome: before.result.outcome,
+            recorded_cleanup_verified: true,
+            download_metadata_policy: msi
+                .import_receipt
+                .download_metadata_archive
+                .as_ref()
+                .map(|archive| archive.policy.clone()),
+            session_id: transaction.session_id.clone(),
+            request_sha256: request.request_sha256.clone(),
+            installer_sha256: msi.staged_payload.sha256.clone(),
+            guest_agent_sha256: expected_guest_agent_sha256.to_owned(),
+            scenario_sha256: request.scenario_sha256.clone(),
+            lifecycle: transaction.transitions.clone(),
+            guest_diagnostic,
+            failure_progress,
+        }));
+        let result = use_report(report, msi, agent_file.final_path())?;
+        revalidate()?;
+        return Ok(result);
     }
     add_msi_output_artifact_expectation(&mut expectation, &msi.scenario);
     let capture_custody = if msi.scenario.is_capture() {
@@ -1305,86 +1352,99 @@ pub(crate) fn report_windows_sandbox_msi_run_bound(
                 "interactive session contains assessment-only observations".into(),
             ));
         }
-        return Ok(WsbMsiRunReport::InteractiveSession(Box::new(
-            WsbMsiInteractiveReport {
-                schema_version: if scenario.document_edit.is_some() {
-                    "aiw.dev/wsb-msi-interactive-report/v0alpha3"
-                } else if document_transfer.is_some() {
-                    "aiw.dev/wsb-msi-interactive-report/v0alpha2"
-                } else {
-                    "aiw.dev/wsb-msi-interactive-report/v0alpha1"
-                }
-                .into(),
-                run_id: run_id.into(),
-                session_limit_seconds,
-                recorded_cleanup_verified: true,
-                receipt_sha256: verified.receipt_sha256,
-                evidence_root_hash: verified.evidence_root_hash,
-                scenario,
-                application_token: application_token.ok_or(RunnerError::ApprovalBinding)?,
-                standard_user_context: standard_user_context.ok_or(RunnerError::ApprovalBinding)?,
-                document_transfer,
-            },
-        )));
-    }
-    if let Some(files) = capture_custody {
-        for file in files {
-            file.revalidate().map_err(|_| RunnerError::Drift)?;
-        }
-    }
-    Ok(WsbMsiRunReport::CompletedAssessment(Box::new(
-        WsbMsiAssessmentReport {
-            schema_version: if msi.scenario.is_current_user_capture() {
-                "aiw.dev/wsb-msi-assessment-report/v0alpha13"
-            } else if msi.scenario.is_reviewed_capture() {
-                "aiw.dev/wsb-msi-assessment-report/v0alpha12"
+        let report = WsbMsiRunReport::InteractiveSession(Box::new(WsbMsiInteractiveReport {
+            schema_version: if scenario.document_edit.is_some() {
+                "aiw.dev/wsb-msi-interactive-report/v0alpha3"
+            } else if document_transfer.is_some() {
+                "aiw.dev/wsb-msi-interactive-report/v0alpha2"
             } else {
-                "aiw.dev/wsb-msi-assessment-report/v0alpha11"
+                "aiw.dev/wsb-msi-interactive-report/v0alpha1"
             }
             .into(),
-            capture_reviewed_entry_point: if msi.scenario.is_reviewed_capture() {
-                msi.scenario.reviewed_entry_point.clone()
-            } else {
-                None
-            },
-            launch_profile_sha256: msi
-                .launch_profile
-                .as_ref()
-                .map(|profile| profile.profile_sha256.clone()),
-            recorded_execution: recorded_execution(&artifacts)?,
-            run_id: run_id.to_owned(),
-            project_revision_sha256: artifacts.receipt.project_revision_sha256,
-            outcome: RunOutcome::InsufficientEvidence,
+            run_id: run_id.into(),
+            session_limit_seconds,
             recorded_cleanup_verified: true,
-            download_metadata_policy: msi
-                .import_receipt
-                .download_metadata_archive
-                .as_ref()
-                .map(|archive| archive.policy.clone()),
             receipt_sha256: verified.receipt_sha256,
             evidence_root_hash: verified.evidence_root_hash,
-            missing_evidence: evidence_gaps(project),
-            unmeasured_scenarios: project
-                .scenarios
-                .iter()
-                .filter(|s| s.id != scenario.scenario_id)
-                .map(|s| s.id.clone())
-                .collect(),
             scenario,
-            application_token,
-            standard_user_context,
-            behavior,
-            stage_progress,
-            installation_file_changes,
-            exercise_file_changes,
-            registry_evidence,
-            product_registration,
-            installation_registry_changes,
-            exercise_registry_changes,
-            requested_assertions: project.assertions.clone(),
-            requested_isolation: project.isolation_intent.clone(),
+            application_token: application_token.ok_or(RunnerError::ApprovalBinding)?,
+            standard_user_context: standard_user_context.ok_or(RunnerError::ApprovalBinding)?,
+            document_transfer,
+        }));
+        let result = use_report(report, msi, agent_file.final_path())?;
+        revalidate()?;
+        return Ok(result);
+    }
+    let revalidate_capture = || -> Result<(), RunnerError> {
+        if let Some(files) = &capture_custody {
+            for file in files {
+                file.revalidate().map_err(|_| RunnerError::Drift)?;
+            }
+        }
+        Ok(())
+    };
+    revalidate_capture()?;
+    let report = WsbMsiRunReport::CompletedAssessment(Box::new(WsbMsiAssessmentReport {
+        current_user_installed_operator_contract: msi
+            .scenario
+            .current_user_installed_operator
+            .clone(),
+        schema_version: if msi.scenario.is_current_user_installed_operator() {
+            "aiw.dev/wsb-msi-assessment-report/v0alpha14"
+        } else if msi.scenario.is_current_user_capture() {
+            "aiw.dev/wsb-msi-assessment-report/v0alpha13"
+        } else if msi.scenario.is_reviewed_capture() {
+            "aiw.dev/wsb-msi-assessment-report/v0alpha12"
+        } else {
+            "aiw.dev/wsb-msi-assessment-report/v0alpha11"
+        }
+        .into(),
+        capture_reviewed_entry_point: if msi.scenario.is_reviewed_capture() {
+            msi.scenario.reviewed_entry_point.clone()
+        } else {
+            None
         },
-    )))
+        launch_profile_sha256: msi
+            .launch_profile
+            .as_ref()
+            .map(|profile| profile.profile_sha256.clone()),
+        recorded_execution: recorded_execution(&artifacts)?,
+        run_id: run_id.to_owned(),
+        project_revision_sha256: artifacts.receipt.project_revision_sha256.clone(),
+        outcome: RunOutcome::InsufficientEvidence,
+        recorded_cleanup_verified: true,
+        download_metadata_policy: msi
+            .import_receipt
+            .download_metadata_archive
+            .as_ref()
+            .map(|archive| archive.policy.clone()),
+        receipt_sha256: verified.receipt_sha256,
+        evidence_root_hash: verified.evidence_root_hash,
+        missing_evidence: evidence_gaps(project),
+        unmeasured_scenarios: project
+            .scenarios
+            .iter()
+            .filter(|s| s.id != scenario.scenario_id)
+            .map(|s| s.id.clone())
+            .collect(),
+        scenario,
+        application_token,
+        standard_user_context,
+        behavior,
+        stage_progress,
+        installation_file_changes,
+        exercise_file_changes,
+        registry_evidence,
+        product_registration,
+        installation_registry_changes,
+        exercise_registry_changes,
+        requested_assertions: project.assertions.clone(),
+        requested_isolation: project.isolation_intent.clone(),
+    }));
+    let result = use_report(report, msi, agent_file.final_path())?;
+    revalidate()?;
+    revalidate_capture()?;
+    Ok(result)
 }
 
 /// Hold an ordinary diagnostic file without following a final reparse point.
