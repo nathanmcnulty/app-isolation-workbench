@@ -14,7 +14,7 @@ function WritePart($Archive,[string]$Name,[byte[]]$Bytes){
 }
 $manifest=[Text.Encoding]::UTF8.GetBytes("<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'><Identity Name='AIW.Test' Publisher='CN=Test' Version='1.0.0.0' ProcessorArchitecture='x64'/><Applications><Application Id='App' Executable='App\bin\tool.exe' EntryPoint='Windows.FullTrustApplication'/></Applications><Capabilities><rescap:Capability Name='runFullTrust'/></Capabilities></Package>")
 $image=[byte[]](1,2,3);$logo=[byte[]](4,5)
-$request=[ordered]@{packageName='AIW.Test';publisher='CN=Test';version='1.0.0.0';architecture='x64';executable='bin/tool.exe';manifestSha256=(HashBytes $manifest);logoSha256=(HashBytes $logo);payload=@(@{destination='App/bin/tool.exe';size=$image.Length;sha256=(HashBytes $image)});contentSha256=$null}
+$request=[ordered]@{packageName='AIW.Test';publisher='CN=Test';version='1.0.0.0';architecture='x64';fullTrust=$true;executable='bin/tool.exe';manifestSha256=(HashBytes $manifest);logoSha256=(HashBytes $logo);payload=@(@{destination='App/bin/tool.exe';size=$image.Length;sha256=(HashBytes $image)});contentSha256=$null}
 $entries=[ordered]@{'App/bin/tool.exe'=(HashBytes $image);'AppxManifest.xml'=$request.manifestSha256;'Logo.png'=$request.logoSha256}
 $names=[string[]]$entries.Keys;[Array]::Sort($names,[StringComparer]::Ordinal)
 $records=foreach($name in $names){$name+':'+$entries[$name]}
@@ -64,3 +64,65 @@ Complete-AiwRegistrationReadback $cleanupResult 0 'C:\Synthetic'
 if(!$cleanupResult.cleanup.registrationAbsent -or $cleanupResult.cleanup.status -ne 'registrationRemoved' -or $cleanupResult.status -ne 'passed' -or $null -ne $cleanupResult.cleanup.installLocationPresent -or !$cleanupResult.cleanup.installLocationProbeError){throw 'Optional path probe overrode verified registration removal'}
 Assert-Fails {Complete-AiwRegistrationReadback $cleanupResult 1 'C:\Synthetic'}
 Remove-Item Function:\Test-Path
+
+
+# Manifest modes are explicitly reviewed, not inferred from the package.
+$request.fullTrust=$true
+$full=[xml][Text.Encoding]::UTF8.GetString($manifest)
+Assert-AiwLifecycleManifest $full $request
+$request.fullTrust=$false
+Assert-Fails {Assert-AiwLifecycleManifest $full $request}
+$restricted=[xml]([Text.Encoding]::UTF8.GetString($manifest).Replace('Windows.FullTrustApplication','windows.partialTrustApplication').Replace("<rescap:Capability Name='runFullTrust'/>",""))
+Assert-AiwLifecycleManifest $restricted $request
+$override=[xml]($restricted.OuterXml.Replace('EntryPoint="windows.partialTrustApplication"','EntryPoint="windows.partialTrustApplication" RuntimeBehavior="windowsApp"'))
+Assert-Fails {Assert-AiwLifecycleManifest $override $request}
+$extra=[xml]($restricted.OuterXml.Replace('<Capabilities />', '<Capabilities><Capability Name="internetClient" /></Capabilities>').Replace('<Capabilities></Capabilities>', '<Capabilities><Capability Name="internetClient" /></Capabilities>'))
+Assert-Fails {Assert-AiwLifecycleManifest $extra $request}
+$request.fullTrust=$true
+Assert-Fails {Assert-AiwLifecycleManifest $restricted $request}
+# Root-token proof is independent of the manifest; no missing or different
+# mode/SID/IL/capability/primary-token observation can pass.
+$request.fullTrust=$false
+$operator=[pscustomobject]@{UserSid='S-1-5-21-1-2-3-1001'}
+$expectedSid='S-1-15-2-12-34-56-78-90-12-34'
+$token=[pscustomobject]@{UserSid=$operator.UserSid;TokenSessionId=3;IsElevated=$false;AdministratorsEnabled=$false;IsAppContainer=$true;IntegritySid='S-1-16-4096';TokenType=1;AppContainerSid=$expectedSid;Capabilities=@()}
+if(!(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid)){throw 'Exact restricted token refused'}
+$capability=[pscustomobject]@{Sid='S-1-15-3-12-34-56-78-90-12-34';Attributes=[uint32]4}
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if(!$evidence.matches -or !$evidence.rosterObserved -or $evidence.rawCapabilityCount -ne 0 -or $evidence.additionalCapabilityCount -ne 0){throw 'Observed empty roster was not classified'}
+$token.Capabilities=@($capability)
+if(!(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid)){throw 'Exact intrinsic package capability refused'}
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if(!$evidence.matches -or $evidence.rawCapabilityCount -ne 1 -or $evidence.intrinsicPackageCapabilityCount -ne 1 -or $evidence.additionalCapabilityCount -ne 0 -or $evidence.expectedPackageCapabilitySid -cne $capability.Sid -or $token.Capabilities[0].Attributes -ne 4){throw 'Intrinsic package capability evidence incorrect or raw observation changed'}
+$token.Capabilities=@($capability,$capability)
+$evidence=Get-AiwRestrictedCapabilityEvidence $token $expectedSid
+if($evidence.matches -or $evidence.rawCapabilityCount -ne 2 -or $evidence.intrinsicPackageCapabilityCount -ne 1 -or $evidence.additionalCapabilityCount -ne 1){throw 'Duplicate intrinsic capability was not refused'}
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Duplicate intrinsic package capability passed'}
+$token.Capabilities=@($capability,[pscustomobject]@{Sid='S-1-15-3-1';Attributes=[uint32]4})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Additional capability beside intrinsic passed'}
+$token.Capabilities=@([pscustomobject]@{Sid='S-1-15-3-12-34-56-78-90-12-35';Attributes=[uint32]4})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Other package capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$capability.Sid;Attributes=[uint32]0})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Disabled intrinsic package capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$capability.Sid;Attributes='4'})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Malformed capability attributes passed'}
+$token.Capabilities=@($null)
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Malformed capability entry passed'}
+$token.Capabilities=$null
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Unobserved capability roster passed'}
+$token.Capabilities=@()
+$badSid='S-1-15-2-12-34-56'
+$token.AppContainerSid=$badSid
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $badSid){throw 'Malformed package SID passed'}
+$token.AppContainerSid=$expectedSid
+if(Test-AiwLifecycleRootToken $request $null $operator 3 $expectedSid){throw 'Unobserved root token passed'}
+$token.AppContainerSid='S-1-15-2-9';if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Wrong AppContainer SID passed'};$token.AppContainerSid=$expectedSid
+$token.Capabilities=@([pscustomobject]@{Sid='S-1-15-3-1';Attributes=4});if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Unexpected capability passed'};$token.Capabilities=@()
+$token.IntegritySid='S-1-16-8192';if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Medium integrity passed restricted intent'};$token.IntegritySid='S-1-16-4096'
+$token.TokenType=2;if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Nonprimary token passed'};$token.TokenType=1
+$token.IsAppContainer=$false;if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Full-trust fallback passed'};$token.IsAppContainer=$true
+$token.PSObject.Properties.Remove('Capabilities');if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Missing capability observation passed'}
+$request.fullTrust=$true
+$token.IsAppContainer=$false;$token.IntegritySid='S-1-16-8192'
+if(!(Test-AiwLifecycleRootToken $request $token $operator 3 '')){throw 'Existing full-trust token refused'}
+'Both manifest modes and root-token mismatch/unobserved controls passed'

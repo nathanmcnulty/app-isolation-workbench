@@ -1,7 +1,8 @@
 # Test a separately signed portable MSIX in the development worker
 
-The [portable candidate](PORTABLE-MSIX-CANDIDATE.md) is a full-trust MSIX
-delivery package, not an AppContainer or App Silo candidate. A verified
+The [portable candidate](PORTABLE-MSIX-CANDIDATE.md) may request full-trust
+MSIX delivery or restricted AppContainer execution. Signing and manifest
+intent alone do not measure runtime or prove broader isolation. A verified
 signed copy has not thereby passed installation or activation.
 
 The standalone development bridge uses the **existing enrolled disposable
@@ -26,7 +27,7 @@ button.
    ```
 
    Read the generated request before starting. It contains the signed archive
-   digest, reviewed package identity, full-trust runtime, exact executable and
+   digest, reviewed package identity, requested runtime, exact executable and
    payload inventory. Keep the printed request digest separately from the
    transfer. Preparation repeats the trusted signed-copy verification and
    performs no application execution.
@@ -48,6 +49,10 @@ button.
    `signed-msix-lifecycle-result.json`. It refuses to overwrite them;
    never rerun a started handoff blindly. Inspect the retained result and
    registration first, then use a fresh request folder for another test.
+   The worker materializes only its own compiled script in that folder, holds
+   and checks its identity/bytes through invocation, then independently removes
+   the exact file. A script cleanup warning is distinct from application
+   registration cleanup.
 
 ## What the retained result means
 
@@ -65,21 +70,34 @@ button.
   that is a failed basic open-and-close check, not a successful one.
 - A quick exit can make process identity unavailable even when Windows
   accepted the activation request. This is **inconclusive**, not measured
-  full-trust runtime success. The result separately records activation,
+  root-token runtime success. The result separately records activation,
   observed runtime, exit and registration cleanup.
 - Uninstallation is attempted only for the exact registration established
   by this run. A successful registration absence readback is not a claim of
   complete data or global system residue removal. Partial failures retain
   diagnostics; if exact ownership was not established, cleanup remains
   unverified, and the worker does not guess which registration to remove.
-- Only a matching observed ordinary-user full-trust runtime, successful clean
-  exit and registration removal can pass the basic check. Inconclusive and
+- The requested full-trust mode requires an actual matching medium-integrity,
+  non-AppContainer token; restricted mode requires an actual primary
+  AppContainer token, Low integrity, an AppContainer SID matching the
+  Windows-derived package-family SID, and no observed additional capabilities.
+  Windows may include its intrinsic package capability: only the exact enabled
+  SID derived from the same package-family SID is accepted. The raw capability
+  entries and attributes remain in the retained token observation; the result
+  separately classifies the intrinsic and additional counts. An observed empty
+  roster also qualifies; a missing roster, duplicate, or any other entry does not.
+  Both require the same user, package, installed image and interactive
+  session, without elevation or enabled administrators. Hidden, incomplete or
+  contradictory token observations do not pass. The receipt labels requested
+  mode and measured root-token mode separately. A matched root token,
+  successful clean exit and exact registration removal can pass the basic check. Inconclusive and
   failed results return a nonzero command status. The worker has a bounded
   operation deadline. A started record without a terminal result requires
   inspection and recovery, not automatic replay.
 
 This is an initial install/activation/uninstall capability, not full
-application compatibility, scenario, update, residue, AppContainer, App
-Silo, descendant or isolation validation. Its evidence records the worker's
+application compatibility, scenario, update, residue, App Silo, descendant,
+capability denial or broad isolation validation. Observed AppContainer root
+token evidence is not proof of file/network/registry denial or child coverage. Its evidence records the worker's
 same-user observations, not a hardened attestation against hostile code
 already controlling that user or worker.

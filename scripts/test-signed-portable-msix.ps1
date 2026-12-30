@@ -2,6 +2,7 @@
 #Requires -PSEdition Core
 # Test fixtures only: ephemeral signing key, never enrolled or trusted.
 function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$AlternateUnsigned) {
+    . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
     . (Join-Path $PSScriptRoot 'signed-portable-msix-verification.ps1')
     $entry=Join-Path $PSScriptRoot 'Test-AiwSignedPortableMsix.ps1'
     $signed=Join-Path $Root 'signed-copy.msix'

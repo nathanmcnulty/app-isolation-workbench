@@ -106,11 +106,7 @@ fn fixed_script(path: &Path, bytes: &[u8]) -> Result<HeldApplicationFile> {
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    let held = HeldApplicationFile::open_bounded(path, 128 * 1024)?;
-    if held.observation().sha256 != sha(bytes) {
-        return Err("Compiled worker script identity differs".into());
-    }
-    Ok(held)
+    crate::powershell::hold_compiled_script(path, bytes)
 }
 fn system_source() -> String {
     let script = include_str!("msix_worker/system.ps1");

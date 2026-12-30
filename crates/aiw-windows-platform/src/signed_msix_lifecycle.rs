@@ -56,28 +56,81 @@ foreach ($module in @('CimCmdlets','Appx')) { Import-Module $module -SkipEdition
 if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count -ne 0) { throw 'Native AppX module required' }
 "#;
     format!(
-        "$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n{}\n{}\n",
+        "#Requires -Version 7.6\n#Requires -PSEdition Core\n$ErrorActionPreference='Stop';\n{runtime}\n{imports}\nAdd-Type -TypeDefinition @'\n{}\n{}\n'@\n{}\n{}\n{}\n{}\n",
         native,
         activation,
+        worker_fragment(include_str!("../../../scripts/portable-msix-manifest.ps1")),
         worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
         worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
         worker_fragment(include_str!("msix_worker/signed-candidate-lifecycle.ps1")),
     )
 }
 
-fn bounded_program(program: &str) -> bool {
-    program.encode_utf16().count()
-        + program.matches('"').count()
-        + program.matches('\\').count()
-        + 512
-        < 32_000
+const SCRIPT_LEAF: &str = "signed-msix-lifecycle-worker.ps1";
+const SCRIPT_LIMIT: u64 = crate::powershell::COMPILED_SCRIPT_LIMIT;
+
+fn open_verified_script(
+    path: &Path,
+    identity: &aiw_probe::WindowsFileIdentity,
+    expected: &[u8],
+) -> Result<(crate::HeldExistingFixedFile, crate::HeldApplicationFile)> {
+    let location = crate::hold_existing_fixed_file(path)?;
+    if &location.identity()? != identity {
+        return Err("Compiled lifecycle script identity changed".into());
+    }
+    let held = crate::powershell::hold_compiled_script(location.path(), expected)?;
+    location.revalidate()?;
+    Ok((location, held))
 }
 
-fn execute(input: Vec<u8>) -> Result<Value> {
+fn execute_compiled_script(
+    request_location: &crate::HeldExistingFixedFile,
+    input: Vec<u8>,
+) -> Result<Value> {
     let script = program();
-    if !bounded_program(&script) {
-        return Err("Compiled lifecycle program too large".into());
+    if script.len() as u64 > SCRIPT_LIMIT {
+        return Err("Compiled lifecycle script exceeds fixed worker source bound".into());
     }
+    let path = request_location
+        .path()
+        .parent()
+        .ok_or("Request parent missing")?
+        .join(SCRIPT_LEAF);
+    let mut created = request_location.create_owned_sibling_file(SCRIPT_LEAF)?;
+    let identity = crate::workspace::file_identity(&created)?;
+    let operation = (|| -> Result<Value> {
+        created.write_all(script.as_bytes())?;
+        created.sync_all()?;
+        drop(created);
+        let (location, held) = open_verified_script(&path, &identity, script.as_bytes())?;
+        let outcome = execute(location.path(), input);
+        held.revalidate()?;
+        location.revalidate()?;
+        outcome
+    })();
+    // Independent cleanup, including script/PowerShell failures. The same
+    // created identity, never an arbitrary or replaced sibling, is removed.
+    let cleanup = request_location.remove_owned_sibling_file(SCRIPT_LEAF, &identity);
+    match (operation, cleanup) {
+        (Ok(mut value), cleanup) => {
+            value["workerScriptCleanup"] = json!(if cleanup.is_ok() {
+                "removed"
+            } else {
+                "unverified"
+            });
+            if let Err(error) = cleanup {
+                value["workerScriptCleanupError"] = json!(error.to_string());
+            }
+            Ok(value)
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(cleanup)) => {
+            Err(format!("{error}; compiled lifecycle script cleanup unverified: {cleanup}").into())
+        }
+    }
+}
+
+fn execute(script: &Path, input: Vec<u8>) -> Result<Value> {
     let runtime = crate::powershell::HeldPowerShell::observe()?;
     runtime.revalidate()?;
     let mut child = Command::new(POWERSHELL)
@@ -85,9 +138,11 @@ fn execute(input: Vec<u8>) -> Result<Value> {
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
-            "-Command",
-            &script,
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
         ])
+        .arg(script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -187,7 +242,7 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
         "status":"started","installationTested":false,"isolationTested":false
     }))?)?;
     started.sync_all()?;
-    let result = execute(input);
+    let result = execute_compiled_script(&request_location, input);
     held_request.revalidate()?;
     package.revalidate()?;
     request_location.revalidate()?;
@@ -221,7 +276,8 @@ mod tests {
     #[test]
     fn archive_intent_and_owned_exit_regressions() {
         let script = format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
+            worker_fragment(include_str!("../../../scripts/portable-msix-manifest.ps1")),
             worker_fragment(include_str!("msix_worker/signed-candidate-archive.ps1")),
             worker_fragment(include_str!("msix_worker/signed-candidate-functions.ps1")),
             worker_fragment(include_str!(
@@ -246,9 +302,57 @@ mod tests {
 
     use super::*;
     #[test]
+    fn materialized_script_refuses_overwrite_and_drift_then_removes_owned_identity() {
+        // Parallel workspace tests hold TEMP with directory-add authority.
+        // This test deliberately holds every ancestor without write sharing;
+        // use its own fixture beside the writable test binary instead of
+        // contending with unrelated tests on the shared TEMP directory.
+        let executable = std::env::current_exe().unwrap();
+        let root = executable.parent().unwrap().join(format!(
+            "aiw-materialized-lifecycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let request = root.join("request.json");
+        std::fs::write(&request, b"{}").unwrap();
+        let request_canonical = request.canonicalize().unwrap();
+        let request = Path::new(
+            request_canonical
+                .to_str()
+                .unwrap()
+                .trim_start_matches(r"\\?\"),
+        );
+        let owner = crate::hold_existing_fixed_file(request).unwrap();
+        let path = owner.path().parent().unwrap().join(SCRIPT_LEAF);
+        let mut file = owner.create_owned_sibling_file(SCRIPT_LEAF).unwrap();
+        file.write_all(b"fixed source").unwrap();
+        file.sync_all().unwrap();
+        let identity = crate::workspace::file_identity(&file).unwrap();
+        drop(file);
+        let (location, held) = open_verified_script(&path, &identity, b"fixed source").unwrap();
+        assert!(owner.create_owned_sibling_file(SCRIPT_LEAF).is_err());
+        assert!(std::fs::write(&path, b"drift").is_err());
+        drop(held);
+        drop(location);
+        std::fs::write(&path, b"drift").unwrap();
+        assert!(open_verified_script(&path, &identity, b"fixed source").is_err());
+        owner
+            .remove_owned_sibling_file(SCRIPT_LEAF, &identity)
+            .unwrap();
+        assert!(!path.exists());
+        drop(owner);
+        std::fs::remove_file(request).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn fixed_generic_source_uses_packaged_activation_and_bounded_transport() {
         let script = program();
-        assert!(bounded_program(&script));
+        assert!(script.len() as u64 <= SCRIPT_LIMIT);
         assert!(script.contains("manager.ActivateApplication(aumid,null,0,out pid)"));
         assert!(script.contains("AiwMsixNative]::Observe"));
         assert!(!script.contains("AiwSuspendedNotepad"));

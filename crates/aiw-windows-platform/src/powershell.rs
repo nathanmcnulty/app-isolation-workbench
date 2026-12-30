@@ -132,6 +132,25 @@ pub fn observe_machine_powershell() -> Result<HeldPowerShell, Box<dyn std::error
     HeldPowerShell::observe()
 }
 
+/// Hold exactly the compile-time worker source. Reusable by the historical
+/// staged worker and the generic lifecycle's create-new materialization.
+pub(crate) const COMPILED_SCRIPT_LIMIT: u64 = 128 * 1024;
+pub(crate) fn hold_compiled_script(
+    path: &std::path::Path,
+    expected: &[u8],
+) -> Result<HeldApplicationFile, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    if expected.len() as u64 > COMPILED_SCRIPT_LIMIT {
+        return Err("Compiled worker source exceeds fixed source bound".into());
+    }
+    let held = HeldApplicationFile::open_bounded(path, COMPILED_SCRIPT_LIMIT)?;
+    if held.observation().sha256 != hex::encode(Sha256::digest(expected)) {
+        return Err("Compiled worker script identity differs".into());
+    }
+    held.revalidate()?;
+    Ok(held)
+}
+
 /// Owned fragments retain their standalone requirements. Assembled files have
 /// one entry-point requirement block: duplicate PSEdition directives are errors.
 pub(crate) fn compiled_script_entry(source: &str) -> String {
