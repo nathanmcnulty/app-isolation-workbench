@@ -61,6 +61,7 @@ pub const WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import-receipt/portable-operator-session/v1";
 pub const PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable as an ordinary user in the interactive Sandbox session for a bounded operator task; records measured application launch, window, exit and cleanup facts separately; no host installation, automatic export, AppContainer or general compatibility claim";
 pub const RESTRICTED_PORTABLE_OPERATOR_TRUST_DELTA: &str = "stages reviewed portable application content in one fresh offline Windows Sandbox; runs the reviewed executable in a Classic AppContainer under a fresh standard user in the interactive Sandbox session for a bounded operator task; grants only owned guest application/work paths, records measured process token, AppContainer profile, window, exit and cleanup separately; no fallback, host installation, automatic export or general compatibility or isolation claim";
+pub const PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA: &str = "optionally stages one reviewed bounded binary input by exact hash and size into the owned guest scenario directory; measures one initially absent reviewed output by exact expected hash and size, retains only matching bytes, and does not map the original or reference path, automatically export files, or infer unmeasured task completion";
 
 pub fn portable_operator_trust_delta(classic_app_container: bool) -> &'static str {
     if classic_app_container {
@@ -149,6 +150,8 @@ pub enum PlannedAction {
     ExecuteWindowsSandboxPortableOperatorSession {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         classic_app_container: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        measured_file_check: bool,
         provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
         sandbox_plan_sha256: String,
         provider_sha256: String,
@@ -4375,6 +4378,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
             PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
                 classic_app_container,
+                measured_file_check,
                 provider_protocol,
                 sandbox_plan_sha256,
                 provider_sha256,
@@ -4411,6 +4415,12 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                         .trust_deltas
                         .iter()
                         .any(|v| v == portable_operator_trust_delta(!*classic_app_container))
+                    || plan
+                        .trust_deltas
+                        .iter()
+                        .filter(|v| v.as_str() == PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA)
+                        .count()
+                        != usize::from(*measured_file_check)
                 {
                     return Err(run_error(
                         "AIW_PORTABLE_OPERATOR_BINDING_INVALID",

@@ -17,6 +17,8 @@ pub struct WsbPortableOperatorSession {
     pub compiled: CompiledOperatorSession,
     pub intake_receipt: AssessmentIntakeReceipt,
     pub intake_receipt_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_artifact_input: Option<WsbStagedAuxiliaryInput>,
 }
 impl WsbPortableOperatorSession {
     pub(crate) fn validate(
@@ -34,7 +36,37 @@ impl WsbPortableOperatorSession {
             &self.compiled.portable_manifest_sha256,
             &self.compiled.portable_entries,
             self.compiled.portable_total_size_bytes,
-        )
+        )?;
+        match (
+            self.compiled
+                .operator_artifact
+                .as_ref()
+                .and_then(|contract| contract.input.as_ref()),
+            &self.staged_artifact_input,
+        ) {
+            (None, None) => {}
+            (Some(expected), Some(staged))
+                if staged.staged_payload.sha256 == expected.sha256
+                    && staged.staged_payload.size_bytes == expected.size_bytes
+                    && staged.staged_payload.version.is_none()
+                    && staged.staged_payload.signature_status == ReadinessState::Unknown
+                    && normalized_windows_path(&staged.staged_payload.canonical_path)
+                        == format!(
+                            "{}\\{}",
+                            normalized_windows_path(&workspace.tools.final_path),
+                            aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE
+                        )
+                    && normalized_windows_path(&staged.staged_identity.final_path)
+                        == normalized_windows_path(&staged.staged_payload.canonical_path)
+                    && staged.staged_identity.volume_serial_number
+                        == workspace.tools.volume_serial_number => {}
+            _ => {
+                return Err(WsbPreparationError::Contract(
+                    "portable operator staged file differs from the reviewed input contract".into(),
+                ));
+            }
+        }
+        Ok(())
     }
     pub(crate) fn validate_project(&self, project: &Project) -> Result<(), WsbPreparationError> {
         let manifest = match &self.intake_receipt {
@@ -53,13 +85,58 @@ impl WsbPortableOperatorSession {
         Ok(())
     }
     pub(crate) fn session_sha256(&self) -> Result<String, WsbPreparationError> {
-        canonical_hash(&serde_json::json!({"scenarioId":self.scenario_id,"compiled":self.compiled}))
+        let mut material =
+            serde_json::json!({"scenarioId":self.scenario_id,"compiled":self.compiled});
+        if let Some(staged) = &self.staged_artifact_input {
+            material["stagedArtifactInput"] = serde_json::to_value(staged)
+                .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
+        }
+        canonical_hash(&material)
     }
 }
 #[cfg(windows)]
 pub struct WsbPortableOperatorPreparationInput<'a> {
     pub source: ApplicationAssessmentPreparationSource<'a>,
     pub scenario_id: &'a str,
+    pub artifact_input: Option<&'a Path>,
+}
+
+/// The same host-created protected auxiliary file authority used by MSI
+/// binary operator checks. Keep both exact native handles through preparation,
+/// execution and retained Repeat/report verification.
+#[cfg(windows)]
+pub(crate) fn open_staged_operator_artifact_input(
+    workspace: &aiw_windows_platform::HeldRunWorkspace,
+    operator: &WsbPortableOperatorSession,
+) -> Result<
+    Option<(
+        aiw_windows_platform::BoundWorkspaceFile,
+        aiw_windows_platform::HeldApplicationFile,
+    )>,
+    WsbPreparationError,
+> {
+    operator.validate(workspace.evidence())?;
+    let Some(staged) = &operator.staged_artifact_input else {
+        return Ok(None);
+    };
+    let file = workspace
+        .reopen_tools_file_readonly(aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE)
+        .map_err(|e| WsbPreparationError::Workspace(e.to_string()))?;
+    let observed = aiw_windows_platform::HeldApplicationFile::open_bounded(
+        file.final_path(),
+        aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+    )
+    .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+    if file.identity() != &staged.staged_identity
+        || observed.observation().identity != staged.staged_identity
+        || observed.observation().sha256 != staged.staged_payload.sha256
+        || observed.observation().size_bytes != staged.staged_payload.size_bytes
+    {
+        return Err(WsbPreparationError::Contract(
+            "retained portable operator input identity or content drifted".into(),
+        ));
+    }
+    Ok(Some((file, observed)))
 }
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -79,6 +156,27 @@ pub fn prepare_windows_sandbox_portable_operator_session(
     let source = application_assessment::open_assessment_source(project, input.source)?;
     let compiled = compile_operator_session(project, input.scenario_id, &source.manifest())
         .map_err(|e| WsbPreparationError::Contract(format!("{e:?}")))?;
+    let held_artifact_input = input
+        .artifact_input
+        .map(|path| open_auxiliary_input(path, true))
+        .transpose()?;
+    match (
+        compiled
+            .operator_artifact
+            .as_ref()
+            .and_then(|contract| contract.input.as_ref()),
+        &held_artifact_input,
+    ) {
+        (None, None) => {}
+        (Some(expected), Some(actual))
+            if actual.observation().sha256 == expected.sha256
+                && actual.observation().size_bytes == expected.size_bytes => {}
+        _ => {
+            return Err(WsbPreparationError::Contract(
+                "selected operator input differs from the reviewed hash or size".into(),
+            ));
+        }
+    }
     let mut agent = open_guest_agent_source(agent_source, agent_sha256)?;
     let identity = NativePreparationProviderInspector
         .static_identity()
@@ -93,6 +191,17 @@ pub fn prepare_windows_sandbox_portable_operator_session(
         let (writer, agent_identity) = stage_guest_agent(&mut agent, &workspace)?;
         drop(writer);
         let intake_receipt = source.import(workspace.root_path())?;
+        let staged_artifact_input = held_artifact_input
+            .as_ref()
+            .map(|file| {
+                stage_auxiliary_input(
+                    file,
+                    &workspace,
+                    aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE,
+                    true,
+                )
+            })
+            .transpose()?;
         let session = WsbPortableOperatorSession {
             scenario_id: input.scenario_id.into(),
             intake_receipt_sha256: hex::encode(Sha256::digest(
@@ -101,6 +210,7 @@ pub fn prepare_windows_sandbox_portable_operator_session(
             )),
             intake_receipt,
             compiled,
+            staged_artifact_input,
         };
         let mut artifacts = build_preparation_identity(
             run_id,
@@ -120,6 +230,7 @@ pub fn prepare_windows_sandbox_portable_operator_session(
         artifacts.wsb_plan = fixed_operator_wsb_plan(workspace.evidence(), &session);
         artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan)?;
         let custody = application_assessment::HeldAssessmentIntake::open(&session.intake_receipt)?;
+        let staged_input = open_staged_operator_artifact_input(&workspace, &session)?;
         artifacts.receipt.portable_operator_session = Some(session);
         artifacts.run_plan = expected_operator_run_plan(&artifacts.receipt)?;
         artifacts.receipt.run_plan_sha256 = artifacts
@@ -130,6 +241,27 @@ pub fn prepare_windows_sandbox_portable_operator_session(
         let staged = stage_bundle(&workspace, &artifacts)?;
         source.revalidate()?;
         custody.revalidate()?;
+        if let Some(input) = &held_artifact_input {
+            input
+                .revalidate()
+                .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        }
+        if let Some((file, observed)) = &staged_input {
+            file.revalidate().map_err(native_error)?;
+            observed
+                .revalidate()
+                .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
+        }
+        require_operator_tools(
+            &workspace.tools_path(),
+            artifacts
+                .receipt
+                .portable_operator_session
+                .as_ref()
+                .ok_or_else(|| {
+                    WsbPreparationError::Contract("operator preparation absent".into())
+                })?,
+        )?;
         complete_bundle(&workspace, &artifacts, staged)?;
         Ok(artifacts)
     })();
@@ -139,6 +271,18 @@ pub fn prepare_windows_sandbox_portable_operator_session(
             detail: error.to_string(),
         },
     )
+}
+
+#[cfg(windows)]
+pub(super) fn require_operator_tools(
+    path: &Path,
+    session: &WsbPortableOperatorSession,
+) -> Result<(), WsbPreparationError> {
+    let mut expected = vec![GUEST_AGENT_FILE.into()];
+    if session.staged_artifact_input.is_some() {
+        expected.push(aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE.into());
+    }
+    application_assessment::require_exact_names(path, expected)
 }
 pub(crate) fn fixed_operator_wsb_plan(
     workspace: &WorkspaceBindingEvidence,
@@ -179,6 +323,13 @@ pub(super) fn expected_operator_run_plan(
         .portable_operator_session
         .as_ref()
         .ok_or_else(|| WsbPreparationError::Contract("operator preparation absent".into()))?;
+    let mut trust_deltas = vec![
+        aiw_orchestrator::portable_operator_trust_delta(session.compiled.is_restricted()).into(),
+        TRUST_DELTA_MAPPINGS.into(),
+    ];
+    if session.compiled.operator_artifact.is_some() {
+        trust_deltas.push(aiw_orchestrator::PORTABLE_OPERATOR_ARTIFACT_TRUST_DELTA.into());
+    }
     RunPlan::new(
         &receipt.run_id,
         &receipt.project_id,
@@ -190,6 +341,7 @@ pub(super) fn expected_operator_run_plan(
             PlannedAction::PrepareWorkspace,
             PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
                 classic_app_container: session.compiled.is_restricted(),
+                measured_file_check: session.compiled.operator_artifact.is_some(),
                 provider_protocol: receipt.provider_protocol.clone(),
                 sandbox_plan_sha256: receipt.wsb_plan_sha256.clone(),
                 provider_sha256: receipt.provider.sha256.clone(),
@@ -202,11 +354,7 @@ pub(super) fn expected_operator_run_plan(
             },
             PlannedAction::CollectEvidence,
         ],
-        vec![
-            aiw_orchestrator::portable_operator_trust_delta(session.compiled.is_restricted())
-                .into(),
-            TRUST_DELTA_MAPPINGS.into(),
-        ],
+        trust_deltas,
     )
     .map_err(|e| WsbPreparationError::Contract(e.to_string()))
 }
