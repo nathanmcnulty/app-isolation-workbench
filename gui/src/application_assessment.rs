@@ -1406,6 +1406,43 @@ mod tests {
             assert!(!result.can_export_document);
         }
     }
+    #[test]
+    fn requested_file_check_without_a_verified_observation_never_claims_a_match() {
+        let report = aiw_runner::WsbPortableOperatorSessionReport {
+            schema_version: "aiw.dev/wsb-portable-operator-session-report/v4".into(),
+            run_id: "synthetic".into(),
+            project_revision_sha256: "a".repeat(64),
+            source_manifest_sha256: "b".repeat(64),
+            semantic_sha256: "c".repeat(64),
+            requested_executable: "tool.exe".into(),
+            requested_task: "Save the sample".into(),
+            requested_use_seconds: 60,
+            requested_window_wait_seconds: 30,
+            requested_mode:
+                aiw_admin_workflow::guided_assessment::AssessmentMode::ClassicAppContainer,
+            requested_artifact: Some(
+                serde_json::from_value(serde_json::json!({
+                    "output":{"leaf":"saved.txt","sha256":"a".repeat(64),"sizeBytes":9}
+                }))
+                .unwrap(),
+            ),
+            evidence_status: "incompletePublication".into(),
+            recorded_cleanup_verified: Some(true),
+            recorded_outcome: None,
+            receipt_sha256: None,
+            evidence_root_hash: None,
+            observation: None,
+            gaps: vec![],
+        };
+        let (_, result) =
+            render_operator_result(Path::new("workspace"), Path::new("evidence"), report).unwrap();
+        assert_eq!(result.outcome, ResultOutcome::Incomplete);
+        assert!(result.summary.contains("saved file was not verified"));
+        assert!(result.summary.contains("Expected file: saved.txt"));
+        assert!(!result.summary.contains("matched the reviewed"));
+        assert!(!result.can_export_document);
+    }
+
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct NativeOperatorFixture {

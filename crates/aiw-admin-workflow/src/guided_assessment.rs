@@ -268,7 +268,11 @@ pub fn author_operator_session_for_mode(
     let scenario = &mut project.scenarios[0];
     scenario.id = "operator-session".into();
     scenario.description = if task.trim().is_empty() {
-        "Use the application and close it normally.".into()
+        if artifact.is_some() {
+            "Produce the reviewed output file and close the application normally.".into()
+        } else {
+            "Use the application and close it normally.".into()
+        }
     } else {
         task.trim().into()
     };
