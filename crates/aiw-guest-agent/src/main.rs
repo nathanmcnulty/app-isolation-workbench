@@ -92,7 +92,7 @@ fn main() -> ExitCode {
     }
 }
 
-// The two staged roles are exact copies of this approved agent. A role is
+// Staged roles are exact copies of this approved agent. A role is
 // selected only by exact fixed arguments, current executable and native account
 // identity. No arbitrary mode/path/script can enter the measured guest driver.
 fn fixed_control_role() -> Option<ExitCode> {
@@ -118,8 +118,12 @@ enum ControlRole {
     Fixture(String),
     Launcher,
     RestrictedOperatorLauncher,
+    InstalledOperatorLauncher,
 }
 fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
+    if args == [std::ffi::OsString::from("--installed-operator-launcher")] {
+        return ControlRole::InstalledOperatorLauncher;
+    }
     if args == [std::ffi::OsString::from("--restricted-operator-launcher")] {
         return ControlRole::RestrictedOperatorLauncher;
     }
@@ -135,7 +139,10 @@ fn classify_control_role(args: &[std::ffi::OsString]) -> ControlRole {
         };
     }
     if args.iter().any(|s| {
-        s == "--mode" || s == "--paired-control-launcher" || s == "--restricted-operator-launcher"
+        s == "--mode"
+            || s == "--paired-control-launcher"
+            || s == "--restricted-operator-launcher"
+            || s == "--installed-operator-launcher"
     }) {
         ControlRole::Rejected
     } else {
@@ -158,6 +165,9 @@ fn restrict_role_executable(path: Option<&Path>, role: ControlRole) -> ControlRo
         ControlRole::RestrictedOperatorLauncher => {
             r"C:\AIW\Assessment\OperatorLauncher\launcher.exe"
         }
+        ControlRole::InstalledOperatorLauncher => {
+            r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe"
+        }
         ControlRole::Rejected => return ControlRole::Rejected,
     };
     if path.eq_ignore_ascii_case(expected) {
@@ -172,6 +182,11 @@ fn run_fixed_control_role(role: ControlRole) -> Result<ExitCode> {
         ControlRole::Fixture(mode) => {
             aiw_windows_platform::validate_fixed_paired_fixture_role(&mode)?;
             Ok(aiw_control_fixture::control_main())
+        }
+        ControlRole::InstalledOperatorLauncher => {
+            aiw_windows_platform::execute_fixed_installed_operator_launcher()
+                .map_err(anyhow::Error::msg)?;
+            Ok(ExitCode::SUCCESS)
         }
         ControlRole::RestrictedOperatorLauncher => {
             aiw_windows_platform::execute_fixed_restricted_operator_launcher()
@@ -1934,6 +1949,36 @@ mod tests {
         ] {
             assert_eq!(classify_control_role(&os(&args)), ControlRole::Rejected);
         }
+        assert_eq!(
+            classify_control_role(&os(&["--installed-operator-launcher"])),
+            ControlRole::InstalledOperatorLauncher
+        );
+        assert_eq!(
+            classify_control_role(&os(&["--installed-operator-launcher", "extra"])),
+            ControlRole::Rejected
+        );
+        let installed = Path::new(r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe");
+        assert_eq!(
+            restrict_role_executable(Some(installed), ControlRole::InstalledOperatorLauncher),
+            ControlRole::InstalledOperatorLauncher,
+        );
+        assert_eq!(
+            restrict_role_executable(Some(installed), ControlRole::None),
+            ControlRole::Rejected,
+        );
+        assert_eq!(
+            restrict_role_executable(Some(installed), ControlRole::RestrictedOperatorLauncher),
+            ControlRole::Rejected,
+        );
+        assert_eq!(
+            restrict_role_executable(
+                Some(Path::new(
+                    r"C:\AIW\Assessment\OperatorLauncher\launcher.exe"
+                )),
+                ControlRole::InstalledOperatorLauncher
+            ),
+            ControlRole::Rejected,
+        );
         assert_eq!(
             classify_control_role(&os(&["--restricted-operator-launcher"])),
             ControlRole::RestrictedOperatorLauncher

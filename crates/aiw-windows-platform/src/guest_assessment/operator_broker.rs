@@ -50,7 +50,7 @@ const READY: &str = r"C:\AIW\Assessment\OperatorLauncher\Transfer\ready.json";
 const ACK: &str = r"C:\AIW\Assessment\OperatorLauncher\ack.json";
 const ROLE: &str = "--restricted-operator-launcher";
 const MAX_REQUEST: u64 = 2 * 1024 * 1024 + 4096;
-const MAX_FRAME: u64 = 4096;
+pub(super) const MAX_FRAME: u64 = 4096;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -77,7 +77,7 @@ struct LaunchFrame {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum SuspendedResult {
+pub(super) enum SuspendedResult {
     Created {
         process_handle: u64,
         thread_handle: u64,
@@ -98,7 +98,12 @@ impl LaunchFrame {
         {
             return Err("fixed restricted launcher frame binding differs".into());
         }
-        match &self.result {
+        self.result.validate(launcher_pid)
+    }
+}
+impl SuspendedResult {
+    pub(super) fn validate(&self, launcher_pid: u32) -> Result<()> {
+        match self {
             SuspendedResult::Created {
                 process_handle,
                 thread_handle,
@@ -130,7 +135,7 @@ struct LaunchAck {
     process_id: u32,
 }
 
-fn new_file(path: &Path) -> Result<File> {
+pub(super) fn new_file(path: &Path) -> Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -141,7 +146,11 @@ fn new_file(path: &Path) -> Result<File> {
         .map_err(|e| format!("create fixed launcher file: {e}"))
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T, max: u64) -> Result<HeldApplicationFile> {
+pub(super) fn write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    max: u64,
+) -> Result<HeldApplicationFile> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     if bytes.is_empty() || bytes.len() as u64 > max {
         return Err("launcher message bound refused".into());
@@ -158,14 +167,14 @@ fn write_json<T: Serialize>(path: &Path, value: &T, max: u64) -> Result<HeldAppl
     Ok(held)
 }
 
-fn read_json<T: DeserializeOwned>(held: &HeldApplicationFile, max: u64) -> Result<T> {
+pub(super) fn read_json<T: DeserializeOwned>(held: &HeldApplicationFile, max: u64) -> Result<T> {
     serde_json::from_slice(&held.read_bounded(max).map_err(|e| e.to_string())?)
         .map_err(|e| format!("fixed launcher JSON: {e}"))
 }
 
 // A writer uses create-new with read-only sharing. Reopening for a strict
 // held read refuses an in-flight writer. Parse only the complete held bytes.
-fn wait_message(path: &Path, deadline: Instant) -> Result<HeldApplicationFile> {
+pub(super) fn wait_message(path: &Path, deadline: Instant) -> Result<HeldApplicationFile> {
     let mut last = "message absent".to_owned();
     while Instant::now() < deadline {
         match fs::symlink_metadata(path) {
@@ -187,43 +196,118 @@ fn wait_message(path: &Path, deadline: Instant) -> Result<HeldApplicationFile> {
     Err(format!("fixed launcher message deadline elapsed: {last}"))
 }
 
-struct StagedRole {
+pub(super) struct StagedRole {
     _root: files::Directories,
     _transfer: files::Directories,
-    launcher: HeldApplicationFile,
-    request_file: HeldApplicationFile,
+    pub(super) launcher: HeldApplicationFile,
+    pub(super) request_file: HeldApplicationFile,
+}
+#[derive(Clone, Copy)]
+pub(super) enum FixedBrokerRole {
+    Restricted,
+    CurrentUserInstalled,
+}
+#[derive(Clone, Copy)]
+pub(super) enum FixedBrokerResource {
+    Control,
+    Transfer,
+    Launcher,
+}
+impl FixedBrokerRole {
+    pub(super) fn resource(self, resource: FixedBrokerResource) -> &'static str {
+        match (self, resource) {
+            (Self::Restricted, FixedBrokerResource::Control) => CONTROL,
+            (Self::Restricted, FixedBrokerResource::Transfer) => TRANSFER,
+            (Self::Restricted, FixedBrokerResource::Launcher) => LAUNCHER,
+            (Self::CurrentUserInstalled, FixedBrokerResource::Control) => {
+                r"C:\AIW\ExeInstallCapture\OperatorLauncher"
+            }
+            (Self::CurrentUserInstalled, FixedBrokerResource::Transfer) => {
+                r"C:\AIW\ExeInstallCapture\OperatorLauncher\Transfer"
+            }
+            (Self::CurrentUserInstalled, FixedBrokerResource::Launcher) => {
+                r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe"
+            }
+        }
+    }
+    pub(super) fn request(self) -> &'static str {
+        match self {
+            Self::Restricted => REQUEST,
+            Self::CurrentUserInstalled => r"C:\AIW\ExeInstallCapture\OperatorLauncher\request.json",
+        }
+    }
+}
+impl StagedRole {
+    pub(super) fn revalidate(&self) -> Result<()> {
+        self._root.revalidate()?;
+        self._transfer.revalidate()?;
+        self.launcher.revalidate().map_err(|e| e.to_string())?;
+        self.request_file.revalidate().map_err(|e| e.to_string())
+    }
 }
 fn stage_role(agent: &mut files::AgentHold, request: &LaunchRequest) -> Result<StagedRole> {
-    let sid = &request.context.user_sid;
-    fs::create_dir(CONTROL).map_err(|e| format!("new fixed launcher directory: {e}"))?;
+    stage_fixed_role(
+        agent,
+        FixedBrokerRole::Restricted,
+        &request.context.user_sid,
+        &request.request.agent_sha256,
+        request,
+        MAX_REQUEST,
+    )
+}
+pub(super) fn stage_fixed_role<T: Serialize>(
+    agent: &mut files::AgentHold,
+    role: FixedBrokerRole,
+    sid: &str,
+    agent_sha256: &str,
+    request: &T,
+    max_request: u64,
+) -> Result<StagedRole> {
+    let control = role.resource(FixedBrokerResource::Control);
+    let transfer_path = role.resource(FixedBrokerResource::Transfer);
+    let launcher_path = role.resource(FixedBrokerResource::Launcher);
+    fs::create_dir(control).map_err(|e| format!("new fixed launcher directory: {e}"))?;
     let protected = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;{sid})");
-    files::set_acl(Path::new(CONTROL), &protected, false)?;
-    files::set_acl(Path::new(CONTROL), "S:(ML;OICI;NW;;;ME)", true)?;
-    let root = files::Directories::hold(Path::new(CONTROL))?;
-    fs::create_dir(TRANSFER).map_err(|e| format!("new fixed launcher transfer directory: {e}"))?;
+    files::set_fixed_broker_acl(role, FixedBrokerResource::Control, &protected, false)?;
+    files::set_fixed_broker_acl(
+        role,
+        FixedBrokerResource::Control,
+        "S:(ML;OICI;NW;;;ME)",
+        true,
+    )?;
+    let root = files::Directories::hold(Path::new(control))?;
+    fs::create_dir(transfer_path)
+        .map_err(|e| format!("new fixed launcher transfer directory: {e}"))?;
     // Only the actual ordinary launcher may create its bounded ready frame.
     // The restricted profile receives no ACE and cannot write up to Medium IL.
-    files::set_acl(
-        Path::new(TRANSFER),
+    files::set_fixed_broker_acl(
+        role,
+        FixedBrokerResource::Transfer,
         &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"),
         false,
     )?;
-    files::set_acl(Path::new(TRANSFER), "S:(ML;OICI;NW;;;ME)", true)?;
-    let transfer = files::Directories::hold(Path::new(TRANSFER))?;
-    let mut copy = new_file(Path::new(LAUNCHER))?;
+    files::set_fixed_broker_acl(
+        role,
+        FixedBrokerResource::Transfer,
+        "S:(ML;OICI;NW;;;ME)",
+        true,
+    )?;
+    let transfer = files::Directories::hold(Path::new(transfer_path))?;
+    let mut copy = new_file(Path::new(launcher_path))?;
     agent.copy_to(&mut copy)?;
     drop(copy);
-    files::set_acl(
-        Path::new(LAUNCHER),
+    files::set_fixed_broker_acl(
+        role,
+        FixedBrokerResource::Launcher,
         &format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{sid})"),
         false,
     )?;
-    let launcher = HeldApplicationFile::open_bounded(Path::new(LAUNCHER), 128 * 1024 * 1024)
+    let launcher = HeldApplicationFile::open_bounded(Path::new(launcher_path), 128 * 1024 * 1024)
         .map_err(|e| e.to_string())?;
-    if launcher.observation().sha256 != request.request.agent_sha256 {
+    if launcher.observation().sha256 != agent_sha256 {
         return Err("fixed launcher copy differs from enrolled agent".into());
     }
-    let request_file = write_json(Path::new(REQUEST), request, MAX_REQUEST)?;
+    let request_file = write_json(Path::new(role.request()), request, max_request)?;
     root.revalidate()?;
     transfer.revalidate()?;
     Ok(StagedRole {
@@ -234,7 +318,7 @@ fn stage_role(agent: &mut files::AgentHold, request: &LaunchRequest) -> Result<S
     })
 }
 
-pub(super) struct BrokerError {
+pub(crate) struct BrokerError {
     pub message: String,
     pub cleanup_proven: bool,
 }
