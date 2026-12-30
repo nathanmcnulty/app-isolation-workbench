@@ -4335,6 +4335,7 @@ pub(crate) mod tests {
         held.revalidate().unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn receipt_is_absent_until_exact_bundle_completion() {
         let artifacts = build_wsb_preparation(

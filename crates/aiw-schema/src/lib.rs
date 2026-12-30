@@ -518,7 +518,7 @@ impl OperatorArtifactContract {
     pub fn valid(&self) -> bool {
         self.output.valid()
             && self.input.as_ref().is_none_or(|input| {
-                input.valid() && input.leaf.to_lowercase() != self.output.leaf.to_lowercase()
+                input.valid() && !input.leaf.eq_ignore_ascii_case(&self.output.leaf)
             })
     }
 }
