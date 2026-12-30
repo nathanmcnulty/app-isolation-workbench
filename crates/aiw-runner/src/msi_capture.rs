@@ -343,19 +343,22 @@ pub fn export_verified_msi_captured_payload(
     use aiw_windows_platform::HeldRunWorkspace;
     // Hold all output objects through report verification and extraction. The
     // report rederives the exact approved capture and committed result.
-    let (_, receipt) =
-        preparation::open_preparation_receipt(root).map_err(|_| RunnerError::Drift)?;
-    let held =
-        HeldRunWorkspace::reopen_bound(&receipt.workspace).map_err(|_| RunnerError::Drift)?;
+    let (_, receipt) = preparation::open_preparation_receipt(root)
+        .map_err(|error| rejected(format!("open retained preparation: {error}")))?;
+    let held = HeldRunWorkspace::reopen_bound(&receipt.workspace)
+        .map_err(|error| rejected(format!("reopen retained workspace: {error}")))?;
     if !same_windows_path(
-        root.canonicalize().map_err(|_| RunnerError::Drift)?,
+        root.canonicalize()
+            .map_err(|error| rejected(format!("canonicalize retained root: {error}")))?,
         held.root_path(),
     ) {
-        return Err(RunnerError::Drift);
+        return Err(rejected("retained root differs from the bound workspace"));
     }
-    let custody = hold_capture_output(&held.output_path())?;
+    let custody = hold_capture_output(&held.output_path())
+        .map_err(|error| rejected(format!("hold verified output: {error}")))?;
     let WsbMsiCaptureRunReport::CompletedCapture(report) =
-        report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)?
+        report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)
+            .map_err(|error| rejected(format!("reopen verified captured report: {error}")))?
     else {
         return Err(rejected("unsuccessful capture cannot be exported"));
     };
@@ -365,18 +368,23 @@ pub fn export_verified_msi_captured_payload(
     {
         return Err(RunnerError::ApprovalBinding);
     }
-    let archive_file = held
-        .reopen_output_file_readonly(MSI_CAPTURE_ARCHIVE_LEAF)
-        .map_err(|_| RunnerError::Drift)?;
-    let archive_observed = custody.last().ok_or(RunnerError::Drift)?.observation();
-    if archive_file.identity() != &archive_observed.identity
-        || archive_observed.sha256 != report.captured_payload.archive_sha256
-        || archive_observed.size_bytes != report.captured_payload.archive_size_bytes
-    {
-        return Err(RunnerError::Drift);
-    }
+    // The archive is a guest-created mapped output, not a host-created fixed
+    // workspace child. Windows can give it a generated 8.3 alias even though
+    // the exact approved long leaf is present. Reuse the native ordinary-file
+    // custody already held across the accepted report instead of reopening
+    // it through a different fixed-child policy. The shared fixed-child API
+    // still refuses aliases elsewhere.
+    let archive = custody
+        .last()
+        .ok_or_else(|| rejected("held archive absent"))?;
+    let archive_reader = held_capture_archive_reader(
+        archive,
+        &held.output_path(),
+        &held.evidence().output.volume_serial_number,
+        &report.captured_payload,
+    )?;
     let source = materialize_capture(
-        archive_file.as_file().try_clone().map_err(rejected)?,
+        archive_reader,
         &report.captured_payload,
         held.root_path(),
         destination_parent,
@@ -384,10 +392,12 @@ pub fn export_verified_msi_captured_payload(
     )?;
     let manifest = source.manifest();
     source.revalidate().map_err(rejected)?;
-    held.revalidate().map_err(|_| RunnerError::Drift)?;
-    archive_file.revalidate().map_err(|_| RunnerError::Drift)?;
+    held.revalidate()
+        .map_err(|error| rejected(format!("revalidate capture workspace: {error}")))?;
+
     for file in custody {
-        file.revalidate().map_err(|_| RunnerError::Drift)?;
+        file.revalidate()
+            .map_err(|error| rejected(format!("revalidate held output: {error}")))?;
     }
     Ok(WsbMsiCapturedSource {
         source_path: source.authority().root_identity.final_path.clone(),
@@ -401,6 +411,32 @@ pub fn export_verified_msi_captured_payload(
     })
 }
 
+#[cfg(windows)]
+fn held_capture_archive_reader(
+    archive: &aiw_windows_platform::HeldApplicationFile,
+    output: &Path,
+    expected_volume_serial: &str,
+    payload: &MsiCapturedPayload,
+) -> Result<std::fs::File, RunnerError> {
+    let observed = archive.observation();
+    let path = Path::new(&observed.identity.final_path);
+    if path.file_name().and_then(|leaf| leaf.to_str()) != Some(MSI_CAPTURE_ARCHIVE_LEAF)
+        || path
+            .parent()
+            .is_none_or(|parent| !same_windows_path(parent, output))
+        || !same_windows_path(&observed.canonical_path, path)
+        || observed.identity.volume_serial_number != expected_volume_serial
+        || observed.link_count != 1
+        || !observed.only_unnamed_data_stream
+        || observed.sha256 != payload.archive_sha256
+        || observed.size_bytes != payload.archive_size_bytes
+    {
+        return Err(rejected(
+            "held archive differs from the exact committed capture",
+        ));
+    }
+    archive.duplicate_readonly_handle().map_err(rejected)
+}
 /// Materialize only the verified committed capture, using the existing relative
 /// protected child operations and the ordinary portable-intake custody policy.
 /// The caller retains the original receipt-bound archive handle.
@@ -731,14 +767,30 @@ mod native_materialization_tests {
             archive_size_bytes: bytes.len() as u64,
         };
         verify_archive(Cursor::new(&bytes), &payload).unwrap();
-        let source = materialize_capture(
-            Cursor::new(&bytes),
-            &payload,
-            &original,
-            &root.0,
-            "fresh-source",
+        let captured_archive = original.join(MSI_CAPTURE_ARCHIVE_LEAF);
+        fs::write(&captured_archive, &bytes).unwrap();
+        let held = aiw_windows_platform::HeldApplicationFile::open_bounded(
+            &captured_archive,
+            MAX_MSI_CAPTURE_ARCHIVE_BYTES,
         )
         .unwrap();
+        let volume = held.observation().identity.volume_serial_number.clone();
+        assert!(held_capture_archive_reader(&held, &root.0, &volume, &payload).is_err());
+        assert!(
+            held_capture_archive_reader(&held, &original, "different-volume", &payload).is_err()
+        );
+        let mut wrong_payload = payload.clone();
+        wrong_payload.archive_sha256 = "0".repeat(64);
+        assert!(held_capture_archive_reader(&held, &original, &volume, &wrong_payload).is_err());
+        let reader = held_capture_archive_reader(&held, &original, &volume, &payload).unwrap();
+        assert!(
+            OpenOptions::new()
+                .write(true)
+                .open(&captured_archive)
+                .is_err()
+        );
+        let source =
+            materialize_capture(reader, &payload, &original, &root.0, "fresh-source").unwrap();
         assert_eq!(source.manifest().entries, payload.manifest.entries);
         assert_eq!(
             source.manifest().manifest_sha256,
@@ -750,6 +802,8 @@ mod native_materialization_tests {
         );
         source.revalidate().unwrap();
         drop(source);
+        held.revalidate().unwrap();
+        drop(held);
         assert!(
             materialize_capture(
                 Cursor::new(&bytes),

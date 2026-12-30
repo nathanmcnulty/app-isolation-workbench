@@ -1350,12 +1350,15 @@ mod tests {
         build_msix: bool,
         // Optional prior verified discovery with the exact same enrolled guest.
         #[serde(default)]
-        retained_discovery: Option<NativeRetainedMsiDiscovery>,
+        retained_discovery: Option<NativeRetainedMsiRun>,
+        // Optional completed capture: verify and export only, never Start.
+        #[serde(default)]
+        retained_capture: Option<NativeRetainedMsiRun>,
     }
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct NativeRetainedMsiDiscovery {
+    struct NativeRetainedMsiRun {
         workspace: PathBuf,
         run_id: String,
         project: PathBuf,
@@ -1366,7 +1369,6 @@ mod tests {
     #[test]
     #[ignore = "requires an enrolled measured static guest agent, known harmless x64 MSI and disposable Windows Sandbox; optional SDK for unsigned build"]
     fn native_msi_capture_to_portable_candidate() {
-        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
         use aiw_admin_workflow::msi_replay_package::InstallScope;
         let fixture_path = PathBuf::from(
             std::env::var_os("AIW_DESKTOP_MSI_CAPTURE_FIXTURE").expect("set fixture JSON path"),
@@ -1382,6 +1384,20 @@ mod tests {
             .unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
         drop(installer);
+        if let Some(retained) = &fixture.retained_capture {
+            assert!(
+                fixture.retained_discovery.is_none(),
+                "choose only one retained run"
+            );
+            native_capture_to_portable_candidate(
+                &fixture,
+                &retained.workspace,
+                &retained.run_id,
+                &retained.project,
+                None,
+            );
+            return;
+        }
         // A host-only verifier correction can reuse a genuine prior successful
         // discovery with the same measured agent. Reopening is read-only and
         // the capture still gets its own fresh Review/approval/Start.
@@ -1465,13 +1481,33 @@ mod tests {
             .msi_capture
             .as_ref()
             .expect("verified capture locator");
-        let report = crate::msi_capture::load(
+        native_capture_to_portable_candidate(
+            &fixture,
             Path::new(&captured.workspace),
             &captured.run_id,
             &locator.project,
-            &locator.guest_agent_sha256,
-        )
-        .unwrap();
+            Some(locator),
+        );
+    }
+
+    fn native_capture_to_portable_candidate(
+        fixture: &NativeMsiCaptureFixture,
+        workspace: &Path,
+        run_id: &str,
+        project: &Path,
+        expected: Option<&crate::MsiDiscoveryLocator>,
+    ) {
+        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        let report =
+            crate::msi_capture::load(workspace, run_id, project, &fixture.guest_agent_sha256)
+                .unwrap();
+        assert_eq!(report["reportKind"], "completedCapture");
+        assert_eq!(report["installerSha256"], fixture.installer_sha256);
+        if let Some(locator) = expected {
+            assert_eq!(locator.guest_agent_sha256, fixture.guest_agent_sha256);
+            assert_eq!(report["receiptSha256"], locator.receipt_sha256);
+            assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
+        }
         assert_eq!(report["recordedCleanupVerified"], true);
         assert_eq!(
             report["capturedPayload"]["rootRelativePath"],
@@ -1495,9 +1531,9 @@ mod tests {
             );
         }
         let export_inputs=serde_json::from_value::<crate::msi_capture::MsiCaptureExportInputs>(json!({
-            "workspace":captured.workspace,"runId":captured.run_id,"project":locator.project,
-            "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,
-            "evidenceRootHash":locator.evidence_root_hash,"destinationParent":fixture.evidence_parent,
+            "workspace":workspace,"runId":run_id,"project":project,
+            "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":report["receiptSha256"],
+            "evidenceRootHash":report["evidenceRootHash"],"destinationParent":fixture.evidence_parent,
             "destinationLeaf":"captured-application"
         })).unwrap();
         let exported = crate::msi_capture::export(export_inputs).unwrap();

@@ -528,6 +528,18 @@ impl HeldApplicationFile {
         Ok(status)
     }
 
+    /// Duplicate the existing read-only authority for a bounded streaming
+    /// reader. The original remains held; neither pathname reopening nor
+    /// write/delete authority is introduced. Revalidate before and after use.
+    pub fn duplicate_readonly_handle(&self) -> Result<File, SourceInspectionError> {
+        use std::io::{Seek, SeekFrom};
+        self.revalidate()?;
+        let mut reader = self.file.try_clone().map_err(native)?;
+        // DuplicateHandle shares the file cursor. Position it explicitly for
+        // the caller; neither handle should be read concurrently.
+        reader.seek(SeekFrom::Start(0)).map_err(native)?;
+        Ok(reader)
+    }
     pub fn copy_to(&self, destination: &mut File) -> Result<(), SourceInspectionError> {
         if destination.metadata().map_err(native)?.len() != 0 {
             return Err(SourceInspectionError::InvalidShape);
@@ -1559,12 +1571,19 @@ mod tests {
 
     #[test]
     fn ordinary_file_is_hash_bound_and_blocks_write_and_rename() {
+        use std::io::Read as _;
         let root = Root::new();
         let path = root.0.join("setup.exe");
         fs::write(&path, b"held-source").unwrap();
         let held = HeldApplicationFile::open(&path).unwrap();
         assert_eq!(held.observation().size_bytes, 11);
         assert_eq!(held.observation().link_count, 1);
+        let mut duplicate = held.duplicate_readonly_handle().unwrap();
+        let mut bytes = Vec::new();
+        duplicate.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"held-source");
+        assert!(duplicate.write_all(b"not writable").is_err());
+        drop(duplicate);
         assert!(held.observation().only_unnamed_data_stream);
         assert!(OpenOptions::new().write(true).open(&path).is_err());
         assert!(fs::rename(&path, root.0.join("replacement.exe")).is_err());
