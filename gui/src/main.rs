@@ -260,6 +260,9 @@ mod desktop {
                 "msix-receipts" => builder
                     .add_filter("Workbench receipt pair", &["json"])
                     .blocking_pick_file(),
+                "msix-test-result" => builder
+                    .add_filter("MSIX test result", &["json"])
+                    .blocking_pick_file(),
                 "msix-output" => builder
                     .add_filter("Unsigned MSIX", &["msix"])
                     .blocking_save_file(),
@@ -752,6 +755,44 @@ mod desktop {
         .await
         .map_err(|_| "Signed-copy verification did not finish.".to_owned())?
         .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tauri::command]
+    async fn export_signed_msix_test(
+        app: tauri::AppHandle,
+        request: service::portable_msix_receipts::SignedCopyRequest,
+        worker_id: String,
+        expected_signed_sha256: String,
+    ) -> Result<Option<aiw_desktop::portable_msix_test::TestPackageHandoff>, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(parent) = app.dialog().file().blocking_pick_folder() else {
+                return Ok(None);
+            };
+            let parent = parent
+                .into_path()
+                .map_err(|_| "Export must use a local folder.")?;
+            aiw_desktop::portable_msix_test::export(
+                request,
+                &worker_id,
+                &expected_signed_sha256,
+                &parent,
+            )
+            .map(Some)
+        })
+        .await
+        .map_err(|_| "Test package export did not finish.".to_owned())?
+    }
+
+    #[tauri::command]
+    async fn open_signed_msix_test_report(
+        folder: PathBuf,
+        result: PathBuf,
+    ) -> Result<service::portable_msix_test::RetainedTestReport, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::portable_msix_test::reopen(&folder, &result)
+        })
+        .await
+        .map_err(|_| "Test report loading did not finish.".to_owned())?
     }
 
     #[tauri::command]
@@ -1619,6 +1660,8 @@ mod desktop {
                 save_portable_msix_receipts,
                 load_portable_msix_receipts,
                 verify_signed_portable_msix,
+                export_signed_msix_test,
+                open_signed_msix_test_report,
                 review_msi_replay_package,
                 analyze_package,
                 create_package,

@@ -257,6 +257,8 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
     if result["requestSha256"] != pin
         || result["signedSha256"] != request.signed_sha256
         || result["planSha256"] != request.plan_sha256
+        || (result["status"] != "incomplete" && result["workerUuid"] != request.worker_uuid)
+        || (result["status"] == "passed" && result["observedWorkerUuid"] != request.worker_uuid)
         || result["isolationTested"] != false
     {
         return Err("Worker returned an unbound lifecycle result".into());

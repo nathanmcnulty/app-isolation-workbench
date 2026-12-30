@@ -25,6 +25,8 @@ fn main() {
             "save_portable_msix_receipts",
             "load_portable_msix_receipts",
             "verify_signed_portable_msix",
+            "export_signed_msix_test",
+            "open_signed_msix_test_report",
             "review_msi_replay_package",
             "analyze_package",
             "create_package",

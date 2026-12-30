@@ -234,6 +234,9 @@ enum PackageCommand {
         unsigned: PathBuf,
         #[arg(long)]
         signed_copy: PathBuf,
+        /// ID printed by aiw-msix-worker worker-id on the chosen test PC.
+        #[arg(long)]
+        worker_id: Option<String>,
     },
 
     /// Create a replay profile from three reverified local-settings trials.
@@ -1938,22 +1941,26 @@ fn run_general(command: Command) -> Result<()> {
                 receipts,
                 unsigned,
                 signed_copy,
+                worker_id,
             } => {
                 #[cfg(windows)]
                 {
                     use admin_workflow::portable_msix_receipts::{
-                        SignedCopyRequest, load, prepare_lifecycle,
+                        SignedCopyRequest, load, prepare_lifecycle_for_worker,
                     };
-                    let prepared = prepare_lifecycle(SignedCopyRequest {
-                        receipts: load(&receipts)?,
-                        unsigned,
-                        signed_copy,
-                    })?;
+                    let prepared = prepare_lifecycle_for_worker(
+                        SignedCopyRequest {
+                            receipts: load(&receipts)?,
+                            unsigned,
+                            signed_copy,
+                        },
+                        worker_id.as_deref().unwrap_or(aiw_probe::MSIX_WORKER_UUID),
+                    )?;
                     write_json(&prepared)
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = (receipts, unsigned, signed_copy);
+                    let _ = (receipts, unsigned, signed_copy, worker_id);
                     bail!("Signed MSIX lifecycle preparation requires Windows")
                 }
             }

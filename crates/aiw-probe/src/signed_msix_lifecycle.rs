@@ -83,10 +83,28 @@ fn safe_path(value: &str) -> bool {
         })
 }
 
+/// Normalize the firmware identity reported by Windows on the chosen test PC.
+/// Unknown SMBIOS identities cannot bind a specific worker.
+pub fn normalize_msix_worker_id(value: &str) -> Result<String, String> {
+    let id = value.trim().to_ascii_lowercase();
+    if id.len() != 36
+        || id.bytes().enumerate().any(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b != b'-'
+            } else {
+                !matches!(b, b'0'..=b'9' | b'a'..=b'f')
+            }
+        })
+        || id == "00000000-0000-0000-0000-000000000000"
+        || id == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    {
+        return Err("Copy the valid test PC ID from its AIW worker.".into());
+    }
+    Ok(id)
+}
+
 impl SignedMsixLifecycleRequest {
     pub fn validate(&self) -> Result<(), String> {
-        // Standalone bridge is deliberately scoped to the existing enrolled
-        // disposable development provider, not the controller's desktop.
         let hashes = [
             &self.plan_sha256,
             &self.unsigned_sha256,
@@ -103,7 +121,8 @@ impl SignedMsixLifecycleRequest {
             .map(str::parse::<u16>)
             .collect::<Result<Vec<_>, _>>();
         if self.schema != SIGNED_MSIX_LIFECYCLE_SCHEMA
-            || self.worker_uuid != crate::MSIX_WORKER_UUID
+            || normalize_msix_worker_id(&self.worker_uuid).as_deref()
+                != Ok(self.worker_uuid.as_str())
             || hashes.iter().any(|value| !hash(value))
             || self.signed_sha256 == self.unsigned_sha256
             || !(3..=50).contains(&self.package_name.len())
@@ -189,6 +208,21 @@ mod tests {
         let mut wrong = good.clone();
         wrong.worker_uuid = "different".into();
         assert!(wrong.validate().is_err());
+        wrong.worker_uuid = "12345678-1234-4321-8765-012345abcdef".into();
+        wrong.validate().unwrap();
+        for invalid in [
+            "00000000-0000-0000-0000-000000000000",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            "12345678-1234-4321-8765-012345ABCDEF",
+            " 12345678-1234-4321-8765-012345abcdef ",
+        ] {
+            wrong.worker_uuid = invalid.into();
+            assert!(wrong.validate().is_err());
+        }
+        assert_eq!(
+            normalize_msix_worker_id(" 12345678-1234-4321-8765-012345ABCDEF\n").unwrap(),
+            "12345678-1234-4321-8765-012345abcdef"
+        );
         let mut wrong = good.clone();
         wrong.payload.push(wrong.payload[0].clone());
         assert!(wrong.validate().is_err());

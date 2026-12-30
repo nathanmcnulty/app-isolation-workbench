@@ -5,40 +5,49 @@ MSIX delivery or restricted AppContainer execution. Signing and manifest
 intent alone do not measure runtime or prove broader isolation. A verified
 signed copy has not thereby passed installation or activation.
 
-The standalone development bridge uses the **existing enrolled disposable
-VM107** and its local signed-in, unelevated ordinary-user session. It does not
-run the package on the controller, enroll a user, reset the VM, install
-certificates, invoke a signer, or publish an application. It does not invoke
-the old fixed application recipe. The desktop supplies the same saved
-Review/Build receipt pair; this bridge is not yet a desktop Test Package
-button.
+Use a **separate disposable Windows test PC** with your trusted current
+AIW worker and an ordinary signed-in, unelevated interactive user. Workbench
+does not install or run the package on the controller, enroll a user, reset
+a VM, install certificates, invoke a signer or publish an application. The
+generic worker does not use the old fixed application recipes.
 
 ## Prepare and run
 
-1. On the controller, save the Workbench receipt pair, keep the original
-   unsigned file, and select the externally signed copy. Reverify and prepare
-   the typed handoff, writing it to a **fresh local folder**. Example in
-   PowerShell (use exact local paths and the current AIW executable):
+1. On the test PC, run `aiw-msix-worker.exe worker-id` and copy its ID.
+   In Workbench, open the matching Review/Build receipt pair and verify the
+   original unsigned file and separately signed copy. Under **Prepare test
+   package**, paste that ID and choose an existing local output parent.
+   Workbench repeats signed-copy verification and refuses the current
+   controller's ID or a changed signed copy, then creates a fresh protected
+   folder containing `request.json` and `signed.msix`. The request pin and
+   ready-to-use worker command are displayed. Keep this controller folder
+   and copy it to the disposable test PC. No installation or start occurs
+   during preparation.
+
+   For CLI use instead, supply the chosen PC ID printed by the worker
+   and keep the original file and matching receipt pair. Example:
 
    ```powershell
-   aiw package prepare-signed-msix-test --receipts C:\Transfer\receipts.json --unsigned C:\Transfer\original.msix --signed-copy C:\Transfer\signed.msix > C:\FreshTest\request.json
+   aiw package prepare-signed-msix-test --receipts C:\Transfer\receipts.json --unsigned C:\Transfer\original.msix --signed-copy C:\Transfer\signed.msix --worker-id <test-pc-id> > C:\FreshTest\request.json
    if ($LASTEXITCODE -ne 0) { throw 'Preparation refused' }
    (Get-FileHash C:\FreshTest\request.json -Algorithm SHA256).Hash.ToLowerInvariant()
    ```
 
-   Read the generated request before starting. It contains the signed archive
+   The CLI's omitted worker ID is retained only for the original development
+   bridge; supply your chosen PC ID for a new test. Read the generated request before starting. It contains the signed archive
    digest, reviewed package identity, requested runtime, exact executable and
    payload inventory. Keep the printed request digest separately from the
    transfer. Preparation repeats the trusted signed-copy verification and
    performs no application execution.
 
-2. Transfer the exact `request.json`, `signed.msix` and current trusted
-   `aiw-msix-worker.exe` to a new ordinary local folder on the enrolled
-   disposable worker. Use a folder only trusted operators can write. Select
-   the interactive test user's ordinary unelevated session. This command
-   refuses the controller's identity, a different worker UUID, elevated
-   session, changed request, or changed signed archive. Start the explicitly
-   reviewed run in the interactive session (not an SSH session-zero process):
+2. Transfer the exact `request.json` and `signed.msix` to a new ordinary
+   local folder on the chosen disposable worker and place your current trusted
+   `aiw-msix-worker.exe` alongside them. Use a folder only trusted operators
+   can write. Select the interactive test user's ordinary unelevated session.
+   Preparation refuses the controller's identity; the worker separately
+   refuses a different PC, elevated session, changed request, or changed
+   signed archive. Start the explicitly reviewed run in the interactive
+   session (not an SSH session-zero process):
 
    ```powershell
    C:\FreshTest\aiw-msix-worker.exe candidate-lifecycle C:\FreshTest\request.json <request-sha256> C:\FreshTest\signed.msix
@@ -53,6 +62,14 @@ button.
    and checks its identity/bytes through invocation, then independently removes
    the exact file. A script cleanup warning is distinct from application
    registration cleanup.
+
+3. Copy the returned `signed-msix-lifecycle-result.json` back to the controller.
+   In Workbench, under **Open a test result**, select the original test package
+   folder you retained here and the returned report. Workbench rechecks the local
+   request and original signed package digests and matches the report to the
+   exact request, signed package, plan and worker. It shows the recorded outcome,
+   observed root mode and exit, and registration cleanup independently. The
+   report is the worker's recorded statement, not a signed attestation.
 
 ## What the retained result means
 

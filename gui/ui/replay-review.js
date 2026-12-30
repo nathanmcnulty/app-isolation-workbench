@@ -52,7 +52,23 @@
   const originalUnsigned = $("originalUnsignedMsix");
   const signedCopy = $("signedMsixCopy");
   const signedStatus = $("signedMsixStatus");
+  const workerId = $("msixTestWorkerId");
+  let signedProof = null;
+  const testFolder = $("msixTestFolder");
+  const testResult = $("msixTestResult");
+  function clearTestHandoff() {
+    $("msixTestPackageHandoff").classList.toggle("hidden", true);
+    $("msixTestPackageSummary").textContent = "";
+    $("msixTestPackageCommand").value = "";
+    $("msixTestPackageStatus").textContent = "";
+  }
+  function clearTestReport() {
+    $("msixTestResultView").classList.toggle("hidden", true);
+    for (const id of ["msixTestResultSummary", "msixTestResultMode", "msixTestResultExit", "msixTestResultCleanup", "msixTestResultDetails", "msixTestResultStatus"]) $(id).textContent = "";
+  }
   function clearSignedProof() {
+    signedProof = null;
+    clearTestHandoff();
     $("signedMsixProof").classList.toggle("hidden", true);
     $("signedMsixProofSummary").textContent = "";
     $("signedMsixProofDetails").textContent = "";
@@ -160,6 +176,10 @@
     $("loadMsixReceipts").disabled = busy || !invoke;
     for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts", "chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || busy || !invoke;
     $("verifySignedMsix").disabled = !receiptPair || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
+    workerId.disabled = !signedProof || busy || !invoke;
+    $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim());
+    $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
+    $("openMsixTestResult").disabled = busy || !invoke || !testFolder.value || !testResult.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
     $("replayExpectedHashField").classList.toggle("hidden", !msi);
     $("replayBaselineField").classList.toggle("hidden", msi);
@@ -330,6 +350,7 @@
             proof.unsignedSha256 !== receiptPair.buildReceipt.sha256 || proof.contentSha256 !== receiptPair.buildReceipt.contentSha256 || !/^[a-f0-9]{64}$/.test(proof.signedSha256)) {
           throw new Error("No matching signed package proof was returned.");
         }
+        signedProof = proof;
         $("signedMsixProofSummary").textContent = clean(proof.packageName + " · " + proof.version + " · Publisher: " + proof.publisher + " · Signed SHA-256 " + proof.signedSha256);
         $("signedMsixProofDetails").textContent = clean(JSON.stringify(proof, null, 2));
         $("signedMsixProof").classList.toggle("hidden", false);
@@ -338,6 +359,74 @@
         clearSignedProof();
         signedStatus.textContent = clean(error?.message || error);
       }
+    });
+  });
+  workerId.addEventListener("input", () => { clearTestHandoff(); updateControls(); });
+  $("prepareMsixTestPackage").addEventListener("click", () => {
+    if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || busy || !invoke) return;
+    const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
+    const target = workerId.value.trim().toLowerCase();
+    const expectedSignedSha256 = signedProof.signedSha256;
+    return withBusy(async () => {
+      try {
+        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256});
+        if (!handoff) return; // A cancelled output picker changes nothing.
+        clearTestHandoff();
+        if (handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
+            handoff.fullTrust !== request.receipts.review.plan.fullTrust || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
+          throw new Error("No matching test package receipt returned. Inspect the selected output.");
+        }
+        $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
+        $("msixTestPackageCommand").value = ".\\aiw-msix-worker.exe candidate-lifecycle (Join-Path $PWD 'request.json') " + handoff.requestSha256 + " (Join-Path $PWD 'signed.msix')";
+        $("msixTestPackageHandoff").classList.toggle("hidden", false);
+        $("msixTestPackageStatus").textContent = "Test package prepared. No installation or execution has occurred.";
+        testFolder.value = handoff.folder;
+        testResult.value = "";
+        clearTestReport();
+      } catch (error) {
+        clearTestHandoff();
+        $("msixTestPackageStatus").textContent = clean(error?.message || error);
+      }
+    });
+  });
+  for (const [id, field, kind] of [["chooseMsixTestFolder", testFolder, "workspace"], ["chooseMsixTestResult", testResult, "msix-test-result"]]) {
+    $(id).addEventListener("click", () => {
+      if (busy || !invoke) return;
+      return withBusy(async () => {
+        try {
+          const path = await invoke("choose_input", {kind});
+          if (!path) return;
+          field.value = path;
+          clearTestReport();
+        } catch (error) { $("msixTestResultStatus").textContent = clean(error?.message || error); }
+      });
+    });
+  }
+  $("openMsixTestResult").addEventListener("click", () => {
+    if ($("openMsixTestResult").disabled || busy || !invoke) return;
+    const folders = {folder: testFolder.value, result: testResult.value};
+    return withBusy(async () => {
+      clearTestReport();
+      try {
+        const report = await invoke("open_signed_msix_test_report", folders);
+        const request = report.request, result = report.result;
+        if (!request || !result || result.requestSha256 !== report.requestSha256 ||
+            result.planSha256 !== request.planSha256 || result.signedSha256 !== request.signedSha256 ||
+            !["passed", "failed", "inconclusive", "incomplete"].includes(result.status)) throw new Error("No matching retained report returned.");
+        const status = {passed:"Passed",failed:"Failed",inconclusive:"Inconclusive",incomplete:"Incomplete"}[result.status];
+        const intended = request.fullTrust ? "Full-trust MSIX" : "AppContainer";
+        const observed = {appContainer:"AppContainer",nonAppContainer:"Non-AppContainer"}[result.activation?.observedRootTokenMode] || "Unobserved";
+        $("msixTestResultSummary").textContent = clean(request.packageName + " · Recorded test: " + status);
+        $("msixTestResultMode").textContent = clean("Requested: " + intended + " · Root token: " + observed + " · Test PC: " +
+          (result.observedWorkerUuid || "Not separately observed"));
+        $("msixTestResultExit").textContent = clean("Installation: " + (result.installation?.status || "Unobserved") + " · Activation: " + (result.activation?.status || "Unobserved") + " · Exit: " +
+          (result.activation?.exitCode ?? "Unobserved") + " · " + (result.activation?.deadlineExceeded === true ? "Timed out" : result.activation?.deadlineExceeded === false ? "Within recorded deadline" : "Deadline unobserved"));
+        $("msixTestResultCleanup").textContent = clean("Registration cleanup: " + (result.cleanup?.registrationAbsent === true ? "Removed" :
+          result.cleanup?.registrationAbsent === false ? "Still present" : "Unverified") + ". Broader isolation was not tested.");
+        $("msixTestResultDetails").textContent = clean(JSON.stringify(report, null, 2));
+        $("msixTestResultView").classList.toggle("hidden", false);
+        $("msixTestResultStatus").textContent = "Report matches the retained request and signed package. These are recorded worker observations, not an independent attestation.";
+      } catch (error) { $("msixTestResultStatus").textContent = clean(error?.message || error); }
     });
   });
   $("generateMsixHandoff").addEventListener("click", () => {

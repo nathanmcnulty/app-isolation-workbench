@@ -177,6 +177,20 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
 pub fn prepare_lifecycle(
     request: SignedCopyRequest,
 ) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    prepare_lifecycle_for_worker(request, aiw_probe::MSIX_WORKER_UUID)
+}
+
+/// Bind a deliberately chosen test PC, not the PC preparing the package.
+pub fn prepare_lifecycle_for_worker(
+    request: SignedCopyRequest,
+    worker_id: &str,
+) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    let worker_uuid = aiw_probe::normalize_msix_worker_id(worker_id).map_err(anyhow::Error::msg)?;
+    let controller = aiw_windows_platform::observe_msix_worker_id()
+        .map_err(|error| anyhow::anyhow!("Cannot identify this PC: {error}"))?;
+    if worker_uuid == controller {
+        bail!("Choose a separate test PC, not this Workbench PC.");
+    }
     let review = request.receipts.review.clone();
     let proof = verify(request)?;
     let plan = &review["plan"];
@@ -188,7 +202,7 @@ pub fn prepare_lifecycle(
     }
     let prepared = aiw_probe::SignedMsixLifecycleRequest {
         schema: aiw_probe::SIGNED_MSIX_LIFECYCLE_SCHEMA.into(),
-        worker_uuid: aiw_probe::MSIX_WORKER_UUID.into(),
+        worker_uuid,
         plan_sha256: string(&proof, "planSha256")?,
         unsigned_sha256: string(&proof, "unsignedSha256")?,
         signed_sha256: string(&proof, "signedSha256")?,

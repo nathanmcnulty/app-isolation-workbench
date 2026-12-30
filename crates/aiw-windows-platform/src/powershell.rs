@@ -41,56 +41,7 @@ impl HeldPowerShell {
             return Err("Machine PowerShell canonical image path differs".into());
         }
         let command = format!("{POWERSHELL_RUNTIME_GUARD}\n{POWERSHELL_RUNTIME_OBSERVATION}");
-        let mut child = Command::new(POWERSHELL_EXECUTABLE)
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &command,
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let stdout = child.stdout.take().ok_or("Runtime stdout absent")?;
-        let stderr = child.stderr.take().ok_or("Runtime stderr absent")?;
-        let (output_send, output) = std::sync::mpsc::channel();
-        let (error_send, error) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = stdout.take(65537).read_to_end(&mut bytes).map(|_| bytes);
-            let _ = output_send.send(result);
-        });
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = stderr.take(65537).read_to_end(&mut bytes).map(|_| bytes);
-            let _ = error_send.send(result);
-        });
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if start.elapsed() > Duration::from_secs(45) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("PowerShell runtime proof exceeded 45 seconds".into());
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        let bytes = output
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(|_| "Runtime output pipe did not close within bound")??;
-        let errors = error
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(|_| "Runtime error pipe did not close within bound")??;
-        if !status.success() || bytes.len() > 65536 || errors.len() > 65536 {
-            return Err(format!(
-                "Native PowerShell runtime proof failed: {}",
-                String::from_utf8_lossy(&errors)
-            )
-            .into());
-        }
+        let bytes = capture_fixed_observation(&command)?;
         let identity: PowerShellRuntimeIdentity = serde_json::from_slice(&bytes)?;
         identity.validate_execution()?;
         let engine = HeldApplicationFile::open_bounded(
@@ -128,6 +79,74 @@ impl HeldPowerShell {
         Ok(())
     }
 }
+/// Capture only the module's fixed read-only observations with the existing
+/// machine runtime timeout, output bound and no caller-supplied command data.
+fn capture_fixed_observation(command: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut child = Command::new(POWERSHELL_EXECUTABLE)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            command,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or("Runtime stdout absent")?;
+    let stderr = child.stderr.take().ok_or("Runtime stderr absent")?;
+    let (output_send, output) = std::sync::mpsc::channel();
+    let (error_send, error) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(65537).read_to_end(&mut bytes).map(|_| bytes);
+        let _ = output_send.send(result);
+    });
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stderr.take(65537).read_to_end(&mut bytes).map(|_| bytes);
+        let _ = error_send.send(result);
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(45) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("PowerShell runtime proof exceeded 45 seconds".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let bytes = output
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| "Runtime output pipe did not close within bound")??;
+    let errors = error
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| "Runtime error pipe did not close within bound")??;
+    if !status.success() || bytes.len() > 65536 || errors.len() > 65536 {
+        return Err(format!(
+            "Native PowerShell runtime proof failed: {}",
+            String::from_utf8_lossy(&errors)
+        )
+        .into());
+    }
+    Ok(bytes)
+}
+
+/// Return the actual Windows-reported system identity. The worker and
+/// controller both use this read-only observation; no enrollment or install.
+pub fn observe_msix_worker_id() -> Result<String, Box<dyn std::error::Error>> {
+    let runtime = HeldPowerShell::observe()?;
+    let command = format!(
+        "{POWERSHELL_RUNTIME_GUARD}\n(Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop).UUID | ConvertTo-Json -Compress"
+    );
+    let value: String = serde_json::from_slice(&capture_fixed_observation(&command)?)?;
+    runtime.revalidate()?;
+    Ok(aiw_probe::normalize_msix_worker_id(&value)?)
+}
+
 pub fn observe_machine_powershell() -> Result<HeldPowerShell, Box<dyn std::error::Error>> {
     HeldPowerShell::observe()
 }
