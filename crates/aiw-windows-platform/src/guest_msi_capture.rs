@@ -180,7 +180,7 @@ pub(crate) fn measured_candidates(
     measured_candidates_for_scope(held, manifest, ExeInstallCaptureScope::MachineProgramFiles)
 }
 
-/// Classify held executable headers; only the explicit machine x86 scope
+/// Classify held executable headers; only the explicit mixed-PE scopes
 /// admits I386 PE32 as well as AMD64 PE32+. A suffix alone is not evidence.
 pub(crate) fn measured_candidates_for_scope(
     held: &HeldPortableDirectory,
@@ -205,7 +205,7 @@ pub(crate) fn measured_candidates_for_scope(
             continue;
         };
         if architecture != ApplicationArchitecture::X64
-            && !(scope.is_machine_x86() && architecture == ApplicationArchitecture::X86)
+            && !(scope.allows_mixed_pe() && architecture == ApplicationArchitecture::X86)
         {
             continue;
         }

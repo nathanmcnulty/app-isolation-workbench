@@ -1104,6 +1104,42 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     let scoped = x86.receipt.exe_install_capture.as_ref().unwrap();
     scoped.validate_project(&x86_project).unwrap();
     assert!(scoped.validate_project(&project).is_err());
+    let mut user_mixed = x86.clone();
+    let scoped = user_mixed.receipt.exe_install_capture.as_mut().unwrap();
+    scoped.compiled = compile_exe_install_capture_with_scope(
+        &x86_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+    )
+    .unwrap();
+    assert_ne!(scoped.capture_sha256().unwrap(), scoped_hash);
+    assert!(
+        user_mixed.validate().is_err(),
+        "user scope cannot reuse machine V5 approval"
+    );
+    user_mixed.run_plan = expected_exe_install_capture_run_plan(&user_mixed.receipt).unwrap();
+    user_mixed.receipt.run_plan_sha256 = user_mixed.run_plan.hash().unwrap();
+    user_mixed.validate().unwrap();
+    assert_eq!(user_mixed.run_plan.schema, x86.run_plan.schema);
+    assert_ne!(
+        user_mixed.run_plan.hash().unwrap(),
+        x86.run_plan.hash().unwrap()
+    );
+    let action = serde_json::to_value(&user_mixed.run_plan).unwrap();
+    assert_eq!(action["actions"][2]["currentUserMixedPe"], true);
+    assert_eq!(action["actions"][2]["currentUser"], true);
+    assert!(action["actions"][2].get("machineX86").is_none());
+    assert!(
+        crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
+            &project,
+            task,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+        )
+        .is_err()
+    );
     let user_operator_project =
         crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
             &project,
