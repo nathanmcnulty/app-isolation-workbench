@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { clean, reviewSummary, retainedAssessmentSummary } = require("../ui/display.js");
+const { clean, reviewSummary, retainedAssessmentSummary, sampledJobMembersSummary, retainedOperatorJobSummary } = require("../ui/display.js");
 
 test("VM MSIX review names the dedicated target, network, sign-in and recovery boundary", () => {
   const value={profile:"notepad-plus-plus-msix-vm107",worker:{vmId:107,checkpoint:"aiw-msix-worker107-tls-clean-r1"},workflow:"Install, edit, uninstall, collect, restore"};
@@ -106,5 +106,52 @@ test("unknown, malformed and mismatched retained reports fall back to the raw vi
       { evidenceStatus: "constructor" }, { recordedCleanupVerified: "true" }, { gaps: [{}] }]
       .map(changes => JSON.stringify({ ...report, ...changes }))]) {
     assert.equal(retainedAssessmentSummary(value, "one"), null);
+  }
+});
+
+test("sampled owned-job evidence keeps bounded attempts, gaps and latest lifetime facts distinct", () => {
+  const sample = {
+    schemaVersion:"aiw.dev/sampled-job-members/v0alpha1", attemptedSamples:4, completedSamples:3,
+    truncatedSamples:1, memberAttempts:8, unavailableMemberSamples:1, disappearedMemberSamples:1,
+    omittedMemberSamples:2, skippedKnownMemberSlots:1, elapsedMs:2500, samplingBudgetExhausted:true,
+    members:[
+      {processId:42,creationTime100ns:"133700000000000001",imageName:"child<sample>.exe",processSessionId:3,
+       tokenSessionId:3,token:{userSid:"S-1-5-21-999",tokenType:"primary",integrity:{level:"low",rid:4096,sid:"S-1-16-4096"},
+         isAppContainer:true,appContainerSid:"S-1-15-2-123",isElevated:false,capabilityCount:0},
+       firstSampleMs:100,lastSampleMs:1800,sampleCount:3,observationsChanged:true},
+      {processId:42,creationTime100ns:"133700000000000002",imageName:null,processSessionId:null,
+       tokenSessionId:null,token:null,firstSampleMs:2300,lastSampleMs:2300,sampleCount:1,observationsChanged:false}
+    ],
+  };
+  const projection=sampledJobMembersSummary(sample);
+  assert.match(projection.summary,/3 of 4 sampling ticks completed.*2 recorded non-root process lifetimes.*8 member-read attempts/);
+  assert.deepEqual(projection.gaps,["Sampling ticks not completed: 1","Truncated enumeration ticks: 1","Unavailable member reads: 1",
+    "Member reads lost to disappearance: 1","Member samples omitted by bounds: 2","Known member slots skipped: 1","Sampling time budget exhausted."]);
+  assert.match(projection.members[0].identity,/child<sample>.exe.*PID 42.*133700000000000001/);
+  assert.match(projection.members[0].detail,/AppContainer.*Low integrity.*Not elevated.*0 recorded capabilities.*3 recorded member samples.*Observed facts changed/);
+  assert.doesNotMatch(projection.members[0].detail,/S-1-5-21|S-1-15-2/);
+  assert.match(projection.members[1].identity,/Image not observed.*PID 42.*133700000000000002/);
+  assert.match(projection.members[1].detail,/Token not observed.*Process session: Unobserved.*Token session: Unobserved/);
+  const rootContext={userSid:"S-1-5-21-999",isAppContainer:true,appContainerSid:"S-1-15-2-123",profileSid:"S-1-15-2-123"};
+  const rooted=sampledJobMembersSummary(sample,rootContext);
+  assert.match(rooted.members[0].detail,/Same measured root account.*Same measured root AppContainer profile/);
+  assert.match(rooted.members[1].detail,/Root account relation unobserved.*Root profile relation unobserved/);
+  assert.doesNotMatch(rooted.members[0].detail,/S-1-5-21|S-1-15-2/);
+  const changed={...sample,members:[{...sample.members[0],token:{...sample.members[0].token,
+    userSid:"S-1-5-21-777",appContainerSid:"S-1-15-2-456"}},sample.members[1]]};
+  assert.match(sampledJobMembersSummary(changed,rootContext).members[0].detail,/Different measured root account.*Different measured root AppContainer profile/);
+  assert.match(sampledJobMembersSummary(sample,{...rootContext,profileSid:"S-1-15-2-456"}).members[0].detail,/Root profile relation unobserved/);
+  const report={schemaVersion:"aiw.dev/wsb-portable-operator-session-report/v4",runId:"sampled",observation:{sampledJobMembers:sample}};
+  assert.deepEqual(retainedOperatorJobSummary(JSON.stringify(report),"sampled"),projection);
+  assert.deepEqual(retainedOperatorJobSummary(JSON.stringify({...report,observation:{...report.observation,process:{token:rootContext},profileSid:rootContext.profileSid}}),"sampled"),rooted);
+  assert.equal(retainedOperatorJobSummary(JSON.stringify(report),"other"),null);
+  assert.equal(retainedOperatorJobSummary(JSON.stringify({...report,schemaVersion:"unknown"}),"sampled"),null);
+  assert.match(retainedOperatorJobSummary(JSON.stringify({...report,observation:{}}),"sampled").summary,/Not recorded/);
+  assert.match(sampledJobMembersSummary(null).summary,/Not recorded/);
+  for (const malformed of [{...sample, members:Array(25).fill(sample.members[0])},
+    {...sample,completedSamples:5}, {...sample,members:[{...sample.members[0],creationTime100ns:133700000000000001}]}]) {
+    const unavailable=sampledJobMembersSummary(malformed);
+    assert.match(unavailable.summary,/unavailable/);
+    assert.deepEqual(unavailable.members,[]);
   }
 });

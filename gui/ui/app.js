@@ -473,6 +473,9 @@
       show("assessmentComparisonResult", false);
       $("assessmentComparisonRuns").replaceChildren();
       $("assessmentComparisonGaps").replaceChildren();
+      show("assessmentComparisonJobSamples", false);
+      renderJobSamplePanel("comparisonBaselineJobSamples", null);
+      renderJobSamplePanel("comparisonCandidateJobSamples", null);
     };
     const edit = () => {
       reset();
@@ -586,6 +589,12 @@
       });
       $("assessmentComparisonRuns").replaceChildren(row("Baseline", comparison.baseline), row("Candidate", comparison.candidate));
       $("assessmentComparisonGaps").replaceChildren(...comparison.gaps.map(gap => element("li", gap)));
+      const operatorComparison = comparison.comparisonKind === "portableOperator";
+      show("assessmentComparisonJobSamples", operatorComparison);
+      renderJobSamplePanel("comparisonBaselineJobSamples", operatorComparison ?
+        window.AiwDisplay.sampledJobMembersSummary(comparison.baseline.sampledJobMembers, comparison.baseline.sampledJobRootContext) : null, "Ordinary baseline");
+      renderJobSamplePanel("comparisonCandidateJobSamples", operatorComparison ?
+        window.AiwDisplay.sampledJobMembersSummary(comparison.candidate.sampledJobMembers, comparison.candidate.sampledJobRootContext) : null, "AppContainer candidate");
       show("assessmentComparisonResult", true);
       text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? comparison.measuredFileCheck ? "Comparable for the same reviewed saved-file check. Other task details are not independently measured." : "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
     }));
@@ -1334,6 +1343,39 @@
     updateAssessmentComparisonControls();
   }
 
+  // Both individual and comparison views use the same bounded text-only
+  // projection. This section cannot grant approval, start or re-run anything.
+  function renderJobSamplePanel(id, sample, heading = null) {
+    const container = $(id);
+    if (!sample) { container.replaceChildren(); return; }
+    const make = (tag, content = "") => {
+      const node = document.createElement(tag);
+      node.textContent = clean(content);
+      return node;
+    };
+    const children = [];
+    if (heading) children.push(make("h5", heading));
+    children.push(make("p", sample.summary));
+    if (sample.gaps.length) {
+      const gaps = make("ul");
+      gaps.replaceChildren(...sample.gaps.map(value => make("li", value)));
+      children.push(gaps);
+    }
+    if (sample.members.length) {
+      const list = make("ul");
+      list.replaceChildren(...sample.members.map(member => {
+        const row = make("li");
+        row.replaceChildren(make("strong", member.identity), make("br"), make("span", member.detail));
+        return row;
+      }));
+      const details = make("details");
+      details.className = "advanced";
+      details.replaceChildren(make("summary", "Observed process lifetimes (" + sample.members.length + ")"), list);
+      children.push(details);
+    }
+    container.replaceChildren(...children);
+  }
+
   function renderRetainedAssessment(result, workflowId) {
     const selection = state.retainedSelection;
     const matches = result && workflowId && (result.liveGenericAssessment === true ||
@@ -1343,6 +1385,9 @@
     const runId = matches ? result.runId : null;
     if (report === renderedAssessment.report && runId === renderedAssessment.runId) return;
     const overview = report ? window.AiwDisplay.retainedAssessmentSummary(report, runId) : null;
+    const sample = report ? window.AiwDisplay.retainedOperatorJobSummary(report, runId) : null;
+    show("portableOperatorJobSamples", !!sample);
+    renderJobSamplePanel("portableOperatorJobSampleContent", sample);
     renderedAssessment = { report, runId, visible: !!overview };
     show("retainedAssessmentOverview", !!overview);
     text("retainedAssessmentEvidence", overview?.evidence);

@@ -1498,6 +1498,74 @@ mod tests {
         artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
         #[serde(default)]
         task: Option<String>,
+        #[serde(default)]
+        expected_sampled_workers: Option<NativeSampledWorkersExpectation>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeSampledWorkersExpectation {
+        image_name: String,
+        count: usize,
+    }
+
+    // Test-only expectation for the separately prepared inert multiprocess GUI
+    // control. Product reports never impose the root token on sampled members.
+    fn assert_sampled_workers(
+        report: &Value,
+        expected: &NativeSampledWorkersExpectation,
+        restricted: bool,
+    ) {
+        let observation = &report["observation"];
+        let root = &observation["process"];
+        let sample = &observation["sampledJobMembers"];
+        assert_eq!(
+            sample["schemaVersion"],
+            "aiw.dev/sampled-job-members/v0alpha1"
+        );
+        assert!(sample["completedSamples"].as_u64().unwrap() > 1);
+        let workers: Vec<_> = sample["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|member| {
+                member["imageName"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&expected.image_name))
+            })
+            .collect();
+        assert_eq!(
+            workers.len(),
+            expected.count,
+            "actual sampled members: {sample}"
+        );
+        let mut lifetimes = std::collections::BTreeSet::new();
+        for member in workers {
+            assert_ne!(member["processId"], root["processId"]);
+            let pid = member["processId"].as_u64().unwrap();
+            let birth = member["creationTime100ns"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            assert!(birth > 0 && lifetimes.insert((pid, birth)));
+            assert!(member["sampleCount"].as_u64().unwrap() > 1);
+            assert_eq!(member["processSessionId"], root["processSessionId"]);
+            assert_eq!(member["tokenSessionId"], root["tokenSessionId"]);
+            let token = &member["token"];
+            assert_eq!(token["userSid"], root["token"]["userSid"]);
+            assert_eq!(token["isAppContainer"], restricted);
+            assert_eq!(token["isElevated"], false);
+            assert_eq!(
+                token["integrity"]["level"],
+                if restricted { "low" } else { "medium" }
+            );
+            if restricted {
+                assert_eq!(token["appContainerSid"], observation["profileSid"]);
+            } else {
+                assert!(token["appContainerSid"].is_null());
+            }
+        }
     }
 
     #[test]
@@ -2189,8 +2257,11 @@ mod tests {
             start: true,
             offered_start: Cell::new(false),
         };
+        let task = fixture.task.as_deref().unwrap_or(
+            "Type AIW portable operator control into the visible field and close normally.",
+        );
         println!(
-            "Preparing ordinary reviewed session. When its window appears, type AIW portable operator control and close normally."
+            "Preparing ordinary reviewed session. When its window appears, perform the reviewed task: {task}"
         );
         let measured_file_check = fixture.artifact.is_some();
         let (phase, ordinary) = run_guided_portable_operator(
@@ -2199,9 +2270,7 @@ mod tests {
             &choices.manifest_sha256,
             &fixture.entry,
             240,
-            fixture.task.as_deref().unwrap_or(
-                "Type AIW portable operator control into the visible field and close normally.",
-            ),
+            task,
             aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
             &fixture.guest_agent,
             &fixture.guest_agent_sha256,
@@ -2266,6 +2335,20 @@ mod tests {
         assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
         assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
         assert_eq!(comparison["measuredFileCheck"], measured_file_check);
+        if let Some(expected) = &fixture.expected_sampled_workers {
+            let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
+            let restricted: Value = serde_json::from_str(&restricted.report_markdown).unwrap();
+            assert_sampled_workers(&ordinary, expected, false);
+            assert_sampled_workers(&restricted, expected, true);
+            assert_eq!(
+                comparison["baseline"]["sampledJobMembers"],
+                ordinary["observation"]["sampledJobMembers"]
+            );
+            assert_eq!(
+                comparison["candidate"]["sampledJobMembers"],
+                restricted["observation"]["sampledJobMembers"]
+            );
+        }
         if measured_file_check {
             let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
             let restricted: Value = serde_json::from_str(&restricted.report_markdown).unwrap();

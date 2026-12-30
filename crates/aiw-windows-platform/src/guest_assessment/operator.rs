@@ -4,7 +4,7 @@
 use super::{APP, Profile, Result, files, fixed_image, guard_no_impersonation, process};
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile,
-    guest_msi::{GuestProcess, require_visible_process_window},
+    guest_msi::{GuestProcess, JobMemberSampler, require_visible_process_window},
     guest_standard_user::StandardUserSession,
 };
 use aiw_provider_wsb::operator_execution::{
@@ -290,6 +290,7 @@ pub fn execute_portable_operator_session(
                 )
                 .map_err(|e| e.to_string())?
             };
+            let mut sampled = JobMemberSampler::new(request.session.total_timeout_seconds());
             let outcome = (|| -> Result<()> {
                 let initial = initial.ok_or("missing measured target before resume")?;
                 if initial.token != token || initial.process_id != application.process_id() {
@@ -301,7 +302,9 @@ pub fn execute_portable_operator_session(
                     return Err("operator window deadline elapsed".into());
                 }
                 let window = application
-                    .wait_for_window(remaining)
+                    .wait_for_window_observing(remaining, |deadline| {
+                        sampled.observe(&application, deadline)
+                    })
                     .map_err(|e| e.to_string())?;
                 if Instant::now() >= deadline {
                     return Err("application window observed after deadline".into());
@@ -337,9 +340,10 @@ pub fn execute_portable_operator_session(
                 }
                 report.window_observed = true;
                 let exit = application
-                    .wait_for_exit(Duration::from_secs(
-                        request.session.operator_session_seconds.into(),
-                    ))
+                    .wait_for_exit_observing(
+                        Duration::from_secs(request.session.operator_session_seconds.into()),
+                        |deadline| sampled.observe(&application, deadline),
+                    )
                     .map_err(|e| e.to_string())?;
                 report.exit_code = Some(exit);
                 if exit != request.session.expected_exit_code {
@@ -347,6 +351,7 @@ pub fn execute_portable_operator_session(
                 }
                 Ok(())
             })();
+            report.sampled_job_members = sampled.finish();
             let cleanup = if outcome.is_ok() {
                 application.verify_empty_after_success()
             } else {

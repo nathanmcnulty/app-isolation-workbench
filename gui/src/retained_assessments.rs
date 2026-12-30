@@ -448,7 +448,15 @@ fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value 
         if let Some(error) = &o.error { detail.push_str(&format!(" Recorded diagnostic: {error}")); }
         detail
     });
-    json!({"runId":report.run_id,"mode":report.requested_mode,"workflowStatus":status,"cleanupVerified":report.recorded_cleanup_verified,"observedDetail":detail})
+    let sampled_job_root_context = observation.and_then(|o| {
+        o.process.as_ref().map(|p| {
+            json!({"userSid":p.token.user_sid, "isAppContainer":p.token.is_app_container,
+            "appContainerSid":p.token.app_container_sid, "profileSid":o.profile_sid})
+        })
+    });
+    json!({"runId":report.run_id,"mode":report.requested_mode,"workflowStatus":status,"cleanupVerified":report.recorded_cleanup_verified,"observedDetail":detail,
+        "sampledJobMembers":observation.and_then(|o|o.sampled_job_members.as_ref()),
+        "sampledJobRootContext":sampled_job_root_context})
 }
 
 fn assessment_row(report: &GenericApplicationRunReport) -> Value {

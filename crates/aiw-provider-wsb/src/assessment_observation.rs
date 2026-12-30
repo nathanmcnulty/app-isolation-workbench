@@ -516,7 +516,7 @@ pub fn system_collector_extra_trustee(
         && p.standard_groups.iter().all(|g| g.sid != trustee)
 }
 
-fn canonical_token_sid(value: &str) -> bool {
+pub(crate) fn canonical_token_sid(value: &str) -> bool {
     if value.len() > 184 {
         return false;
     }
