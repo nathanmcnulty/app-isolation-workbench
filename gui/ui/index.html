@@ -42,6 +42,7 @@
         <p id="resultSummary" class="result-summary"></p>
         <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
         <button id="viewCaptureResults" class="secondary hidden" type="button">View capture</button>
+        <button id="viewExeCaptureResults" class="secondary hidden" type="button">View EXE capture</button>
         <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
         <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
           <h3 id="retainedAssessmentTitle">Retained assessment evidence</h3>
@@ -81,7 +82,7 @@
         <details class="advanced"><summary>Retained report</summary><pre id="reportMarkdown"></pre></details>
       </section>
       <section aria-labelledby="reviewed-msi-title">
-        <h3 id="reviewed-msi-title">Open a retained MSI report</h3>
+        <h3 id="reviewed-msi-title">Open a retained installer report</h3>
         <div class="field-grid">
           <div class="field"><label for="reviewedMsiWorkspace">Retained workspace</label><div class="input-action"><input id="reviewedMsiWorkspace" type="text" readonly><button id="chooseReviewedMsiWorkspace" class="secondary" type="button" disabled>Choose folder</button></div></div>
           <label class="field">Run ID<input id="reviewedMsiRunId" type="text" spellcheck="false" autocomplete="off"></label>
@@ -90,7 +91,8 @@
         </div>
         <button id="openMsiDiscovery" class="primary" type="button" disabled>Open install discovery</button>
         <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open application test</button>
-        <button id="openMsiCapture" class="secondary" type="button" disabled>Open installed-file capture</button>
+        <button id="openMsiCapture" class="secondary" type="button" disabled>Open MSI capture</button>
+        <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE capture</button>
         <p id="reviewedMsiStatus" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
@@ -159,6 +161,7 @@
             <div class="field-grid">
               <label class="field">Save under<div class="input-action"><input id="msiCaptureParent" readonly><button id="chooseMsiCaptureParent" class="secondary" type="button">Choose folder</button></div></label>
               <label class="field">New folder name<input id="msiCaptureName" autocomplete="off"></label>
+              <label id="exeCaptureEntryField" class="field hidden">Measured x64 executable<select id="exeCaptureEntry"></select></label>
             </div>
             <button id="exportMsiCapture" class="primary" type="button" disabled>Export captured files</button>
             <p id="msiCaptureExportStatus" role="status"></p>
@@ -234,17 +237,24 @@
       <label class="field">How do you want to start?
         <select id="assessmentIntakeMode">
           <option value="msi">Windows installer (.msi)</option>
+          <option value="exeInstaller">Windows installer (.exe)</option>
           <option value="portable">Portable folder or standalone executable</option>
           <option value="authored">Advanced: use an existing project and settings</option>
         </select>
       </label>
       <div id="assessmentMsiForm">
       <h3 id="new-msi-title">Assess a Windows installer</h3>
-      <p>Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
+      <p id="newMsiDescription">Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
       <div class="field-grid">
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
-        <label class="field">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation; registration only)</option></select></label>
+        <label class="field" id="newMsiScopeField">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation; registration only)</option></select></label>
         <div class="field"><label for="newMsiAgent">Enrolled guest agent</label><div class="input-action"><input id="newMsiAgent" readonly><button type="button" id="pickNewMsiAgent">Choose EXE</button></div></div>
+                <div id="exeInstallerCaptureFields" class="hidden">
+          <label class="field">New directory relative to C:\Program Files<input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+          <label class="field">Installer arguments (JSON list)<textarea id="exeInstallerArguments" rows="2" spellcheck="false">[]</textarea></label>
+          <p class="helper">Enter exact arguments only if you know the installer requires them. [] runs with no arguments; AIW does not guess silent switches.</p>
+          <label class="field">Installer timeout (seconds)<input id="exeInstallerTimeout" type="number" min="30" max="600" value="300"></label>
+        </div>
         <label class="field">Independently recorded agent SHA-256<input id="newMsiPin" maxlength="64" spellcheck="false"></label>
         <div class="field"><label for="newMsiEvidence">Evidence folder</label><div class="input-action"><input id="newMsiEvidence" readonly><button type="button" id="pickNewMsiEvidence">Choose folder</button></div></div>
         <label class="field">Operator identity<input id="newMsiOperator"></label>

@@ -1755,3 +1755,50 @@ test("MSI capture chooses a reviewed ancestor, verifies retained output, exports
   assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,1);
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
+
+test("EXE installer uses the existing Assess card and exact argv, then reopens, selects and exports a measured candidate",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
+  const source="C:\\setup.exe",agent="C:\\agent.exe",parent="C:\\evidence",output="C:\\export";
+  let snapshot={phase:"idle"},drift=false;
+  const exported={sourcePath:output+"\\candidate",manifestSha256:manifest,entrypointRelativePath:"bin/tool.exe"};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {"assessment-exe":source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
+    if(name==="prepare_exe_install_capture")return null;
+    if(name==="load_exe_install_capture")return {runId:"exe-capture",recordedOutcome:"insufficientEvidence",evidenceStatus:"receiptBound",
+      recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:drift?"e".repeat(64):evidence,
+      observation:{sourceStaged:true,rootAbsentBefore:true,process:{processId:1},exitCode:0,jobEmpty:true,candidateScanComplete:true,error:null,
+        capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{},{}]}},
+        candidates:[{relativePath:"app.exe"},{relativePath:"bin/tool.exe"}]}};
+    if(name==="export_exe_install_capture")return exported;
+    if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:[exported.entrypointRelativePath]};
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click();
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  set("assessmentIntakeMode","exeInstaller","change");
+  assert.equal(element("assessmentMsiForm").hidden,false);assert.equal(element("assessmentPortableForm").hidden,true);
+  await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");
+  set("newMsiPin",pin);set("newMsiOperator","labadmin");set("exeInstallerRoot","Vendor");set("exeInstallerTimeout","300");
+  set("exeInstallerArguments","not a JSON array");assert.equal(element("prepareNewMsi").disabled,true);
+  set("exeInstallerArguments",JSON.stringify(["/argument","literal with spaces"]));assert.equal(element("prepareNewMsi").disabled,false);
+  await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_exe_install_capture").args.inputs)),{
+    source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"labadmin",rootRelativePath:"Vendor",timeoutSeconds:300,
+    arguments:["/argument","literal with spaces"]});
+  snapshot={phase:"completed",workflowId:"exe-capture-id",result:{outcome:"verified",runId:"exe-capture",workspace:"C:\\capture",
+    exeInstallCapture:{project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  assert.equal(element("viewExeCaptureResults").hidden,false);
+  drift=true;await click("viewExeCaptureResults");assert.equal(element("msiCaptureResult").hidden,true);
+  drift=false;await click("viewExeCaptureResults");assert.equal(element("msiCaptureResult").hidden,false);assert.equal(element("exeCaptureEntryField").hidden,false);
+  await click("chooseMsiCaptureParent");set("msiCaptureName","candidate");
+  assert.equal(element("exportMsiCapture").disabled,true);
+  set("exeCaptureEntry","bin/tool.exe");assert.equal(element("exportMsiCapture").disabled,false);
+  await click("exportMsiCapture");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="export_exe_install_capture").args.inputs)),{
+    workspace:"C:\\capture",runId:"exe-capture",project:"C:\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,
+    entryPoint:"bin/tool.exe",destinationParent:output,destinationLeaf:"candidate"});
+  await click("assessMsiCapture");assert.equal(element("assessmentSource").value,exported.sourcePath);assert.equal(element("portableEntry").value,"bin/tool.exe");
+  assert.equal(calls.filter(c=>c.name.startsWith("prepare_")).length,1);
+  assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
+});

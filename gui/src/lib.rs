@@ -53,12 +53,14 @@ pub struct Review {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MsiDiscoveryLocator {
+pub struct RetainedInstallerLocator {
     pub project: std::path::PathBuf,
     pub guest_agent_sha256: String,
     pub receipt_sha256: String,
     pub evidence_root_hash: String,
 }
+
+pub type MsiDiscoveryLocator = RetainedInstallerLocator;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +71,8 @@ pub struct ResultView {
     pub msi_discovery: Option<MsiDiscoveryLocator>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msi_capture: Option<MsiDiscoveryLocator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe_install_capture: Option<RetainedInstallerLocator>,
     pub outcome: ResultOutcome,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live_generic_assessment: bool,
@@ -756,6 +760,7 @@ mod tests {
             live_generic_assessment: true,
             msi_discovery: None,
             msi_capture: None,
+            exe_install_capture: None,
             assessment_report_run: None,
             run_id: run.run_id.clone(),
             workspace: "retained-workspace".into(),
@@ -1075,6 +1080,7 @@ mod tests {
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,
+            exe_install_capture: None,
             #[cfg(windows)]
             assessment_report_run: None,
             outcome: ResultOutcome::Verified,
@@ -1267,6 +1273,8 @@ pub mod application_assessment;
 #[cfg(windows)]
 pub mod retained_assessments;
 
+#[cfg(windows)]
+pub mod exe_install_capture;
 #[cfg(windows)]
 pub mod msi_capture;
 #[cfg(windows)]

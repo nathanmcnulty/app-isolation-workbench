@@ -298,6 +298,7 @@ fn operator_result_view(
         live_generic_assessment: false,
         msi_discovery: None,
         msi_capture: None,
+        exe_install_capture: None,
         assessment_report_run: None,
         outcome,
         run_id: run_id.into(),
@@ -840,6 +841,7 @@ fn run_prepared_msi(
                 outcome,
                 live_generic_assessment: false,
                 msi_capture: None,
+                exe_install_capture: None,
                 msi_discovery: discovery.map(|verified| crate::MsiDiscoveryLocator {
                     project: project_path.to_owned(),
                     guest_agent_sha256: guest_agent_sha256.to_owned(),
@@ -1038,6 +1040,7 @@ fn assessment_result(
             live_generic_assessment: true,
             msi_discovery: None,
             msi_capture: None,
+            exe_install_capture: None,
             assessment_report_run,
             run_id: run.run_id.clone(),
             workspace: run.workspace.to_string_lossy().into_owned(),
@@ -1721,6 +1724,187 @@ mod tests {
         );
     }
 
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NativeExeInstallCaptureFixture {
+        installer: PathBuf,
+        installer_sha256: String,
+        arguments: Vec<String>,
+        root_relative_path: String,
+        timeout_seconds: u32,
+        entry_point: String,
+        entry_point_sha256: String,
+        expected_companions: BTreeMap<String, String>,
+        guest_agent: PathBuf,
+        guest_agent_sha256: String,
+        evidence_parent: PathBuf,
+        operator: String,
+        #[serde(default)]
+        build_msix: bool,
+    }
+
+    /// Real disposable worker control: one explicit installer capture, then
+    /// receipt-bound export and ordinary portable replay authoring without
+    /// carrying approval or running the captured application.
+    #[test]
+    #[ignore = "requires enrolled measured guest agent, known harmless x64 EXE installer and disposable Windows Sandbox; optional SDK for unsigned build"]
+    fn native_exe_install_capture_to_portable_candidate() {
+        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_EXE_INSTALL_CAPTURE_FIXTURE")
+                .expect("set fixture JSON path"),
+        );
+        let fixture: NativeExeInstallCaptureFixture =
+            serde_json::from_slice(&fs::read(fixture_path).unwrap()).unwrap();
+        assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
+        let installer =
+            aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
+                &fixture.installer,
+                aiw_provider_wsb::MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES,
+            )
+            .unwrap();
+        assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        drop(installer);
+        let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
+            "source":fixture.installer,"arguments":fixture.arguments,"rootRelativePath":fixture.root_relative_path,
+            "timeoutSeconds":fixture.timeout_seconds,"guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,
+            "evidenceParent":fixture.evidence_parent,"operator":fixture.operator
+        })).unwrap();
+        let gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        let (phase, captured) = crate::exe_install_capture::run(inputs, &gate).unwrap();
+        assert!(gate.offered_start.get());
+        assert_eq!(phase, Phase::Completed, "{}", captured.report_markdown);
+        assert_eq!(
+            captured.outcome,
+            ResultOutcome::Verified,
+            "{}",
+            captured.report_markdown
+        );
+        let locator = captured
+            .exe_install_capture
+            .as_ref()
+            .expect("verified EXE capture locator");
+        let report = crate::exe_install_capture::load(
+            Path::new(&captured.workspace),
+            &captured.run_id,
+            &locator.project,
+            &locator.guest_agent_sha256,
+        )
+        .unwrap();
+        assert_eq!(report["recordedCleanupVerified"], true);
+        assert_eq!(report["evidenceStatus"], "receiptBound");
+        assert_eq!(report["installerSha256"], fixture.installer_sha256);
+        assert_eq!(report["requestedArguments"], json!(fixture.arguments));
+        assert_eq!(
+            report["requestedRootRelativePath"],
+            fixture.root_relative_path
+        );
+        assert_eq!(report["receiptSha256"], locator.receipt_sha256);
+        assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
+        let observed = &report["observation"];
+        assert_eq!(observed["rootAbsentBefore"], true);
+        assert_eq!(observed["exitCode"], 0);
+        assert_eq!(observed["jobEmpty"], true);
+        assert_eq!(observed["candidateScanComplete"], true);
+        let candidate = observed["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["relativePath"] == fixture.entry_point)
+            .expect("measured chosen x64 executable");
+        assert_eq!(candidate["sha256"], fixture.entry_point_sha256);
+        assert_eq!(candidate["architecture"], "x64");
+        let archive_manifest = &observed["capturedPayload"]["manifest"];
+        let pin = archive_manifest["manifestSha256"].as_str().unwrap();
+        let entries = archive_manifest["entries"].as_array().unwrap();
+        for (relative_path, sha256) in &fixture.expected_companions {
+            assert_ne!(relative_path, &fixture.entry_point);
+            assert!(
+                entries
+                    .iter()
+                    .any(|item| item["relativePath"] == *relative_path
+                        && item["kind"] == "file"
+                        && item["sha256"] == *sha256)
+            );
+        }
+        let export_inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureExportInputs>(json!({
+            "workspace":captured.workspace,"runId":captured.run_id,"project":locator.project,
+            "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,
+            "evidenceRootHash":locator.evidence_root_hash,"entryPoint":fixture.entry_point,"destinationParent":fixture.evidence_parent,
+            "destinationLeaf":"captured-exe-application"
+        })).unwrap();
+        let exported = crate::exe_install_capture::export(export_inputs).unwrap();
+        let source_path = PathBuf::from(exported["sourcePath"].as_str().unwrap());
+        assert_eq!(exported["manifestSha256"], pin);
+        assert_eq!(exported["entrypointRelativePath"], fixture.entry_point);
+        let observed = inspect_executables(&source_path, PortableKind::Folder).unwrap();
+        assert_eq!(observed.manifest_sha256, pin);
+        assert!(observed.executables.contains(&fixture.entry_point));
+        let check = save_basic_check(
+            &source_path,
+            PortableKind::Folder,
+            pin,
+            &fixture.entry_point,
+            AssessmentMode::Ordinary,
+            &fixture.evidence_parent,
+        )
+        .unwrap();
+        let preview = application_assessment::preview_from_files(
+            &check.project,
+            &check.settings,
+            &source_path,
+        )
+        .unwrap();
+        assert_eq!(preview.provider_calls, 0);
+        assert_eq!(preview.application_executions, 0);
+        let compiled = preview
+            .compiled
+            .expect("ordinary portable assessment preview");
+        let (package, manifest_sha256) = export_portable_replay(
+            &check.project,
+            &check.settings,
+            &source_path,
+            &BTreeMap::new(),
+            &fixture.evidence_parent,
+            "captured-exe-replay",
+            &compiled.semantic_sha256,
+        )
+        .unwrap();
+        println!(
+            "EXE capture result: {}\nportable replay: {} manifest {}",
+            serde_json::to_string_pretty(&report).unwrap(),
+            package.display(),
+            manifest_sha256
+        );
+        if fixture.build_msix {
+            use aiw_admin_workflow::portable_msix::{CandidateRequest, PackageMode, build, review};
+            let req = CandidateRequest {
+                package,
+                manifest_sha256,
+                package_mode: PackageMode::FullTrust,
+                executable: fixture.entry_point,
+                name: "AIW.ExeCapture.NativeControl".into(),
+                publisher: "CN=AIW Native Capture Lab".into(),
+                version: "1.0.0.0".into(),
+                output: fixture.evidence_parent.join("captured-exe-candidate.msix"),
+            };
+            let reviewed = review(req.clone()).unwrap();
+            let approval = reviewed["planSha256"].as_str().unwrap().to_owned();
+            assert_eq!(reviewed["status"], "review");
+            let built = build(req, approval.clone()).unwrap();
+            assert_eq!(built["status"], "pre-sign candidate");
+            assert_eq!(built["planSha256"], approval);
+            assert_eq!(built["signed"], false);
+            println!(
+                "unsigned captured EXE candidate: {}",
+                serde_json::to_string_pretty(&built).unwrap()
+            );
+        }
+    }
     fn native_capture_to_portable_candidate(
         fixture: &NativeMsiCaptureFixture,
         workspace: &Path,

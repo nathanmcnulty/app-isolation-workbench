@@ -188,8 +188,9 @@
     };
     const visibleIntake = () => {
       const source = value("assessmentIntakeMode");
-      show("assessmentMsiForm", source === "msi");
-      show("assessmentPortableForm", source !== "msi");
+      show("assessmentMsiForm", source === "msi" || source === "exeInstaller");
+      show("assessmentPortableForm", source !== "msi" && source !== "exeInstaller");
+      updateNewMsiControls();
       show("assessmentGuidedFields", guided());
       show("assessmentBasicAuthoring", guided());
       show("assessmentAuthoredFields", !guided());
@@ -383,35 +384,54 @@
 
   function setupNewMsi() {
     const paths = {};
-    let selecting = false;
+    let selecting = false, previousMode=null;
+    const exeMode = () => value("assessmentIntakeMode") === "exeInstaller";
     const fields = [["pickNewMsi","newMsiFile","installer","source"],
       ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
       ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
+    const extra = ["exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout"];
+    function args() {
+      try { const parsed=JSON.parse($("exeInstallerArguments").value); return Array.isArray(parsed) && parsed.every(a=>typeof a==="string" && !/[\x00-\x1f\x7f-\x9f]/u.test(a)) ? parsed : null; }
+      catch (_) { return null; }
+    }
     function controls() {
-      const busy = selecting || !invoke || state.busy || state.stateReadError ||
+      const mode=value("assessmentIntakeMode");
+      if (previousMode !== null && mode!==previousMode) { paths.source=""; $("newMsiFile").value=""; }
+      previousMode=mode;
+      const exe=exeMode();
+      show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);
+      text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
+      text("newMsiDescription",exe?"Choose a known x64 EXE installer and a new directory it creates under Program Files. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      text("prepareNewMsi",exe?"Prepare installer capture for review":"Prepare install assessment for review");
+      const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const [button] of fields) $(button).disabled = !!busy;
-      for (const id of ["newMsiScope","newMsiPin","newMsiOperator"]) $(id).disabled = !!busy;
+      for (const id of ["newMsiScope","newMsiPin","newMsiOperator",...extra]) $(id).disabled = !!busy;
+      const seconds=Number(value("exeInstallerTimeout"));
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
-        !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator");
+        !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
+        (exe && (!value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
     }
     for (const [button, field, kind, key] of fields) {
       $(button).addEventListener("click", async () => {
         if ($(button).disabled) return;
         selecting = true; controls();
         try {
-          const path = await call("choose_input", { kind });
-          if (path) { paths[key] = path; $(field).value = clean(path); }
+          const requestedMode=value("assessmentIntakeMode");
+          const path = await call("choose_input", { kind:key==="source" && exeMode()?"assessment-exe":kind });
+          if (path && (key!=="source" || requestedMode===value("assessmentIntakeMode"))) { paths[key] = path; $(field).value = clean(path); }
         } catch (error) { text("newMsiStatus", errorText(error)); }
         finally { selecting = false; controls(); }
       });
     }
-    for (const id of ["newMsiPin","newMsiOperator"]) $(id).addEventListener("input", controls);
+    for (const id of ["newMsiPin","newMsiOperator",...extra]) $(id).addEventListener("input", controls);
     $("prepareNewMsi").addEventListener("click", async () => {
       if ($("prepareNewMsi").disabled) return;
-      text("newMsiStatus", "Preparing protected installer inputs for review…");
-      await action("prepare_new_msi", { ...paths, scope: value("newMsiScope"),
-        guestAgentSha256: value("newMsiPin").toLowerCase(), operator: value("newMsiOperator") }, "newMsiStatus");
+      text("newMsiStatus", "Preparing protected installer inputs for review.");
+      const common={...paths,guestAgentSha256:value("newMsiPin").toLowerCase(),operator:value("newMsiOperator")};
+      if(exeMode()){
+        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout"))}},"newMsiStatus");
+      }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope") }, "newMsiStatus");
     });
     controls();
     return controls;
@@ -587,7 +607,7 @@
       { kind: "assessment-project", button: $("chooseReviewedMsiProject"), input: $("reviewedMsiProject"), selected: null },
     ];
     const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
-    const discovery = $("openMsiDiscovery"), captureOpen = $("openMsiCapture");
+    const discovery = $("openMsiDiscovery"), captureOpen = $("openMsiCapture"), exeCaptureOpen=$("openExeCapture");
     const pickers = [
       ["chooseExportInstaller", "msiExportInstaller", "installer"],
       ["chooseExportProject", "msiExportProject", "assessment-project"],
@@ -601,7 +621,8 @@
     const testButton = $("prepareMsiTest");
     const captureRoot = $("msiCaptureRoot"), captureName = $("msiCaptureName");
     const captureExport = $("exportMsiCapture"), captureAssess = $("assessMsiCapture");
-    let captureSource = null, captureParent = null, captureExported = null;
+    let captureSource = null, captureParent = null, captureExported = null, captureKind = null;
+    const exeCaptureEntry=$("exeCaptureEntry");
     let captureEntry = null;
     function captureRoots() {
       if (captureEntry === entry.value) return;
@@ -664,15 +685,16 @@
           !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
         !artifactForm.ready();
       run.disabled = hash.disabled = !invoke || busy;
-      discovery.disabled = open.disabled = captureOpen.disabled = !invoke || busy || !ready();
+      discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = !invoke || busy || !ready();
       $("chooseMsiCaptureParent").disabled = !captureSource || busy;
       captureName.disabled = !captureSource || busy;
-      captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim();
+      exeCaptureEntry.disabled = !captureSource || busy || captureKind!=="exe";
+      captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim() || (captureKind==="exe" && !exeCaptureEntry.value);
       captureAssess.disabled = !!locked || !captureExported;
     }
     function reset() {
       show("msiDiscoveryResult", false);
-      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); captureSource = captureParent = null; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
+      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); captureSource = captureParent = captureKind = null; show("exeCaptureEntryField",false); exeCaptureEntry.value=""; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
       captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
@@ -904,7 +926,7 @@
       if (!payload || !Array.isArray(payload.manifest?.entries) || !Number.isSafeInteger(payload.manifest.totalSizeBytes) || payload.manifest.totalSizeBytes < 0 || result.recordedCleanupVerified !== true ||
           ![result.receiptSha256, result.evidenceRootHash,payload.archiveSha256].every(v => /^[a-f0-9]{64}$/.test(v)))
         throw new Error("The returned capture or cleanup is incomplete.");
-      captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
+      captureKind="msi"; captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
         guestAgentSha256:hash.value.trim(),receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
       text("msiCaptureSummary", "Program Files\\"+payload.rootRelativePath+"; entry point: "+result.entrypointRelativePath+
         "; "+payload.manifest.entries.length+" entries, "+payload.manifest.totalSizeBytes.toLocaleString()+" bytes. Archive SHA-256: "+payload.archiveSha256+". Cleanup verified.");
@@ -921,6 +943,43 @@
       $("resultsView").click(); captureOpen.focus();
       return verifyCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator});
     });
+    const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE install capture.",result=>{
+      const observed=result.observation,payload=observed?.capturedPayload;
+      const verified=result.recordedCleanupVerified===true && result.recordedOutcome==="insufficientEvidence" && result.evidenceStatus==="receiptBound" && observed?.error==null &&
+        observed?.sourceStaged===true && observed?.rootAbsentBefore===true && observed?.process && observed?.exitCode===0 &&
+        observed?.jobEmpty===true && observed?.candidateScanComplete===true && Array.isArray(observed?.candidates) && observed.candidates.length>0 &&
+        payload && Array.isArray(payload.manifest?.entries) &&
+        [result.receiptSha256,result.evidenceRootHash,payload.archiveSha256].every(v=>/^[a-f0-9]{64}$/.test(v));
+      if(!verified){
+        text("msiCaptureSummary","No exportable EXE capture accepted. Recorded outcome: "+(result.recordedOutcome??"not recorded")+
+          ". Cleanup: "+(result.recordedCleanupVerified===true?"verified":"unverified")+". "+(observed?.error??"No accepted installer observation."));
+        show("msiCaptureResult",true);text(status,"Retained EXE installer attempt read.");return;
+      }
+      captureKind="exe";
+      captureSource={workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,guestAgentSha256:hash.value.trim(),
+        receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
+      exeCaptureEntry.replaceChildren(...observed.candidates.map(candidate=>{
+        const option=document.createElement("option");option.value=candidate.relativePath;option.textContent=clean(candidate.relativePath);return option;
+      }));
+      exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
+      if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
+      show("exeCaptureEntryField",true);
+      text("msiCaptureSummary","Program Files\\"+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
+        observed.candidates.length+" measured x64 executable candidate(s). Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. No installed app launched.");
+      show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
+    },"exeInstallCapture");
+    $("viewExeCaptureResults").addEventListener("click",()=>{
+      const result=completedMsiResult(state.current,"exeInstallCapture");
+      if(!result || busy || state.busy || state.stateReadError)return;
+      const locator=result.exeInstallCapture;
+      for(const [i,path] of [result.workspace,locator.project].entries()){
+        locations[i].selected=path;locations[i].input.value=clean(path);
+      }
+      run.value=result.runId;hash.value=locator.guestAgentSha256;reset();
+      $("resultsView").click();exeCaptureOpen.focus();
+      return verifyExeCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator});
+    });
+    exeCaptureEntry.addEventListener("input",()=>{clearCaptureExport();controls();});
     $("chooseMsiCaptureParent").addEventListener("click",() => withControls($("chooseMsiCaptureParent"),async()=>{
       const selected=await call("choose_input",{kind:"package-output"});
       if (selected) { captureParent=selected; $("msiCaptureParent").value=clean(selected); clearCaptureExport(); }
@@ -929,7 +988,8 @@
     captureExport.addEventListener("click",()=>withControls(captureExport,async()=>{
       clearCaptureExport();
       const requested=revision;
-      const exported=await call("export_msi_capture",{inputs:{...captureSource,destinationParent:captureParent,destinationLeaf:captureName.value.trim()}});
+      const inputs={...captureSource,destinationParent:captureParent,destinationLeaf:captureName.value.trim()};
+      const exported=captureKind==="exe"?await call("export_exe_install_capture",{inputs:{...inputs,entryPoint:exeCaptureEntry.value}}):await call("export_msi_capture",{inputs});
       if (requested !== revision) return;
       if (!exported?.sourcePath || !/^[a-f0-9]{64}$/.test(exported.manifestSha256) || !exported.entrypointRelativePath)
         throw new Error("The export did not return a usable source identity.");
@@ -1196,6 +1256,17 @@
         lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
       };
     }
+    if(recipe?.schemaVersion==="aiw.dev/exe-install-capture-review/v0alpha1"){
+      const {capture,maxEntries,maxBytes}=recipe;
+      if(!approval.trustDeltas.length || !capture || !Array.isArray(capture.arguments) || !capture.arguments.every(a=>typeof a==="string") ||
+        !capture.rootRelativePath || !/^[a-f0-9]{64}$/.test(capture.installerSha256) || !Number.isSafeInteger(capture.timeoutSeconds) ||
+        !Number.isSafeInteger(capture.installerSizeBytes)||!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxEntries))return null;
+      return {execution:["Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
+        "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
+        "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new Program Files\\"+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
+        "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible x64 executable candidates. No installed application launches."].join("\n"),
+        changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};
+    }
     if (recipe?.schemaVersion === "aiw.dev/msi-capture-review/v0alpha1") {
       const {entryPoint,captureRoot,installTimeoutSeconds,maxEntries,maxBytes,sourceSelection}=recipe;
       if (!approval.trustDeltas.length || !entryPoint || !captureRoot || !sourceSelection?.installerSha256 ||
@@ -1297,6 +1368,7 @@
     show("resultCard", !!result);
     show("viewInstallResults", !!completedMsiResult(state.current));
     show("viewCaptureResults", !!completedMsiResult(state.current,"msiCapture"));
+    show("viewExeCaptureResults", !!completedMsiResult(state.current,"exeInstallCapture"));
     show("assessmentReportExport", result?.canExportAssessmentReport === true);
     renderRetainedAssessment(result, workflowId);
     if (!result) return;
