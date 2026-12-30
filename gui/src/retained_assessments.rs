@@ -348,7 +348,7 @@ pub fn compare(
             gaps.extend(comparison.ordinary.gaps.iter().map(|gap| format!("Ordinary: {gap}")));
             gaps.extend(comparison.restricted.gaps.iter().map(|gap| format!("AppContainer: {gap}")));
             return Ok(json!({"comparable":comparison.comparable,"comparisonKind":"portableOperator",
-                "gaps":gaps,"baseline":operator_row(&comparison.ordinary),"candidate":operator_row(&comparison.restricted)}));
+                "gaps":gaps,"measuredFileCheck":comparison.ordinary.requested_artifact.is_some(),"baseline":operator_row(&comparison.ordinary),"candidate":operator_row(&comparison.restricted)}));
         }
         (None,None) => {}
         _ => return Err("Compare two portable operator sessions or two noninteractive assessments, not a mixture.".into()),
@@ -434,12 +434,17 @@ fn operator_row(report: &aiw_runner::WsbPortableOperatorSessionReport) -> Value 
             && o.account_cleanup.account_deleted == Some(true)
             && o.account_cleanup.errors.is_empty();
         let fact = |value: Option<bool>| match value {Some(true) => "verified", Some(false) => "not verified", None => "unobserved"};
-        let mut detail = format!("{token}; visible window: {}; natural exit: {}; guest job: {}; account cleanup: {}; AppContainer profile cleanup: {}. Operator task not independently measured.",
+        let mut detail = format!("{token}; visible window: {}; natural exit: {}; guest job: {}; account cleanup: {}; AppContainer profile cleanup: {}.",
             if o.window_observed {"observed"} else {"not observed"},
             o.exit_code.map(|v| v.to_string()).unwrap_or_else(|| "unobserved".into()),
             fact(o.job_empty),
             if account {"verified"} else {"not fully verified"},
             if report.requested_mode == aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary {"not applicable"} else {fact(o.profile_cleanup)});
+        match &report.requested_artifact {
+            Some(requested) if o.operator_artifact.as_ref() == Some(requested) => detail.push_str(&format!(" Saved file {} matched the reviewed size and SHA-256.", requested.output.leaf)),
+            Some(requested) => detail.push_str(&format!(" Saved file {} was not verified.", requested.output.leaf)),
+            None => detail.push_str(" Operator task not independently measured."),
+        }
         if let Some(error) = &o.error { detail.push_str(&format!(" Recorded diagnostic: {error}")); }
         detail
     });

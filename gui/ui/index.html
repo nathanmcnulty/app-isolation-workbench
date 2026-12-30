@@ -264,9 +264,16 @@
         <label class="field">Test type<select id="portableCheckKind"><option value="basic">Basic unattended check</option><option value="operator">Use it myself</option></select></label>
         <label class="field" id="portableRunAs">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
         <div id="portableOperatorFields" class="hidden">
-          <p>Open a read-only staged copy in a fresh offline Windows Sandbox as an ordinary user. Use it in the Sandbox, then close the app normally. AIW measures the window, user and exit, not the task you perform.</p>
+          <p>Open a read-only staged copy in a fresh offline Windows Sandbox as an ordinary user. Use it in the Sandbox, then close the app normally. AIW measures the window, user and exit. Optionally verify the exact bytes of one saved file.</p>
           <label class="field">Time to use the app (seconds)<input id="portableOperatorSeconds" type="number" min="30" max="600" step="1" value="300"></label>
           <label class="field">What you intend to test (optional)<input id="portableOperatorTask" maxlength="1024" placeholder="e.g. Open an example file"></label>
+          <label class="field"><span><input id="portableArtifactEnabled" type="checkbox"> Verify a file I produce</span></label>
+          <div id="portableArtifactPanel" class="hidden">
+            <label class="field">Input file (optional)<div class="input-action"><input id="portableArtifactInput" readonly placeholder="No input file"><button id="choosePortableArtifactInput" type="button" class="secondary">Choose file</button><button id="clearPortableArtifactInput" type="button" class="secondary">Clear</button></div></label>
+            <label class="field">Reference file with the expected bytes<div class="input-action"><input id="portableArtifactReference" readonly><button id="choosePortableArtifactReference" type="button" class="secondary">Choose file</button></div></label>
+            <label class="field">Output filename in the Sandbox<input id="portableArtifactLeaf" autocomplete="off" placeholder="result.ext"></label>
+            <p>Open the optional input and save the output under the reviewed temporary Work folder shown in Review. The reference stays on this computer. Only an exact matching output is retained; the rest of the task is not independently measured.</p>
+          </div>
         </div>
         <button id="savePortableCheck" type="button" disabled>Choose evidence folder, save check and preview…</button>
       </div>

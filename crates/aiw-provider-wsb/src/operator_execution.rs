@@ -16,22 +16,32 @@ pub const RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha2";
 pub const OPERATOR_SESSION_OBSERVATION_SCHEMA: &str =
     "aiw.dev/portable-operator-session-observation/v0alpha1";
+pub const OPERATOR_ARTIFACT_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha3";
+pub const RESTRICTED_OPERATOR_ARTIFACT_SESSION_REQUEST_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-request/v0alpha4";
+pub const OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha3";
+pub const RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/portable-operator-session-observation/v0alpha4";
 pub const OPERATOR_SESSION_REQUEST_PATH: &str = r"C:\AIW\Tools\operator-session-request.json";
 pub const OPERATOR_SESSION_RESULT_PATH: &str = r"C:\AIW\Output\operator-session-result.json";
 pub const OPERATOR_SESSION_EVENT: &str = "portableOperatorSession";
 
 fn request_schema(session: &CompiledOperatorSession) -> &'static str {
-    if session.is_restricted() {
-        RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA
-    } else {
-        OPERATOR_SESSION_REQUEST_SCHEMA
+    match (session.is_restricted(), session.operator_artifact.is_some()) {
+        (false, false) => OPERATOR_SESSION_REQUEST_SCHEMA,
+        (true, false) => RESTRICTED_OPERATOR_SESSION_REQUEST_SCHEMA,
+        (false, true) => OPERATOR_ARTIFACT_SESSION_REQUEST_SCHEMA,
+        (true, true) => RESTRICTED_OPERATOR_ARTIFACT_SESSION_REQUEST_SCHEMA,
     }
 }
 fn observation_schema(session: &CompiledOperatorSession) -> &'static str {
-    if session.is_restricted() {
-        RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA
-    } else {
-        OPERATOR_SESSION_OBSERVATION_SCHEMA
+    match (session.is_restricted(), session.operator_artifact.is_some()) {
+        (false, false) => OPERATOR_SESSION_OBSERVATION_SCHEMA,
+        (true, false) => RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA,
+        (false, true) => OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA,
+        (true, true) => RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA,
     }
 }
 fn valid_profile_sid(value: &str) -> bool {
@@ -197,6 +207,9 @@ pub struct OperatorSessionObservation {
     pub profile_sid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_cleanup: Option<bool>,
+    /// Present only when the retained output matched the reviewed contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
     pub error: Option<String>,
 }
 impl OperatorSessionObservation {
@@ -216,6 +229,7 @@ impl OperatorSessionObservation {
             account_cleanup: Default::default(),
             profile_sid: None,
             profile_cleanup: None,
+            operator_artifact: None,
             error: None,
         }
     }
@@ -232,10 +246,23 @@ impl OperatorSessionObservation {
             && self.account_cleanup.profile_unloaded == Some(true)
             && self.account_cleanup.account_deleted == Some(true)
             && self.account_cleanup.errors.is_empty()
-            && (self.schema_version == OPERATOR_SESSION_OBSERVATION_SCHEMA
-                || (self.schema_version == RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA
-                    && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
-                    && self.profile_cleanup == Some(true)))
+            && match self.schema_version.as_str() {
+                OPERATOR_SESSION_OBSERVATION_SCHEMA => self.operator_artifact.is_none(),
+                RESTRICTED_OPERATOR_SESSION_OBSERVATION_SCHEMA => {
+                    self.operator_artifact.is_none()
+                        && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                        && self.profile_cleanup == Some(true)
+                }
+                OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA => {
+                    self.operator_artifact.as_ref().is_some_and(|a| a.valid())
+                }
+                RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA => {
+                    self.operator_artifact.as_ref().is_some_and(|a| a.valid())
+                        && self.profile_sid.as_deref().is_some_and(valid_profile_sid)
+                        && self.profile_cleanup == Some(true)
+                }
+                _ => false,
+            }
     }
     pub fn validate_for(&self, request: &OperatorSessionGuestRequest) -> Result<(), String> {
         request.validate()?;
@@ -255,6 +282,12 @@ impl OperatorSessionObservation {
                 .is_some_and(|sid| !valid_profile_sid(sid))
             || (self.profile_sid.is_some() && self.standard_context.is_none())
             || (self.profile_cleanup.is_some() && self.standard_context.is_none())
+            || self.operator_artifact.as_ref().is_some_and(|artifact| {
+                Some(artifact) != request.session.operator_artifact.as_ref()
+                    || self.exit_code != Some(request.session.expected_exit_code)
+                    || !self.window_observed
+                    || self.job_empty != Some(true)
+            })
             || self.agent_session_id == Some(0)
             || (self.exit_code.is_some() && !self.window_observed)
             || ((self.window_observed || self.job_empty.is_some()) && self.process.is_none())

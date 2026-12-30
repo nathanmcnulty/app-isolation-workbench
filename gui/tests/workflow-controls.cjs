@@ -1585,11 +1585,48 @@ test("portable Use it myself prepares the selected restricted operator session w
   assert.ok(!calls.some(c=>["save_basic_portable_check","preview_application_assessment","prepare_application_assessment","submit_approval","start_approved_workflow"].includes(c.name)));
 });
 
+test("portable operator file task requires a reference, stages only selected inputs and shows exact reviewed instructions", async () => {
+  const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";
+  const input="C:\\examples\\input.txt", reference="C:\\examples\\expected.txt";
+  let snapshot={phase:"idle"}, selected=[input,reference], sent;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return args.kind==="assessment-input" ? selected.shift() : {workspace:source,"assessment-agent":agent,evidence}[args.kind];
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:["app.exe"]};
+    assert.equal(name,"prepare_portable_operator_session"); sent=args;
+    snapshot={phase:"preparing",workflowId:"measured"};return null;
+  });
+  const change=(id,v,event="change")=>{element(id).value=v;element(id).handlers[event]();};
+  const click=id=>element(id).handlers.click();
+  change("assessmentIntakeMode","portable");await click("chooseAssessmentFolder");await click("inspectPortable");
+  change("portableEntry","app.exe");change("portableMode","classicAppContainer");change("portableCheckKind","operator");
+  change("portableOperatorSeconds","120","input");change("portableOperatorTask","Save the reviewed example","input");
+  await click("chooseAssessmentAgent");await click("chooseAssessmentEvidence");
+  change("assessmentAgentSha256",pin,"input");change("assessmentOperator","Lab Admin","input");
+  element("portableArtifactEnabled").checked=true;element("portableArtifactEnabled").handlers.input();
+  assert.equal(element("portableArtifactPanel").hidden,false);assert.equal(element("prepareAssessment").disabled,true);
+  await click("choosePortableArtifactInput");assert.equal(element("prepareAssessment").disabled,true);
+  await click("choosePortableArtifactReference");assert.equal(element("portableArtifactLeaf").value,"expected.txt");
+  change("portableArtifactLeaf","saved.txt","input");assert.equal(element("prepareAssessment").disabled,false);
+  await click("prepareAssessment");
+  assert.deepEqual({...sent.artifact},{input,expectedReference:reference,outputLeaf:"saved.txt"});
+  const reviewed={input:{leaf:"input.txt",sizeBytes:3,sha256:pin},output:{leaf:"saved.txt",sizeBytes:4,sha256:"c".repeat(64)}};
+  snapshot={phase:"review",workflowId:"measured",review:{challengeId:"review",exactConfirmation:"approve hash",
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/portable-operator-session-review/v0alpha1",session:{path:"app.exe",mode:"classicAppContainer",windowWaitSeconds:30,operatorSessionSeconds:120,operatorArtifact:reviewed},operatorTask:"Save the reviewed example",artifactGuestRoot:"C:\\AIW\\Assessment\\Work\\AIW\\Scenario"}),
+    approvalJson:JSON.stringify({trustDeltas:["exact measured file"]})}};
+  await poll();
+  assert.match(element("reviewExecution").textContent,/AIW\\Assessment\\Work\\AIW\\Scenario\\input.txt/);
+  assert.match(element("reviewExecution").textContent,/AIW\\Assessment\\Work\\AIW\\Scenario\\saved.txt/);
+  assert.match(element("reviewExecution").textContent,/reference stays on the host/);
+  assert.ok(!element("reviewExecution").textContent.includes(reference));
+  assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow"].includes(c.name)));
+});
+
 test("portable operator repeat carries only verified locator into fresh preparation and compares opposite actual modes", async () => {
   const baseline={runId:"ordinary",workspace:"C:\\evidence\\ordinary\\run",mode:"ordinary",workflowStatus:"passed",cleanupVerified:true,observedDetail:"Ordinary root token observed"};
   const candidate={runId:"restricted",workspace:"C:\\evidence\\restricted\\run",mode:"classicAppContainer",workflowStatus:"passed",cleanupVerified:true,observedDetail:"AppContainer root token observed"};
   const result=run=>({phase:"completed",workflowId:run.runId,result:{outcome:"verified",runId:run.runId,workspace:run.workspace,liveGenericAssessment:true,portableOperatorMode:run.mode,reportMarkdown:JSON.stringify({schemaVersion:run.mode==="ordinary"?"aiw.dev/wsb-portable-operator-session-report/v1":"aiw.dev/wsb-portable-operator-session-report/v2"})}});
-  let snapshot={phase:"idle"}, comparable=true;
+  let snapshot={phase:"idle"}, comparable=true, measuredFileCheck=false;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="repeat_portable_operator"){
@@ -1598,7 +1635,7 @@ test("portable operator repeat carries only verified locator into fresh preparat
     }
     assert.equal(name,"compare_retained_assessments");
     assert.deepEqual({...args},{baselineWorkspace:baseline.workspace,baselineRunId:baseline.runId,candidateWorkspace:candidate.workspace,candidateRunId:candidate.runId});
-    return {comparable,comparisonKind:"portableOperator",baseline,candidate,gaps:[comparable?"Operator task not independently measured.":"Ordinary baseline incomplete."]};
+    return {comparable,comparisonKind:"portableOperator",measuredFileCheck,baseline,candidate,gaps:[comparable?"Operator task not independently measured.":"Ordinary baseline incomplete."]};
   });
   snapshot=result(baseline);await poll();
   assert.equal(element("portableOperatorRepeat").hidden,false);
@@ -1616,6 +1653,8 @@ test("portable operator repeat carries only verified locator into fresh preparat
   await element("compareAssessments").handlers.click();
   assert.match(element("assessmentComparisonStatus").textContent,/same reviewed portable task/);
   assert.match(element("assessmentComparisonRuns").children[1].children[3].textContent,/AppContainer root token/);
+  measuredFileCheck=true;await element("compareAssessments").handlers.click();
+  assert.match(element("assessmentComparisonStatus").textContent,/same reviewed saved-file check/);
   comparable=false;await element("compareAssessments").handlers.click();
   assert.match(element("assessmentComparisonStatus").textContent,/^Inconclusive/);
   assert.equal(element("assessmentComparisonRuns").children.length,2);

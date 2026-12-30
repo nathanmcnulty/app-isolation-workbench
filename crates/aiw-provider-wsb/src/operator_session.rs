@@ -14,6 +14,11 @@ use crate::assessment::{
 pub const COMPILED_OPERATOR_SESSION_SCHEMA: &str = "aiw.dev/compiled-operator-session/v0alpha1";
 pub const COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA: &str =
     "aiw.dev/compiled-operator-session/v0alpha2";
+pub const COMPILED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
+    "aiw.dev/compiled-operator-session/v0alpha3";
+pub const COMPILED_RESTRICTED_OPERATOR_ARTIFACT_SESSION_SCHEMA: &str =
+    "aiw.dev/compiled-operator-session/v0alpha4";
+pub const PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT: &str = r"C:\AIW\Assessment\Work\AIW\Scenario";
 pub const OPERATOR_SESSION_SCOPE: &str = "Ordinary standard-user visible application operator session; bounded window observation, natural close, and cleanup. Operator tasks, effective isolation and general compatibility are not independently measured.";
 pub const RESTRICTED_OPERATOR_SESSION_SCOPE: &str = "Classic AppContainer visible application operator session; matching Low-integrity root token, bounded window observation, natural close, and cleanup. Operator tasks, descendants, resource denials, effective isolation and general compatibility are not independently measured.";
 
@@ -23,10 +28,14 @@ fn ordinary_mode() -> AssessmentMode {
 fn is_ordinary(mode: &AssessmentMode) -> bool {
     *mode == AssessmentMode::Ordinary
 }
-fn schema_for_mode(mode: AssessmentMode) -> &'static str {
-    match mode {
-        AssessmentMode::Ordinary => COMPILED_OPERATOR_SESSION_SCHEMA,
-        AssessmentMode::ClassicAppContainer => COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA,
+fn schema_for_mode(mode: AssessmentMode, artifact: bool) -> &'static str {
+    match (mode, artifact) {
+        (AssessmentMode::Ordinary, false) => COMPILED_OPERATOR_SESSION_SCHEMA,
+        (AssessmentMode::ClassicAppContainer, false) => COMPILED_RESTRICTED_OPERATOR_SESSION_SCHEMA,
+        (AssessmentMode::Ordinary, true) => COMPILED_OPERATOR_ARTIFACT_SESSION_SCHEMA,
+        (AssessmentMode::ClassicAppContainer, true) => {
+            COMPILED_RESTRICTED_OPERATOR_ARTIFACT_SESSION_SCHEMA
+        }
     }
 }
 
@@ -50,6 +59,8 @@ pub struct CompiledOperatorSession {
     pub window_wait_seconds: u32,
     pub operator_session_seconds: u32,
     pub expected_exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
 }
 
 fn refused(code: B, field: &str, message: &str) -> AssessmentBlocker {
@@ -129,7 +140,7 @@ fn compile(
         ScenarioStep::WaitForUserClose {
             timeout_seconds: operator_session_seconds,
         },
-        exit @ ScenarioStep::ExpectExitCode { value: 0 },
+        tail @ ..,
     ] = operations
     else {
         return Err(refused(
@@ -137,6 +148,20 @@ fn compile(
             "scenario.steps",
             "Operator session requires exactly one reviewed launch, bounded window readiness, natural user close, and exit code 0.",
         ));
+    };
+    let (artifact, exit) = match tail {
+        [exit @ ScenarioStep::ExpectExitCode { value: 0 }] => (None, exit),
+        [
+            ScenarioStep::VerifyOperatorArtifact { contract },
+            exit @ ScenarioStep::ExpectExitCode { value: 0 },
+        ] if contract.valid() => (Some(contract.clone()), exit),
+        _ => {
+            return Err(refused(
+                B::UnsupportedStep,
+                "scenario.steps",
+                "Only one reviewed saved-file check followed by exit code 0 is supported.",
+            ));
+        }
     };
     // Share the current MSI operator limits (1..60 seconds to observe a
     // window and 30..600 seconds to close). Their sum is the launch lifetime;
@@ -168,7 +193,7 @@ fn compile(
         ));
     }
     let mut compiled = CompiledOperatorSession {
-        schema_version: schema_for_mode(intake.mode).into(),
+        schema_version: schema_for_mode(intake.mode, artifact.is_some()).into(),
         mode: intake.mode,
         semantic_sha256: String::new(),
         portable_manifest_sha256: manifest.manifest_sha256.clone(),
@@ -183,8 +208,9 @@ fn compile(
         window_wait_seconds: *window_wait_seconds,
         operator_session_seconds: *operator_session_seconds,
         expected_exit_code: 0,
+        operator_artifact: artifact,
     };
-    let semantic = serde_json::json!({
+    let mut semantic = serde_json::json!({
         "schemaVersion":compiled.schema_version,"manifestSha256":compiled.portable_manifest_sha256,
         "standaloneExe":compiled.standalone_exe,"entrypoint":compiled.entrypoint,
         "path":compiled.path,"sha256":compiled.sha256,"sizeBytes":compiled.size_bytes,
@@ -192,6 +218,15 @@ fn compile(
         "operatorSessionSeconds":compiled.operator_session_seconds,"expectedExitCode":compiled.expected_exit_code,
         "runtime":match compiled.mode { AssessmentMode::Ordinary => "ordinaryVisibleOperator", AssessmentMode::ClassicAppContainer => "classicAppContainerVisibleOperator" }
     });
+    if let Some(contract) = &compiled.operator_artifact {
+        semantic["operatorArtifact"] = serde_json::to_value(contract).map_err(|_| {
+            refused(
+                B::InvalidSettings,
+                "operatorArtifact",
+                "Cannot encode the reviewed artifact.",
+            )
+        })?;
+    }
     let bytes = aiw_evidence::canonical_json_bytes(&semantic).map_err(|_| {
         refused(
             B::InvalidSettings,
@@ -205,9 +240,15 @@ fn compile(
 
 impl CompiledOperatorSession {
     pub fn scope(&self) -> &'static str {
-        match self.mode {
-            AssessmentMode::Ordinary => OPERATOR_SESSION_SCOPE,
-            AssessmentMode::ClassicAppContainer => RESTRICTED_OPERATOR_SESSION_SCOPE,
+        match (self.mode, self.operator_artifact.is_some()) {
+            (AssessmentMode::Ordinary, false) => OPERATOR_SESSION_SCOPE,
+            (AssessmentMode::ClassicAppContainer, false) => RESTRICTED_OPERATOR_SESSION_SCOPE,
+            (AssessmentMode::Ordinary, true) => {
+                "Ordinary visible application operator session; verifies the reviewed saved-file size and SHA-256 after natural close and job cleanup. Other tasks and general compatibility are not independently measured."
+            }
+            (AssessmentMode::ClassicAppContainer, true) => {
+                "Classic AppContainer visible application operator session; verifies the measured Low-integrity root, natural close, job cleanup, and reviewed saved-file size and SHA-256. Other tasks, descendants, resource denials, effective isolation and general compatibility are not independently measured."
+            }
         }
     }
 
@@ -222,7 +263,9 @@ impl CompiledOperatorSession {
     /// Worker-side wire validation reuses compiler rules. It does not establish
     /// custody or approval; the host must compare independently protected source.
     pub fn validate(&self) -> Result<(), AssessmentBlocker> {
-        if self.schema_version != schema_for_mode(self.mode) || self.expected_exit_code != 0 {
+        if self.schema_version != schema_for_mode(self.mode, self.operator_artifact.is_some())
+            || self.expected_exit_code != 0
+        {
             return Err(refused(
                 B::UnsupportedVersion,
                 "compiled",
@@ -255,10 +298,15 @@ impl CompiledOperatorSession {
             ScenarioStep::WaitForUserClose {
                 timeout_seconds: self.operator_session_seconds,
             },
-            ScenarioStep::ExpectExitCode {
-                value: self.expected_exit_code,
-            },
         ]);
+        if let Some(contract) = &self.operator_artifact {
+            steps.push(ScenarioStep::VerifyOperatorArtifact {
+                contract: contract.clone(),
+            });
+        }
+        steps.push(ScenarioStep::ExpectExitCode {
+            value: self.expected_exit_code,
+        });
         let candidate = match self.mode {
             AssessmentMode::Ordinary => {
                 serde_json::json!({"id":"ordinary","type":"unpackagedBaseline","config":{"type":"baseline"}})
@@ -359,6 +407,77 @@ mod tests {
             let mut drift = manifest.clone();
             drift.entries[0].sha256 = Some("f".repeat(64));
             assert!(compile_operator_session(&project, "workflow", &drift).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_saved_file_check_roundtrips_and_binds_both_modes_without_changing_old_fields() {
+        for (mut project, _, manifest) in [fixture(), exe_fixture()] {
+            let image = if matches!(project.application, ApplicationSource::Exe(_)) {
+                crate::assessment::ASSESSMENT_EXE_LEAF
+            } else {
+                "tool.exe"
+            };
+            operator(&mut project, image);
+            for mode in [
+                AssessmentMode::Ordinary,
+                AssessmentMode::ClassicAppContainer,
+            ] {
+                let mut candidate_project = project.clone();
+                if mode == AssessmentMode::ClassicAppContainer {
+                    candidate_project.candidates =
+                        fixture().0.candidates.into_iter().skip(1).collect();
+                }
+                let old =
+                    compile_operator_session(&candidate_project, "workflow", &manifest).unwrap();
+                assert!(
+                    serde_json::to_value(&old)
+                        .unwrap()
+                        .get("operatorArtifact")
+                        .is_none()
+                );
+                old.validate().unwrap();
+                let contract = aiw_schema::OperatorArtifactContract {
+                    input: Some(aiw_schema::OperatorArtifactFile {
+                        leaf: "example.txt".into(),
+                        sha256: "a".repeat(64),
+                        size_bytes: 9,
+                    }),
+                    output: aiw_schema::OperatorArtifactFile {
+                        leaf: "saved.txt".into(),
+                        sha256: "b".repeat(64),
+                        size_bytes: 14,
+                    },
+                };
+                let steps = &mut candidate_project.scenarios[0].steps;
+                steps.insert(
+                    steps.len() - 1,
+                    ScenarioStep::VerifyOperatorArtifact {
+                        contract: contract.clone(),
+                    },
+                );
+                let compiled =
+                    compile_operator_session(&candidate_project, "workflow", &manifest).unwrap();
+                assert_eq!(compiled.mode, mode);
+                assert_eq!(compiled.operator_artifact, Some(contract.clone()));
+                assert_ne!(old.semantic_sha256, compiled.semantic_sha256);
+                assert_eq!(compiled.schema_version, schema_for_mode(mode, true));
+                let reread: CompiledOperatorSession =
+                    serde_json::from_slice(&serde_json::to_vec(&compiled).unwrap()).unwrap();
+                reread.validate().unwrap();
+                assert_eq!(reread, compiled);
+                let mut drift = compiled.clone();
+                drift.operator_artifact.as_mut().unwrap().output.sha256 = "c".repeat(64);
+                assert!(drift.validate().is_err());
+                let mut drift = compiled.clone();
+                drift.operator_artifact = None;
+                assert!(drift.validate().is_err());
+                let mut invalid = candidate_project.clone();
+                let steps = &mut invalid.scenarios[0].steps;
+                let position = steps.len() - 2;
+                steps.swap(position, position - 1);
+                assert!(compile_operator_session(&invalid, "workflow", &manifest).is_err());
+            }
         }
     }
 
@@ -479,6 +598,59 @@ mod tests {
         incomplete.error = Some("AppContainer launch unavailable".into());
         assert!(!incomplete.passed());
         incomplete.validate_for(&request).unwrap();
+
+        let artifact = aiw_schema::OperatorArtifactContract {
+            input: None,
+            output: aiw_schema::OperatorArtifactFile {
+                leaf: "saved.txt".into(),
+                sha256: "d".repeat(64),
+                size_bytes: 12,
+            },
+        };
+        let steps = &mut project.scenarios[0].steps;
+        steps.insert(
+            steps.len() - 1,
+            ScenarioStep::VerifyOperatorArtifact {
+                contract: artifact.clone(),
+            },
+        );
+        let measured = compile_operator_session(&project, "workflow", &manifest).unwrap();
+        let measured_request = OperatorSessionGuestRequest::new(
+            "fresh-operator",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            measured,
+        )
+        .unwrap();
+        assert_eq!(
+            measured_request.schema_version,
+            crate::operator_execution::RESTRICTED_OPERATOR_ARTIFACT_SESSION_REQUEST_SCHEMA
+        );
+        report.schema_version =
+            crate::operator_execution::RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA
+                .into();
+        report.request_sha256 = measured_request.request_sha256.clone();
+        report.semantic_sha256 = measured_request.session.semantic_sha256.clone();
+        assert!(!report.passed());
+        assert!(report.validate_for(&measured_request).is_err());
+        report.error = Some("reviewed operator artifact missing after application close".into());
+        report.validate_for(&measured_request).unwrap();
+        report.error = None;
+        report.operator_artifact = Some(artifact);
+        assert!(report.passed());
+        report.validate_for(&measured_request).unwrap();
+        let mut changed = report.clone();
+        changed.operator_artifact.as_mut().unwrap().output.sha256 = "e".repeat(64);
+        assert!(changed.validate_for(&measured_request).is_err());
+        let mut changed = report.clone();
+        changed.job_empty = Some(false);
+        assert!(changed.validate_for(&measured_request).is_err());
+        let mut changed = report;
+        changed.profile_cleanup = None;
+        assert!(!changed.passed());
+        assert!(changed.validate_for(&measured_request).is_err());
     }
 
     #[test]

@@ -24,6 +24,8 @@ mod installer_inspection;
 pub mod msi_replay_package;
 #[cfg(windows)]
 pub mod msix;
+#[cfg(windows)]
+pub mod operator_artifact;
 pub mod packaging;
 pub mod paired;
 #[cfg(windows)]
