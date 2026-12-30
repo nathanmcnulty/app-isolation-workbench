@@ -283,6 +283,7 @@ fn project_verified_lifecycle(
         signer_certificate_sha256: certificates.signer_certificate_sha256,
         timestamp_certificate_sha256: certificates.timestamp_certificate_sha256,
         payload: plan.payload,
+        operator_use: None,
     };
     prepared.validate().map_err(anyhow::Error::msg)?;
     Ok(prepared)

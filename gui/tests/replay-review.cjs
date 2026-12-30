@@ -168,7 +168,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
   let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false, wrongMode = false;
   const workerId = "12345678-1234-4321-8765-012345abcdef", testFolder = "C:\\out\\test-folder";
-  let testExportCancelled = false, testReportRefused = false, recordedFailure = false;
+  let testExportCancelled = false, testReportRefused = false, recordedFailure = false, exportedOperatorUse = null;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
@@ -194,13 +194,15 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       }
       if (name === "export_signed_msix_test") {
         if (testExportCancelled) return null;
-        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool"};
+        exportedOperatorUse = args.operatorUse ?? null;
+        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool",operatorUse:exportedOperatorUse};
       }
       if (name === "open_signed_msix_test_report") {
         if (testReportRefused) throw new Error("report does not belong");
-        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false},
+        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false,operatorUse:exportedOperatorUse},
           result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:recordedFailure ? "failed" : "passed",observedWorkerUuid:workerId,stage:"activation",error:recordedFailure ? "<literal failure>" : null,
-            activation:{observedRootTokenMode:"appContainer",status:"runtimeObserved",exitCode:0,deadlineExceeded:false},cleanup:{registrationAbsent:true}}};
+            activation:{observedRootTokenMode:"appContainer",status:"runtimeObserved",exitCode:0,deadlineExceeded:false,
+              operatorWindowObserved:!!exportedOperatorUse,processExitObserved:true,closeRequested:false,forcedTermination:false},cleanup:{registrationAbsent:true}}};
       }
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
       return pending;
@@ -307,6 +309,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).name, "export_signed_msix_test");
   assert.equal(calls.at(-1).args.workerId, workerId);
   assert.equal(calls.at(-1).args.expectedSignedSha256, "f".repeat(64));
+  assert.equal(calls.at(-1).args.operatorUse, null);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.request.receipts)), savedPair);
   assert.equal(element("msixTestPackageHandoff").hidden, false);
   assert.match(element("msixTestPackageSummary").textContent, /AppContainer.*Test PC: 12345678/);
@@ -334,6 +337,31 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("msixTestResultView").hidden, true);
   assert.match(element("msixTestResultStatus").textContent, /does not belong/);
   testReportRefused = false;
+  // A signed candidate can be used by an operator, not merely launched.
+  element("msixTestMode").value = "operator";
+  element("msixTestMode").handlers.change();
+  assert.equal(element("msixTestPackageHandoff").hidden, true);
+  assert.equal(element("prepareMsixTestPackage").disabled, true);
+  element("msixTestOperatorSeconds").value = "601";
+  element("msixTestOperatorTask").value = "Open <example> and close normally";
+  element("msixTestOperatorTask").handlers.input();
+  assert.equal(element("prepareMsixTestPackage").disabled, true);
+  element("msixTestOperatorSeconds").value = "240";
+  element("msixTestOperatorSeconds").handlers.input();
+  assert.equal(element("prepareMsixTestPackage").disabled, false);
+  await click("prepareMsixTestPackage");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.operatorUse)), {
+    timeoutSeconds:240,task:"Open <example> and close normally",
+  });
+  assert.match(element("msixTestPackageTask").textContent, /240 seconds.*not independently measured.*<example>/);
+  assert.equal(element("msixTestPackageTask").innerHTML, "untouched");
+  selected = "C:\\out\\operator-result.json"; await click("chooseMsixTestResult");
+  await click("openMsixTestResult");
+  assert.match(element("msixTestResultTask").textContent, /not independently measured.*<example>.*240s.*Visible owned window observed.*Natural exit observed/);
+  assert.equal(element("msixTestResultTask").innerHTML, "untouched");
+  element("msixTestMode").value = "basic";
+  element("msixTestMode").handlers.change();
+  assert.equal(element("msixTestPackageHandoff").hidden, true);
   selected = null; await click("loadMsixReceipts");
   assert.equal(element("signedMsixProof").hidden, false, "Cancelling the receipt picker keeps the selected proof");
   element("msixVersion").value = "3.0.0.0"; element("msixVersion").handlers.input();

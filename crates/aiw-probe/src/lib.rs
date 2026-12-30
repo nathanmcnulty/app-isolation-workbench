@@ -6,9 +6,10 @@ pub use sevenzip::{SevenZipPolicy, SevenZipProfile, seven_zip_source_sha256};
 
 mod signed_msix_lifecycle;
 pub use signed_msix_lifecycle::{
-    PortableMsixV1Plan, SIGNED_MSIX_LIFECYCLE_SCHEMA, SignedMsixCertificateProof,
-    SignedMsixLifecycleRequest, SignedMsixPayload, SignedMsixProofBinding,
-    normalize_msix_worker_id,
+    PortableMsixV1Plan, SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA, SIGNED_MSIX_LIFECYCLE_SCHEMA,
+    SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA, SIGNED_MSIX_OPERATOR_RESULT_SCHEMA,
+    SIGNED_MSIX_WINDOW_WAIT_SECONDS, SignedMsixCertificateProof, SignedMsixLifecycleRequest,
+    SignedMsixOperatorUse, SignedMsixPayload, SignedMsixProofBinding, normalize_msix_worker_id,
 };
 mod msix_worker;
 pub use msix_worker::safe_run_id as valid_msix_run_id;

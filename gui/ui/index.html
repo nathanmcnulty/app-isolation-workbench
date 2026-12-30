@@ -358,10 +358,17 @@
           <h3>Prepare test package</h3>
           <p>Use a separate disposable Windows test PC. Copy the matching trusted worker from your AIW distribution to that PC, then run <code>.\aiw-msix-worker.exe worker-id</code> in PowerShell and copy the ID below. Workbench creates a fresh folder for transfer; it does not install or start the package.</p>
           <label class="field"><span>Test PC ID</span><input id="msixTestWorkerId" autocomplete="off" placeholder="Paste the ID reported by the test PC"></label>
+          <label class="field"><span>How do you want to test it?</span><select id="msixTestMode"><option value="basic">Basic open and close</option><option value="operator">Use it myself</option></select></label>
+          <div id="msixTestOperatorFields" class="field-grid hidden">
+            <label class="field"><span>Time to use the app (seconds)</span><input id="msixTestOperatorSeconds" type="number" min="30" max="600" step="1" value="120"></label>
+            <label class="field"><span>What do you want to try?</span><input id="msixTestOperatorTask" maxlength="256" placeholder="e.g. Open a sample document and close it"></label>
+            <p>The clock starts after a visible window belonging to the measured packaged process is observed. Use the app and close it normally. The worker measures window, process, token, exit and cleanup; your task is not independently measured. Use only suitable test data on your disposable PC.</p>
+          </div>
           <button id="prepareMsixTestPackage" class="primary" type="button" disabled>Prepare test package</button>
           <p id="msixTestPackageStatus" role="status"></p>
           <div id="msixTestPackageHandoff" class="hidden">
             <p id="msixTestPackageSummary"></p>
+            <p id="msixTestPackageTask"></p>
             <p>Keep the original test folder here. Copy it to your test PC, place the trusted AIW worker executable alongside the files, open the copied folder in the signed-in user's ordinary PowerShell session, then run this command. Do not run the test on this Workbench PC.</p>
             <label class="field"><span>Test PC command</span><textarea id="msixTestPackageCommand" readonly rows="3"></textarea></label>
             <p>After the test finishes, copy <code>signed-msix-lifecycle-result.json</code> back to this PC.</p>
@@ -377,7 +384,7 @@
       <button id="openMsixTestResult" class="primary" type="button" disabled>Open test result</button>
       <p id="msixTestResultStatus" role="status"></p>
       <div id="msixTestResultView" class="notice hidden">
-        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultCleanup"></p><p id="msixTestResultNote"></p>
+        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultTask"></p><p id="msixTestResultCleanup"></p><p id="msixTestResultNote"></p>
         <details><summary>Exact retained worker report</summary><pre id="msixTestResultDetails"></pre></details>
       </div>
     </section>

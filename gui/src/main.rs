@@ -782,6 +782,7 @@ mod desktop {
         request: service::portable_msix_receipts::SignedCopyRequest,
         worker_id: String,
         expected_signed_sha256: String,
+        operator_use: Option<service::portable_msix_test::SignedMsixOperatorUse>,
     ) -> Result<Option<aiw_desktop::portable_msix_test::TestPackageHandoff>, String> {
         tauri::async_runtime::spawn_blocking(move || {
             let Some(parent) = app.dialog().file().blocking_pick_folder() else {
@@ -795,6 +796,7 @@ mod desktop {
                 &worker_id,
                 &expected_signed_sha256,
                 &parent,
+                operator_use,
             )
             .map(Some)
         })

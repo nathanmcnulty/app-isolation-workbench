@@ -42,6 +42,38 @@ if(Test-AiwBasicActivationPassed $result $true){throw 'Late zero exit cannot pas
 $result.activation.deadlineExceeded=$false;$result.activation.status='runtimeUnobserved'
 if(Test-AiwBasicActivationPassed $result $true){throw 'Unobserved runtime cannot pass'}
 $result.activation.status='runtimeObserved'
+function New-OperatorResult {
+ [ordered]@{status='failed';operatorUse=@{timeoutSeconds=30;task='Use and close normally'};
+ activation=[ordered]@{status='runtimeObserved';processId=321;deadlineExceeded=$false;ownedProcessStopped=$null;exitCode=$null;forcedTermination=$false;terminationOutcome=$null;error=$null;processExitObserved=$false;closeRequested=$false;operatorWindowObserved=$false;windowOwnerProcessId=$null;windowWaitElapsedMilliseconds=$null;operatorSessionElapsedMilliseconds=$null}}
+}
+function New-FakeOperatorActivation([bool]$AlreadyExited,[bool]$Timeout) {
+ $control=[pscustomobject]@{Pid=321;exited=$AlreadyExited;timeout=$Timeout;stops=0}
+ $control|Add-Member ScriptMethod Wait {param($ms) if(!$this.timeout -and $ms -ge 30000){$this.exited=$true};$this.exited}
+ $control|Add-Member ScriptMethod HasVisibleOwnedWindow {!$this.exited}
+ $control|Add-Member ScriptMethod CloseOwnedWindow {throw 'Operator mode must never request WM_CLOSE'}
+ $control|Add-Member ScriptMethod ExitCode {if($this.stops){1}else{0}}
+ $control|Add-Member ScriptMethod TerminateOwned {$this.stops++;$this.exited=$true;'terminationRequestedAndStopped'}
+ return $control
+}
+$operatorResult=New-OperatorResult
+$control=New-FakeOperatorActivation $false $false
+Wait-AiwOperatorActivation $control $operatorResult
+if(!(Test-AiwOperatorActivationPassed $operatorResult $true) -or $control.stops -ne 0){throw 'Observed window and natural close did not pass'}
+$operatorResult.activation.windowOwnerProcessId=322
+if(Test-AiwOperatorActivationPassed $operatorResult $true){throw 'Other PID window passed'}
+$operatorResult.activation.windowOwnerProcessId=321;$operatorResult.activation.closeRequested=$true
+if(Test-AiwOperatorActivationPassed $operatorResult $true){throw 'Worker close passed operator mode'}
+$operatorResult.activation.closeRequested=$false;$operatorResult.activation.operatorSessionElapsedMilliseconds=30001
+if(Test-AiwOperatorActivationPassed $operatorResult $true){throw 'Late operator exit passed'}
+$operatorResult=New-OperatorResult
+$control=New-FakeOperatorActivation $true $false
+Wait-AiwOperatorActivation $control $operatorResult
+if((Test-AiwOperatorActivationPassed $operatorResult $true) -or $operatorResult.activation.status -cne 'operatorWindowUnobserved' -or !$operatorResult.activation.processExitObserved -or $control.stops -ne 0){throw 'No-window early exit passed or lost evidence'}
+$operatorResult=New-OperatorResult
+$control=New-FakeOperatorActivation $false $true
+Wait-AiwOperatorActivation $control $operatorResult
+if((Test-AiwOperatorActivationPassed $operatorResult $true) -or $operatorResult.activation.status -cne 'operatorTimedOut' -or !$operatorResult.activation.deadlineExceeded -or $control.stops -ne 1){throw 'Bounded operator timeout not retained as failure'}
+'Operator visibility, natural close, owner PID, early exit and timeout controls passed'
 $fake=[pscustomobject]@{disposed=$false;stops=0}
 $fake|Add-Member ScriptMethod Wait {param($ms) throw 'synthetic wait failure'}
 $fake|Add-Member ScriptMethod TerminateOwned {$this.stops++;'alreadyExited'}

@@ -3,7 +3,8 @@
 use aiw_admin_workflow::{
     portable_msix_receipts::{SignedCopyRequest, is_local_dos, prepare_lifecycle_for_worker},
     portable_msix_test::{
-        RetainedTestReport, SignedMsixLifecycleRequest, encode_request, load_report, load_request,
+        RetainedTestReport, SignedMsixLifecycleRequest, SignedMsixOperatorUse, encode_request,
+        load_report, load_request,
     },
 };
 use aiw_windows_platform::{CreatedWorkspaceDirectory, HeldApplicationFile};
@@ -22,6 +23,8 @@ pub struct TestPackageHandoff {
     pub worker_id: String,
     pub package_name: String,
     pub full_trust: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operator_use: Option<SignedMsixOperatorUse>,
 }
 
 fn plain_path(path: &Path) -> Result<PathBuf, String> {
@@ -47,7 +50,11 @@ pub fn export(
     worker_id: &str,
     expected_signed_sha256: &str,
     parent: &Path,
+    operator_use: Option<SignedMsixOperatorUse>,
 ) -> Result<TestPackageHandoff, String> {
+    if let Some(operator) = operator_use.as_ref() {
+        operator.validate()?;
+    }
     let destination = ordinary_directory(parent)?;
     let source_root = input.receipts.review["plan"]["sourcePackage"]
         .as_str()
@@ -63,6 +70,10 @@ pub fn export(
     let signed_copy = input.signed_copy.clone();
     let request =
         prepare_lifecycle_for_worker(input, worker_id).map_err(|error| format!("{error:#}"))?;
+    let request = match operator_use {
+        Some(operator) => request.with_operator_use(operator)?,
+        None => request,
+    };
     if request.signed_sha256 != expected_signed_sha256 {
         return Err(
             "The signed copy changed since verification. Verify the selected copy again.".into(),
@@ -142,6 +153,7 @@ fn write_verified(
         worker_id: request.worker_uuid.clone(),
         package_name: request.package_name.clone(),
         full_trust: request.full_trust,
+        operator_use: request.operator_use.clone(),
     })
 }
 

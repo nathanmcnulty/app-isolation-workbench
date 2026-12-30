@@ -101,6 +101,7 @@ fn open_verified_script(
 fn execute_compiled_script(
     request_location: &crate::HeldExistingFixedFile,
     input: Vec<u8>,
+    operator_use: Option<&aiw_probe::SignedMsixOperatorUse>,
 ) -> Result<Value> {
     let script = program();
     if script.len() as u64 > SCRIPT_LIMIT {
@@ -118,7 +119,7 @@ fn execute_compiled_script(
         created.sync_all()?;
         drop(created);
         let verified = open_verified_script(&path, &identity, script.as_bytes())?;
-        let outcome = crate::powershell::capture_lifecycle_worker(&verified, input);
+        let outcome = crate::powershell::capture_lifecycle_worker(&verified, input, operator_use);
         verified.revalidate()?;
         outcome
     })();
@@ -185,19 +186,33 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
         "status":"started","installationTested":false,"isolationTested":false
     }))?)?;
     started.sync_all()?;
-    let result = execute_compiled_script(&request_location, input);
+    if let Some(operator) = request.operator_use.as_ref() {
+        eprintln!(
+            "After the reviewed app window appears, use it for up to {} seconds and close it normally. Requested task (not independently measured): {}",
+            operator.timeout_seconds, operator.task
+        );
+    }
+    let result = execute_compiled_script(&request_location, input, request.operator_use.as_ref());
     held_request.revalidate()?;
     package.revalidate()?;
     request_location.revalidate()?;
     package_location.revalidate()?;
     let result = match result {
         Ok(value) => value,
-        Err(error) => json!({"schema":"aiw.dev/signed-msix-lifecycle-result/v1",
-            "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
-            "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
-            "cleanup":{"status":"unverified"}}),
+        Err(error) => {
+            let mut result = json!({"schema":request.result_schema(),
+                "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
+                "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
+                "cleanup":{"status":"unverified"}});
+            if let Some(operator) = request.operator_use.as_ref() {
+                result["operatorUse"] = serde_json::to_value(operator)?;
+            }
+            result
+        }
     };
-    if result["requestSha256"] != pin
+    if result["schema"] != request.result_schema()
+        || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
+        || result["requestSha256"] != pin
         || result["signedSha256"] != request.signed_sha256
         || result["planSha256"] != request.plan_sha256
         || (result["status"] != "incomplete" && result["workerUuid"] != request.worker_uuid)

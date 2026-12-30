@@ -4,6 +4,35 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SIGNED_MSIX_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v1";
+pub const SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v2";
+pub const SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v1";
+pub const SIGNED_MSIX_OPERATOR_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v2";
+pub const SIGNED_MSIX_WINDOW_WAIT_SECONDS: u32 = 30;
+
+/// An explicit bounded operator task; text is descriptive, never executed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignedMsixOperatorUse {
+    pub timeout_seconds: u32,
+    pub task: String,
+}
+
+impl SignedMsixOperatorUse {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(30..=600).contains(&self.timeout_seconds)
+            || self.task.is_empty()
+            || self.task.trim() != self.task
+            || self.task.chars().count() > 256
+            || self.task.chars().any(char::is_control)
+        {
+            return Err(
+                "Choose 30 to 600 seconds and a single-line operator task (up to 256 characters)."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +109,8 @@ pub struct SignedMsixLifecycleRequest {
     pub signer_certificate_sha256: String,
     pub timestamp_certificate_sha256: String,
     pub payload: Vec<SignedMsixPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_use: Option<SignedMsixOperatorUse>,
 }
 
 fn hash(value: &str) -> bool {
@@ -150,7 +181,40 @@ pub fn normalize_msix_worker_id(value: &str) -> Result<String, String> {
 }
 
 impl SignedMsixLifecycleRequest {
+    /// The prior basic request bytes remain unchanged when no task was chosen.
+    pub fn with_operator_use(
+        mut self,
+        operator_use: SignedMsixOperatorUse,
+    ) -> Result<Self, String> {
+        operator_use.validate()?;
+        self.schema = SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA.into();
+        self.operator_use = Some(operator_use);
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn result_schema(&self) -> &'static str {
+        if self.operator_use.is_some() {
+            SIGNED_MSIX_OPERATOR_RESULT_SCHEMA
+        } else {
+            SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA
+        }
+    }
+
+    pub fn is_basic(&self) -> bool {
+        self.operator_use.is_none() && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        match self.operator_use.as_ref() {
+            None if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
+            Some(operator) if self.schema == SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA => {
+                operator.validate()?
+            }
+            _ => {
+                return Err("The signed MSIX test request does not match its declared mode.".into());
+            }
+        }
         let hashes = [
             &self.plan_sha256,
             &self.unsigned_sha256,
@@ -166,9 +230,7 @@ impl SignedMsixLifecycleRequest {
             .split('.')
             .map(str::parse::<u16>)
             .collect::<Result<Vec<_>, _>>();
-        if self.schema != SIGNED_MSIX_LIFECYCLE_SCHEMA
-            || normalize_msix_worker_id(&self.worker_uuid).as_deref()
-                != Ok(self.worker_uuid.as_str())
+        if normalize_msix_worker_id(&self.worker_uuid).as_deref() != Ok(self.worker_uuid.as_str())
             || hashes.iter().any(|value| !hash(value))
             || self.signed_sha256 == self.unsigned_sha256
             || !(3..=50).contains(&self.package_name.len())
@@ -236,8 +298,46 @@ mod tests {
                 size: 12,
                 sha256: "3".repeat(64),
             }],
+            operator_use: None,
         }
     }
+    #[test]
+    fn operator_request_requires_explicit_version_bounded_task_and_unchanged_basic_shape() {
+        let basic = request();
+        assert!(
+            serde_json::to_value(&basic)
+                .unwrap()
+                .get("operatorUse")
+                .is_none()
+        );
+        let operator = basic
+            .clone()
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 120,
+                task: "Open the application and close it normally.".into(),
+            })
+            .unwrap();
+        assert_eq!(operator.result_schema(), SIGNED_MSIX_OPERATOR_RESULT_SCHEMA);
+        assert!(!operator.is_basic());
+        let mut wrong = operator.clone();
+        wrong.schema = SIGNED_MSIX_LIFECYCLE_SCHEMA.into();
+        assert!(wrong.validate().is_err());
+        let mut wrong = operator.clone();
+        wrong.operator_use = None;
+        assert!(wrong.validate().is_err());
+        for seconds in [0, 29, 601, u32::MAX] {
+            let mut wrong = operator.clone();
+            wrong.operator_use.as_mut().unwrap().timeout_seconds = seconds;
+            assert!(wrong.validate().is_err());
+        }
+        for task in ["", " task ", "two\nlines", "\u{1b}"] {
+            let mut wrong = operator.clone();
+            wrong.operator_use.as_mut().unwrap().task = task.into();
+            assert!(wrong.validate().is_err());
+        }
+        assert!(basic.is_basic());
+    }
+
     #[test]
     fn request_is_closed_and_binds_only_reviewed_ordinary_payload() {
         let good = request();

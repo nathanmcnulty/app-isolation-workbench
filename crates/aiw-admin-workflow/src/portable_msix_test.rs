@@ -1,6 +1,6 @@
 //! Shared, local-data-only handoff and result binding for a verified signed MSIX.
 //! A retained worker report is not a signature or independent attestation.
-pub use aiw_probe::SignedMsixLifecycleRequest;
+pub use aiw_probe::{SignedMsixLifecycleRequest, SignedMsixOperatorUse};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const JSON_LIMIT: u64 = 4 * 1024 * 1024;
-const RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v1";
 
 pub fn encode_request(request: &SignedMsixLifecycleRequest) -> Result<(Vec<u8>, String)> {
     request.validate().map_err(anyhow::Error::msg)?;
@@ -60,7 +59,8 @@ pub fn load_report(
     let result: Value =
         serde_json::from_slice(&bytes).context("Invalid retained worker report.")?;
     validate_report(&request, &pin, &result)?;
-    let legacy_worker_id_unobserved = request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
+    let legacy_worker_id_unobserved = request.is_basic()
+        && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
         && result["observedWorkerUuid"].is_null();
     let legacy_root_mode_from_token =
         result["status"] == "passed" && legacy_full_trust_mode_missing(&request, &result);
@@ -81,7 +81,8 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
         "lowIntegrityAppContainer"
     };
     let status = result["status"].as_str().unwrap_or_default();
-    if result["schema"] != RESULT_SCHEMA
+    if result["schema"] != request.result_schema()
+        || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
         || result["requestSha256"] != pin
         || result["planSha256"] != request.plan_sha256
         || result["signedSha256"] != request.signed_sha256
@@ -104,7 +105,8 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
 }
 
 fn legacy_full_trust_mode_missing(request: &SignedMsixLifecycleRequest, result: &Value) -> bool {
-    request.full_trust
+    request.is_basic()
+        && request.full_trust
         && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
         && result["activation"]["observedRootTokenMode"].is_null()
 }
@@ -113,7 +115,8 @@ fn recorded_pass_matches(request: &SignedMsixLifecycleRequest, result: &Value) -
     // The fixed earlier lab worker verified its PC before registration but
     // did not publish a separate observed UUID. No new target gets that exception.
     let worker_matches = result["observedWorkerUuid"] == request.worker_uuid
-        || (request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
+        || (request.is_basic()
+            && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
             && result["observedWorkerUuid"].is_null());
     let installation = &result["installation"];
     let activation = &result["activation"];
@@ -222,8 +225,26 @@ fn recorded_pass_matches(request: &SignedMsixLifecycleRequest, result: &Value) -
         && activation["exitCode"] == 0
         && activation["deadlineExceeded"] == false
         && activation["forcedTermination"] == false
+        && recorded_operator_use_matches(request, activation)
         && result["cleanup"]["status"] == "registrationRemoved"
         && result["cleanup"]["registrationAbsent"] == true
+}
+
+fn recorded_operator_use_matches(request: &SignedMsixLifecycleRequest, activation: &Value) -> bool {
+    let Some(operator) = request.operator_use.as_ref() else {
+        return true;
+    };
+    activation["operatorWindowObserved"] == true
+        && activation["windowOwnerProcessId"] == activation["processId"]
+        && activation["windowWaitElapsedMilliseconds"]
+            .as_u64()
+            .is_some_and(|elapsed| {
+                elapsed <= u64::from(aiw_probe::SIGNED_MSIX_WINDOW_WAIT_SECONDS) * 1000
+            })
+        && activation["operatorSessionElapsedMilliseconds"]
+            .as_u64()
+            .is_some_and(|elapsed| elapsed <= u64::from(operator.timeout_seconds) * 1000)
+        && activation["closeRequested"] == false
 }
 
 fn recorded_restricted_capabilities(activation: &Value, token: &Value) -> bool {
@@ -299,7 +320,7 @@ mod tests {
         let operator = json!({"UserSid":"S-1-5-21-1","TokenSessionId":1,"IsElevated":false,
             "AdministratorsEnabled":false,"IsAppContainer":false,"IntegritySid":"S-1-16-8192"});
         let report = json!({
-            "schema":RESULT_SCHEMA,"requestSha256":pin,"planSha256":request.plan_sha256,
+            "schema":aiw_probe::SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA,"requestSha256":pin,"planSha256":request.plan_sha256,
             "signedSha256":request.signed_sha256,"workerUuid":request.worker_uuid,
             "observedWorkerUuid":request.worker_uuid,"status":"passed","expectedRuntime":"lowIntegrityAppContainer",
             "isolationTested":false,"archiveVerified":true,"installationTested":true,"completed":true,
@@ -310,6 +331,58 @@ mod tests {
         });
         validate_report(&request, &pin, &report).unwrap();
         assert!(validate_report(&request, &"0".repeat(64), &report).is_err());
+
+        let guided = request
+            .clone()
+            .with_operator_use(aiw_probe::SignedMsixOperatorUse {
+                timeout_seconds: 120,
+                task: "Use the application and close it normally.".into(),
+            })
+            .unwrap();
+        let (_, guided_pin) = encode_request(&guided).unwrap();
+        let mut guided_report = report.clone();
+        guided_report["schema"] = json!(guided.result_schema());
+        guided_report["operatorUse"] = json!(guided.operator_use);
+        guided_report["requestSha256"] = json!(guided_pin);
+        guided_report["activation"]["operatorWindowObserved"] = json!(true);
+        guided_report["activation"]["windowOwnerProcessId"] = json!(321);
+        guided_report["activation"]["windowWaitElapsedMilliseconds"] = json!(341);
+        guided_report["activation"]["operatorSessionElapsedMilliseconds"] = json!(7000);
+        guided_report["activation"]["closeRequested"] = json!(false);
+        validate_report(&guided, &guided_pin, &guided_report).unwrap();
+        assert!(validate_report(&request, &pin, &guided_report).is_err());
+        let mut bad = guided_report.clone();
+        bad["operatorUse"]["task"] = json!("Different task");
+        assert!(validate_report(&guided, &guided_pin, &bad).is_err());
+        for (field, value) in [
+            ("operatorWindowObserved", json!(false)),
+            ("windowOwnerProcessId", json!(322)),
+            ("windowWaitElapsedMilliseconds", json!(30001)),
+            ("operatorSessionElapsedMilliseconds", json!(120001)),
+            ("operatorSessionElapsedMilliseconds", Value::Null),
+            ("closeRequested", json!(true)),
+            ("closeRequested", Value::Null),
+            ("deadlineExceeded", json!(true)),
+        ] {
+            let mut bad = guided_report.clone();
+            bad["activation"][field] = value;
+            assert!(
+                validate_report(&guided, &guided_pin, &bad).is_err(),
+                "{field}"
+            );
+            // Failed/time-limited attempts remain readable without becoming success.
+            bad["status"] = json!("failed");
+            validate_report(&guided, &guided_pin, &bad).unwrap();
+        }
+        let mut guided_legacy = guided.clone();
+        guided_legacy.worker_uuid = aiw_probe::MSIX_WORKER_UUID.into();
+        let (_, guided_legacy_pin) = encode_request(&guided_legacy).unwrap();
+        let mut bad = guided_report;
+        bad["workerUuid"] = json!(guided_legacy.worker_uuid);
+        bad["requestSha256"] = json!(guided_legacy_pin);
+        bad["observedWorkerUuid"] = Value::Null;
+        assert!(validate_report(&guided_legacy, &guided_legacy_pin, &bad).is_err());
+
         for (field, value) in [
             ("workerUuid", json!("other")),
             ("observedWorkerUuid", json!("other")),
@@ -358,7 +431,7 @@ mod tests {
         let mut bad = report.clone();
         bad["cleanup"]["status"] = Value::Null;
         assert!(validate_report(&request, &pin, &bad).is_err());
-        let incomplete = json!({"schema":RESULT_SCHEMA,"requestSha256":pin,"planSha256":request.plan_sha256,
+        let incomplete = json!({"schema":aiw_probe::SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA,"requestSha256":pin,"planSha256":request.plan_sha256,
             "signedSha256":request.signed_sha256,"status":"incomplete","isolationTested":false});
         validate_report(&request, &pin, &incomplete).unwrap();
 

@@ -21,8 +21,12 @@ generic worker does not use the old fixed application recipes.
    package**, paste that ID and choose an existing local output parent.
    Workbench repeats signed-copy verification and refuses the current
    controller's ID or a changed signed copy, then creates a fresh protected
-   folder containing `request.json` and `signed.msix`. The request pin and
-   ready-to-use worker command are displayed. Keep this controller folder
+   folder containing `request.json` and `signed.msix`. Choose **Basic open and close**
+   (the default) or **Use it myself** with a single-line intended task and a
+   30–600 second window. The task is instructions for you, not an automated
+   assertion. The request pin binds that choice; changing it requires a
+   fresh test folder. The request pin and ready-to-use worker command are displayed.
+   Keep this controller folder
    and copy it to the disposable test PC. No installation or start occurs
    during preparation.
 
@@ -34,6 +38,11 @@ generic worker does not use the old fixed application recipes.
    if ($LASTEXITCODE -ne 0) { throw 'Preparation refused' }
    (Get-FileHash C:\FreshTest\request.json -Algorithm SHA256).Hash.ToLowerInvariant()
    ```
+
+   For operator use, add both `--operator-seconds 240` and
+   `--operator-task "Open a sample document and close the app normally"` to
+   that command, and specify the chosen worker ID. The existing basic request
+   (v1) is unchanged; operator requests use v2 with an explicit task and limit.
 
    The CLI's omitted worker ID is retained only for the original development
    bridge; supply your chosen PC ID for a new test. Read the generated request before starting. It contains the signed archive
@@ -90,6 +99,15 @@ generic worker does not use the old fixed application recipes.
   close. The worker never terminates a process by name or unbound PID. A
   bounded timeout may stop only a process already proved to be this activation;
   that is a failed basic open-and-close check, not a successful one.
+  **Use it myself** additionally requires a visible owned window belonging
+  to the already matched process within 30 seconds. The reviewed operator
+  clock starts only when that window is observed, not during install.
+  Perform the intended task and close normally; the worker does not send
+  a close message in this mode. A missing window, timeout, or forced stop
+  is not a successful operator test. The retained result records the window
+  owner and bounded elapsed times, but does not independently measure your
+  interactions, created files or task outcome. Use only disposable test data
+  appropriate to the actual requested full-trust or restricted mode.
 - A quick exit can make process identity unavailable even when Windows
   accepted the activation request. This is **inconclusive**, not measured
   root-token runtime success. The result separately records activation,
