@@ -7,6 +7,8 @@ fn main() {
             "export_generic_assessment_report",
             "get_state",
             "choose_input",
+            "inspect_portable_executables",
+            "save_basic_portable_check",
             "preview_application_assessment",
             "export_portable_replay",
             "prepare_application_assessment",

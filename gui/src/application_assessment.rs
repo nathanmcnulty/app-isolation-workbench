@@ -70,6 +70,57 @@ pub fn prepare(
     })
 }
 
+fn hold_guided_source(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+) -> Result<LocalChain> {
+    use aiw_admin_workflow::guided_assessment::PortableKind;
+    hold_location(
+        "application source",
+        source,
+        match kind {
+            PortableKind::Folder => LocalLocationKind::Directory,
+            PortableKind::Exe => LocalLocationKind::File,
+        },
+    )
+}
+
+pub fn inspect_executables(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+) -> Result<aiw_admin_workflow::guided_assessment::ExecutableChoices> {
+    let source = hold_guided_source(source, kind)?;
+    aiw_admin_workflow::guided_assessment::inspect_executables(source.resolved_path(), kind)
+}
+
+/// Author a check only inside an operator-selected folder outside the input tree.
+pub fn save_basic_check(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+    pin: &str,
+    entry: &str,
+    mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
+    destination: &Path,
+) -> Result<aiw_admin_workflow::guided_assessment::SavedCheck> {
+    let source = hold_guided_source(source, kind)?;
+    let parent = hold_location(
+        "assessment evidence folder",
+        destination,
+        LocalLocationKind::Directory,
+    )?;
+    if contains_path(source.resolved_path(), parent.resolved_path()) {
+        bail!("Choose an evidence folder outside the application source.");
+    }
+    aiw_admin_workflow::guided_assessment::save_basic_check(
+        source.resolved_path(),
+        kind,
+        pin,
+        entry,
+        mode,
+        parent.resolved_path(),
+    )
+}
+
 /// Export selected portable inputs, not an assessment result or approval.
 pub fn export_portable_replay(
     project: &Path,
@@ -609,6 +660,51 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn guided_intake_inspects_without_writing_and_refuses_nested_destination() {
+        use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
+        let root =
+            std::env::temp_dir().join(format!("aiw-desktop-guided-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let fixture = OwnedFixture(root);
+        let app = fixture.0.join("app");
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("demo.exe"), b"inert input").unwrap();
+        let nested = app.join("evidence");
+        fs::create_dir(&nested).unwrap();
+        let choices = inspect_executables(&app, PortableKind::Folder).unwrap();
+        assert_eq!(choices.executables, ["demo.exe"]);
+        assert!(
+            save_basic_check(
+                &app,
+                PortableKind::Folder,
+                &choices.manifest_sha256,
+                "demo.exe",
+                AssessmentMode::Ordinary,
+                &nested
+            )
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("outside")
+        );
+        assert_eq!(fs::read_dir(&nested).unwrap().count(), 0);
+        let files = save_basic_check(
+            &app,
+            PortableKind::Folder,
+            &choices.manifest_sha256,
+            "demo.exe",
+            AssessmentMode::Ordinary,
+            &fixture.0,
+        )
+        .unwrap();
+        let preview =
+            application_assessment::preview_from_files(&files.project, &files.settings, &app)
+                .unwrap();
+        assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
+        assert_eq!(preview.provider_calls, 0);
     }
 
     #[test]

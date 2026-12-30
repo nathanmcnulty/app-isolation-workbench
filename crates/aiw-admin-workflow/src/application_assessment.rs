@@ -111,7 +111,37 @@ pub fn preview_from_files(
 }
 
 #[cfg(windows)]
-fn is_local_disk_path(path: &Path) -> bool {
+pub(crate) fn hold_standalone_exe(
+    source: &Path,
+) -> Result<aiw_windows_platform::HeldApplicationFile> {
+    use aiw_provider_wsb::assessment::ASSESSMENT_EXE_MAX_BYTES;
+    use aiw_windows_platform::{HeldApplicationFile, SourceInspectionError};
+    let held = match HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES) {
+        Ok(held) => held,
+        Err(SourceInspectionError::StreamPolicy(_)) => {
+            return Err(exe_source_refusal(
+                    "Source streams could not be verified as unnamed data only. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload.",
+                )
+                .into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let observed = held.observation();
+    if !Path::new(&observed.canonical_path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
+    {
+        return Err(exe_source_refusal(
+            "The canonical standalone source must have an .exe extension.",
+        )
+        .into());
+    }
+    Ok(held)
+}
+
+#[cfg(windows)]
+pub(crate) fn is_local_disk_path(path: &Path) -> bool {
     use std::path::Prefix;
 
     let mut components = path.components();
@@ -182,31 +212,12 @@ fn preview_checked_source<'a>(
     ApplicationAssessmentPreview,
     aiw_runner::ApplicationAssessmentPreparationSource<'a>,
 )> {
-    use aiw_provider_wsb::assessment::{ASSESSMENT_EXE_MAX_BYTES, assessment_exe_manifest};
+    use aiw_provider_wsb::assessment::assessment_exe_manifest;
     use aiw_runner::ApplicationAssessmentPreparationSource as Source;
-    use aiw_windows_platform::{HeldApplicationFile, HeldPortableDirectory, SourceInspectionError};
+    use aiw_windows_platform::HeldPortableDirectory;
     if matches!(project.application, ApplicationSource::Exe(_)) {
-        let held = match HeldApplicationFile::open_bounded(source, ASSESSMENT_EXE_MAX_BYTES) {
-            Ok(held) => held,
-            Err(SourceInspectionError::StreamPolicy(_)) => {
-                return Err(exe_source_refusal(
-                    "Source streams could not be verified as unnamed data only. For supported download metadata, use application import --kind exe --archive-download-metadata and supply the normalized payload.",
-                )
-                .into());
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let held = hold_standalone_exe(source)?;
         let observed = held.observation();
-        if !Path::new(&observed.canonical_path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
-        {
-            return Err(exe_source_refusal(
-                "The canonical standalone source must have an .exe extension.",
-            )
-            .into());
-        }
         let preview = preview_from_manifest(
             project,
             settings,

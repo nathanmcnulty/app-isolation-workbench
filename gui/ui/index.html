@@ -126,8 +126,17 @@
     </section>
     <div id="closeWarning" tabindex="-1" class="close-warning hidden" role="status"><strong>Operation in progress</strong><span>The window cannot safely close while the backend owns an active workflow. Keep it open until the retained result or recovery instruction appears.</span></div>
 
-    <section class="card" aria-labelledby="new-msi-title">
-      <h2 id="new-msi-title">Assess a Windows installer</h2>
+    <section class="card" aria-labelledby="assess-title">
+      <h2 id="assess-title">Assess an application</h2>
+      <label class="field">How do you want to start?
+        <select id="assessmentIntakeMode">
+          <option value="msi">Windows installer (.msi)</option>
+          <option value="portable">Portable folder or standalone executable</option>
+          <option value="authored">Advanced: use an existing project and settings</option>
+        </select>
+      </label>
+      <div id="assessmentMsiForm">
+      <h3 id="new-msi-title">Assess a Windows installer</h3>
       <p>Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
       <div class="field-grid">
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
@@ -139,15 +148,25 @@
       </div>
       <button id="prepareNewMsi" class="primary" type="button" disabled>Prepare install assessment for review</button>
       <p id="newMsiStatus" role="status"></p>
-    </section>
-
-    <section class="card" aria-labelledby="assessment-preview-title">
-      <h2 id="assessment-preview-title">Prepare an application assessment</h2>
-      <p class="section-intro">Check a project and its assessment settings against a portable app folder or standalone EXE before preparing a run.</p>
-      <div class="field-grid">
+      </div>
+      <div id="assessmentPortableForm" class="hidden">
+      <h3>Assess a portable application</h3>
+      <div id="assessmentGuidedFields" class="hidden">
+        <p>Choose a known x64 portable app (not an EXE installer). AIW checks the source files but does not detect architecture. Select a measured executable, then choose where to save the reusable check.</p>
+        <p>The basic check starts the selected program without arguments and waits up to 30 seconds for a normal exit with code 0 and empty standard error. It does not close a GUI for you or prove isolation. Choose Advanced for a different check.</p>
+      </div>
+      <div class="field-grid" id="assessmentAuthoredFields">
         <div class="field"><label for="assessmentProject">Project file</label><div class="input-action"><input id="assessmentProject" type="text" readonly><button id="chooseAssessmentProject" class="secondary" type="button">Choose project</button></div></div>
         <div class="field"><label for="assessmentSettings">Assessment settings</label><div class="input-action"><input id="assessmentSettings" type="text" readonly><button id="chooseAssessmentSettings" class="secondary" type="button">Choose settings</button></div></div>
+      </div>
+      <div class="field-grid">
         <div class="field"><label for="assessmentSource">Application source</label><input id="assessmentSource" type="text" readonly><div class="input-action"><button id="chooseAssessmentFolder" class="secondary" type="button">Choose folder</button><button id="chooseAssessmentExe" class="secondary" type="button">Choose EXE</button></div></div>
+      </div>
+      <div id="assessmentBasicAuthoring" class="hidden">
+        <button id="inspectPortable" type="button" disabled>Find executable choices</button>
+        <label class="field">Executable to check<select id="portableEntry"><option value="">Select an executable</option></select></label>
+        <label class="field">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
+        <button id="savePortableCheck" type="button" disabled>Choose evidence folder, save check and preview…</button>
       </div>
       <button id="previewAssessment" class="primary" type="button" disabled>Preview assessment</button>
       <p id="assessmentPreviewStatus" role="status">Choose the project, settings, and application source.</p>
@@ -177,6 +196,7 @@
         <button id="prepareAssessment" class="primary" type="button" disabled>Prepare for review</button>
         <p id="assessmentPreparationStatus" role="status">Choose the required files and enter the operator identity.</p>
       </section>
+      </div>
     </section>
 
     <section class="card" aria-labelledby="replay-review-title">
