@@ -165,6 +165,34 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   await poll();assert.equal(element("newMsiAgent").value,"");assert.equal(element("applyAssessmentSessionSetup").disabled,true);
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
+test("session setup ignores a deferred replacement chooser when a workflow starts or recovery becomes required", async()=>{
+  const agentA="C:\\tools\\agent-a.exe",agentB="C:\\tools\\agent-b.exe",evidence="C:\\evidence",pin="a".repeat(64);
+  let snapshot={phase:"idle"},defer=false,resolveChooser;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return args.kind==="assessment-agent"?(defer?new Promise(resolve=>{resolveChooser=resolve;}):agentA):evidence;
+    throw new Error("Unexpected "+name);
+  },true);
+  const click=id=>element(id).handlers.click();
+  const set=(id,v)=>{element(id).value=v;element(id).handlers.input();};
+  const retainedFields=["sessionGuestAgent","sessionGuestAgentSha256","newMsiAgent","newMsiPin","assessmentAgent","assessmentAgentSha256","replayHandoffGuestAgent","replayHandoffAgentSha256"];
+  const fields=()=>retainedFields.map(id=>element(id).value);
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");
+  set("sessionGuestAgentSha256",pin);set("sessionOperator","Admin");await click("applyAssessmentSessionSetup");
+  assert.deepEqual(fields(),[agentA,pin,agentA,pin,agentA,pin,agentA,pin]);
+  defer=true;
+  for(const blocked of [{phase:"running",workflowId:"another-run"},{phase:"idle",pairedRecoveryRequired:true}]){
+    const pending=click("chooseSessionGuestAgent");assert.equal(typeof resolveChooser,"function");
+    snapshot=blocked;await poll();resolveChooser(agentB);resolveChooser=null;await pending;
+    assert.deepEqual(fields(),[agentA,pin,agentA,pin,agentA,pin,agentA,pin]);
+    assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+    snapshot={phase:"idle"};await poll();assert.equal(element("applyAssessmentSessionSetup").disabled,false);
+  }
+  const pending=click("chooseSessionGuestAgent");resolveChooser(agentB);await pending;
+  assert.deepEqual(fields(),[agentB,"","","","","","",""]);
+  assert.equal(element("applyAssessmentSessionSetup").disabled,true);
+  assert.ok(calls.every(c=>["choose_input","get_state"].includes(c.name)));
+});
 test("generic assessment preview chooses inputs and renders a plan or blockers without preparing a run", async () => {
   const project = "C:\\reviews\\app.aiw.yaml";
   const settings = "C:\\reviews\\ordinary.json";

@@ -36,7 +36,7 @@
     const draft = {...blank};
     let active = {...blank}, picking = false;
     const adapters = [];
-    const locked = () => picking || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
+    const locked = (ignoreOwnPicker=false) => (!ignoreOwnPicker&&picking) || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
       !["idle","completed","cancelled","failed"].includes(state.current?.phase ?? "idle") || adapters.some(adapter => !adapter.editable());
     const same = (a,b,keys) => keys.every(key => (a[key]??"")===(b[key]??""));
     function update() {
@@ -73,7 +73,7 @@
       picking=true;update();
       try {
         const selected=await call("choose_input",{kind});
-        if(!selected||selected===draft[key])return;
+        if(!selected||selected===draft[key]||locked(true))return;
         draft[key]=selected;$(input).value=clean(selected);
         if(key==="guestAgent")invalidateAgent();
         text("assessmentSessionSetupStatus",key==="guestAgent"?"Agent changed. Enter its independently recorded pin, then use this setup.":"Evidence parent changed. Use this setup to apply the draft.");
