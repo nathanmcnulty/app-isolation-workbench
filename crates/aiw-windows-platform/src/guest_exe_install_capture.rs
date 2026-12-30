@@ -2,16 +2,17 @@
 //! A reviewed argv is passed directly to the held image, not a shell. Captured
 //! files are a bounded portable assessment input, not a product or isolation
 //! verdict; only an explicit fresh installed-context operator contract launches
-//! the exact selected machine-installed executable as a fresh ordinary user.
+//! the exact selected installed executable under the reviewed ordinary context.
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile, HeldPortableDirectory,
-    guest_assessment::{self, CaptureInstallerStage, Directories},
+    guest_assessment::{self, CaptureInstallerStage, Directories, InstalledBroker},
     guest_msi::GuestProcess,
     guest_msi_capture::{
         InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
         measured_candidates, measured_candidates_for_scope,
     },
     guest_standard_user::StandardUserSession,
+    primary_interactive_user::ordinary_held_process_logon,
 };
 use aiw_provider_wsb::exe_install_capture::{
     ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallerProcessObservation,
@@ -116,8 +117,65 @@ fn execute_installed_operator(
         }
     };
     observation.standard_context = Some(user.context().clone());
-    let mut started = false;
-    let operation = (|| -> Result<(), String> {
+    let mut child_unsettled = false;
+    let operation = execute_installed_operator_in_session(
+        contract,
+        observation,
+        parent,
+        image,
+        InstalledOperatorContext {
+            user: &user,
+            broker: None,
+            installer_authentication_id: None,
+            agent_session_id,
+            agent_user_sid,
+        },
+        &mut child_unsettled,
+    );
+    observation.account_cleanup = if !child_unsettled || observation.job_empty == Some(true) {
+        user.cleanup_assessment()
+    } else {
+        user.defer_assessment_cleanup()
+    };
+    let cleanup = &observation.account_cleanup;
+    if operation.is_ok()
+        && (cleanup.environment_destroyed != Some(true)
+            || cleanup.profile_unloaded != Some(true)
+            || cleanup.account_deleted != Some(true)
+            || !cleanup.errors.is_empty())
+    {
+        return Err("installed application ordinary user/profile/environment cleanup was not fully verified".into());
+    }
+    operation
+}
+
+struct InstalledOperatorContext<'a> {
+    user: &'a StandardUserSession,
+    broker: Option<(&'a mut InstalledBroker, &'a GuestProcess)>,
+    installer_authentication_id: Option<&'a str>,
+    agent_session_id: u32,
+    agent_user_sid: &'a str,
+}
+
+/// Same held image/window observer for machine and current-user installed use.
+/// Account establishment and teardown stay with the caller, so the current-
+/// user route retains one live account across two separately owned jobs.
+fn execute_installed_operator_in_session(
+    contract: &InstalledExeOperatorContract,
+    observation: &mut InstalledExeOperatorObservation,
+    parent: &Directories,
+    image: &HeldApplicationFile,
+    context: InstalledOperatorContext<'_>,
+    child_unsettled: &mut bool,
+) -> Result<(), String> {
+    let InstalledOperatorContext {
+        user,
+        broker,
+        installer_authentication_id,
+        agent_session_id,
+        agent_user_sid,
+    } = context;
+    (|| -> Result<(), String> {
         guest_assessment::guard_no_impersonation()?;
         user.context().validate()?;
         if user.context().user_sid == agent_user_sid {
@@ -137,7 +195,9 @@ fn execute_installed_operator(
             .checked_add(Duration::from_secs(contract.window_wait_seconds.into()))
             .ok_or("installed application window deadline overflow")?;
         let mut initial = None;
-        let check = |handle: &std::os::windows::io::OwnedHandle| {
+        let mut authentication_id = None;
+        let same_user = broker.is_some();
+        let mut check = |handle: &std::os::windows::io::OwnedHandle, auth_id: Option<&str>| {
             if Instant::now() >= deadline {
                 return Err(process_error(
                     "installed application window deadline expired before dispatch",
@@ -156,6 +216,17 @@ fn execute_installed_operator(
                     "installed application token PID differs from held root",
                 ));
             }
+            if same_user {
+                let actual = ordinary_held_process_logon(handle, user.context(), agent_session_id)?;
+                if Some(actual.as_str()) != installer_authentication_id
+                    || auth_id != Some(actual.as_str())
+                {
+                    return Err(process_error(
+                        "installed application does not share the admitted installer logon",
+                    ));
+                }
+                authentication_id = Some(actual);
+            }
             if Instant::now() >= deadline {
                 return Err(process_error(
                     "installed application window deadline expired before resume",
@@ -164,10 +235,21 @@ fn execute_installed_operator(
             initial = Some(observed);
             Ok(())
         };
-        started = true;
-        let (application, token) =
-            GuestProcess::start_standard_user_checked(path, &contract.arguments, &user, check)
-                .map_err(|error| error.to_string())?;
+        *child_unsettled = true;
+        let (application, token) = match broker {
+            Some((broker, installer)) => {
+                let (application, token, _) =
+                    broker.app(installer, deadline, |handle, id| check(handle, Some(id)))?;
+                (application, token)
+            }
+            None => GuestProcess::start_standard_user_checked(
+                path,
+                &contract.arguments,
+                user,
+                |handle| check(handle, None),
+            )
+            .map_err(|error| error.to_string())?,
+        };
         let measured = guest_assessment::observe_visible_operator(
             &application,
             initial,
@@ -188,16 +270,53 @@ fn execute_installed_operator(
                     false,
                 )?;
                 user.context().validate_token(&at_window.token)?;
+                if same_user {
+                    let actual = ordinary_held_process_logon(
+                        application.held_process(),
+                        user.context(),
+                        agent_session_id,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    if authentication_id.as_ref() != Some(&actual) {
+                        return Err(
+                            "installed application authentication ID changed at its visible window"
+                                .into(),
+                        );
+                    }
+                }
                 if at_window != *initial {
                     return Err("installed root process identity or ordinary token changed at its visible window".into());
                 }
                 Ok(())
             },
         );
+        observation.authentication_id = if measured.process.is_some() {
+            authentication_id
+        } else {
+            None
+        };
         observation.process = measured.process;
         observation.window_observed = measured.window_observed;
         observation.exit_code = measured.exit_code;
         observation.job_empty = measured.job_empty;
+        if same_user && observation.job_empty == Some(true) {
+            // A natural exit already proves the held process object signaled.
+            // On an error/forced cleanup, independently confirm the exact
+            // held root stopped before unloading the shared user profile;
+            // don't invent a natural exit code from forced termination.
+            if observation.exit_code.is_none()
+                && let Err(error) = application.verify_held_root_signaled()
+            {
+                let prior = measured
+                    .outcome
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .unwrap_or("installed execution did not report a natural exit");
+                return Err(format!("{prior}; held installed root cleanup: {error}"));
+            }
+            *child_unsettled = false;
+        }
         if let Some(error) = measured.cleanup_error {
             return Err(match measured.outcome {
                 Ok(()) => format!("installed application owned job cleanup: {error}"),
@@ -213,22 +332,7 @@ fn execute_installed_operator(
         parent.revalidate()?;
         image.revalidate().map_err(|error| error.to_string())?;
         Ok(())
-    })();
-    observation.account_cleanup = if !started || observation.job_empty == Some(true) {
-        user.cleanup_assessment()
-    } else {
-        user.defer_assessment_cleanup()
-    };
-    let cleanup = &observation.account_cleanup;
-    if operation.is_ok()
-        && (cleanup.environment_destroyed != Some(true)
-            || cleanup.profile_unloaded != Some(true)
-            || cleanup.account_deleted != Some(true)
-            || !cleanup.errors.is_empty())
-    {
-        return Err("installed application ordinary user/profile/environment cleanup was not fully verified".into());
-    }
-    operation
+    })()
 }
 
 /// Return an exact measured prefix even when installation/capture fails. A
@@ -315,7 +419,8 @@ pub fn execute_exe_install_capture(
         // processes settled. Only explicit cleanup success makes account
         // teardown safe again. All user-profile capture handles drop before it.
         let mut launch_unsettled = false;
-        let result = (|| -> Result<(), String> {
+        let mut broker: Option<InstalledBroker> = None;
+        let mut result = (|| -> Result<(), String> {
             let context = user.as_ref().map(StandardUserSession::context);
             let (anchor, anchor_hold) = if let Some(user) = user.as_ref() {
                 user.context().validate()?;
@@ -355,7 +460,25 @@ pub fn execute_exe_install_capture(
             let deadline = Instant::now()
                 .checked_add(timeout)
                 .ok_or("installer deadline overflow")?;
-            let check = |handle: &std::os::windows::io::OwnedHandle| {
+            if capture.is_current_user_installed_operator() {
+                let user = user
+                    .as_ref()
+                    .ok_or("current-user installed test requires its exact ordinary context")?;
+                match InstalledBroker::establish(
+                    user,
+                    request,
+                    agent_session_id,
+                    &mut agent_hold,
+                    deadline,
+                ) {
+                    Ok(established) => broker = Some(established),
+                    Err(error) => {
+                        launch_unsettled = !error.cleanup_proven;
+                        return Err(error.message);
+                    }
+                }
+            }
+            let mut check = |handle: &std::os::windows::io::OwnedHandle, auth_id: Option<&str>| {
                 guest_assessment::guard_no_impersonation().map_err(process_error)?;
                 if Instant::now() >= deadline {
                     return Err(process_error("installer launch deadline elapsed"));
@@ -405,23 +528,43 @@ pub fn execute_exe_install_capture(
                         "installer launch deadline elapsed before resume",
                     ));
                 }
+                if capture.is_current_user_installed_operator() {
+                    let context = context.ok_or_else(|| {
+                        process_error(
+                            "current-user installed test requires its exact ordinary context",
+                        )
+                    })?;
+                    let actual = ordinary_held_process_logon(handle, context, agent_session_id)?;
+                    if auth_id != Some(actual.as_str()) || Instant::now() >= deadline {
+                        return Err(process_error(
+                            "installer logon identity or deadline differs from the admitted broker",
+                        ));
+                    }
+                    report.installer_authentication_id = Some(actual);
+                }
                 report.process = Some(measured);
                 Ok(())
             };
             launch_unsettled = true;
-            let (child, standard_token) = if let Some(user) = user.as_ref() {
+            let (child, standard_token) = if let Some(broker) = broker.as_mut() {
+                let (child, token, _) =
+                    broker.install(deadline, |handle, id| check(handle, Some(id)))?;
+                (child, Some(token))
+            } else if let Some(user) = user.as_ref() {
                 let (child, token) = GuestProcess::start_standard_user_checked(
                     INSTALLER,
                     &capture.arguments,
                     user,
-                    check,
+                    |handle| check(handle, None),
                 )
                 .map_err(|e| e.to_string())?;
                 (child, Some(token))
             } else {
                 (
-                    GuestProcess::start_checked(INSTALLER, &capture.arguments, check)
-                        .map_err(|e| e.to_string())?,
+                    GuestProcess::start_checked(INSTALLER, &capture.arguments, |handle| {
+                        check(handle, None)
+                    })
+                    .map_err(|e| e.to_string())?,
                     None,
                 )
             };
@@ -490,16 +633,16 @@ pub fn execute_exe_install_capture(
                 .into());
             }
             if let Some(contract) = capture.operator.as_ref() {
-                // Current-user installers keep their original capture-only path.
-                if capture.scope.is_current_user() {
-                    return Err("installed-context operator is machine-installer only".into());
-                }
                 if capture.scope.is_machine_x86() {
                     return Err(
                         "x86 machine capture has no installed-context operator authority".into(),
                     );
                 }
-                let root = Path::new(r"C:\Program Files").join(&capture.root_relative_path);
+                let root = match user.as_ref() {
+                    Some(user) => user.local_app_data().join("Programs"),
+                    None => Path::new(r"C:\Program Files").to_path_buf(),
+                }
+                .join(&capture.root_relative_path);
                 let (entry_parent, selected) =
                     hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?;
                 let observation = report
@@ -511,14 +654,39 @@ pub fn execute_exe_install_capture(
                 // read-only application runtime. Only selected image+ancestry
                 // stays held during ordinary installed-context use.
                 drop(held);
-                execute_installed_operator(
-                    contract,
-                    observation,
-                    &entry_parent,
-                    &selected,
-                    agent_session_id,
-                    &agent.user_sid,
-                )?;
+                if let Some(user) = user.as_ref() {
+                    let broker = broker.as_mut().ok_or("missing admitted installer broker")?;
+                    let installer_authentication_id = report
+                        .installer_authentication_id
+                        .as_deref()
+                        .ok_or("missing admitted installer logon")?;
+                    let mut child_unsettled = false;
+                    let used = execute_installed_operator_in_session(
+                        contract,
+                        observation,
+                        &entry_parent,
+                        &selected,
+                        InstalledOperatorContext {
+                            user,
+                            broker: Some((broker, &child)),
+                            installer_authentication_id: Some(installer_authentication_id),
+                            agent_session_id,
+                            agent_user_sid: &agent.user_sid,
+                        },
+                        &mut child_unsettled,
+                    );
+                    launch_unsettled = child_unsettled;
+                    used?;
+                } else {
+                    execute_installed_operator(
+                        contract,
+                        observation,
+                        &entry_parent,
+                        &selected,
+                        agent_session_id,
+                        &agent.user_sid,
+                    )?;
+                }
                 selected.revalidate().map_err(|error| error.to_string())?;
                 entry_parent.revalidate()?;
                 installer.revalidate().map_err(|error| error.to_string())?;
@@ -547,6 +715,20 @@ pub fn execute_exe_install_capture(
             archive = Some(held_archive);
             Ok(())
         })();
+        if let Some(broker) = broker.take() {
+            match broker.settle(result.is_ok()) {
+                Ok(()) => launch_unsettled = false,
+                Err(error) => {
+                    launch_unsettled = !error.cleanup_proven;
+                    result = Err(match result {
+                        Ok(()) => format!("installed broker settlement: {}", error.message),
+                        Err(prior) => {
+                            format!("{prior}; installed broker settlement: {}", error.message)
+                        }
+                    });
+                }
+            }
+        }
         if let Some(user) = user {
             let cleanup = if launch_unsettled {
                 user.defer_assessment_cleanup()

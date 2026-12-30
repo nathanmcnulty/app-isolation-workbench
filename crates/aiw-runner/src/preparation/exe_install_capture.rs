@@ -12,6 +12,8 @@ pub const MACHINE_X86_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v5";
 pub const EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v1";
+pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
+    "aiw.dev/wsb-preparation/exe-install-capture/v4";
 pub const INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA: &str =
     "aiw.dev/wsb-preparation/exe-install-capture/v3";
 pub const CURRENT_USER_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA: &str =
@@ -31,6 +33,8 @@ impl WsbExeInstallCapture {
     pub(crate) fn preparation_schema(&self) -> &'static str {
         if self.compiled.scope.is_machine_x86() {
             MACHINE_X86_EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA
+        } else if self.compiled.is_current_user_installed_operator() {
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
         } else if self.compiled.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
         } else if self.compiled.scope.is_current_user() {
@@ -42,6 +46,8 @@ impl WsbExeInstallCapture {
     pub(crate) fn start_schema(&self) -> &'static str {
         if self.compiled.scope.is_machine_x86() {
             "aiw.dev/wsb-exe-install-capture-start/v5"
+        } else if self.compiled.is_current_user_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-start/v4"
         } else if self.compiled.is_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-start/v3"
         } else if self.compiled.scope.is_current_user() {
@@ -53,6 +59,8 @@ impl WsbExeInstallCapture {
     pub(crate) fn import_schema(&self) -> &'static str {
         if self.compiled.scope.is_machine_x86() {
             aiw_orchestrator::WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
+        } else if self.compiled.is_current_user_installed_operator() {
+            aiw_orchestrator::WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
         } else if self.compiled.is_installed_operator() {
             aiw_orchestrator::WSB_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
         } else if self.compiled.scope.is_current_user() {

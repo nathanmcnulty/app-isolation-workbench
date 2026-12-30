@@ -2150,7 +2150,7 @@ test("state report versions retain operator Results and repeat/package affordanc
   }
 });
 
-test("verified machine EXE capture can directly review installed-context test and reopen results without export",async()=>{
+test("verified machine and current-user EXE capture can directly review installed-context test and reopen results without export",async()=>{
   const pin="ab".repeat(32),receipt="bc".repeat(32),evidence="cd".repeat(32),testReceipt="de".repeat(32),testEvidence="ef".repeat(32);
   const candidate={relativePath:"control.exe",sha256:pin,sizeBytes:3,architecture:"x64"};
   const captured={runId:"capture",project:"C:\\capture\\project.json",workspace:"C:\\capture"};
@@ -2159,14 +2159,17 @@ test("verified machine EXE capture can directly review installed-context test an
   const context={userSid:ordinary.userSid,administratorsEnabled:false};
   const cleanup={environmentDestroyed:true,profileUnloaded:true,accountDeleted:true,errors:[]};
   const contract={sourceRunId:"capture",sourceGuestAgentSha256:pin,sourceReceiptSha256:receipt,sourceEvidenceRootHash:evidence,selected:candidate,task:"Use the installed app",arguments:["--test","one two"],windowWaitSeconds:30,operatorSessionSeconds:120};
-  let snapshot={phase:"idle"},currentUser=false,failed=false;
+  let snapshot={phase:"idle"},currentUser=false,failed=false,logonMismatch=false;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="load_exe_install_capture"){
-      if(args.runId==="test")return {runId:"test",requestedScope:"machineProgramFiles",requestedOperator:contract,evidenceStatus:"receiptBound",
+      if(args.runId==="test")return {runId:"test",requestedScope:currentUser?"currentUserLocalAppDataPrograms":"machineProgramFiles",requestedOperator:contract,evidenceStatus:"receiptBound",
         recordedCleanupVerified:true,receiptSha256:testReceipt,evidenceRootHash:testEvidence,recordedOutcome:"insufficientEvidence",
-        observation:{sourceStaged:true,rootAbsentBefore:true,process:{token:{isElevated:true}},exitCode:0,jobEmpty:true,error:failed?"App did not close":null,
-          operator:{selected:candidate,process:{token:ordinary},standardContext:context,windowObserved:true,exitCode:failed?null:0,jobEmpty:true,accountCleanup:cleanup}}};
+        observation:{scope:currentUser?"currentUserLocalAppDataPrograms":undefined,sourceStaged:true,rootAbsentBefore:true,
+          ...(currentUser?{standardContext:context,accountCleanup:cleanup,installerAuthenticationId:"000000000000abcd"}:{}),
+          process:{token:currentUser?ordinary:{isElevated:true},processSessionId:1,tokenSessionId:1,agentSessionId:1},exitCode:0,jobEmpty:true,error:failed?"App did not close":null,
+          operator:{selected:candidate,process:{token:ordinary,processSessionId:1,tokenSessionId:1},standardContext:currentUser?null:context,
+            ...(currentUser?{authenticationId:logonMismatch?"000000000001abcd":"000000000000abcd"}:{}),windowObserved:true,exitCode:failed?null:0,jobEmpty:true,accountCleanup:currentUser?{}:cleanup}}};
       return {runId:"capture",requestedScope:currentUser?"currentUserLocalAppDataPrograms":undefined,evidenceStatus:"receiptBound",
         recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,recordedOutcome:"insufficientEvidence",
         observation:{scope:currentUser?"currentUserLocalAppDataPrograms":undefined,sourceStaged:true,rootAbsentBefore:true,
@@ -2186,7 +2189,8 @@ test("verified machine EXE capture can directly review installed-context test an
   snapshot={phase:"completed",workflowId:"capture",result:{outcome:"verified",runId:"capture",workspace:captured.workspace,
     exeInstallCapture:{project:captured.project,guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
   currentUser=true;await click("viewExeCaptureResults");
-  assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  assert.equal(element("exeInstalledOperatorPanel").hidden,false);
+  assert.match(element("exeInstalledScopeHint").textContent,/same user and logon/);
   currentUser=false;await click("viewExeCaptureResults");
   assert.equal(element("exeInstalledOperatorPanel").hidden,false);
   assert.equal(element("msiCaptureExportPanel").hidden,false);
@@ -2216,6 +2220,34 @@ test("verified machine EXE capture can directly review installed-context test an
   failed=true;await click("openExeCapture");
   assert.match(element("msiCaptureSummary").textContent,/incomplete or unverified.*App did not close/);
   assert.equal(element("msiCaptureExportPanel").hidden,true);
+  // The original current-user capture can prepare the same action, not an
+  // export or new request-supplied scope. Review binds the actual new context.
+  currentUser=true;failed=false;
+  snapshot={phase:"completed",workflowId:"capture",result:{outcome:"verified",runId:"capture",workspace:captured.workspace,
+    exeInstallCapture:{project:captured.project,guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  await click("viewExeCaptureResults");
+  assert.equal(element("exeInstalledOperatorPanel").hidden,false);
+  set("exeInstalledOperator","Lab Admin");set("exeInstalledTask",contract.task);
+  set("exeInstalledArgs",JSON.stringify(contract.arguments));
+  assert.equal(element("prepareInstalledExeOperator").disabled,false);
+  await click("prepareInstalledExeOperator");
+  snapshot={phase:"review",workflowId:"installed-test",review:{challengeId:"r-current",exactConfirmation:"approve hash",
+    recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-installed-operator-review/v0alpha1",guestAgentSha256:pin,
+      capture:{scope:"currentUserLocalAppDataPrograms",installerSha256:pin,arguments:[],timeoutSeconds:300,rootRelativePath:"Vendor",operator:contract}}),
+    approvalJson:JSON.stringify({trustDeltas:["same-account installed application review"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Reinstall the exact measured current-user EXE/);
+  assert.match(element("reviewExecution").textContent,/LocalAppData\\Programs\\Vendor/);
+  assert.match(element("reviewExecution").textContent,/same measured ordinary user and logon/);
+  snapshot={phase:"completed",workflowId:"installed-test",result:{outcome:"verified",runId:tested.runId,workspace:tested.workspace,
+    exeInstalledOperator:{project:tested.project,guestAgentSha256:pin,receiptSha256:testReceipt,evidenceRootHash:testEvidence}}};await poll();
+  await click("viewExeInstalledOperatorResults");
+  assert.match(element("msiCaptureSummary").textContent,/Installer and ordinary installed application window/);
+  assert.match(element("msiCaptureSummary").textContent,/Same measured ordinary account, interactive session and logon: verified/);
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  assert.equal(element("exeInstalledOperatorPanel").hidden,true);
+  logonMismatch=true;await click("openExeCapture");
+  assert.match(element("msiCaptureSummary").textContent,/incomplete or unverified/);
+  assert.match(element("msiCaptureSummary").textContent,/Same measured ordinary account, interactive session and logon: unverified/);
   assert.ok(!calls.some(c=>["export_exe_install_capture","submit_approval","start_approved_workflow"].includes(c.name)));
 });
 

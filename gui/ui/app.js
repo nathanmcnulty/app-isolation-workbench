@@ -1040,7 +1040,11 @@
     const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE installer result.",result=>{
       const observed=result.observation,payload=observed?.capturedPayload;
       if(result.requestedOperator){
-        const requested=result.requestedOperator, app=observed?.operator, token=app?.process?.token, context=app?.standardContext, cleanup=app?.accountCleanup;
+        const requested=result.requestedOperator, app=observed?.operator, token=app?.process?.token;
+        const requestedScope=result.requestedScope??"machineProgramFiles";
+        const currentUser=requestedScope==="currentUserLocalAppDataPrograms";
+        const knownScope=["machineProgramFiles","currentUserLocalAppDataPrograms"].includes(requestedScope);
+        const context=currentUser?observed?.standardContext:app?.standardContext, cleanup=currentUser?observed?.accountCleanup:app?.accountCleanup;
         const selected=app?.selected, expected=requested.selected;
         const sameSelection=selected&&expected&&selected.relativePath===expected.relativePath&&selected.sha256===expected.sha256&&selected.sizeBytes===expected.sizeBytes;
         const ordinary=token?.isElevated===false&&token?.isAppContainer===false&&token?.integrity?.rid===8192&&context?.administratorsEnabled===false&&context.userSid===token.userSid;
@@ -1049,13 +1053,23 @@
         const installerToken=observed?.process?.token;
         const installerTokenText=installerToken?"Installer root token: "+(installerToken.integrity?.level??"integrity unobserved")+", elevated: "+(installerToken.isElevated===true?"yes":installerToken.isElevated===false?"no":"unobserved")+", AppContainer: "+(installerToken.isAppContainer===true?"yes":installerToken.isAppContainer===false?"no":"unobserved")+".":"Installer root token not observed.";
         const installer=observed?.sourceStaged===true&&observed?.rootAbsentBefore===true&&observed?.process&&observed?.exitCode===0&&observed?.jobEmpty===true;
-        const verified=result.recordedCleanupVerified===true&&result.evidenceStatus==="receiptBound"&&observed?.error==null&&installer&&sameSelection&&ordinary&&app?.windowObserved===true&&app.exitCode===0&&app.jobEmpty===true&&appCleanup&&
+        // A requested current-user scope is not proof of the same logon. Only
+        // the two actual matching ordinary root tokens, sessions and LUIDs are.
+        const installProcess=observed?.process, appProcess=app?.process;
+        const session=installProcess?.processSessionId;
+        const sameUser=currentUser&&result.evidenceStatus==="receiptBound"&&ordinary&&installerToken?.userSid===context?.userSid&&
+          installerToken?.isElevated===false&&installerToken?.isAppContainer===false&&installerToken?.integrity?.rid===8192&&
+          Number.isSafeInteger(session)&&session>0&&installProcess?.tokenSessionId===session&&installProcess?.agentSessionId===session&&
+          appProcess?.processSessionId===session&&appProcess?.tokenSessionId===session&&
+          /^[a-f0-9]{16}$/.test(observed?.installerAuthenticationId??"")&&observed.installerAuthenticationId!=="0000000000000000"&&app?.authenticationId===observed.installerAuthenticationId;
+        const scopeMatches=knownScope&&requestedScope===(observed?.scope??"machineProgramFiles");
+        const verified=scopeMatches&&(!currentUser||sameUser)&&result.recordedCleanupVerified===true&&result.evidenceStatus==="receiptBound"&&observed?.error==null&&installer&&sameSelection&&ordinary&&app?.windowObserved===true&&app.exitCode===0&&app.jobEmpty===true&&appCleanup&&
           [result.receiptSha256,result.evidenceRootHash].every(v=>/^[a-f0-9]{64}$/.test(v));
         text("msiCaptureTitle","Installed application test");
         text("msiCaptureSummary",(verified?"Installer and ordinary installed application window, natural exit and cleanup observed.":"Installed application test observations are incomplete or unverified.")+
           " Requested executable: "+(expected?.relativePath??"not recorded")+". Task (not independently measured): "+(requested.task??"not recorded")+
           ". Installer exit: "+(observed?.exitCode??"not observed")+". Installer job empty: "+fact(observed?.jobEmpty)+
-          ". "+installerTokenText+" Installed executable remeasured: "+(sameSelection?"verified":"not verified")+". Application window: "+(app?.windowObserved===true?"observed":"not observed")+
+          ". "+installerTokenText+(currentUser?" Same measured ordinary account, interactive session and logon: "+(sameUser?"verified.":"unverified or not observed."):"")+" Installed executable remeasured: "+(sameSelection?"verified":"not verified")+". Application window: "+(app?.windowObserved===true?"observed":"not observed")+
           ". Application natural exit: "+(app?.exitCode??"not observed")+". Application job empty: "+fact(app?.jobEmpty)+
           ". Ordinary application root token: "+(ordinary?"verified":"unverified or not observed")+". Temporary ordinary account cleanup: "+(appCleanup?"verified":"unverified or not observed")+
           ". Historical Sandbox cleanup: "+fact(result.recordedCleanupVerified)+". "+(observed?.error??"")+
@@ -1103,7 +1117,7 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
-      installedEligible=!currentUser&&!x86Root; show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
+      installedEligible=!x86Root; text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
       text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
         (x86Root?observed.candidates.filter(candidate=>candidate.architecture==="x86").length+" measured x86, "+observed.candidates.filter(candidate=>candidate.architecture==="x64").length+" measured x64 executable candidate(s)":observed.candidates.length+" measured x64 executable candidate(s)")+". Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
@@ -1441,17 +1455,18 @@
     }
     if(recipe?.schemaVersion==="aiw.dev/exe-installed-operator-review/v0alpha1"){
       const capture=recipe.capture, operator=capture?.operator, selected=operator?.selected;
+      const scope=capture?.scope??"machineProgramFiles", currentUser=scope==="currentUserLocalAppDataPrograms";
       if(!approval.trustDeltas.length||!capture||!operator||!selected?.relativePath||!operator.task||
-        (capture.scope!=null&&capture.scope!=="machineProgramFiles")||!Array.isArray(capture.arguments)||!Array.isArray(operator.arguments)||
+        !["machineProgramFiles","currentUserLocalAppDataPrograms"].includes(scope)||!Array.isArray(capture.arguments)||!Array.isArray(operator.arguments)||
         !capture.arguments.every(a=>typeof a==="string")||!operator.arguments.every(a=>typeof a==="string")||
         ![capture.installerSha256,selected.sha256,operator.sourceReceiptSha256,operator.sourceEvidenceRootHash,operator.sourceGuestAgentSha256,recipe.guestAgentSha256].every(v=>/^[a-f0-9]{64}$/.test(v))||
         ![capture.timeoutSeconds,operator.windowWaitSeconds,operator.operatorSessionSeconds].every(Number.isSafeInteger))return null;
       return {execution:[
-        "Reinstall the exact measured machine EXE as administrator in a fresh offline disposable Sandbox. Use the installer if interactive and close it normally.",
+        currentUser?"Reinstall the exact measured current-user EXE as a fresh ordinary user in a fresh offline disposable Sandbox, without elevation fallback. Use the installer if interactive and close it normally.":"Reinstall the exact measured machine EXE as administrator in a fresh offline disposable Sandbox. Use the installer if interactive and close it normally.",
         "Installer SHA-256: "+capture.installerSha256+"; exact installer arguments: "+JSON.stringify(capture.arguments)+"; limit: "+capture.timeoutSeconds+" seconds.",
         "Prior capture guest-agent SHA-256: "+operator.sourceGuestAgentSha256+". Guest agent for this fresh test SHA-256: "+recipe.guestAgentSha256+". "+(operator.sourceGuestAgentSha256===recipe.guestAgentSha256?"Reuse the prior enrolled agent.":"Use the explicitly selected current enrolled agent for this test only; this is not a same-agent parity claim."),
-        "Require the retained measured executable reappears in initially absent Program Files\\"+capture.rootRelativePath+" as "+selected.relativePath+" (SHA-256 "+selected.sha256+").",
-        "Open that exact installed executable in place as a fresh ordinary user, not elevated. No portable-copy launch, export or fallback. Application arguments: "+JSON.stringify(operator.arguments)+".",
+        "Require the retained measured executable reappears in initially absent "+(currentUser?"LocalAppData\\Programs\\":"Program Files\\")+capture.rootRelativePath+" as "+selected.relativePath+" (SHA-256 "+selected.sha256+").",
+        (currentUser?"Open that exact installed executable in place as the same measured ordinary user and logon. Verify both actual roots agree in user, session and authentication identity. No elevation, portable-copy launch, export or fallback.":"Open that exact installed executable in place as a fresh ordinary user, not elevated. No portable-copy launch, export or fallback.")+" Application arguments: "+JSON.stringify(operator.arguments)+".",
         "Window wait: "+operator.windowWaitSeconds+" seconds. Use the application for up to "+operator.operatorSessionSeconds+" seconds and close normally. Requested task (not independently measured): "+operator.task+".",
         "Installer and application observations are distinct. Owned-job completion and temporary ordinary-user account/profile/environment cleanup are required; activity outside the observed jobs remains unmeasured.",
         recipe.downloadMetadataArchived===true?"Original allowlisted download metadata remains archived on this computer, not mapped into the guest.":"Only the separately staged exact ordinary installer bytes are mapped into the guest."

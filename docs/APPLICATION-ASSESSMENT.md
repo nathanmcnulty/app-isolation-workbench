@@ -29,7 +29,7 @@ The worker requires the reviewed subtree not to exist before installation, verif
 After verified capture and Sandbox cleanup, **Open installed-file capture** reopens the receipt and verifies the complete ZIP content again. **Export captured files** writes only that verified closed roster into a new chosen local folder. **Assess exported folder** remeasures the resulting folder and hands the selected executable to the existing portable application workflow. You can author a basic check, export a portable replay package and review/build an unsigned MSIX candidate through the existing controls. The capture is an input for further assessment, not a claim that the MSI was converted successfully, that the app is portable or that it works in any isolation technology. Nothing is automatically launched, signed or deployed.
 ## Use a portable application yourself
 
-In **Assess an application**, select a portable application folder or a known standalone x64 executable. Inspect the source and select one measured executable, then choose **Use it myself**. Set the time available to use and close the application (30–600 seconds) and optionally describe the task you want to try. Supply the enrolled guest agent and hash, evidence folder outside the application, and operator identity. Choose ordinary standard-user or Classic AppContainer mode, review and approve the exact plan, then explicitly Start. No pre-authored project/settings pair is necessary.
+In **Assess an application**, select a portable application folder or a standalone executable on a disposable x64 Windows test PC. Inspect the source and select one measured x86 or x64 executable, then choose **Use it myself**. Set the time available to use and close the application (30–600 seconds) and optionally describe the task you want to try. Supply the enrolled guest agent and hash, evidence folder outside the application, and operator identity. Choose ordinary standard-user or Classic AppContainer mode, review and approve the exact plan, then explicitly Start. No pre-authored project/settings pair is necessary.
 
 When the window opens, use the application in the offline Sandbox and close it normally within the reviewed time. The application is copied to guest-local storage and run as the requested ordinary user or a fresh Classic AppContainer profile in the visible Sandbox session; the same bounded guest process lifecycle used for MSI application tests observes the selected executable, its token, a visible owned window, natural exit and cleanup. Restricted mode checks the actual held root token for matching profile SID, Low integrity, no declared capabilities, no administrator group, and correct interactive session before resuming it. It checks owned-job, profile and account cleanup separately. There is no elevation, ordinary-user fallback, installer inference, automatic task execution or session-zero fallback. An EXE that is actually an installer is outside this guided mode.
 
@@ -790,7 +790,7 @@ coverage transfers.
 
 ### Test an application in its installed context
 
-From a verified **machine EXE capture** result, select the measured x64
+From a verified **machine Program Files or current-user EXE capture** result (not the separate capture-only Program Files (x86) scope), select the measured x64
 executable and choose **Test installed app**. Enter the intended task and any
 known exact launch arguments; the default window wait and use time are editable.
 The next review binds the retained installer, its installer arguments, the prior
@@ -807,16 +807,22 @@ the previous capture stays available to export independently.
 Install the application inside the new Sandbox (interact with the installer as
 needed), then close the installer normally. The worker rechecks the selected
 installed executable against the prior measured candidate and launches that
-exact executable in place as a fresh ordinary user, not as the installer
-administrator and not from a portable export. Use the application's window and
+exact executable in place as a fresh ordinary user, not from a portable export.
+For machine scope, that user is distinct from the installer administrator; for
+current-user scope, both roots use the same measured ordinary user, interactive
+session and logon identity in the new Sandbox, with no elevation fallback.
+The ordinary Medium-integrity broker and installer share that account and
+logon: held root, image, token, session and job observations are not tamper-proof
+isolation against hostile processes running under the same account.
+Use the application's window and
 close normally. The result distinguishes installer exit/job observations from
 the installed application's root token, window, natural exit and owned-job
 completion, and requires temporary ordinary-user and Sandbox cleanup. Reopen
 **View installed app test** or the retained EXE installer result later.
 
-No new capture archive or portable export is produced by the test. The current-user
-EXE capture path continues to support exporting measured files into the portable
-workflow; this installed-context test is limited to a verified machine capture.
+No new capture archive or portable export is produced by the test. The original
+machine or current-user EXE capture remains available independently for exporting
+measured files into the portable workflow.
 Manual task completion, dependencies outside the measured scope, installer or
 application activity outside each owned job, broader compatibility and effective
 isolation are not established.

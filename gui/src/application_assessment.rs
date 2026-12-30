@@ -2380,10 +2380,6 @@ mod tests {
             );
         }
         if let Some(check) = &fixture.installed_operator {
-            assert!(
-                !fixture.scope.is_current_user(),
-                "installed test requires a verified machine capture"
-            );
             let mut raw = json!({
                 "workspace":capture_workspace,"runId":capture_run,"project":locator.project,
                 "guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,"evidenceRootHash":locator.evidence_root_hash,
@@ -2455,7 +2451,10 @@ mod tests {
                 json!(check.arguments)
             );
             let result = &reopened["observation"];
-            assert_eq!(result["process"]["token"]["isElevated"], true);
+            assert_eq!(
+                result["process"]["token"]["isElevated"],
+                !fixture.scope.is_current_user()
+            );
             assert_eq!(result["exitCode"], 0);
             assert_eq!(result["jobEmpty"], true);
             assert!(result["capturedPayload"].is_null());
@@ -2467,15 +2466,52 @@ mod tests {
             assert_eq!(app["process"]["token"]["integrity"]["rid"], 8192);
             assert_eq!(app["process"]["token"]["isElevated"], false);
             assert_eq!(app["process"]["token"]["isAppContainer"], false);
-            assert_eq!(app["standardContext"]["administratorsEnabled"], false);
-            assert_eq!(
-                app["process"]["token"]["userSid"],
-                app["standardContext"]["userSid"]
-            );
-            assert_ne!(
-                app["process"]["token"]["userSid"],
-                result["process"]["token"]["userSid"]
-            );
+            let cleanup = if fixture.scope.is_current_user() {
+                assert_eq!(
+                    reopened["requestedScope"],
+                    "currentUserLocalAppDataPrograms"
+                );
+                assert_eq!(result["scope"], "currentUserLocalAppDataPrograms");
+                assert_eq!(result["process"]["token"]["isAppContainer"], false);
+                assert_eq!(result["process"]["token"]["integrity"]["rid"], 8192);
+                assert_eq!(result["standardContext"]["administratorsEnabled"], false);
+                assert_eq!(
+                    result["standardContext"]["userSid"],
+                    result["process"]["token"]["userSid"]
+                );
+                assert_eq!(
+                    result["standardContext"]["userSid"],
+                    app["process"]["token"]["userSid"]
+                );
+                assert_eq!(
+                    result["process"]["tokenSessionId"],
+                    app["process"]["tokenSessionId"]
+                );
+                let authentication = result["installerAuthenticationId"]
+                    .as_str()
+                    .expect("measured installer logon identity");
+                assert_eq!(authentication.len(), 16);
+                assert!(
+                    authentication
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+                assert_eq!(app["authenticationId"], authentication);
+                assert!(app["standardContext"].is_null());
+                assert!(app["accountCleanup"]["accountDeleted"].is_null());
+                &result["accountCleanup"]
+            } else {
+                assert_eq!(app["standardContext"]["administratorsEnabled"], false);
+                assert_eq!(
+                    app["process"]["token"]["userSid"],
+                    app["standardContext"]["userSid"]
+                );
+                assert_ne!(
+                    app["process"]["token"]["userSid"],
+                    result["process"]["token"]["userSid"]
+                );
+                &app["accountCleanup"]
+            };
             assert_eq!(
                 app["process"]["processSessionId"],
                 app["process"]["tokenSessionId"]
@@ -2488,9 +2524,9 @@ mod tests {
             assert_eq!(app["exitCode"], 0);
             assert_eq!(app["jobEmpty"], true);
             for key in ["environmentDestroyed", "profileUnloaded", "accountDeleted"] {
-                assert_eq!(app["accountCleanup"][key], true);
+                assert_eq!(cleanup[key], true);
             }
-            assert_eq!(app["accountCleanup"]["errors"], json!([]));
+            assert_eq!(cleanup["errors"], json!([]));
             assert_eq!(reopened["recordedCleanupVerified"], true);
             let prior = crate::exe_install_capture::load(
                 &capture_workspace,
