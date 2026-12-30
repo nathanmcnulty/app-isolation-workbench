@@ -197,6 +197,13 @@ enum MemberGap {
 }
 
 fn live_job_member(job: HANDLE, process: HANDLE) -> Result<(), MemberGap> {
+    // A signaled retained process is already known gone, even if Windows can
+    // no longer answer a subsequent job-membership query for it.
+    match unsafe { WaitForSingleObject(process, 0) } {
+        WAIT_TIMEOUT => {}
+        WAIT_OBJECT_0 => return Err(MemberGap::Disappeared),
+        _ => return Err(MemberGap::Unavailable),
+    }
     let mut belongs = BOOL(0);
     if unsafe { IsProcessInJob(process, Some(job), &mut belongs) }.is_err() {
         return Err(MemberGap::Unavailable);
