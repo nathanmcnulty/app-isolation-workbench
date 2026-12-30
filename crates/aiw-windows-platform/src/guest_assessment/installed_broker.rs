@@ -10,7 +10,9 @@ use super::{
 };
 use crate::{
     GuestMsiExecutionError, HeldApplicationFile,
-    guest_msi::{GuestProcess, NestedOperatorChild, verify_suspended_process_exit},
+    guest_msi::{
+        GuestProcess, HeldBrokerMembers, NestedOperatorChild, verify_suspended_process_exit,
+    },
     guest_standard_user::StandardUserSession,
     primary_interactive_user::ordinary_held_process_logon,
 };
@@ -156,6 +158,7 @@ struct InstallerHandoff {
     handoff: Handoff,
     release: HeldApplicationFile,
     record: InstallerRelease,
+    baseline: HeldBrokerMembers,
 }
 impl InstallerHandoff {
     fn authorization(&self) -> ApplicationAuthorization {
@@ -386,11 +389,21 @@ impl InstalledBroker {
         if Instant::now() >= deadline {
             return Err("installed broker release deadline elapsed".into());
         }
+        // Capture the exact live outer-job membership while the first child
+        // is still suspended, before any installer-controlled execution.
+        let baseline = self
+            .broker
+            .capture_broker_members(nested.held_process())
+            .map_err(|e| e.to_string())?;
+        if Instant::now() >= deadline {
+            return Err("installed broker membership admission deadline elapsed".into());
+        }
         let child = nested.resume(&self.broker).map_err(|e| e.to_string())?;
         self.installer = Some(InstallerHandoff {
             handoff,
             release,
             record,
+            baseline,
         });
         self.phase = Phase::InstallerResumed;
         Ok((child, token, actual))
@@ -398,6 +411,7 @@ impl InstalledBroker {
 
     pub(crate) fn app(
         &mut self,
+        installer_process: &GuestProcess,
         deadline: Instant,
         check: impl FnOnce(&OwnedHandle, &str) -> std::result::Result<(), GuestMsiExecutionError>,
     ) -> Result<(GuestProcess, TokenEvidence, String)> {
@@ -406,23 +420,27 @@ impl InstalledBroker {
         }
         self.phase = Phase::ApplicationAttempted;
         self.verify_broker()?;
-        if self.broker.active_processes().map_err(|e| e.to_string())? != 1
-            || !self.retained_roots.first().is_some_and(root_exited_zero)
-        {
-            return Err(
-                "application authorization requires ended installer root and empty child job"
-                    .into(),
-            );
-        }
+        self.broker
+            .verify_held_root_live()
+            .map_err(|e| e.to_string())?;
         let installer = self.installer.as_ref().ok_or("missing installer handoff")?;
+        let retained_root = self
+            .retained_roots
+            .first()
+            .ok_or("missing retained installer root")?;
+        self.broker
+            .verify_settled_installer(installer_process, retained_root, &installer.baseline)
+            .map_err(|e| {
+                format!("application authorization requires exact settled installer: {e}")
+            })?;
         installer.revalidate()?;
         if Instant::now() >= deadline {
             return Err("installed app authorization deadline elapsed".into());
         }
         let gate = installer.authorization();
         // The same ordinary account could have written a stale ready frame
-        // while the installer was running. The settled outer job now contains
-        // only the broker. Refuse occupied stage paths before authorizing it.
+        // while the installer was running. Outer membership is reconciled
+        // against the held pre-resume baseline; refuse occupied stage paths.
         require_absent_message(Path::new(APPLICATION_READY))?;
         require_absent_message(Path::new(APPLICATION_ACK))?;
         // A create-new parent-controlled file is the sole second-stage
