@@ -33,7 +33,7 @@ use windows::Win32::{
 };
 
 pub(crate) const STAGING: &str = r"C:\AIW\ExeInstallCapture";
-pub(crate) const INSTALLER: &str = r"C:\AIW\ExeInstallCapture\installer.exe";
+pub(crate) const INSTALLER: &str = aiw_provider_wsb::EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH;
 
 fn process_error(error: impl std::fmt::Display) -> GuestMsiExecutionError {
     GuestMsiExecutionError::Process(error.to_string())
@@ -218,7 +218,7 @@ pub fn execute_exe_install_capture(
         let mut launch_unsettled = false;
         let result = (|| -> Result<(), String> {
             let context = user.as_ref().map(StandardUserSession::context);
-            let anchor = if let Some(user) = user.as_ref() {
+            let (anchor, user_anchor_hold) = if let Some(user) = user.as_ref() {
                 user.context().validate()?;
                 if user.context().user_sid == agent.user_sid {
                     return Err(
@@ -229,9 +229,15 @@ pub fn execute_exe_install_capture(
                 verify_standard_user_stage(user, &installer)?;
                 staging.revalidate()?;
                 installer.revalidate().map_err(|e| e.to_string())?;
-                InstalledCaptureAnchor::CurrentUserPrograms(user.local_app_data())
+                // Retain the measured existing profile ancestry with no delete
+                // sharing, but allow normal creation within LocalAppData. The
+                // installer cannot substitute a different anchor by renaming it.
+                (
+                    InstalledCaptureAnchor::CurrentUserPrograms(user.local_app_data()),
+                    Some(Directories::hold(user.local_app_data())?),
+                )
             } else {
-                InstalledCaptureAnchor::MachineProgramFiles
+                (InstalledCaptureAnchor::MachineProgramFiles, None)
             };
             anchor
                 .require_absent(&capture.root_relative_path)
@@ -280,6 +286,9 @@ pub fn execute_exe_install_capture(
                 // Check again at the suspended dispatch boundary, immediately
                 // before the exact reviewed image can execute.
                 report.root_absent_before = false;
+                if let Some(hold) = &user_anchor_hold {
+                    hold.revalidate().map_err(process_error)?;
+                }
                 anchor.require_absent(&capture.root_relative_path)?;
                 report.root_absent_before = true;
                 if Instant::now() >= deadline {
@@ -353,6 +362,9 @@ pub fn execute_exe_install_capture(
             source.verify()?;
             agent_hold.revalidate()?;
             staging.revalidate()?;
+            if let Some(hold) = &user_anchor_hold {
+                hold.revalidate()?;
+            }
             let (held, manifest) = hold_installed_payload_at(anchor, &capture.root_relative_path)
                 .map_err(|e| e.to_string())?;
             let candidates = measured_candidates(&held, &manifest)?;
@@ -372,6 +384,9 @@ pub fn execute_exe_install_capture(
             agent_hold.revalidate()?;
             staging.revalidate()?;
             held_archive.revalidate().map_err(|e| e.to_string())?;
+            if let Some(hold) = &user_anchor_hold {
+                hold.revalidate()?;
+            }
             report.captured_payload = Some(payload);
             report.candidates = candidates;
             archive = Some(held_archive);
