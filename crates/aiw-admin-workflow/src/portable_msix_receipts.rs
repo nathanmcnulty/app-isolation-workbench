@@ -86,6 +86,12 @@ impl ReceiptPair {
     /// Basic pair shape; this is *not* canonical plan or signature verification.
     /// Verification always rechecks the exact V1 plan and actual archive bytes.
     fn binding(&self) -> Result<ReceiptPairBinding<'_>> {
+        if !self.review.is_object()
+            || !self.review["plan"].is_object()
+            || !self.build_receipt.is_object()
+        {
+            return Err(invalid_pair());
+        }
         let review = ReviewBinding::deserialize(&self.review).map_err(|_| invalid_pair())?;
         let build = BuildBinding::deserialize(&self.build_receipt).map_err(|_| invalid_pair())?;
         if self.schema != RECEIPT_SCHEMA
@@ -166,6 +172,9 @@ fn matching_proof(
     result: &Value,
     build: &BuildBinding<'_>,
 ) -> Result<aiw_probe::SignedMsixProofBinding> {
+    if !result.is_object() {
+        bail!("The verifier returned no matching signed package proof.");
+    }
     let proof = aiw_probe::SignedMsixProofBinding::deserialize(result)
         .map_err(|_| anyhow::anyhow!("The verifier returned no matching signed package proof."))?;
     if proof.status != "verified signed candidate"
@@ -329,6 +338,33 @@ mod tests {
         // Loading/saving is deliberately not signature authority.
         assert!(aiw_probe::PortableMsixV1Plan::deserialize(&restored.review["plan"]).is_err());
 
+        // serde derives can accept positional struct sequences. The old
+        // raw member lookup required actual review/plan/build objects.
+        let binding = original.binding().unwrap();
+        let mut positional = original.clone();
+        positional.review = json!([
+            binding.review.status,
+            binding.review.plan_sha256,
+            original.review["plan"]
+        ]);
+        assert!(positional.validate().is_err());
+        let mut positional = original.clone();
+        positional.review["plan"] = json!([
+            binding.review.plan.schema,
+            binding.review.plan.source_package,
+            binding.review.plan.output
+        ]);
+        assert!(positional.validate().is_err());
+        let mut positional = original.clone();
+        positional.build_receipt = json!([
+            binding.build.status,
+            binding.build.signed,
+            binding.build.plan_sha256,
+            binding.build.sha256,
+            binding.build.content_sha256,
+            binding.build.path
+        ]);
+        assert!(positional.validate().is_err());
         for (field, value) in [
             ("signed", json!("false")),
             ("signed", json!(true)),
@@ -365,6 +401,15 @@ mod tests {
         let proof = matching_proof(&raw, &binding.build).unwrap();
         assert_eq!(proof.signed_sha256, "d".repeat(64));
         assert_eq!(raw, saved);
+        let positional = json!([
+            proof.status,
+            proof.verified,
+            proof.plan_sha256,
+            proof.unsigned_sha256,
+            proof.signed_sha256,
+            proof.content_sha256
+        ]);
+        assert!(matching_proof(&positional, &binding.build).is_err());
         for (field, value) in [
             ("status", json!("review")),
             ("verified", json!("true")),
