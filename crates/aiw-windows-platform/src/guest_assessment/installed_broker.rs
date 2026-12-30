@@ -4,8 +4,8 @@
 use super::{
     Result, files, fixed_image, guard_no_impersonation, operator,
     operator_broker::{
-        BrokerError, FixedBrokerResource, FixedBrokerRole, MAX_FRAME, StagedRole, SuspendedResult,
-        read_json, stage_fixed_role, wait_message, write_json,
+        BrokerError, FixedBrokerRole, MAX_FRAME, StagedRole, SuspendedResult, read_json,
+        stage_fixed_role, wait_message, write_json,
     },
 };
 use crate::{
@@ -420,6 +420,11 @@ impl InstalledBroker {
             return Err("installed app authorization deadline elapsed".into());
         }
         let gate = installer.authorization();
+        // The same ordinary account could have written a stale ready frame
+        // while the installer was running. The settled outer job now contains
+        // only the broker. Refuse occupied stage paths before authorizing it.
+        require_absent_message(Path::new(APPLICATION_READY))?;
+        require_absent_message(Path::new(APPLICATION_ACK))?;
         // A create-new parent-controlled file is the sole second-stage
         // permission; it contains no path, arguments, or new execution data.
         self.unknown_child = true;
@@ -480,6 +485,16 @@ impl InstalledBroker {
     }
 }
 
+fn require_absent_message(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err("fixed installed application stage message already occupied".into()),
+        Err(error) => Err(format!(
+            "fixed installed application message absence unverified: {error}"
+        )),
+    }
+}
+
 fn root_exited_zero(process: &OwnedHandle) -> bool {
     let handle = HANDLE(process.as_raw_handle());
     let mut code = 1;
@@ -505,15 +520,18 @@ fn create_suspended(
     image: &HeldApplicationFile,
     arguments: &[String],
 ) -> std::result::Result<Child, (String, bool)> {
-    let path = Path::new(&image.observation().canonical_path);
+    // Retain the ordinary DOS spelling used by the existing installed path;
+    // the supplied application and cwd still derive only from the held image.
+    let canonical = &image.observation().canonical_path;
+    let dos = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
+    let path = Path::new(dos);
     let cwd = path
         .parent()
         .ok_or_else(|| ("installed executable parent absent".into(), true))?;
     let application = wide(path.as_os_str());
     let directory = wide(cwd.as_os_str());
     let mut command = wide(OsStr::new(&aiw_windows_command_line::join_arguments(
-        std::iter::once(image.observation().canonical_path.as_str())
-            .chain(arguments.iter().map(String::as_str)),
+        std::iter::once(dos).chain(arguments.iter().map(String::as_str)),
     )));
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
@@ -786,6 +804,34 @@ pub fn execute_fixed_installed_operator_launcher() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_application_stage_refuses_occupied_message_paths() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "aiw-installed-stage-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let ready = root.join("application-ready.json");
+        let ack = root.join("application-ack.json");
+        assert!(require_absent_message(&ready).is_ok());
+        assert!(require_absent_message(&ack).is_ok());
+        std::fs::write(&ready, b"stale frame").unwrap();
+        assert!(require_absent_message(&ready).is_err());
+        std::fs::create_dir(&ack).unwrap();
+        assert!(require_absent_message(&ack).is_err());
+        std::fs::remove_dir(&ack).unwrap();
+        if std::os::windows::fs::symlink_file(&ready, &ack).is_ok() {
+            assert!(require_absent_message(&ack).is_err());
+            std::fs::remove_file(&ack).unwrap();
+        }
+        std::fs::remove_file(&ready).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
     #[test]
     fn installed_frames_and_gate_are_stage_and_receipt_bound() {
         let request = "a".repeat(64);

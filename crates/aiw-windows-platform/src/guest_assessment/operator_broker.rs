@@ -278,8 +278,9 @@ pub(super) fn stage_fixed_role<T: Serialize>(
     let root = files::Directories::hold(Path::new(control))?;
     fs::create_dir(transfer_path)
         .map_err(|e| format!("new fixed launcher transfer directory: {e}"))?;
-    // Only the actual ordinary launcher may create its bounded ready frame.
-    // The restricted profile receives no ACE and cannot write up to Medium IL.
+    // The ordinary account SID may write bounded transport frames; this is not a
+    // process-specific ACL. The restricted profile receives no ACE and cannot
+    // write up to Medium IL.
     files::set_fixed_broker_acl(
         role,
         FixedBrokerResource::Transfer,
