@@ -6,7 +6,7 @@ use crate::{
     guest_msi::GuestMsiExecutionError,
 };
 use aiw_probe::{PortableContentEntryKind, PortableContentManifest};
-use aiw_provider_wsb::exe_install_capture::InstalledExeCandidate;
+use aiw_provider_wsb::exe_install_capture::{ExeInstallCaptureScope, InstalledExeCandidate};
 use aiw_provider_wsb::{
     CompiledMsiScenario, GENERIC_MSI_LOCAL_ROOT, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
     MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES, MSI_CAPTURE_ARCHIVE_LEAF, MsiCapturedPayload,
@@ -40,12 +40,13 @@ pub(crate) fn require_absent_capture_root(
     require_absent_installed_root(relative)
 }
 
-/// Machine captures retain the existing Program Files anchor. A current-user
+/// Machine captures use one explicitly reviewed Program Files anchor. A current-user
 /// capture derives Programs from the measured user's existing LocalAppData;
 /// Programs itself may not exist before installation.
 #[derive(Clone, Copy)]
 pub(crate) enum InstalledCaptureAnchor<'a> {
     MachineProgramFiles,
+    MachineProgramFilesX86,
     CurrentUserPrograms(&'a Path),
 }
 
@@ -54,6 +55,7 @@ impl<'a> InstalledCaptureAnchor<'a> {
         if root.contains('/') || !safe_assessment_relative_path(&root.replace('\\', "/")) {
             return Err(failure(match self {
                 Self::MachineProgramFiles => "invalid Program Files-relative capture root",
+                Self::MachineProgramFilesX86 => "invalid Program Files (x86)-relative capture root",
                 Self::CurrentUserPrograms(_) => {
                     "invalid LocalAppData Programs-relative capture root"
                 }
@@ -61,6 +63,7 @@ impl<'a> InstalledCaptureAnchor<'a> {
         }
         Ok(match self {
             Self::MachineProgramFiles => (Path::new(r"C:\Program Files"), root.into()),
+            Self::MachineProgramFilesX86 => (Path::new(r"C:\Program Files (x86)"), root.into()),
             Self::CurrentUserPrograms(local) => (local, format!(r"Programs\{root}")),
         })
     }
@@ -169,11 +172,20 @@ pub(crate) fn hold_installed_payload_at(
     Ok((held, manifest))
 }
 
-/// Classify every captured .exe using the same bounded AMD64 PE parser used by
-/// the existing portable executor. File suffix alone never admits a candidate.
+/// Historical machine and current-user captures retain their x64-only roster.
 pub(crate) fn measured_candidates(
     held: &HeldPortableDirectory,
     manifest: &PortableContentManifest,
+) -> Result<Vec<InstalledExeCandidate>, String> {
+    measured_candidates_for_scope(held, manifest, ExeInstallCaptureScope::MachineProgramFiles)
+}
+
+/// Classify held executable headers; only the explicit machine x86 scope
+/// admits I386 PE32 as well as AMD64 PE32+. A suffix alone is not evidence.
+pub(crate) fn measured_candidates_for_scope(
+    held: &HeldPortableDirectory,
+    manifest: &PortableContentManifest,
+    scope: ExeInstallCaptureScope,
 ) -> Result<Vec<InstalledExeCandidate>, String> {
     held.revalidate().map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();
@@ -187,7 +199,14 @@ pub(crate) fn measured_candidates(
             continue;
         }
         let header = object.read_execution_header().map_err(|e| e.to_string())?;
-        if crate::guest_assessment::pe_machine(&header, object.size_bytes()).is_err() {
+        let Ok(architecture) =
+            crate::guest_assessment::execution_architecture(&header, object.size_bytes())
+        else {
+            continue;
+        };
+        if architecture != ApplicationArchitecture::X64
+            && !(scope.is_machine_x86() && architecture == ApplicationArchitecture::X86)
+        {
             continue;
         }
         let entry = manifest
@@ -206,7 +225,7 @@ pub(crate) fn measured_candidates(
                 .clone()
                 .ok_or("measured executable hash absent")?,
             size_bytes: entry.size_bytes,
-            architecture: ApplicationArchitecture::X64,
+            architecture,
         });
     }
     held.revalidate().map_err(|e| e.to_string())?;
@@ -342,6 +361,27 @@ mod tests {
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn x86_machine_capture_never_reinterprets_the_reviewed_root() {
+        // Pure path derivation: do not create or touch either host Program Files.
+        let (anchor, relative) = InstalledCaptureAnchor::MachineProgramFilesX86
+            .relative_to_anchor(r"Vendor\Application")
+            .unwrap();
+        assert_eq!(anchor, Path::new(r"C:\Program Files (x86)"));
+        assert_eq!(relative, r"Vendor\Application");
+        let (legacy, _) = InstalledCaptureAnchor::MachineProgramFiles
+            .relative_to_anchor("Vendor")
+            .unwrap();
+        assert_eq!(legacy, Path::new(r"C:\Program Files"));
+        for invalid in ["", ".", r"..\outside", r"C:\outside", r"\outside", "a/b"] {
+            assert!(
+                InstalledCaptureAnchor::MachineProgramFilesX86
+                    .relative_to_anchor(invalid)
+                    .is_err()
+            );
         }
     }
 

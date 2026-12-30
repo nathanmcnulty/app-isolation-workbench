@@ -143,7 +143,7 @@ fn reviewed_wow64_architecture(
     Ok(measured)
 }
 
-fn observe_operator_process(
+pub(crate) fn observe_operator_process(
     handle: &OwnedHandle,
     image: &HeldApplicationFile,
     agent_session: u32,

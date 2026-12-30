@@ -290,6 +290,7 @@ fn export_verified_msi_capture(
         source_path: source.authority().root_identity.final_path.clone(),
         manifest_sha256: manifest.manifest_sha256.clone(),
         entrypoint_relative_path,
+        entrypoint_architecture: None,
         source_run_id: report_run_id,
         source_receipt_sha256: receipt_sha256,
         source_evidence_root_hash: evidence_root_hash,

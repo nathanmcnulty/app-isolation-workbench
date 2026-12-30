@@ -314,8 +314,8 @@ fn measured_pe_architecture(
     }
 }
 /// Header-derived supported executable architecture, never a filename or
-/// project declaration. Only the interactive portable path opts into x86.
-pub(crate) fn execution_architecture(
+/// project declaration. Only explicitly reviewed x86 profiles opt into x86.
+pub fn execution_architecture(
     header: &[u8],
     file_size: u64,
 ) -> Result<aiw_schema::ApplicationArchitecture> {

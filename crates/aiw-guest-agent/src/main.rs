@@ -1531,7 +1531,8 @@ fn read_request_with_exe_reader(
             aiw_provider_wsb::exe_install_capture::EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::CURRENT_USER_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
-            | aiw_provider_wsb::exe_install_capture::CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+            | aiw_provider_wsb::exe_install_capture::CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+            | aiw_provider_wsb::exe_install_capture::MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
         ) => {
             bail!("EXE installer capture requires its exact fixed request path")
         }
@@ -1843,6 +1844,68 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), expected);
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn machine_x86_exe_capture_v5_dispatches_only_at_fixed_request_path() {
+        use aiw_provider_wsb::exe_install_capture::{
+            COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA, EXE_INSTALL_CAPTURE_REQUEST_PATH,
+            ExeInstallCaptureGuestRequest, MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+        };
+        // Synthetic reviewed input only, no installer/provider execution or guest path writes.
+        for architecture in ["x86", "x64"] {
+            let mut capture = serde_json::json!({
+                "schemaVersion": COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA,
+                "scope": "machineProgramFilesX86",
+                "installerArchitecture": architecture,
+                "semanticSha256": "",
+                "scenarioId": "capture",
+                "installerSha256": "a".repeat(64),
+                "installerSizeBytes": 1024,
+                "arguments": [],
+                "rootRelativePath": "Vendor",
+                "timeoutSeconds": 300
+            });
+            let semantic = hex::encode(Sha256::digest(canonical_json_bytes(&capture).unwrap()));
+            capture["semanticSha256"] = serde_json::Value::String(semantic);
+            let request = ExeInstallCaptureGuestRequest::new(
+                "machine-x86-exe-capture",
+                "12345678-1234-1234-1234-123456789abc",
+                &"1".repeat(64),
+                &"2".repeat(64),
+                &"3".repeat(64),
+                serde_json::from_value(capture).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                request.schema_version,
+                MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            );
+            let bytes = serde_json::to_vec(&request).unwrap();
+            let fixed = Path::new(EXE_INSTALL_CAPTURE_REQUEST_PATH);
+            match read_request_with_exe_reader(fixed, |path| {
+                assert_eq!(path, fixed);
+                Ok(bytes.clone())
+            })
+            .unwrap()
+            {
+                GuestRequest::ExeInstallCapture(actual) => assert_eq!(*actual, request),
+                _ => panic!("x86 EXE capture dispatched to a different role"),
+            }
+            let root = test_root("machine-x86-exe-wrong-request-path");
+            let wrong = root.join("request.json");
+            fs::write(&wrong, &bytes).unwrap();
+            let error = match read_request(&wrong) {
+                Err(error) => error,
+                Ok(_) => panic!("wrong path accepted"),
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("EXE installer capture requires its exact fixed request path")
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn installed_exe_operator_v3_and_v4_dispatch_only_at_fixed_request_path() {
         use aiw_provider_wsb::exe_install_capture::{

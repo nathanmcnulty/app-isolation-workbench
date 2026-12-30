@@ -13,7 +13,7 @@ use crate::{
     guest_msi::GuestProcess,
     guest_msi_capture::{
         InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
-        measured_candidates,
+        measured_candidates, measured_candidates_for_scope,
     },
     guest_standard_user::StandardUserSession,
     primary_interactive_user::ordinary_held_process_logon,
@@ -105,7 +105,17 @@ pub fn execute_exe_install_capture(
         let header = installer
             .read_execution_header()
             .map_err(|e| e.to_string())?;
-        guest_assessment::pe_machine(&header, capture.installer_size_bytes)?;
+        if capture.scope.is_machine_x86() {
+            let architecture =
+                guest_assessment::execution_architecture(&header, capture.installer_size_bytes)?;
+            if architecture != capture.installer_execution_architecture() {
+                return Err(
+                    "staged installer architecture differs from the reviewed executable".into(),
+                );
+            }
+        } else {
+            guest_assessment::pe_machine(&header, capture.installer_size_bytes)?;
+        }
         source.verify()?;
         agent_hold.revalidate()?;
         staging.revalidate()?;
@@ -132,7 +142,7 @@ pub fn execute_exe_install_capture(
         let mut broker: Option<InstalledBroker> = None;
         let mut result = (|| -> Result<(), String> {
             let context = user.as_ref().map(StandardUserSession::context);
-            let (anchor, user_anchor_hold) = if let Some(user) = user.as_ref() {
+            let (anchor, anchor_hold) = if let Some(user) = user.as_ref() {
                 user.context().validate()?;
                 if user.context().user_sid == agent.user_sid {
                     return Err(
@@ -152,6 +162,11 @@ pub fn execute_exe_install_capture(
                 (
                     InstalledCaptureAnchor::CurrentUserPrograms(user.local_app_data()),
                     Some(Directories::hold(user.local_app_data())?),
+                )
+            } else if capture.scope.is_machine_x86() {
+                (
+                    InstalledCaptureAnchor::MachineProgramFilesX86,
+                    Some(Directories::hold(Path::new(r"C:\Program Files (x86)"))?),
                 )
             } else {
                 (InstalledCaptureAnchor::MachineProgramFiles, None)
@@ -188,11 +203,12 @@ pub fn execute_exe_install_capture(
                 if Instant::now() >= deadline {
                     return Err(process_error("installer launch deadline elapsed"));
                 }
-                let observed = guest_assessment::observe_held_process(
+                let observed = guest_assessment::observe_operator_process(
                     handle,
                     &installer,
                     agent_session_id,
                     false,
+                    capture.installer_execution_architecture(),
                 )
                 .map_err(process_error)?;
                 if context.is_none()
@@ -214,6 +230,7 @@ pub fn execute_exe_install_capture(
                     image_sha256: observed.image_sha256,
                     image_size_bytes: observed.image_size_bytes,
                     token: observed.token,
+                    wow64_architecture: observed.wow64_architecture,
                 };
                 measured
                     .validate_for_with_context(capture, context)
@@ -221,7 +238,7 @@ pub fn execute_exe_install_capture(
                 // Check again at the suspended dispatch boundary, immediately
                 // before the exact reviewed image can execute.
                 report.root_absent_before = false;
-                if let Some(hold) = &user_anchor_hold {
+                if let Some(hold) = &anchor_hold {
                     hold.revalidate().map_err(process_error)?;
                 }
                 anchor.require_absent(&capture.root_relative_path)?;
@@ -316,17 +333,31 @@ pub fn execute_exe_install_capture(
             source.verify()?;
             agent_hold.revalidate()?;
             staging.revalidate()?;
-            if let Some(hold) = &user_anchor_hold {
+            if let Some(hold) = &anchor_hold {
                 hold.revalidate()?;
             }
             let (held, manifest) = hold_installed_payload_at(anchor, &capture.root_relative_path)
                 .map_err(|e| e.to_string())?;
-            let candidates = measured_candidates(&held, &manifest)?;
+            let candidates = if capture.scope.is_machine_x86() {
+                measured_candidates_for_scope(&held, &manifest, capture.scope)?
+            } else {
+                measured_candidates(&held, &manifest)?
+            };
             report.candidate_scan_complete = true;
             if candidates.is_empty() {
-                return Err("captured subtree has no measured x64 executable candidates".into());
+                return Err(if capture.scope.is_machine_x86() {
+                    "captured subtree has no measured x86 or x64 executable candidates"
+                } else {
+                    "captured subtree has no measured x64 executable candidates"
+                }
+                .into());
             }
             if let Some(contract) = capture.operator.as_ref() {
+                if capture.scope.is_machine_x86() {
+                    return Err(
+                        "x86 machine capture has no installed-context operator authority".into(),
+                    );
+                }
                 let root = match user.as_ref() {
                     Some(user) => user.local_app_data().join("Programs"),
                     None => Path::new(r"C:\Program Files").to_path_buf(),
@@ -396,7 +427,7 @@ pub fn execute_exe_install_capture(
             agent_hold.revalidate()?;
             staging.revalidate()?;
             held_archive.revalidate().map_err(|e| e.to_string())?;
-            if let Some(hold) = &user_anchor_hold {
+            if let Some(hold) = &anchor_hold {
                 hold.revalidate()?;
             }
             report.captured_payload = Some(payload);
@@ -476,6 +507,7 @@ pub fn execute_exe_install_capture(
 mod tests {
     use super::*;
     use crate::HeldPortableDirectory;
+    use aiw_provider_wsb::exe_install_capture::ExeInstallCaptureScope;
     use aiw_schema::ApplicationArchitecture;
     use std::fs::OpenOptions;
     #[test]
@@ -503,7 +535,13 @@ mod tests {
         fs::write(root.join("dll.exe"), &header).unwrap();
         header[86..88].copy_from_slice(&2u16.to_le_bytes());
         header[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+        // I386 with PE32+ is not an executable candidate in either profile.
+        fs::write(root.join("bad-x86.exe"), &header).unwrap();
+        header[84..86].copy_from_slice(&96u16.to_le_bytes());
+        header[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
         fs::write(root.join("x86.exe"), &header).unwrap();
+        header[86..88].copy_from_slice(&0x2002u16.to_le_bytes());
+        fs::write(root.join("x86-dll.exe"), &header).unwrap();
         fs::write(root.join("name-only.exe"), b"not a PE").unwrap();
         let held = HeldPortableDirectory::open_installed_payload(&root).unwrap();
         let candidates = measured_candidates(&held, held.manifest()).unwrap();
@@ -520,6 +558,25 @@ mod tests {
                 .sha256
                 .as_deref()
                 .unwrap()
+        );
+        let both = measured_candidates_for_scope(
+            &held,
+            held.manifest(),
+            ExeInstallCaptureScope::MachineProgramFilesX86,
+        )
+        .unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], candidates[0]);
+        assert_eq!(both[1].relative_path, "x86.exe");
+        assert_eq!(both[1].architecture, ApplicationArchitecture::X86);
+        assert_eq!(
+            measured_candidates_for_scope(
+                &held,
+                held.manifest(),
+                ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+            )
+            .unwrap(),
+            candidates
         );
         // A selected path is accepted only as an exact measured x64 candidate.
         let mut changed = candidates[0].clone();

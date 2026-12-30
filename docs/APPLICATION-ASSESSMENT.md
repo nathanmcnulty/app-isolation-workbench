@@ -83,12 +83,17 @@ packaging handoff.
 
 Select the **EXE installer** operation instead of the standalone executable
 option in Assess. This is a separate reviewed installation operation, not a
-portable launch. Supply a locally acquired x64 EXE, explicit arguments (empty
+portable launch. Supply a locally acquired EXE, explicit arguments (empty
 is fine for an interactive installer), the installer scope, a known new non-root
 relative directory and a bounded installation timeout. Choose **For everyone
-(Program Files)** for the existing elevated machine install in the Sandbox, or
+(Program Files)** for the existing elevated x64 machine install in the Sandbox,
 **For this user (LocalAppData\Programs)** for a fresh ordinary user without
-elevation. Enter only the relative folder (for example `Vendor\Application`);
+elevation and x64 installer, or **For everyone (Program Files (x86))** for a
+machine capture of one fresh subtree under that fixed root. The latter
+automatically measures a supported x86 or x64 installer PE from its held
+bytes; the selected root is not an architecture override. For an x86 installer
+the guest must also observe the actual held installer root as I386 on AMD64
+(WOW64). Enter only the relative folder (for example `Vendor\Application`);
 the current-user scope derives its actual LocalAppData from the measured fresh
 user, not from your own profile or an installer-supplied path. AIW never guesses
 silent switches. It does not support installer reboot or online bootstrapper
@@ -115,11 +120,17 @@ timeout, incomplete scan or cleanup failure does not yield an exportable payload
 
 Results reopen the requested scope, the observed installer root token and
 current-user context/cleanup when available, candidate executable
-hashes and bounded archive, or the retained unsuccessful observations. The
+hashes and bounded archive, or the retained unsuccessful observations. The new
+Program Files (x86) capture independently measures both x86 and x64 executable
+candidates, regardless of installer architecture. That root is capture-only and
+does not offer **Test installed app**. The older capture paths stay x64. The
 administrator chooses a measured candidate from the completed result and
 exports the verified closed subtree to a fresh protected directory. From there
 the normal **portable application** Assess, Compare and unsigned MSIX paths
-apply; AIW does not launch a captured candidate merely because it was found or
+apply. A selected x86 executable is remeasured in the exported folder and uses
+the existing interactive **Use it myself** ordinary or Classic AppContainer
+assessment; no unattended or executable replay is offered. AIW does not launch
+a captured candidate merely because it was found or
 exported. The installer's child behavior beyond owned-job completion is not
 independently assessed.
 The files are not an installer conversion. MSI ProductCode/registration,
@@ -784,7 +795,7 @@ coverage transfers.
 
 ### Test an application in its installed context
 
-From a verified **machine or current-user EXE capture** result, select the measured x64
+From a verified **machine Program Files or current-user EXE capture** result (not the separate capture-only Program Files (x86) scope), select the measured x64
 executable and choose **Test installed app**. Enter the intended task and any
 known exact launch arguments; the default window wait and use time are editable.
 The next review binds the retained installer, its installer arguments, the prior
@@ -835,7 +846,8 @@ through the observed WOW64 process and native machine pair. A requested x86
 architecture alone does not establish a successful root measurement. Results
 retain the standard window, natural exit, token and cleanup facts; the same task
 can be repeated in the other mode. No x86 unattended/basic assessment,
-installer capture or executable assessment replay is supported. From settled
+executable assessment replay is supported. The separate machine EXE capture
+workflow can capture reviewed x86 or x64 candidates from Program Files (x86). From settled
 operator Results, use **Package this assessed application** to prepare an
 unsigned x86 MSIX packaging source. AIW rechecks the held executable and exact
 source inventory; the package architecture is measured, not entered by the

@@ -15,7 +15,7 @@ pub use guest_assessment::{
     bootstrap_system_assessment, execute_assessment, execute_authenticated_assessment,
     execute_fixed_installed_msi_operator_launcher, execute_fixed_installed_operator_launcher,
     execute_fixed_restricted_operator_launcher, execute_portable_operator_session,
-    publish_assessment_completion,
+    execution_architecture, publish_assessment_completion,
 };
 
 #[cfg(all(windows, feature = "research-sevenzip"))]

@@ -1059,6 +1059,51 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         "same protected guest mapping; scope is the reviewed runtime contract"
     );
     assert_ne!(user.run_plan.hash().unwrap(), machine_plan_hash);
+    assert!(
+        crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
+            &project,
+            task,
+            ExeInstallCaptureScope::MachineProgramFilesX86,
+        )
+        .is_err()
+    );
+    let mut x86 = artifacts.clone();
+    let mut x86_project = project.clone();
+    let aiw_schema::ApplicationSource::Exe(source) = &mut x86_project.application else {
+        unreachable!()
+    };
+    source.architecture = aiw_schema::ApplicationArchitecture::X86;
+    let scoped = x86.receipt.exe_install_capture.as_mut().unwrap();
+    scoped.compiled = compile_exe_install_capture_with_scope(
+        &x86_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::MachineProgramFilesX86,
+    )
+    .unwrap();
+    let scoped_hash = scoped.capture_sha256().unwrap();
+    assert_ne!(scoped_hash, machine_capture_hash);
+    assert!(
+        x86.validate().is_err(),
+        "x86 scope cannot reuse machine receipt"
+    );
+    let scoped = x86.receipt.exe_install_capture.as_ref().unwrap();
+    x86.receipt.schema_version = scoped.preparation_schema().into();
+    x86.receipt.project_revision_sha256 = project_revision_hash(&x86_project).unwrap();
+    x86.run_plan = expected_exe_install_capture_run_plan(&x86.receipt).unwrap();
+    x86.receipt.run_plan_sha256 = x86.run_plan.hash().unwrap();
+    x86.validate().unwrap();
+    assert_eq!(
+        x86.run_plan.schema,
+        aiw_orchestrator::MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+    );
+    assert_ne!(x86.run_plan.hash().unwrap(), machine_plan_hash);
+    assert_eq!(x86.wsb_plan, artifacts.wsb_plan);
+    let scoped = x86.receipt.exe_install_capture.as_ref().unwrap();
+    scoped.validate_project(&x86_project).unwrap();
+    assert!(scoped.validate_project(&project).is_err());
     let user_operator_project =
         crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
             &project,
