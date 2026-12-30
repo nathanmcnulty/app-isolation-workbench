@@ -19,7 +19,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $products = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio')
-$signedNames = @('aiw.exe', 'aiw-desktop.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1', 'desktop-package-archive.ps1')
+$signedNames = @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1', 'desktop-package-archive.ps1')
 $handles = [Collections.Generic.Dictionary[string, IO.FileStream]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function Resolve-OrdinaryPath([string]$Path) {
@@ -80,13 +80,13 @@ try {
     }
     & (Join-Path $PSScriptRoot 'verify-desktop-package.ps1') -PackageRoot $unsigned -ReceiptSha256 $UnsignedReceiptSha256 -SourceRevision $SourceRevision | Out-Null
     $receipt = Get-Content -LiteralPath (Join-Path $unsigned 'receipt.json') -Raw | ConvertFrom-Json
-    if ($receipt.schemaVersion -cne 'aiw.dev/desktop-package/v0alpha2') { throw 'Only the current three-product package can be signed' }
+    if ($receipt.schemaVersion -cne 'aiw.dev/desktop-package/v0alpha3') { throw 'Only the current worker-inclusive desktop package can be signed' }
     $buildPath = Hold-File $BuildRecord
     if ((Get-Item -LiteralPath $buildPath).Length -gt 16384) { throw 'Signing build record exceeds its bound' }
     $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
     if ($build.sourceRevision -cne $SourceRevision -or $build.receiptSha256 -cne $UnsignedReceiptSha256 -or @($build.files).Count -ne $signedNames.Count) { throw 'Signing build record differs from the unsigned package' }
     $items = @(Get-ChildItem -LiteralPath $signed -Force)
-    if ($items.Count -ne $signedNames.Count -or @($items | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count) { throw 'Signed inputs must be exactly the five fixed ordinary files' }
+    if ($items.Count -ne $signedNames.Count -or @($items | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count) { throw 'Signed inputs must be exactly the six fixed ordinary files' }
     foreach ($name in $signedNames) {
         Hold-File (Join-Path $signed $name) | Out-Null
         $records = @($build.files | Where-Object name -CEQ $name)
@@ -130,7 +130,7 @@ Publisher: Nathan McNulty
             $manifest.guestAgentSha256 = $guestHash
             Write-FreshJson $destination $manifest
         } else {
-            $source = if ($relative -match '/tools/aiw-guest-agent\.exe$') { Join-Path $signed 'aiw-guest-agent.exe' } elseif ($relative -cin @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1')) { Join-Path $signed $relative } else { Join-Path $unsigned $relative }
+            $source = if ($relative -match '/tools/aiw-guest-agent\.exe$') { Join-Path $signed 'aiw-guest-agent.exe' } elseif ($relative -cin @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Join-Path $signed $relative } else { Join-Path $unsigned $relative }
             Copy-Held $source $destination
         }
     }
@@ -144,7 +144,7 @@ Publisher: Nathan McNulty
     Write-FreshJson (Join-Path $output 'receipt.json') $core
     & (Join-Path $PSScriptRoot 'verify-desktop-package.ps1') -PackageRoot $output -ReceiptSha256 $coreHash -SourceRevision $SourceRevision | Out-Null
     # Verify final copied bytes as well as the held inputs. No executable runs here.
-    foreach ($relative in @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1') + @($products | ForEach-Object { "product/$_/tools/aiw-guest-agent.exe" })) {
+    foreach ($relative in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1') + @($products | ForEach-Object { "product/$_/tools/aiw-guest-agent.exe" })) {
         & (Join-Path $PSScriptRoot 'verify-signing-control.ps1') -Path (Join-Path $output $relative) -SourceRevision $SourceRevision -OutputFile (Join-Path $evidence ($relative.Replace('/', '_') + '.copied-signature.json')) | Out-Null
     }
     $result = [ordered]@{ sourceRevision = $SourceRevision; receiptSha256 = $coreHash; unsignedReceiptSha256 = $UnsignedReceiptSha256; packageRoot = $output; signingVerified = $true; runtimeAcceptance = 'pending'; publisher = 'Nathan McNulty' }

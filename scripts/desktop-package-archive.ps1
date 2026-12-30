@@ -20,17 +20,14 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $verifier = Join-Path $PSScriptRoot 'verify-desktop-package.ps1'
-$allowedPaths = @('receipt.json', 'aiw.exe', 'aiw-desktop.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
+$allowedPaths = @('receipt.json', 'aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
     'product/notepad-plus-plus/manifest.json', 'product/notepad-plus-plus/project.yaml', 'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
     'product/notepad-plus-plus-interactive/manifest.json', 'product/notepad-plus-plus-interactive/project.yaml', 'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe',
     'product/bambu-studio/manifest.json', 'product/bambu-studio/project.json', 'product/bambu-studio/tools/aiw-guest-agent.exe')
 $maximumFileBytes = 128MB
 $maximumArchiveBytes = 512MB
 $handoffLocks = [Collections.Generic.List[IO.FileStream]]::new()
-$signedPackagePaths = @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1',
-    'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
-    'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe',
-    'product/bambu-studio/tools/aiw-guest-agent.exe')
+$signedPackagePaths = @()
 
 function Resolve-LocalPath([string]$Path) {
     $resolved = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
@@ -91,6 +88,15 @@ function Verify-Package([string]$Root) {
     $result = & $verifier -PackageRoot $Root -ReceiptSha256 $ReceiptSha256 -SourceRevision $SourceRevision | ConvertFrom-Json
     if ($result.exactInventory -ne $true) { throw 'Desktop package inventory did not verify' }
     if ($RequirePublisherSignature) {
+        $script:signedPackagePaths = @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1',
+            'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
+            'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe')
+        if ($result.packageSchemaVersion -cin @('aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3')) {
+            $script:signedPackagePaths += 'product/bambu-studio/tools/aiw-guest-agent.exe'
+        }
+        if ($result.packageSchemaVersion -ceq 'aiw.dev/desktop-package/v0alpha3') {
+            $script:signedPackagePaths += 'aiw-msix-worker.exe'
+        }
         foreach ($relative in $signedPackagePaths) { Assert-Publisher (Join-Path $Root $relative) }
     }
 }

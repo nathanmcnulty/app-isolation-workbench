@@ -50,7 +50,7 @@ $rootPrefix = $root.TrimEnd('\') + '\'
 $receipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
 $historicalProducts = @('notepad-plus-plus', 'notepad-plus-plus-interactive')
 $currentProducts = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio')
-$expectedProducts = if ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha1') { $historicalProducts } elseif ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha2') { $currentProducts } else { @() }
+$expectedProducts = if ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha1') { $historicalProducts } elseif ($receipt.schemaVersion -cin @('aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3')) { $currentProducts } else { @() }
 if ($expectedProducts.Count -eq 0 -or
     $receipt.receiptLast -ne $true -or
     $receipt.sourceRevision -cne $SourceRevision -or
@@ -113,7 +113,8 @@ $actualPaths = Sort-OrdinalStrings $actualPaths
 if ((ConvertTo-Json $actualPaths -Compress) -cne (ConvertTo-Json $recordPaths -Compress)) { throw 'Package inventory contains missing or unexpected files' }
 
 $required = @('aiw.exe', 'aiw-desktop.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1', 'product/notepad-plus-plus/manifest.json', 'product/notepad-plus-plus/project.yaml', 'product/notepad-plus-plus/tools/aiw-guest-agent.exe', 'product/notepad-plus-plus-interactive/manifest.json', 'product/notepad-plus-plus-interactive/project.yaml', 'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe')
-if ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha2') { $required += @('product/bambu-studio/manifest.json', 'product/bambu-studio/project.json', 'product/bambu-studio/tools/aiw-guest-agent.exe') }
+if ($receipt.schemaVersion -cin @('aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3')) { $required += @('product/bambu-studio/manifest.json', 'product/bambu-studio/project.json', 'product/bambu-studio/tools/aiw-guest-agent.exe') }
+if ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha3') { $required += 'aiw-msix-worker.exe' }
 foreach ($path in $required) { if (-not $seen.Contains($path)) { throw "Closed package file is missing: $path" } }
 if ($seen.Count -ne $required.Count) { throw 'Package receipt contains files outside the closed desktop contract' }
 
@@ -126,7 +127,7 @@ foreach ($exe in @(@{ path = 'aiw.exe'; expected = [string]$receipt.cliSha256 },
 foreach ($product in @(
     @{ directory = 'notepad-plus-plus'; id = 'notepad-plus-plus-local-settings'; scenario = 'install-launch-close'; project = 'project.yaml'; noLaunchProfile = $false },
     @{ directory = 'notepad-plus-plus-interactive'; id = 'notepad-plus-plus-interactive'; scenario = 'install-launch-close'; project = 'project.yaml'; noLaunchProfile = $true },
-    $(if ($receipt.schemaVersion -ceq 'aiw.dev/desktop-package/v0alpha2') { @{ directory = 'bambu-studio'; id = 'bambu-studio-export'; scenario = 'local-file-export'; project = 'project.json'; noLaunchProfile = $true } })
+    $(if ($receipt.schemaVersion -cin @('aiw.dev/desktop-package/v0alpha2','aiw.dev/desktop-package/v0alpha3')) { @{ directory = 'bambu-studio'; id = 'bambu-studio-export'; scenario = 'local-file-export'; project = 'project.json'; noLaunchProfile = $true } })
 )) {
     if ($null -eq $product) { continue }
     $productRoot = Join-Path $root "product\$($product.directory)"
@@ -142,4 +143,4 @@ foreach ($product in @(
     if ((Get-FileHash -LiteralPath $projectPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$manifest.projectSha256 -or (Get-FileHash -LiteralPath $guestPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$manifest.guestAgentSha256 -or [string]$manifest.guestAgentSha256 -cne [string]$receipt.guestAgentSha256) { throw "Product asset identity differs from its manifest or receipt: $($product.directory)" }
 }
 
-[ordered]@{ schemaVersion = 'aiw.dev/desktop-package-verification/v0alpha1'; sourceRevision = $SourceRevision; receiptSha256 = $calculatedReceiptSha256; filesVerified = $records.Count; exactInventory = $true } | ConvertTo-Json -Compress
+[ordered]@{ schemaVersion = 'aiw.dev/desktop-package-verification/v0alpha1'; packageSchemaVersion = $receipt.schemaVersion; sourceRevision = $SourceRevision; receiptSha256 = $calculatedReceiptSha256; filesVerified = $records.Count; exactInventory = $true } | ConvertTo-Json -Compress

@@ -35,6 +35,9 @@ try {
     $expanded = Join-Path $root 'expanded'
     $expand = & (Join-Path $exportRoot 'desktop-package-archive.ps1') -ArchivePath $archive -ArchiveSha256 $export.archiveSha256 -OutputDirectory $expanded @identity | ConvertFrom-Json
     if ($expand.exactInventory -ne $true -or (Get-FileHash -LiteralPath (Join-Path $expanded 'receipt.json')).Hash -cne (Get-FileHash -LiteralPath (Join-Path $PackageRoot 'receipt.json')).Hash) { throw 'Archive round trip changed the receipt' }
+    if (Test-Path -LiteralPath (Join-Path $PackageRoot 'aiw-msix-worker.exe')) {
+        if ((Get-FileHash -LiteralPath (Join-Path $expanded 'aiw-msix-worker.exe')).Hash -cne (Get-FileHash -LiteralPath (Join-Path $PackageRoot 'aiw-msix-worker.exe')).Hash) { throw 'Archive round trip changed the worker' }
+    }
     Push-Location -LiteralPath $root
     try {
         $global:LASTEXITCODE = 19

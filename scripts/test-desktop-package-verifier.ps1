@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 [CmdletBinding()]
-param([switch]$CheckSignedAssembly)
+param([switch]$CheckSignedAssembly, [string]$WorkerFixture)
 
 # AIW runtime contract: stable PowerShell Core >=7.6; no compatibility session.
 if ($PSVersionTable.PSEdition -cne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.6' -or $PSVersionTable.PSVersion.PreReleaseLabel -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') { throw 'AIW requires stable x64 PowerShell Core 7.6 or later' }
@@ -41,12 +41,15 @@ function Write-Receipt([string]$Schema, [string[]]$Products, [string]$GuestHash)
 
 try {
     $paths = @(
-        'aiw.exe', 'aiw-desktop.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
+        'aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'README.txt', 'LICENSE', 'verify-desktop-package.ps1',
         'product/notepad-plus-plus/manifest.json', 'product/notepad-plus-plus/project.yaml', 'product/notepad-plus-plus/tools/aiw-guest-agent.exe',
         'product/notepad-plus-plus-interactive/manifest.json', 'product/notepad-plus-plus-interactive/project.yaml', 'product/notepad-plus-plus-interactive/tools/aiw-guest-agent.exe',
         'product/bambu-studio/manifest.json', 'product/bambu-studio/project.json', 'product/bambu-studio/tools/aiw-guest-agent.exe'
     )
     foreach ($path in $paths) { New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $root $path)) -Force | Out-Null; Write-Utf8NoBom (Join-Path $root $path) "fixture:$path" }
+    $workerPath=Join-Path $root 'aiw-msix-worker.exe'
+    if ($WorkerFixture) { Copy-Item -LiteralPath $WorkerFixture -Destination $workerPath -Force }
+    $workerBytes=[IO.File]::ReadAllBytes($workerPath)
     $guestBytes = [Text.UTF8Encoding]::new($false).GetBytes('fixture:shared-guest')
     foreach ($guestPath in @('product\notepad-plus-plus\tools\aiw-guest-agent.exe', 'product\notepad-plus-plus-interactive\tools\aiw-guest-agent.exe', 'product\bambu-studio\tools\aiw-guest-agent.exe')) { [IO.File]::WriteAllBytes((Join-Path $root $guestPath), $guestBytes) }
     foreach ($product in @(@{ dir = 'notepad-plus-plus'; id = 'notepad-plus-plus-local-settings'; project = 'project.yaml'; scenario = 'install-launch-close' }, @{ dir = 'notepad-plus-plus-interactive'; id = 'notepad-plus-plus-interactive'; project = 'project.yaml'; scenario = 'install-launch-close' }, @{ dir = 'bambu-studio'; id = 'bambu-studio-export'; project = 'project.json'; scenario = 'local-file-export' })) {
@@ -56,7 +59,7 @@ try {
         Write-Utf8NoBom (Join-Path $productRoot 'manifest.json') ($manifest | ConvertTo-Json -Depth 10)
     }
     $guestHash = (Get-FileHash -LiteralPath (Join-Path $root 'product\notepad-plus-plus\tools\aiw-guest-agent.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash
     $records = $written.records
     $core = $written.core
@@ -96,6 +99,16 @@ try {
     }
     & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision
 
+    # Current receipt binds the worker bytes in the closed payload roster.
+    [IO.File]::AppendAllText($workerPath, 'drift')
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision } 'drifted MSIX worker'
+    [IO.File]::WriteAllBytes($workerPath,$workerBytes)
+    [IO.File]::Delete($workerPath)
+    $missingWorker=Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $missingWorker.hash -SourceRevision $sourceRevision } 'current package missing worker even with recomputed receipt'
+    [IO.File]::WriteAllBytes($workerPath,$workerBytes)
+    $written=Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
+    if ($written.hash -cne $receiptHash) { throw 'Restored worker changed receipt' }
     $signedExport = Join-Path ([IO.Path]::GetTempPath()) "aiw-signed-refusal-$([guid]::NewGuid().ToString('N'))"
     Assert-Rejected { & (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $signedExport -RequirePublisherSignature } 'unsigned payload requested as an authenticated handoff'
     if (Test-Path -LiteralPath $signedExport) { throw 'Unsigned handoff was published despite signature refusal' }
@@ -143,6 +156,22 @@ try {
             try { & $testTool @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
             if ($rejection -notlike '*requires valid timestamped Authenticode*' -or (Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath $parameters.OutputDirectory)) { throw 'Signed handoff executed a rejected verifier sidecar' }
         }
+        # Simulate valid signatures for existing files but a missing/invalid worker
+        # signature. This is an ordering/control test, not real signature evidence.
+        Copy-Item -LiteralPath $verifier -Destination (Join-Path $sidecarRoot 'verify-desktop-package.ps1') -Force
+        $probePaths=[Collections.Generic.List[string]]::new()
+        function Get-AuthenticodeSignature {
+            param([string]$LiteralPath)
+            $name=[IO.Path]::GetFileName($LiteralPath)
+            $probePaths.Add($name)
+            $certificate=[pscustomobject]@{}
+            $certificate | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value { param($type,$issuer) 'Nathan McNulty' }
+            [pscustomobject]@{ Status=$(if($name -ceq 'aiw-msix-worker.exe'){'NotSigned'}else{'Valid'}); SignatureType='Authenticode';SignerCertificate=$certificate;TimeStamperCertificate=$certificate }
+        }
+        $workerRefusal=Join-Path $sidecarRoot 'worker-refusal'
+        $reject=$null
+        try { & $testTool -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision -OutputDirectory $workerRefusal -RequirePublisherSignature | Out-Null } catch { $reject=$_.Exception.Message }
+        if ($reject -notlike '*requires valid timestamped Authenticode*' -or $probePaths -cnotcontains 'aiw-msix-worker.exe' -or (Test-Path -LiteralPath $workerRefusal)) { throw 'Signed handoff omitted worker signature enforcement' }
     } finally {
         Remove-Item -LiteralPath Function:Get-AuthenticodeSignature -ErrorAction SilentlyContinue
         if ((Split-Path -Parent $sidecarRoot) -ine ([IO.Path]::GetTempPath()).TrimEnd('\') -or -not $sidecarRoot.StartsWith($root + '-', [StringComparison]::OrdinalIgnoreCase) -or (Get-ChildItem -LiteralPath $sidecarRoot -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) { throw 'Unexpected sidecar fixture cleanup target' }
@@ -153,13 +182,18 @@ try {
         $signedInputs = $root + '-signed-inputs'
         New-Item -ItemType Directory -Path $signedInputs | Out-Null
         try {
-            foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $signedInputs $name) }
+            foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $signedInputs $name) }
             Copy-Item -LiteralPath (Join-Path $root 'product\notepad-plus-plus\tools\aiw-guest-agent.exe') -Destination (Join-Path $signedInputs 'aiw-guest-agent.exe')
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'desktop-package-archive.ps1') -Destination (Join-Path $signedInputs 'desktop-package-archive.ps1')
             $buildFiles = @(Get-ChildItem -LiteralPath $signedInputs -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
             $buildPath = $root + '-build.json'
             @{ sourceRevision = $sourceRevision; receiptSha256 = $receiptHash; files = $buildFiles } | ConvertTo-Json -Depth 5 | Set-Content $buildPath
             $parameters = @{ UnsignedPackageRoot = $root; UnsignedReceiptSha256 = $receiptHash; SourceRevision = $sourceRevision; SignedArtifactsDirectory = $signedInputs; BuildRecord = $buildPath; OutputDirectory = $root + '-assembled'; EvidenceDirectory = $root + '-evidence' }
+            [IO.File]::Delete((Join-Path $signedInputs 'aiw-msix-worker.exe'))
+            $rejection = $null
+            try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
+            if ($rejection -notlike '*exactly the six fixed ordinary files*' -or (Test-Path -LiteralPath $parameters.EvidenceDirectory)) { throw 'Missing worker accepted before signature verification' }
+            Copy-Item -LiteralPath $workerPath -Destination (Join-Path $signedInputs 'aiw-msix-worker.exe')
             $rejection = $null
             try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
             if ($rejection -notlike '*requires valid timestamped Authenticode*') { throw "Expected real unsigned-signature refusal, got: $rejection" }
@@ -168,7 +202,7 @@ try {
             if ($negative.verified -or $negative.signatureStatus -eq 'Valid') { throw 'Unsigned fixture assembly did not retain a truthful signature refusal' }
             $parameters.EvidenceDirectory = $root + '-bad-record-evidence'
             $badBuild = Get-Content $buildPath -Raw | ConvertFrom-Json
-            $badBuild.files[0].sha256 = '0' * 64
+            ($badBuild.files | Where-Object name -CEQ 'aiw-msix-worker.exe').sha256 = '0' * 64
             $badBuild | ConvertTo-Json -Depth 5 | Set-Content $buildPath
             $rejection = $null
             try { & (Join-Path $PSScriptRoot 'assemble-signed-desktop-package.ps1') @parameters | Out-Null } catch { $rejection = $_.Exception.Message }
@@ -184,6 +218,16 @@ try {
         }
     }
 
+    # Legacy releases remain byte-verified with their original roster and pin.
+    [IO.File]::Delete($workerPath)
+    $historical2=Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
+    $v2=& $verifier -PackageRoot $root -ReceiptSha256 $historical2.hash -SourceRevision $sourceRevision | ConvertFrom-Json
+    if (!$v2.exactInventory -or $v2.packageSchemaVersion -cne 'aiw.dev/desktop-package/v0alpha2') { throw 'Historical v0alpha2 desktop package did not verify' }
+    & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $historical2.hash -SourceRevision $sourceRevision
+    [IO.File]::WriteAllBytes($workerPath,$workerBytes)
+    $extraWorker=Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus','notepad-plus-plus-interactive','bambu-studio') $guestHash
+    Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $extraWorker.hash -SourceRevision $sourceRevision } 'historical receipt relabeled with extra worker'
+    [IO.File]::Delete($workerPath)
     $bambuRoot = Join-Path $root 'product\bambu-studio'
     $bambuFiles = @{}
     foreach ($relative in @('manifest.json', 'project.json', 'tools\aiw-guest-agent.exe')) { $bambuFiles[$relative] = [IO.File]::ReadAllBytes((Join-Path $bambuRoot $relative)) }
@@ -193,14 +237,15 @@ try {
     if ($validHistorical.exactInventory -ne $true -or $validHistorical.filesVerified -ne $historical.records.Count) { throw 'Historical v0alpha1 desktop package fixture did not verify' }
     & (Join-Path $PSScriptRoot 'test-desktop-package-archive.ps1') -PackageRoot $root -ReceiptSha256 $historical.hash -SourceRevision $sourceRevision
     foreach ($relative in $bambuFiles.Keys) { New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $bambuRoot $relative)) -Force | Out-Null; [IO.File]::WriteAllBytes((Join-Path $bambuRoot $relative), $bambuFiles[$relative]) }
-    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    [IO.File]::WriteAllBytes($workerPath,$workerBytes)
+    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash; $records = $written.records; $core = $written.core
 
-    $wrongProducts = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'wrong-product') $guestHash
+    $wrongProducts = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'wrong-product') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongProducts.hash -SourceRevision $sourceRevision } 'wrong product set'
-    $unknownSchema = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @() $guestHash
+    $unknownSchema = Write-Receipt 'aiw.dev/desktop-package/v0alpha4' @() $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $unknownSchema.hash -SourceRevision $sourceRevision } 'an unknown desktop package schema'
-    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash; $records = $written.records; $core = $written.core
 
     $bambuManifestPath = Join-Path $bambuRoot 'manifest.json'
@@ -208,17 +253,17 @@ try {
     $bambuManifest = Get-Content -Raw -LiteralPath $bambuManifestPath | ConvertFrom-Json
     $bambuManifest.productId = 'wrong-product'
     Write-Utf8NoBom $bambuManifestPath ($bambuManifest | ConvertTo-Json -Depth 10)
-    $wrongIdentity = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $wrongIdentity = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongIdentity.hash -SourceRevision $sourceRevision } 'mismatched Bambu product identity'
     [IO.File]::WriteAllBytes($bambuManifestPath, $bambuManifestBytes)
 
     $bambuManifest = Get-Content -Raw -LiteralPath $bambuManifestPath | ConvertFrom-Json
     $bambuManifest.guestAgentSha256 = ('1' * 64)
     Write-Utf8NoBom $bambuManifestPath ($bambuManifest | ConvertTo-Json -Depth 10)
-    $wrongGuest = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $wrongGuest = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $wrongGuest.hash -SourceRevision $sourceRevision } 'mismatched Bambu guest identity'
     [IO.File]::WriteAllBytes($bambuManifestPath, $bambuManifestBytes)
-    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash; $records = $written.records; $core = $written.core
     if (($env:OS -eq 'Windows_NT' -or $IsWindows) -and $PSVersionTable.PSVersion.Major -ge 7) {
         $powerShellCoreOutput = & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -ExecutionPolicy Bypass -File $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision | Out-String
@@ -242,10 +287,10 @@ try {
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision } 'an extra file'
     Remove-Item -LiteralPath (Join-Path $root 'unexpected.txt') -Force
     Remove-Item -LiteralPath $bambuRoot -Recurse -Force
-    $missingProduct = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $missingProduct = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $missingProduct.hash -SourceRevision $sourceRevision } 'a missing Bambu product'
     foreach ($relative in $bambuFiles.Keys) { New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $bambuRoot $relative)) -Force | Out-Null; [IO.File]::WriteAllBytes((Join-Path $bambuRoot $relative), $bambuFiles[$relative]) }
-    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha2' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
+    $written = Write-Receipt 'aiw.dev/desktop-package/v0alpha3' @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio') $guestHash
     $receiptHash = $written.hash
     Write-Utf8NoBom (Join-Path $root 'aiw.exe') 'drifted'
     Assert-Rejected { & $verifier -PackageRoot $root -ReceiptSha256 $receiptHash -SourceRevision $sourceRevision } 'drifted executable bytes'

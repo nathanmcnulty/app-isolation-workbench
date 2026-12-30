@@ -102,6 +102,7 @@ $tempRoot = Join-Path $tempParent $tempLeaf
 if ([IO.Path]::GetDirectoryName($tempRoot).TrimEnd('\') -cne $tempParent.TrimEnd('\')) { throw 'Temporary staging root escaped its intended parent' }
 $buildTarget = (Assert-AiwBuildStoragePolicy -RepositoryRoot $repoRoot).targetDirectory
 $builtDesktopSource = Join-Path $buildTarget "$targetTriple\release\aiw-desktop.exe"
+$builtWorkerSource = Join-Path $buildTarget "$targetTriple\release\aiw-msix-worker.exe"
 $assessmentPreview = Join-Path $tempRoot 'assessment'
 $interactivePreview = Join-Path $tempRoot 'interactive'
 $bambuPreview = Join-Path $tempRoot 'bambu'
@@ -132,6 +133,8 @@ try {
             $null = Assert-AiwBuildStoragePolicy -RepositoryRoot $repoRoot
             & cargo +stable build --manifest-path ([IO.Path]::GetFullPath($guiManifest)) --locked --release --target $targetTriple | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'release aiw-desktop build failed' }
+            & cargo +stable build --locked --release --target $targetTriple -p aiw-msix-worker | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'release aiw-msix-worker build failed' }
         }
         finally {
             if ($hadTargetRustFlags) { Set-Item -Path $targetRustFlagsPath -Value $originalTargetRustFlags } else { Remove-Item $targetRustFlagsPath -ErrorAction SilentlyContinue }
@@ -144,6 +147,9 @@ try {
     $desktopItem = Get-Item -LiteralPath $builtDesktopSource -Force
     if (($desktopItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Fresh desktop executable is a reparse point' }
     $desktopHash = (Get-FileHash -LiteralPath $builtDesktopSource -Algorithm SHA256).Hash.ToLowerInvariant()
+    $workerItem = Get-Item -LiteralPath $builtWorkerSource -Force
+    if ($workerItem.PSIsContainer -or $workerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Fresh MSIX worker is not an ordinary executable file' }
+    $workerHash = (Get-FileHash -LiteralPath $builtWorkerSource -Algorithm SHA256).Hash.ToLowerInvariant()
     Invoke-Preview $assessmentPreview 'NotepadPlusPlus' $GuestAgent $GuestAgentSha256
     Assert-Source $SourceRevision
     $firstGuest = Join-Path $assessmentPreview 'product\notepad-plus-plus\tools\aiw-guest-agent.exe'
@@ -168,6 +174,7 @@ try {
     New-Item -ItemType Directory -Path $output -Force:$false | Out-Null
     foreach ($name in @('aiw.exe', 'LICENSE')) { Copy-Item -LiteralPath (Join-Path $assessmentPreview $name) -Destination (Join-Path $output $name) }
     Copy-Item -LiteralPath $builtDesktopSource -Destination (Join-Path $output 'aiw-desktop.exe')
+    Copy-Item -LiteralPath $builtWorkerSource -Destination (Join-Path $output 'aiw-msix-worker.exe')
     Copy-Item -LiteralPath $verifier -Destination (Join-Path $output 'verify-desktop-package.ps1')
     New-Item -ItemType Directory -Path (Join-Path $output 'product') -Force:$false | Out-Null
     foreach ($product in @(@{ source = Join-Path $assessmentPreview 'product\notepad-plus-plus'; name = 'notepad-plus-plus' }, @{ source = Join-Path $interactivePreview 'product\notepad-plus-plus-interactive'; name = 'notepad-plus-plus-interactive' }, @{ source = Join-Path $bambuPreview 'product\bambu-studio'; name = 'bambu-studio' })) {
@@ -176,6 +183,7 @@ try {
 
     $cliHash = (Get-FileHash -LiteralPath (Join-Path $output 'aiw.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     if ((Get-FileHash -LiteralPath (Join-Path $output 'aiw-desktop.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $desktopHash) { throw 'Copied desktop executable changed during assembly' }
+    if ((Get-FileHash -LiteralPath (Join-Path $output 'aiw-msix-worker.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $workerHash) { throw 'Copied MSIX worker changed during assembly' }
     $readme = @"
 Runtime prerequisite: stable x64 PowerShell Core >=7.6 (recommended CI pin 7.6.7).
 Open the verified machine runtime explicitly for PowerShell command handoffs:
@@ -188,7 +196,7 @@ Launch directly from this folder with:
   .\aiw-desktop.exe
 
 This package is an unsigned development build assembled from a fresh GUI and
-CLI release build under the declared source revision.
+CLI and MSIX worker release build under the declared source revision.
 
 $genericAssessmentGuide
 
@@ -221,6 +229,7 @@ AppContainer packaging.
 Source revision: $SourceRevision
 CLI SHA-256: $cliHash
 Desktop SHA-256: $desktopHash
+MSIX worker SHA-256: $workerHash
 Guest agent SHA-256 (retained independently): $GuestAgentSha256
 "@
     Write-Utf8NoBom (Join-Path $output 'README.txt') $readme.TrimEnd()
@@ -229,14 +238,14 @@ Guest agent SHA-256 (retained independently): $GuestAgentSha256
         [ordered]@{ path = [IO.Path]::GetRelativePath($output, $_.FullName).Replace('\', '/'); sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     $payload = @(Sort-OrdinalRecords $payload)
-    $core = [ordered]@{ schemaVersion = 'aiw.dev/desktop-package/v0alpha2'; sourceRevision = $SourceRevision; productIds = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio'); cliSha256 = $cliHash; desktopSha256 = $desktopHash; guestAgentSha256 = $GuestAgentSha256; files = $payload; receiptLast = $true }
+    $core = [ordered]@{ schemaVersion = 'aiw.dev/desktop-package/v0alpha3'; sourceRevision = $SourceRevision; productIds = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio'); cliSha256 = $cliHash; desktopSha256 = $desktopHash; guestAgentSha256 = $GuestAgentSha256; files = $payload; receiptLast = $true }
     $receiptHash = Get-LowerSha256 (Get-CanonicalJsonBytes $core)
     Write-Utf8NoBom (Join-Path $output 'receipt.json') (([ordered]@{ schemaVersion = $core.schemaVersion; sourceRevision = $core.sourceRevision; productIds = $core.productIds; cliSha256 = $core.cliSha256; desktopSha256 = $core.desktopSha256; guestAgentSha256 = $core.guestAgentSha256; files = $core.files; receiptLast = $true; receiptSha256 = $receiptHash }) | ConvertTo-Json -Depth 30)
     $verification = (& $verifier -PackageRoot $output -ReceiptSha256 $receiptHash -SourceRevision $SourceRevision | ConvertFrom-Json)
     if ($verification.exactInventory -ne $true) { throw 'Desktop package inventory did not verify' }
     Assert-Source $SourceRevision
     $buildSucceeded = $true
-    [ordered]@{ schemaVersion = 'aiw.dev/desktop-package/v0alpha2'; sourceRevision = $SourceRevision; packageRoot = $output; receiptSha256 = $receiptHash; cliSha256 = $cliHash; desktopSha256 = $desktopHash; guestAgentSha256 = $GuestAgentSha256; products = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio'); unsigned = $true; exactInventory = $true } | ConvertTo-Json -Depth 10 -Compress
+    [ordered]@{ schemaVersion = 'aiw.dev/desktop-package/v0alpha3'; sourceRevision = $SourceRevision; packageRoot = $output; receiptSha256 = $receiptHash; cliSha256 = $cliHash; desktopSha256 = $desktopHash; guestAgentSha256 = $GuestAgentSha256; products = @('notepad-plus-plus', 'notepad-plus-plus-interactive', 'bambu-studio'); unsigned = $true; exactInventory = $true } | ConvertTo-Json -Depth 10 -Compress
 }
 finally {
     if ($KeepFailedBuild -and -not $buildSucceeded -and (Test-Path -LiteralPath $tempRoot)) {

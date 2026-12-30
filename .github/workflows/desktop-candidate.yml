@@ -96,7 +96,7 @@ jobs:
           $signing = Join-Path $env:RUNNER_TEMP 'aiw-signing-inputs'
           $binaries = Join-Path $signing 'binaries'
           New-Item -ItemType Directory -Path $binaries | Out-Null
-          foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $binaries $name) }
+          foreach ($name in @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'verify-desktop-package.ps1')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $binaries $name) }
           Copy-Item -LiteralPath (Join-Path $root 'product\notepad-plus-plus\tools\aiw-guest-agent.exe') -Destination (Join-Path $binaries 'aiw-guest-agent.exe')
           Copy-Item -LiteralPath scripts\desktop-package-archive.ps1 -Destination (Join-Path $binaries 'desktop-package-archive.ps1')
           $files = @(Get-ChildItem -LiteralPath $binaries -File | ForEach-Object { @{ name = $_.Name; sizeBytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
@@ -184,12 +184,12 @@ jobs:
           $PSVersionTable | ConvertTo-Json -Depth 3 | Write-Host
           $ErrorActionPreference = 'Stop'
           if ($env:CLIENT_ID -notmatch '^[0-9a-f-]{36}$' -or $env:RECEIPT -notmatch '^[0-9a-f]{64}$') { throw 'Missing signing identity or receipt' }
-          $expected = @('aiw.exe', 'aiw-desktop.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1', 'desktop-package-archive.ps1')
+          $expected = @('aiw.exe', 'aiw-desktop.exe', 'aiw-msix-worker.exe', 'aiw-guest-agent.exe', 'verify-desktop-package.ps1', 'desktop-package-archive.ps1')
           $items = @(Get-ChildItem inputs -Recurse -Force)
-          if ($items.Count -ne 7 -or @($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { throw 'Unexpected signing input tree' }
+          if ($items.Count -ne ($expected.Count + 2) -or @($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { throw 'Unexpected signing input tree' }
           if ((Get-Item inputs\unsigned-build.json).Length -gt 16384) { throw 'Build record exceeds bound' }
           $build = Get-Content inputs\unsigned-build.json -Raw | ConvertFrom-Json
-          if ($build.sourceRevision -cne $env:SOURCE_REVISION -or $build.receiptSha256 -cne $env:RECEIPT -or @($build.files).Count -ne 5) { throw 'Signing source or receipt mismatch' }
+          if ($build.sourceRevision -cne $env:SOURCE_REVISION -or $build.receiptSha256 -cne $env:RECEIPT -or @($build.files).Count -ne $expected.Count) { throw 'Signing source or receipt mismatch' }
           foreach ($name in $expected) {
             $file = Get-Item -LiteralPath (Join-Path inputs\binaries $name)
             $records = @($build.files | Where-Object name -CEQ $name)
@@ -201,7 +201,7 @@ jobs:
           client-id: ${{ vars.AIW_SIGNING_CLIENT_ID }}
           tenant-id: 847b5907-ca15-40f4-b171-eb18619dbfab
           subscription-id: a80941e8-c2b9-4bc9-83ad-117cc40d0bea
-      - name: Sign the three executables and two handoff scripts
+      - name: Sign the four executables and two handoff scripts
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           endpoint: https://wus2.codesigning.azure.net/
