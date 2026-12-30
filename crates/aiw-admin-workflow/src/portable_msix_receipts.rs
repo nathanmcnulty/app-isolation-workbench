@@ -1,6 +1,7 @@
 //! Retain the actual review and build records as data. The existing signed-copy
 //! verifier, not the JSON container or its filename, decides whether to verify.
-use crate::portable_msix::{assemble_fixed_program, run_fixed_package_program};
+use crate::portable_msix::run_fixed_package_program;
+use aiw_windows_platform::PackagePowerShellOperation;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,15 +9,6 @@ use std::path::{Path, PathBuf};
 
 pub const RECEIPT_SCHEMA: &str = "aiw.dev/portable-msix-receipts/v1";
 const RECEIPT_LIMIT: u64 = 4 * 1024 * 1024;
-const FRAGMENTS: [&str; 6] = [
-    include_str!("../../../scripts/powershell-runtime.ps1"),
-    include_str!("../../../scripts/local-directory.ps1"),
-    include_str!("../../../scripts/portable-msix-manifest.ps1"),
-    include_str!("../../../scripts/machine-sdk.ps1"),
-    include_str!("../../../scripts/portable-msix-verification.ps1"),
-    include_str!("../../../scripts/signed-portable-msix-verification.ps1"),
-];
-
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceiptPair {
@@ -121,19 +113,6 @@ pub struct SignedCopyRequest {
     pub signed_copy: PathBuf,
 }
 
-fn fixed_verifier() -> String {
-    assemble_fixed_program(
-        &FRAGMENTS,
-        r#"
-$null = Assert-AiwPowerShellRuntime
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 100
-Test-AiwSignedCopy $request.receipts.review $request.receipts.buildReceipt $request.unsigned $request.signedCopy | ConvertTo-Json -Depth 12 -Compress
-"#,
-    )
-}
-
 pub fn verify(request: SignedCopyRequest) -> Result<Value> {
     request.receipts.validate()?;
     if !is_local_dos(&request.unsigned) || !is_local_dos(&request.signed_copy) {
@@ -152,7 +131,7 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
         bail!("The receipt pair exceeds the supported file size.");
     }
     let result =
-        run_fixed_package_program(&fixed_verifier(), input, "Signed-copy verification", || {
+        run_fixed_package_program(PackagePowerShellOperation::VerifySignedCopy, input, || {
             original.revalidate()?;
             signed.revalidate()?;
             Ok(())
@@ -256,8 +235,6 @@ mod tests {
         wrong = original;
         wrong.review["plan"]["output"] = json!(r"C:\Fixture\different.msix");
         assert!(wrong.export_bytes().is_err());
-        assert!(fixed_verifier().contains("Test-AiwSignedCopy $request.receipts.review"));
-        assert!(crate::portable_msix::fixed_program_fits(&fixed_verifier()));
         let extra = json!({"receipts":restored,"unsigned":r"C:\Fixture\original.msix",
             "signedCopy":r"C:\Fixture\signed.msix", "script":"untrusted"});
         assert!(serde_json::from_value::<SignedCopyRequest>(extra).is_err());

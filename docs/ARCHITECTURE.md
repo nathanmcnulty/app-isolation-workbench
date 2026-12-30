@@ -211,6 +211,16 @@ remediation is not arbitrary script authority. Master Packager is manual handoff
 only. Sign outside the untrusted worker and bind final signed bytes to fresh
 validation. Outputs and third-party content stay outside this repository/releases.
 
+The controller's portable MSIX assembler and signed-copy verifier, the
+generic lifecycle worker and the machine runtime observation share one
+internal fixed PowerShell process transport. The controller selects a closed
+compiled operation and passes verified JSON, not an operator-authored script.
+The lifecycle worker retains its owned, exact compiled script and 300-second/
+256 KiB result limits; runtime observation retains its 45-second/64 KiB limits.
+The controller accepts large package manifests without these worker limits.
+All capture input/output concurrently and require bounded pipe completion
+after process exit; this is not a process-tree cleanup or isolation claim.
+
 ## Intake version boundary
 
 File and portable-directory intake receipts emit `v0alpha2`. After validating the

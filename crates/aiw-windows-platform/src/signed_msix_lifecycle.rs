@@ -3,17 +3,10 @@
 //! handoff in the existing disposable interactive worker.
 use aiw_probe::SignedMsixLifecycleRequest;
 use serde_json::{Value, json};
-use std::{
-    io::{Read, Write},
-    path::Path,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::{io::Write, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const REQUEST_LIMIT: u64 = 4 * 1024 * 1024;
-const RECEIPT_LIMIT: u64 = 256 * 1024;
-const POWERSHELL: &str = aiw_probe::powershell::POWERSHELL_EXECUTABLE;
 
 fn worker_fragment(source: &str) -> &str {
     // Standalone files declare the repository's exact Core baseline. The
@@ -69,18 +62,40 @@ if (@(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count -ne 0) {
 const SCRIPT_LEAF: &str = "signed-msix-lifecycle-worker.ps1";
 const SCRIPT_LIMIT: u64 = crate::powershell::COMPILED_SCRIPT_LIMIT;
 
+/// Both leases represent the same create-new compiled lifecycle script. Only
+/// this module can construct the value after checking the exact source digest.
+pub(crate) struct VerifiedLifecycleScript {
+    location: crate::HeldExistingFixedFile,
+    held: crate::HeldApplicationFile,
+}
+
+impl VerifiedLifecycleScript {
+    pub(crate) fn path(&self) -> &Path {
+        self.location.path()
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        self.held.revalidate()?;
+        if self.location.identity()? != self.held.observation().identity {
+            return Err("Compiled lifecycle script handles differ".into());
+        }
+        Ok(())
+    }
+}
+
 fn open_verified_script(
     path: &Path,
     identity: &aiw_probe::WindowsFileIdentity,
     expected: &[u8],
-) -> Result<(crate::HeldExistingFixedFile, crate::HeldApplicationFile)> {
+) -> Result<VerifiedLifecycleScript> {
     let location = crate::hold_existing_fixed_file(path)?;
     if &location.identity()? != identity {
         return Err("Compiled lifecycle script identity changed".into());
     }
     let held = crate::powershell::hold_compiled_script(location.path(), expected)?;
-    location.revalidate()?;
-    Ok((location, held))
+    let script = VerifiedLifecycleScript { location, held };
+    script.revalidate()?;
+    Ok(script)
 }
 
 fn execute_compiled_script(
@@ -102,10 +117,9 @@ fn execute_compiled_script(
         created.write_all(script.as_bytes())?;
         created.sync_all()?;
         drop(created);
-        let (location, held) = open_verified_script(&path, &identity, script.as_bytes())?;
-        let outcome = execute(location.path(), input);
-        held.revalidate()?;
-        location.revalidate()?;
+        let verified = open_verified_script(&path, &identity, script.as_bytes())?;
+        let outcome = crate::powershell::capture_lifecycle_worker(&verified, input);
+        verified.revalidate()?;
         outcome
     })();
     // Independent cleanup, including script/PowerShell failures. The same
@@ -128,77 +142,6 @@ fn execute_compiled_script(
             Err(format!("{error}; compiled lifecycle script cleanup unverified: {cleanup}").into())
         }
     }
-}
-
-fn execute(script: &Path, input: Vec<u8>) -> Result<Value> {
-    let runtime = crate::powershell::HeldPowerShell::observe()?;
-    runtime.revalidate()?;
-    let mut child = Command::new(POWERSHELL)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or("Worker request pipe missing")?;
-    let stdout = child.stdout.take().ok_or("Worker result pipe missing")?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("Worker diagnostic pipe missing")?;
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let (send_out, recv_out) = std::sync::mpsc::channel();
-    let (send_err, recv_err) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(RECEIPT_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = send_out.send(result);
-    });
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stderr
-            .take(RECEIPT_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = send_err.send(result);
-    });
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(300) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Worker deadline reached; inspect the started record and exact registration before retrying".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let output = recv_out.recv_timeout(Duration::from_secs(2))??;
-    let errors = recv_err.recv_timeout(Duration::from_secs(2))??;
-    writer.join().map_err(|_| "Request writer failed")??;
-    if !status.success()
-        || output.len() as u64 > RECEIPT_LIMIT
-        || errors.len() as u64 > RECEIPT_LIMIT
-    {
-        return Err(format!(
-            "Lifecycle worker did not return a bounded result: {}",
-            String::from_utf8_lossy(&errors)
-        )
-        .into());
-    }
-    runtime.revalidate()?;
-    Ok(serde_json::from_slice(&output)?)
 }
 
 pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
@@ -335,11 +278,10 @@ mod tests {
         file.sync_all().unwrap();
         let identity = crate::workspace::file_identity(&file).unwrap();
         drop(file);
-        let (location, held) = open_verified_script(&path, &identity, b"fixed source").unwrap();
+        let verified = open_verified_script(&path, &identity, b"fixed source").unwrap();
         assert!(owner.create_owned_sibling_file(SCRIPT_LEAF).is_err());
         assert!(std::fs::write(&path, b"drift").is_err());
-        drop(held);
-        drop(location);
+        drop(verified);
         std::fs::write(&path, b"drift").unwrap();
         assert!(open_verified_script(&path, &identity, b"fixed source").is_err());
         owner

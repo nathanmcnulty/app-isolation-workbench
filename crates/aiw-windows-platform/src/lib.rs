@@ -34,7 +34,9 @@ pub use guest_sevenzip::{execute_fixed_sevenzip, run_fixed_sevenzip_role};
 #[cfg(windows)]
 mod powershell;
 #[cfg(windows)]
-pub use powershell::{HeldPowerShell, observe_machine_powershell, observe_msix_worker_id};
+pub use powershell::{
+    HeldPowerShell, PackagePowerShellOperation, observe_machine_powershell, observe_msix_worker_id,
+};
 
 #[cfg(windows)]
 mod msix_vm_worker;
