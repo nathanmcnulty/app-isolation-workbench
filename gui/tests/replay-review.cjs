@@ -168,7 +168,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
   let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false, wrongMode = false;
   const workerId = "12345678-1234-4321-8765-012345abcdef", testFolder = "C:\\out\\test-folder";
-  let testExportCancelled = false, testReportRefused = false;
+  let testExportCancelled = false, testReportRefused = false, recordedFailure = false;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
@@ -199,7 +199,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       if (name === "open_signed_msix_test_report") {
         if (testReportRefused) throw new Error("report does not belong");
         return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false},
-          result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:"passed",observedWorkerUuid:workerId,
+          result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:recordedFailure ? "failed" : "passed",observedWorkerUuid:workerId,stage:"activation",error:recordedFailure ? "<literal failure>" : null,
             activation:{observedRootTokenMode:"appContainer",status:"runtimeObserved",exitCode:0,deadlineExceeded:false},cleanup:{registrationAbsent:true}}};
       }
       assert.ok(["review_replay_packages", "review_msi_replay_package"].includes(name));
@@ -309,6 +309,8 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).args.expectedSignedSha256, "f".repeat(64));
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.request.receipts)), savedPair);
   assert.equal(element("msixTestPackageHandoff").hidden, false);
+  assert.match(element("msixTestPackageSummary").textContent, /AppContainer.*Test PC: 12345678/);
+  assert.match(element("signedMsixProofSummary").textContent, /Requested: AppContainer/);
   assert.equal(element("msixTestFolder").value, testFolder);
   assert.match(element("msixTestPackageCommand").value, /candidate-lifecycle.*request\.json/);
   assert.match(element("msixTestPackageStatus").textContent, /No installation or execution/);
@@ -321,6 +323,12 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.match(element("msixTestResultSummary").textContent, /Recorded test: Passed/);
   assert.match(element("msixTestResultMode").textContent, /Root token: AppContainer/);
   assert.match(element("msixTestResultCleanup").textContent, /Removed.*Broader isolation was not tested/);
+  recordedFailure = true;
+  await click("openMsixTestResult");
+  assert.match(element("msixTestResultSummary").textContent, /Recorded test: Failed/);
+  assert.match(element("msixTestResultNote").textContent, /Stage: activation.*<literal failure>/);
+  assert.equal(element("msixTestResultNote").innerHTML, "untouched");
+  recordedFailure = false;
   testReportRefused = true;
   await click("openMsixTestResult");
   assert.equal(element("msixTestResultView").hidden, true);

@@ -289,7 +289,7 @@
           <strong>Verified signed candidate</strong><p id="signedMsixProofSummary"></p>
           <details><summary>Exact verification receipt</summary><pre id="signedMsixProofDetails"></pre></details>
           <h3>Prepare test package</h3>
-          <p>Use a separate disposable Windows test PC. On that PC, run <code>aiw-msix-worker.exe worker-id</code> with your trusted AIW worker and copy the ID below. Workbench creates a fresh folder for transfer; it does not install or start the package.</p>
+          <p>Use a separate disposable Windows test PC. Copy the matching trusted worker from your AIW distribution to that PC, then run <code>.\aiw-msix-worker.exe worker-id</code> in PowerShell and copy the ID below. Workbench creates a fresh folder for transfer; it does not install or start the package.</p>
           <label class="field"><span>Test PC ID</span><input id="msixTestWorkerId" autocomplete="off" placeholder="Paste the ID reported by the test PC"></label>
           <button id="prepareMsixTestPackage" class="primary" type="button" disabled>Prepare test package</button>
           <p id="msixTestPackageStatus" role="status"></p>
@@ -310,7 +310,7 @@
       <button id="openMsixTestResult" class="primary" type="button" disabled>Open test result</button>
       <p id="msixTestResultStatus" role="status"></p>
       <div id="msixTestResultView" class="notice hidden">
-        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultCleanup"></p>
+        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultCleanup"></p><p id="msixTestResultNote"></p>
         <details><summary>Exact retained worker report</summary><pre id="msixTestResultDetails"></pre></details>
       </div>
     </section>

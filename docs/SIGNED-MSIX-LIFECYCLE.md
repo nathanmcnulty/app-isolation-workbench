@@ -13,7 +13,9 @@ generic worker does not use the old fixed application recipes.
 
 ## Prepare and run
 
-1. On the test PC, run `aiw-msix-worker.exe worker-id` and copy its ID.
+1. Copy the matching trusted AIW worker executable from your AIW distribution
+   to the test PC, run `.\aiw-msix-worker.exe worker-id` in PowerShell and
+   copy its ID.
    In Workbench, open the matching Review/Build receipt pair and verify the
    original unsigned file and separately signed copy. Under **Prepare test
    package**, paste that ID and choose an existing local output parent.
@@ -70,6 +72,9 @@ generic worker does not use the old fixed application recipes.
    exact request, signed package, plan and worker. It shows the recorded outcome,
    observed root mode and exit, and registration cleanup independently. The
    report is the worker's recorded statement, not a signed attestation.
+   Earlier fixed-worker reports can lack separate actual PC or mode summary
+   fields; Workbench labels those historical observations and requires the
+   raw measured ordinary full-trust token rather than assuming the mode.
 
 ## What the retained result means
 
