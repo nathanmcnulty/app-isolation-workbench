@@ -44,7 +44,10 @@ use crate::exact_dispose::{
     reject_case_sensitive_directory, source_directory_entries, stable_id, standard_info,
     verify_stream_policy,
 };
-use crate::workspace::{final_path, is_fixed_volume, same_path, verify_local_acl_volume};
+use crate::workspace::{
+    HeldFixedSourceDirectory, WorkspaceError, final_path, is_fixed_volume, same_path,
+    verify_local_acl_volume,
+};
 
 const MAX_SOURCE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_DOWNLOAD_METADATA_STREAM_BYTES: u64 = 64 * 1024;
@@ -142,6 +145,7 @@ struct HeldDownloadMetadata {
 
 #[derive(Debug)]
 pub struct HeldPortableDirectory {
+    location: HeldFixedSourceDirectory,
     root_path: PathBuf,
     root_id: StableFileId,
     objects: Vec<HeldPortableObject>,
@@ -674,31 +678,18 @@ impl HeldPortableDirectory {
         path: &Path,
         policy: DirectoryInspectionPolicy,
     ) -> Result<Self, SourceInspectionError> {
-        if !path.is_absolute() || path.as_os_str().is_empty() {
-            return Err(SourceInspectionError::InvalidPath(
-                "path must be absolute and nonempty".to_owned(),
-            ));
-        }
-        let root = OpenOptions::new()
-            .access_mode(
-                FILE_LIST_DIRECTORY.0
-                    | FILE_TRAVERSE.0
-                    | FILE_READ_ATTRIBUTES.0
-                    | FILE_READ_EA.0
-                    | READ_CONTROL.0
-                    | SYNCHRONIZE.0,
-            )
-            .share_mode(FILE_SHARE_READ.0)
-            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-            .open(path)
-            .map_err(open_error)?;
-        verify_local_acl_volume(&root).map_err(native)?;
-        let root_path = final_path(&root).map_err(native)?;
-        if !is_fixed_volume(&root_path).map_err(native)? {
-            return Err(SourceInspectionError::InvalidPath(
-                "opened source is not on a fixed volume".to_owned(),
-            ));
-        }
+        // Local drive and each ordinary ancestor are checked and retained
+        // before touching the source itself. Keep the root's original exact
+        // read-only inventory lease and duplicate that same handle once.
+        let location = HeldFixedSourceDirectory::open(path).map_err(|error| match error {
+            WorkspaceError::Busy => SourceInspectionError::Busy,
+            WorkspaceError::InvalidParent | WorkspaceError::InvalidLeaf => {
+                SourceInspectionError::InvalidPath(error.to_string())
+            }
+            _ => native(error),
+        })?;
+        let root = location.duplicate_root().map_err(native)?;
+        let root_path = location.path().to_owned();
         let root_observation = observe_portable_object(&root, true, policy)?;
         let root_id = root_observation.id.clone();
         let mut objects = vec![HeldPortableObject {
@@ -788,6 +779,7 @@ impl HeldPortableDirectory {
 
         let (manifest, authority) = portable_evidence(&root_path, &root_id, &objects)?;
         let held = Self {
+            location,
             root_path,
             root_id,
             objects,
@@ -810,6 +802,10 @@ impl HeldPortableDirectory {
     }
 
     pub fn revalidate(&self) -> Result<(), SourceInspectionError> {
+        self.location.revalidate().map_err(|error| match error {
+            WorkspaceError::IdentityRejected => SourceInspectionError::Drift,
+            _ => native(error),
+        })?;
         if !same_path(
             &final_path(&self.objects[0].file).map_err(native)?,
             &self.root_path,
@@ -1686,6 +1682,141 @@ mod tests {
         held.revalidate().unwrap();
         drop(held);
         fs::remove_dir_all(&extended_directory).unwrap();
+    }
+
+    #[test]
+    fn portable_root_ancestry_is_retained_without_excluding_ancestor_writers() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_SHARE_DELETE, FILE_SHARE_WRITE,
+        };
+
+        let parent = Root::new();
+        let source = parent.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("app.exe"), b"portable").unwrap();
+        let open_writer = |path: &Path| {
+            OpenOptions::new()
+                .access_mode(FILE_ADD_FILE.0)
+                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                .open(path)
+        };
+
+        // Keep the old exact root's existing-write contention classification.
+        let writer = open_writer(&source).unwrap();
+        assert!(matches!(
+            HeldPortableDirectory::open(&source),
+            Err(SourceInspectionError::Busy)
+        ));
+        drop(writer);
+        // The new ancestry lease must not exclude ordinary writes in parents.
+        let ancestor_writer = open_writer(&parent.0).unwrap();
+        let held = HeldPortableDirectory::open(&source).unwrap();
+        fs::write(parent.0.join("sibling"), b"inert").unwrap();
+        assert!(open_writer(&source).is_err());
+        assert!(fs::rename(&parent.0, parent.0.with_extension("moved")).is_err());
+        assert!(fs::rename(&source, parent.0.join("moved")).is_err());
+        held.revalidate().unwrap();
+        drop(held);
+        drop(ancestor_writer);
+        fs::rename(&source, parent.0.join("moved")).unwrap();
+    }
+
+    #[test]
+    fn portable_and_replay_roots_accept_dos_verbatim_and_real_aliases() {
+        use windows::Win32::Storage::FileSystem::{
+            DELETE, FILE_SHARE_DELETE, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetShortPathNameW,
+            SetFileShortNameW,
+        };
+        let parent = Root::new();
+        let source = parent.0.join("Owned Long Source Name");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("app.exe"), b"portable").unwrap();
+        let verbatim = PathBuf::from(format!(r"\\?\{}", source.display()));
+        let plain = HeldPortableDirectory::open_replay_package(&source).unwrap();
+        let via_verbatim = HeldPortableDirectory::open_replay_package(&verbatim).unwrap();
+        assert_eq!(plain.manifest(), via_verbatim.manifest());
+        assert_eq!(plain.authority(), via_verbatim.authority());
+        let expected = plain.manifest().manifest_sha256.clone();
+        drop(via_verbatim);
+        drop(plain);
+
+        // Test the same physical source with a short alias. Some volumes
+        // disable short names; only this alias-specific part then skips.
+        let alias_name: Vec<u16> = "AIWALIAS".encode_utf16().chain([0]).collect();
+        let handle = OpenOptions::new()
+            .access_mode(DELETE.0 | FILE_WRITE_ATTRIBUTES.0 | SYNCHRONIZE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(&source)
+            .unwrap();
+        let assigned = unsafe {
+            SetFileShortNameW(HANDLE(handle.as_raw_handle()), PCWSTR(alias_name.as_ptr()))
+        }
+        .is_ok();
+        drop(handle);
+        let alias = if assigned {
+            parent.0.join("AIWALIAS")
+        } else {
+            let wide: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+            let mut short = vec![0_u16; 32_768];
+            let size = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut short)) };
+            if size == 0 || size as usize >= short.len() {
+                return;
+            }
+            use std::os::windows::ffi::OsStringExt;
+            let alias = PathBuf::from(std::ffi::OsString::from_wide(&short[..size as usize]));
+            if same_path(&alias, &source) {
+                return;
+            }
+            alias
+        };
+        let held = HeldPortableDirectory::open_replay_package(&alias).unwrap();
+        assert!(same_path(&held.root_path, &source));
+        assert_eq!(held.manifest().manifest_sha256, expected);
+        held.revalidate().unwrap();
+        eprintln!("tested actual existing short source-root alias: {alias:?}");
+    }
+
+    #[test]
+    fn portable_root_preserves_literal_verbatim_trailing_dot_space() {
+        let parent = Root::new();
+        let source = PathBuf::from(format!(r"\\?\{}\source. ", parent.0.display()));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("app.exe"), b"portable").unwrap();
+        let held = HeldPortableDirectory::open(&source).unwrap();
+        assert!(same_path(&held.root_path, &source));
+        assert_eq!(held.manifest().entries.len(), 1);
+        held.revalidate().unwrap();
+        drop(held);
+        fs::remove_dir_all(&source).unwrap();
+    }
+
+    #[test]
+    fn source_rejects_real_intermediate_junction_before_opening_leaf() {
+        let parent = Root::new();
+        let target = Root::new();
+        let interior = target.0.join("interior");
+        fs::create_dir(&interior).unwrap();
+        fs::write(interior.join("app.exe"), b"untouched").unwrap();
+        let junction = parent.0.join("redirect");
+        let output = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target.0)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        // The old absolute leaf open could cross this junction. The held
+        // root-first walker must refuse the redirect before leaf access.
+        let denied = HeldFixedSourceDirectory::open(&junction.join("interior"));
+        let portable = HeldPortableDirectory::open(&junction.join("interior"));
+        let replay = HeldPortableDirectory::open_replay_package(&junction.join("interior"));
+        let evidence = HeldEvidenceDirectory::open(&junction.join("interior"));
+        fs::remove_dir(&junction).unwrap();
+        assert!(matches!(denied, Err(WorkspaceError::IdentityRejected)));
+        assert!(portable.is_err() && replay.is_err() && evidence.is_err());
+        assert_eq!(fs::read(interior.join("app.exe")).unwrap(), b"untouched");
     }
 
     #[test]

@@ -36,7 +36,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
-    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileIdInfo,
     FileRemoteProtocolInfo, GetDriveTypeW, GetFileInformationByHandle,
     GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW,
@@ -70,6 +70,8 @@ const FILE_SYNCHRONOUS_IO_NONALERT_OPTION: u32 = 0x0000_0020;
 const FILE_WRITE_THROUGH_OPTION: u32 = 0x0000_0002;
 const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
 const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
+const STATUS_SHARING_VIOLATION: i32 = 0xC000_0043_u32 as i32;
+const STATUS_FILE_LOCK_CONFLICT: i32 = 0xC000_0054_u32 as i32;
 
 #[repr(C)]
 struct NtUnicodeString {
@@ -120,6 +122,8 @@ pub enum WorkspaceError {
     AlreadyExists,
     #[error("workspace child is absent")]
     ChildNotFound,
+    #[error("workspace path is busy")]
+    Busy,
     #[error("workspace path is a link, reparse point, or changed identity")]
     IdentityRejected,
     #[error("workspace ACL is not protected owner-and-SYSTEM-only full control")]
@@ -1878,12 +1882,14 @@ pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldFixedOutputParent, 
 
 // Closed purposes: existing fixed custody keeps exact spelling and denies
 // writes; an output directory permits directory write sharing, not deletion.
-// Results read-only/export use separate profiles (including removable media)
-// and deliberately do not inherit fixed-volume custody restrictions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// The source profile permits writes to ordinary ancestors, retaining the
+// exact original read-only source directory lease at the leaf. Results
+// read-only/export deliberately do not inherit fixed-volume restrictions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocalLocationPurpose {
     FixedCustodyFile,
     FixedOutputParent,
+    FixedSourceDirectory,
 }
 
 struct FixedLocalPath {
@@ -1896,6 +1902,24 @@ impl FixedLocalPath {
         // Inspect the raw spelling: Path::components normalizes some dot and
         // separator components, which must be refused before any drive probe.
         let text = path.to_str().ok_or(WorkspaceError::InvalidParent)?;
+        Self::parse_dos(text, false, false)
+    }
+
+    fn parse_source(path: &Path) -> Result<Self, WorkspaceError> {
+        let text = path.to_str().ok_or(WorkspaceError::InvalidParent)?;
+        if let Some(verbatim) = text.strip_prefix(r"\\?\") {
+            // Only the local DOS form, never UNC, volumes or device paths.
+            // Retain literal verbatim components, including legal trailing
+            // periods and spaces, without DOS normalization.
+            Self::parse_dos(verbatim, true, true)
+        } else {
+            // Win32 ordinary DOS directory paths also accept slash and a
+            // trailing directory separator. Do not normalize traversal.
+            Self::parse_dos(&text.replace('/', "\\"), true, false)
+        }
+    }
+
+    fn parse_dos(text: &str, directory: bool, verbatim: bool) -> Result<Self, WorkspaceError> {
         let bytes = text.as_bytes();
         if bytes.len() < 3
             || !bytes[0].is_ascii_alphabetic()
@@ -1904,13 +1928,29 @@ impl FixedLocalPath {
         {
             return Err(WorkspaceError::InvalidParent);
         }
-        let components = if text.len() == 3 {
+        let tail = if directory {
+            text[3..].trim_end_matches('\\')
+        } else {
+            &text[3..]
+        };
+        let components = if tail.is_empty() {
             Vec::new()
         } else {
-            text[3..]
-                .split('\\')
+            tail.split('\\')
                 .map(|name| {
-                    validate_ordinary_component(name)?;
+                    // An actual verbatim name may end in a dot or space.
+                    // Validate its ordinary stem without changing the name
+                    // passed to the relative NT open. Dot/.. alone remain
+                    // invalid and no separator or device is permitted.
+                    let validated = if verbatim {
+                        name.trim_end_matches(['.', ' '])
+                    } else {
+                        name
+                    };
+                    validate_ordinary_component(validated)?;
+                    if name.encode_utf16().count() > 255 {
+                        return Err(WorkspaceError::InvalidLeaf);
+                    }
                     Ok(name.to_owned())
                 })
                 .collect::<Result<Vec<_>, WorkspaceError>>()?
@@ -1929,10 +1969,28 @@ impl FixedLocalPath {
     }
 }
 
+#[derive(Debug)]
 struct HeldLocalLocation {
     path: PathBuf,
     chain: Vec<File>,
     purpose: LocalLocationPurpose,
+}
+
+fn source_directory_access(leaf: bool) -> u32 {
+    let traversal = FILE_TRAVERSE.0 | FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0;
+    if leaf {
+        traversal | FILE_LIST_DIRECTORY.0 | FILE_READ_EA.0 | READ_CONTROL.0
+    } else {
+        traversal
+    }
+}
+
+fn source_directory_share(leaf: bool) -> u32 {
+    if leaf {
+        FILE_SHARE_READ.0
+    } else {
+        FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0
+    }
 }
 
 impl HeldLocalLocation {
@@ -1941,8 +1999,25 @@ impl HeldLocalLocation {
         // SAFETY: NUL-terminated ordinary DOS drive root, before any file open.
         parts.require_fixed(|_| unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) })?;
         let custody = purpose == LocalLocationPurpose::FixedCustodyFile;
+        let source = purpose == LocalLocationPurpose::FixedSourceDirectory;
         let root_handle = if custody {
             open_held_parent_readonly(&parts.root)?
+        } else if source {
+            let leaf = parts.components.is_empty();
+            let file = OpenOptions::new()
+                .access_mode(source_directory_access(leaf))
+                .share_mode(source_directory_share(leaf))
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(&parts.root)
+                .map_err(|error| match error.raw_os_error() {
+                    Some(32 | 33) => WorkspaceError::Busy,
+                    _ => WorkspaceError::Native {
+                        operation: "CreateFileW(source-drive)",
+                        detail: error.to_string(),
+                    },
+                })?;
+            ensure_directory_handle(&file)?;
+            file
         } else {
             open_held_directory(&parts.root)?
         };
@@ -1953,25 +2028,35 @@ impl HeldLocalLocation {
         let mut spelling = parts.root;
         let mut chain = vec![root_handle];
         for (index, component) in parts.components.iter().enumerate() {
-            let file_leaf = custody && index + 1 == parts.components.len();
+            let leaf = index + 1 == parts.components.len();
+            let file_leaf = custody && leaf;
             let (access, kind) = if file_leaf {
                 (
                     FILE_READ_DATA.0 | FILE_READ_EA.0,
                     FILE_NON_DIRECTORY_CREATE_OPTION,
                 )
+            } else if source {
+                (source_directory_access(leaf), FILE_DIRECTORY_CREATE_OPTION)
             } else {
                 (FILE_LIST_DIRECTORY.0, FILE_DIRECTORY_CREATE_OPTION)
             };
             let share = if custody {
                 FILE_SHARE_READ.0
+            } else if source {
+                source_directory_share(leaf)
             } else {
                 FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0
+            };
+            let access = if source {
+                access
+            } else {
+                access | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0
             };
             let file = open_child_handle(
                 chain.last().ok_or(WorkspaceError::InvalidParent)?,
                 component,
                 None,
-                access | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0,
+                access,
                 share,
                 FILE_OPEN_DISPOSITION,
                 kind | FILE_SYNCHRONOUS_IO_NONALERT_OPTION | FILE_FLAG_OPEN_REPARSE_POINT.0,
@@ -2025,6 +2110,42 @@ impl HeldLocalLocation {
             return Err(WorkspaceError::IdentityRejected);
         }
         Ok(())
+    }
+}
+
+/// The source root itself remains read-only with no write/delete sharing.
+/// Retain all validated ordinary fixed-volume ancestors for the inventory's
+/// lifetime. Duplicate the already-held leaf handle, never reopen its path.
+#[derive(Debug)]
+pub(crate) struct HeldFixedSourceDirectory(HeldLocalLocation);
+
+impl HeldFixedSourceDirectory {
+    pub(crate) fn open(path: &Path) -> Result<Self, WorkspaceError> {
+        HeldLocalLocation::open(
+            FixedLocalPath::parse_source(path)?,
+            LocalLocationPurpose::FixedSourceDirectory,
+        )
+        .map(Self)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0.path
+    }
+
+    pub(crate) fn duplicate_root(&self) -> Result<File, WorkspaceError> {
+        self.0
+            .chain
+            .last()
+            .ok_or(WorkspaceError::InvalidParent)?
+            .try_clone()
+            .map_err(|error| WorkspaceError::Native {
+                operation: "DuplicateHandle(source-root)",
+                detail: error.to_string(),
+            })
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<(), WorkspaceError> {
+        self.0.revalidate()
     }
 }
 /// Create a new regular file under a caller-held ordinary directory. The
@@ -2577,6 +2698,9 @@ fn open_child_handle(
     };
     if status == STATUS_OBJECT_NAME_COLLISION {
         return Err(WorkspaceError::AlreadyExists);
+    }
+    if matches!(status, STATUS_SHARING_VIOLATION | STATUS_FILE_LOCK_CONFLICT) {
+        return Err(WorkspaceError::Busy);
     }
     if status < 0 || handle.is_null() {
         return Err(WorkspaceError::Native {
@@ -3460,6 +3584,47 @@ mod tests {
             remote.require_fixed(|root| {
                 assert_eq!(root, Path::new(r"Z:\"));
                 4 // DRIVE_REMOTE; no SMB mapping or file probe.
+            }),
+            Err(WorkspaceError::InvalidParent)
+        ));
+    }
+
+    #[test]
+    fn fixed_source_location_parses_only_local_dos_before_probe() {
+        for path in [
+            r"\\server\share\source",
+            r"\\?\UNC\server\share\source",
+            r"\\.\C:\source",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\source",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\source",
+            r"C:source",
+            r"C:\before\..\source",
+            r"C:\before\.\source",
+            r"\\?\C:\before\..\source",
+            r"\\?\C:\before\.\source",
+            r"\\?\C:\before\.. \source",
+            r"\\?\C:\before/after\source",
+            r"C:\before\source:stream",
+            r"\\?\C:\before\source:stream",
+            r"C:\before\NUL",
+        ] {
+            assert!(
+                FixedLocalPath::parse_source(Path::new(path)).is_err(),
+                "{path}"
+            );
+        }
+        for path in [r"C:\one\two\", "C:/one/two/", r"\\?\C:\one\two\"] {
+            let parsed = FixedLocalPath::parse_source(Path::new(path)).unwrap();
+            assert_eq!(parsed.root, Path::new(r"C:\"));
+            assert_eq!(parsed.components, ["one", "two"]);
+        }
+        let parsed = FixedLocalPath::parse_source(Path::new(r"\\?\C:\one. \two")).unwrap();
+        assert_eq!(parsed.components, ["one. ", "two"]);
+        let remote = FixedLocalPath::parse_source(Path::new(r"\\?\Z:\folder\source")).unwrap();
+        assert!(matches!(
+            remote.require_fixed(|root| {
+                assert_eq!(root, Path::new(r"Z:\"));
+                4 // DRIVE_REMOTE: reject before any root/child open; no SMB mapping.
             }),
             Err(WorkspaceError::InvalidParent)
         ));
