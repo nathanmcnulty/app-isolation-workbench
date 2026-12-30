@@ -14,6 +14,52 @@ pub struct SignedMsixPayload {
     pub sha256: String,
 }
 
+/// Read-only projection of the exact native V1 plan, used only after the
+/// PowerShell verifier has authenticated the retained record and archive.
+/// Field names/order match the fixed plan contract. Never serialize this
+/// projection to recreate a plan pin or replace retained receipt bytes.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortableMsixV1Plan {
+    pub schema: String,
+    pub source_package: String,
+    pub source_package_sha256: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub architecture: String,
+    pub full_trust: bool,
+    pub executable: String,
+    pub payload: Vec<SignedMsixPayload>,
+    pub manifest_sha256: String,
+    pub logo_sha256: String,
+    pub verification_engine: String,
+    pub verification_engine_sha256: String,
+    pub make_appx_sha256: String,
+    pub output: String,
+}
+
+/// Fields the host matches against the retained Review/Build receipts.
+/// This projection is not signature verification or an alternate verdict.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedMsixProofBinding {
+    pub status: String,
+    pub verified: bool,
+    pub plan_sha256: String,
+    pub unsigned_sha256: String,
+    pub signed_sha256: String,
+    pub content_sha256: String,
+}
+
+/// Additional verified fields consumed only when preparing a worker handoff.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedMsixCertificateProof {
+    pub signer_certificate_sha256: String,
+    pub timestamp_certificate_sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignedMsixLifecycleRequest {
