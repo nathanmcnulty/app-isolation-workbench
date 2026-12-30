@@ -97,13 +97,17 @@ pub fn load(path: &Path) -> Result<ReceiptPair> {
     {
         bail!("Choose the previously saved trusted receipt JSON.");
     }
-    let file = aiw_windows_platform::HeldApplicationFile::open_bounded(path, RECEIPT_LIMIT)
+    let held = aiw_windows_platform::hold_existing_fixed_file(path).context(
+        "Receipt must be an ordinary file on a local fixed drive; redirects are refused",
+    )?;
+    let file = aiw_windows_platform::HeldApplicationFile::open_bounded(held.path(), RECEIPT_LIMIT)
         .context("Cannot open that local receipt file")?;
     let bytes = file.read_bounded(RECEIPT_LIMIT)?;
     let pair: ReceiptPair =
         serde_json::from_slice(&bytes).context("Invalid Workbench receipt pair")?;
     pair.validate()?;
     file.revalidate()?;
+    held.revalidate()?;
     Ok(pair)
 }
 
@@ -133,16 +137,26 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
     if !is_local_dos(&request.unsigned) || !is_local_dos(&request.signed_copy) {
         bail!("Choose the unchanged original unsigned file and a separately signed copy.");
     }
+    let original = aiw_windows_platform::hold_existing_fixed_file(&request.unsigned).context(
+        "Original must be an ordinary file on a local fixed drive; redirects are refused",
+    )?;
+    let signed = aiw_windows_platform::hold_existing_fixed_file(&request.signed_copy).context(
+        "Signed copy must be an ordinary file on a local fixed drive; redirects are refused",
+    )?;
     let input = serde_json::to_vec(&json!({
-        "receipts":request.receipts, "unsigned":request.unsigned, "signedCopy":request.signed_copy,
+        "receipts":request.receipts, "unsigned":original.path(), "signedCopy":signed.path(),
     }))?;
     if input.len() as u64 > RECEIPT_LIMIT + 256 * 1024 {
         bail!("The receipt pair exceeds the supported file size.");
     }
     let result =
         run_fixed_package_program(&fixed_verifier(), input, "Signed-copy verification", || {
+            original.revalidate()?;
+            signed.revalidate()?;
             Ok(())
         })?;
+    original.revalidate()?;
+    signed.revalidate()?;
     let build = &request.receipts.build_receipt;
     if result["status"] != "verified signed candidate"
         || result["verified"] != true
@@ -192,5 +206,25 @@ mod tests {
         let extra = json!({"receipts":restored,"unsigned":r"C:\Fixture\original.msix",
             "signedCopy":r"C:\Fixture\signed.msix", "script":"untrusted"});
         assert!(serde_json::from_value::<SignedCopyRequest>(extra).is_err());
+    }
+
+    #[test]
+    fn held_local_receipt_file_loads_before_any_verification() {
+        let root = std::env::temp_dir().join(format!(
+            "aiw-receipt-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("receipts.json");
+        let original = pair();
+        std::fs::write(&file, original.export_bytes().unwrap()).unwrap();
+        let observed = load(&file);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!(observed.unwrap(), original);
     }
 }

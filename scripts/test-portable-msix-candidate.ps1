@@ -83,7 +83,7 @@ try {
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
-    if ($SignedCopyControl) {
+    if ($SignedCopyControl -and -not $WorkbenchNativeControl) {
         . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
         Test-AiwSignedPortableControl $root $review $receipts[1] $receipts[0].path
     }
@@ -93,14 +93,28 @@ try {
         # an ordinary file; reproduce that layout in this owned scratch root.
         $nativeExe=Join-Path $root 'native-control.exe'
         Copy-Item -LiteralPath $WorkbenchNativeControl -Destination $nativeExe
-        $observed=& $nativeExe $package $pin $nativeTarget
-        if ($LASTEXITCODE) { throw 'Native Workbench control failed.' }
+        $redirectTarget=Join-Path $root 'redirect-target'
+        $redirect=Join-Path $root 'receipt-redirect'
+        $null=New-Item -ItemType Directory -Path $redirectTarget
+        $null=New-Item -ItemType Junction -Path $redirect -Target $redirectTarget
+        try {
+            $observed=& $nativeExe $package $pin $nativeTarget $redirect
+            $nativeExit=$LASTEXITCODE
+        } finally { Remove-Item -LiteralPath $redirect -Force }
+        if ($nativeExit) { throw 'Native Workbench control failed.' }
         $native=$observed | ConvertFrom-Json
         if ($native.contentSha256 -cne $receipts[0].contentSha256 -or
             (Get-FileHash -LiteralPath $nativeTarget).Hash -ine $native.sha256) {
             throw "Native Workbench assembly differs from the independent CLI controls. Native content $($native.contentSha256); CLI content $($receipts[0].contentSha256)."
         }
         Write-Host "Native Workbench assembly: $($native.sha256), content $($native.contentSha256)"
+        if ($SignedCopyControl) {
+            . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
+            $nativePair=Get-Content -LiteralPath (Join-Path $root 'native-receipts.json') -Raw | ConvertFrom-Json
+            Test-AiwSignedPortableControl $root $nativePair.review $nativePair.buildReceipt $receipts[0].path
+            & $nativeExe --verify-untrusted-signed (Join-Path $root 'native-receipts.json') (Join-Path $root 'signed-copy.msix')
+            if ($LASTEXITCODE) { throw 'Native signed-copy trust control failed.' }
+        }
     }
     if ($WorkbenchHandoff) {
         $target=Join-Path $root 'desktop-handoff.msix'

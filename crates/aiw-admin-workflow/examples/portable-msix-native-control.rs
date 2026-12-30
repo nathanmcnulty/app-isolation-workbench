@@ -12,13 +12,53 @@ fn main() -> anyhow::Result<()> {
     use std::{fs, io::Write, path::PathBuf};
 
     let mut args = std::env::args_os().skip(1);
-    let package = PathBuf::from(args.next().context("Replay package required")?);
+    let first = args.next().context("Replay package required")?;
+    if first == "--verify-untrusted-signed" {
+        let receipt_path = PathBuf::from(args.next().context("Owned receipt pair required")?);
+        let signed_copy = PathBuf::from(args.next().context("Owned signed control required")?);
+        let parent = receipt_path.parent().context("Missing scratch parent")?;
+        ensure!(
+            args.next().is_none()
+                && parent.parent() == Some(std::env::temp_dir().as_path())
+                && parent
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with("aiw-portable-msix-test-"))
+                && receipt_path == parent.join("native-receipts.json")
+                && signed_copy == parent.join("signed-copy.msix"),
+            "Use only the locally generated signed control and receipt fixture"
+        );
+        let receipts = load(&receipt_path)?;
+        let unsigned = parent.join("native-workbench.msix");
+        ensure!(
+            receipts.build_receipt["path"].as_str() == unsigned.to_str(),
+            "Different original fixture"
+        );
+        let error = verify(SignedCopyRequest {
+            receipts,
+            unsigned,
+            signed_copy,
+        })
+        .expect_err("Untrusted, untimestamped control must not verify");
+        let message = format!("{error:#}");
+        ensure!(
+            message.contains("Windows did not validate the embedded signature")
+                || message.contains("no trusted timestamp"),
+            "Unexpected native trust refusal: {message}"
+        );
+        eprintln!(
+            "Native signed-copy control reached Windows signature/timestamp policy with real SignTool path: {message}"
+        );
+        return Ok(());
+    }
+    let package = PathBuf::from(first);
     let manifest_sha256 = args
         .next()
         .context("Manifest hash required")?
         .into_string()
         .map_err(|_| anyhow::anyhow!("Invalid digest"))?;
     let output = PathBuf::from(args.next().context("New output required")?);
+    let redirect = args.next().map(PathBuf::from);
     ensure!(args.next().is_none(), "Unexpected arguments");
     let parent = package.parent().context("Missing scratch parent")?;
     ensure!(
@@ -89,6 +129,34 @@ fn main() -> anyhow::Result<()> {
         receipts == restored,
         "Saved pair differs from the actual review and build"
     );
+    if let Some(redirect) = redirect {
+        ensure!(
+            redirect == parent.join("receipt-redirect"),
+            "Unexpected redirect fixture"
+        );
+        let target = parent.join("redirect-target");
+        fs::copy(&saved, target.join("receipts.json"))?;
+        let err = load(&redirect.join("receipts.json"))
+            .expect_err("Ancestor redirect must be refused before receipt open");
+        ensure!(
+            format!("{err:#}").contains("redirects are refused"),
+            "Unexpected redirect refusal: {err:#}"
+        );
+        fs::copy(&request.output, target.join("original.msix"))?;
+        let err = verify(SignedCopyRequest {
+            receipts: restored.clone(),
+            unsigned: redirect.join("original.msix"),
+            signed_copy: request.output.clone(),
+        })
+        .expect_err("Ancestor redirect must be refused before package verification");
+        ensure!(
+            format!("{err:#}").contains("redirects are refused"),
+            "Unexpected redirected original refusal: {err:#}"
+        );
+        eprintln!(
+            "Native preflight refused the local junction for both saved receipts and unsigned package selection."
+        );
+    }
     let moved = parent.join("native-moved-original.msix");
     let copy = parent.join("native-unsigned-copy.msix");
     fs::copy(&request.output, &moved)?;

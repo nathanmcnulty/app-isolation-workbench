@@ -256,6 +256,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).args.approval, "c".repeat(64));
   assert.equal(calls.at(-1).args.request.version, "2.0.0.0");
   assert.equal(element("msixReceipt").hidden, false);
+  assert.match(element("msixStatus").textContent, /unsigned full-trust candidate created/i);
   assert.equal(element("signedMsixInputs").hidden, false);
   assert.equal(element("originalUnsignedMsix").value, "C:\\out\\test.msix");
   assert.equal(element("verifySignedMsix").disabled, true);
@@ -292,7 +293,6 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("signedMsixInputs").hidden, true);
   assert.equal(element("signedMsixProof").hidden, true);
   assert.equal(element("verifySignedMsix").disabled, true);
-  assert.match(element("msixStatus").textContent, /unsigned full-trust candidate created/i);
   await click("buildMsix");
   assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 1);
   element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();

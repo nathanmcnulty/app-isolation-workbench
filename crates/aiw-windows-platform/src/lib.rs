@@ -101,8 +101,9 @@ pub use windows_platform::{
 #[cfg(windows)]
 pub use workspace::{
     AssessmentChannelFile, BoundWorkspaceDirectory, BoundWorkspaceFile, CreatedWorkspaceDirectory,
-    CreatedWorkspaceFile, HeldAssessmentChannelFile, HeldAssessmentChannelOutput, HeldRunWorkspace,
-    WorkspaceAclPolicy, WorkspaceError, create_new_file_relative, held_file_final_path,
+    CreatedWorkspaceFile, HeldAssessmentChannelFile, HeldAssessmentChannelOutput,
+    HeldExistingFixedFile, HeldRunWorkspace, WorkspaceAclPolicy, WorkspaceError,
+    create_new_file_relative, held_file_final_path, hold_existing_fixed_file,
     publish_replay_preparation_receipt, read_replay_preparation_receipt,
 };
 
