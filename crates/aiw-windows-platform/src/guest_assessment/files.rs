@@ -370,6 +370,25 @@ pub(super) fn hold_agent(hash: &str) -> Result<AgentHold> {
     }
     Ok(AgentHold { _mapped: mapped })
 }
+/// Consume only the independently pinned optional input from the fixed,
+/// read-only Tools mapping. The expected reference is never present here.
+pub(super) fn read_operator_input(
+    contract: &aiw_provider_wsb::OperatorArtifactFile,
+) -> Result<Vec<u8>> {
+    if !contract.valid() {
+        return Err("invalid reviewed operator input contract".into());
+    }
+    let mut mapped = MappedFile::open(
+        r"C:\AIW\Tools",
+        aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE,
+        contract.size_bytes,
+        &contract.sha256,
+    )?;
+    let mut bytes = Vec::with_capacity(contract.size_bytes as usize);
+    mapped.copy(&mut bytes)?;
+    mapped.verify()?;
+    Ok(bytes)
+}
 impl MappedFile {
     fn open(root: &str, path: &str, size: u64, hash: &str) -> Result<Self> {
         let path = at(root, path)?;
