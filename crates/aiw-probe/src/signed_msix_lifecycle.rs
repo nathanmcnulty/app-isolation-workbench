@@ -212,7 +212,7 @@ impl SignedMsixLifecycleRequest {
                 operator.validate()?
             }
             _ => {
-                return Err("The signed MSIX test request does not match its declared mode.".into());
+                return Err("Signed MSIX test mode does not match its schema.".into());
             }
         }
         let hashes = [
