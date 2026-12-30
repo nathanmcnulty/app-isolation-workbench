@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe,[switch]$WorkbenchHandoff,[string]$WorkbenchNativeControl)
+param([Parameter(Mandatory)][string]$Aiw,[Parameter(Mandatory)][string]$ControlExe,[switch]$WorkbenchHandoff,[string]$WorkbenchNativeControl,[switch]$SignedCopyControl)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'powershell-runtime.ps1')
@@ -52,6 +52,10 @@ try {
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
+    if ($SignedCopyControl) {
+        . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
+        Test-AiwSignedPortableControl $root $review $receipts[1] $receipts[0].path
+    }
     if ($WorkbenchNativeControl) {
         $nativeTarget=Join-Path $root 'native-workbench.msix'
         # Cargo may hard-link its example executable. The desktop contract uses
