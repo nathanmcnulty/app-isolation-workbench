@@ -15,7 +15,9 @@ pub fn save(receipts: &ReceiptPair, destination: &Path) -> Result<(), String> {
     let bytes = receipts
         .export_bytes()
         .map_err(|error| format!("{error:#}"))?;
-    let source = receipts.source_package().map_err(|error| format!("{error:#}"))?;
+    let source = receipts
+        .source_package()
+        .map_err(|error| format!("{error:#}"))?;
     let parent = destination.parent().ok_or("Export parent unavailable")?;
     // The actual Workbench review records a canonical local DOS path.
     // Also reject the same lexical source spelling (e.g. a retained CLI
