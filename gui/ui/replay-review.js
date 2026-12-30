@@ -135,14 +135,17 @@
     clearMsixCommand();
     clearMsixPlan();
   }
-  function setMsixReview(review) {
+  function setMsixReview(review, openMsix = false) {
     clearMsixCommand();
     msixReview = null;
     clearMsixPlan();
     $("msixBridge").open = false;
     $("msixBridge").classList.toggle("hidden", true);
     for (const field of ["name", "publisher", "output"]) msixInputs[field].value = "";
-    msixInputs.packageMode.value = "FullTrust";
+    // A Results packaging handoff suggests the mode from the independently
+    // verified new replay, never from the locator. It is still editable and
+    // requires the native package-plan review and explicit Build.
+    msixInputs.packageMode.value = openMsix && review?.mode === "classicAppContainer" ? "AppContainer" : "FullTrust";
     msixInputs.version.value = "1.0.0.0";
     const paths = review ? window.AiwPortableMsix.choices(review.steps) : [];
     msixInputs.executable.replaceChildren(...paths.map(path => {
@@ -153,6 +156,7 @@
     if (paths.length) {
       msixReview = review;
       $("msixBridge").classList.toggle("hidden", false);
+      $("msixBridge").open = openMsix;
     }
   }
 
@@ -276,7 +280,7 @@
     selectionChanged();
     $("workflowView").click();
     reviewButton.focus();
-    return reviewButton.click();
+    return verifySelection(locator.type === "portable" && locator.openMsix === true);
   };
 
   chooseCandidate.addEventListener("click", () => choose(candidate, "workspace", () => {
@@ -531,7 +535,7 @@
     }
   });
 
-  reviewButton.addEventListener("click", () => {
+  function verifySelection(openMsix = false) {
     if (reviewButton.disabled) return;
     return withBusy(async () => {
       clearReview("Verifying the selected packages…");
@@ -562,7 +566,10 @@
         throw new Error("The portable package does not match the expected manifest SHA-256. Review the original export.");
       }
       reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256 };
-      setMsixReview({ ...reviewedCandidate, steps: review.steps });
+      if (openMsix && !["ordinary", "classicAppContainer"].includes(review.mode)) {
+        throw new Error("The verified replay has no supported packaging mode.");
+      }
+      setMsixReview({ ...reviewedCandidate, steps: review.steps, mode: review.mode }, openMsix);
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;
       $("replayReviewMode").textContent = clean("Requested mode: " + mode + " · Scenario: " + review.scenarioId);
       if (response.changes) {
@@ -575,7 +582,8 @@
       status.textContent = baseline.value ? "Both packages verified." : "Candidate package verified.";
       result.classList.toggle("hidden", false);
     });
-  });
+  }
+  reviewButton.addEventListener("click", () => verifySelection());
   if (!invoke) status.textContent = "Open the Workbench desktop app to verify a package.";
   updateControls();
 }());
