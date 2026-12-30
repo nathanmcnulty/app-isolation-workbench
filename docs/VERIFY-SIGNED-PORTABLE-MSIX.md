@@ -2,9 +2,13 @@
 
 Keep the unsigned candidate and the Review and Build receipts from [portable MSIX assembly](PORTABLE-MSIX-CANDIDATE.md). If you need a signed Windows package, sign **a copy** using your organization's code-signing process. Install the Windows SDK x64 signing tools on the verification machine; they need not be the original builder's SDK. This verifier never requests a signing identity or changes a certificate store. It does not sign, install, launch or publish anything.
 
-In the trusted x64 PowerShell session where you saved the assembly results:
+This first version consumes **CLI-captured** assembly receipts. Workbench does not yet provide both receipts for this command. In the trusted x64 PowerShell session used for [CLI assembly](PORTABLE-MSIX-CANDIDATE.md):
 
 ```powershell
+$review = .\scripts\New-AiwPortableMsix.ps1 @candidate
+# Review the displayed plan before approving it.
+$built = .\scripts\New-AiwPortableMsix.ps1 @candidate -ApprovePlanSha256 $review.planSha256
+# Have your signing process sign a copy of $built.path, not the original.
 $verified = .\scripts\Test-AiwSignedPortableMsix.ps1 -Review $review -BuildReceipt $built -SignedCopy C:\Packages\Signed\Editor.msix
 $verified | Format-List
 ```

@@ -46,13 +46,35 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
         } finally { $cert.Dispose() }
     } finally { $key.Dispose() }
     . (Join-Path $PSScriptRoot 'signed-portable-msix-verification.ps1')
+    . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+    # Exercise the documented CLI JSON receipt roundtrip AND reordered native JSON,
+    # including payload records. Keys are unordered, but array order still matters.
+    $savedReview=$Review | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    $savedBuild=$Receipt | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    if ((Get-AiwReviewedMsixPlanDigest $savedReview.plan) -cne $savedBuild.planSha256) { throw 'Retained JSON receipts changed the plan pin.' }
+    $sorted=[ordered]@{}
+    foreach ($k in ($savedReview.plan.PSObject.Properties.Name | Sort-Object)) {
+        if ($k -ceq 'payload') {
+            $sorted[$k]=@(foreach ($item in $savedReview.plan.payload) {
+                $record=[ordered]@{}
+                foreach ($name in ($item.PSObject.Properties.Name | Sort-Object)) { $record[$name]=$item.$name }
+                $record
+            })
+        } else { $sorted[$k]=$savedReview.plan.$k }
+    }
+    if ((Get-AiwReviewedMsixPlanDigest $sorted) -cne $savedBuild.planSha256) { throw 'Reordering JSON keys changed the approved plan pin.' }
+    $sorted.extra='unknown'
+    Expect-Refusal { Get-AiwReviewedMsixPlanDigest $sorted } 'Unexpected or missing'
+    $sorted.Remove('extra')
+    $sorted.fullTrust='true'
+    Expect-Refusal { Get-AiwReviewedMsixPlanDigest $sorted } 'Invalid Boolean'
     $a=[IO.File]::OpenRead($Receipt.path); $b=[IO.File]::OpenRead($signed)
     try { Assert-AiwSignedCopyMembers $a $b } finally { $b.Dispose(); $a.Dispose() }
     $sig=Get-AuthenticodeSignature -LiteralPath $signed
     if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -cne $Review.plan.publisher -or $sig.TimeStamperCertificate) {
         throw 'Unexpected native development signature evidence.'
     }
-    Expect-Refusal { & $entry $Review $Receipt $signed } 'Windows did not validate|no trusted timestamp'
+    Expect-Refusal { & $entry $savedReview $savedBuild $signed } 'Windows did not validate|no trusted timestamp'
     Expect-Refusal { Assert-AiwMsixSigningPolicy $sig 'CN=Not the signing identity' } 'complete reviewed manifest Publisher'
     Expect-Refusal { & $entry $Review $Receipt $signed -Unsigned $AlternateUnsigned } 'Unsigned file differs'
     $changed=$Receipt | ConvertTo-Json -Depth 12 | ConvertFrom-Json
@@ -73,9 +95,15 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
     # Content type XML can change formatting when signed, not application semantics.
     foreach ($kind in 'changed-mime','new-member') {
         $malformed=Join-Path $Root ($kind+'.msix')
-        Copy-Item -LiteralPath $signed -Destination $malformed
-        $z=[IO.Compression.ZipFile]::Open($malformed,'Update')
+        # Copy and mutate on the same handle. SDK/antivirus can briefly hold a new
+        # path for inspection between Copy-Item and an exclusive ZipFile.Open.
+        $out=[IO.File]::Open($malformed,'CreateNew','ReadWrite','Read')
         try {
+            $inputStream=[IO.File]::OpenRead($signed)
+            try { $inputStream.CopyTo($out) } finally { $inputStream.Dispose() }
+            $out.Position=0
+            $z=[IO.Compression.ZipArchive]::new($out,'Update',$true)
+            try {
             if ($kind -ceq 'new-member') {
                 $w=$z.CreateEntry('extra.txt').Open(); $w.Dispose()
             } else {
@@ -87,7 +115,8 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
                 $w=[IO.StreamWriter]::new($z.CreateEntry('[Content_Types].xml').Open())
                 try { $w.Write($xmlText.Replace('application/vnd.ms-appx.manifest+xml','text/plain')) } finally { $w.Dispose() }
             }
-        } finally { $z.Dispose() }
+            } finally { $z.Dispose() }
+        } finally { $out.Dispose() }
         Expect-Refusal { & $entry $Review $Receipt $malformed } 'changed an approved content type|Unexpected or duplicate'
     }
     # Exercise policy edge cases independently of this intentionally untrusted native control.

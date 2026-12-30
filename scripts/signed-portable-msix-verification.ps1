@@ -146,6 +146,38 @@ function Get-AiwMsixSignToolEvidence([string]$Package) {
     } finally { $held.Dispose() }
 }
 
+# V1 plan pins use the builder's declared field order, not JSON object order.
+function ConvertTo-AiwOrderedMsixRecord($Record,[Collections.IDictionary]$Schema) {
+    $keys=if ($Record -is [Collections.IDictionary]) { @($Record.Keys) } else { @($Record.PSObject.Properties.Name) }
+    if (@($keys).Count -ne $Schema.Count) { throw 'Unexpected or missing V1 plan fields.' }
+    $ordered=[ordered]@{}
+    foreach ($k in $Schema.Keys) {
+        if ($keys -cnotcontains $k) { throw 'Unexpected or missing V1 plan fields.' }
+        $v=$Record.$k
+        switch ($Schema[$k]) {
+            'string' { if ($v -isnot [string]) { throw 'Invalid string field in V1 plan.' } }
+            'int'    { if (($v -isnot [int] -and $v -isnot [long]) -or $v -lt 0) { throw 'Invalid size field in V1 plan.' } }
+            'bool'   { if ($v -isnot [bool]) { throw 'Invalid Boolean field in V1 plan.' } }
+            'files'  {
+                if ($v -isnot [array]) { throw 'Invalid payload in V1 plan.' }
+                $fileSchema=[ordered]@{source='string';destination='string';size='int';sha256='string'}
+                $v=@(foreach ($file in $v) { ConvertTo-AiwOrderedMsixRecord $file $fileSchema })
+            }
+        }
+        $ordered[$k]=$v
+    }
+    return $ordered
+}
+
+function Get-AiwReviewedMsixPlanDigest($Plan) {
+    $schema=[ordered]@{schema='string';sourcePackage='string';sourcePackageSha256='string';name='string'
+        publisher='string';version='string';architecture='string';fullTrust='bool';executable='string'
+        payload='files';manifestSha256='string';logoSha256='string';verificationEngine='string'
+        verificationEngineSha256='string';makeAppxSha256='string';output='string'}
+    $ordered=ConvertTo-AiwOrderedMsixRecord $Plan $schema
+    Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes(($ordered | ConvertTo-Json -Depth 8 -Compress)))
+}
+
 function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$SignedCopy) {
     if ($Review.status -cne 'review' -or $BuildReceipt.status -cne 'pre-sign candidate' -or
         $BuildReceipt.signed -isnot [bool] -or $BuildReceipt.signed -or
@@ -154,7 +186,7 @@ function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$Sig
         $BuildReceipt.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $BuildReceipt.contentSha256 -cnotmatch '\A[a-f0-9]{64}\z') {
         throw 'Use the matching trusted Review and pre-sign Build receipts.'
     }
-    $planPin=Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes(($Review.plan | ConvertTo-Json -Depth 8 -Compress)))
+    $planPin=Get-AiwReviewedMsixPlanDigest $Review.plan
     if ($planPin -cne $Review.planSha256) { throw 'Review plan no longer matches its trusted digest.' }
     $u=Get-AiwSignedCopyPath $Unsigned
     $s=Get-AiwSignedCopyPath $SignedCopy
