@@ -19,7 +19,8 @@ test("MSIX handoff keeps paths literal and will not select an argument-only or u
     output:"C:\\out\\example.msix",executable:"bin/a.exe",name:"Example.Tool",publisher:"CN=Developer",version:"1.0.0.0"};
   assert.deepEqual(msix.choices(review.steps), ["bin/a.exe"]);
   assert.equal(requestData(msix.command(review, input)).parameters.Package, review.path);
-  for (const overrides of [{executable:"arg.exe"}, {checkout:review.path}, {checkout:review.path + "\\nested"},
+  assert.equal(requestData(msix.command(review, {...input, packageMode:"AppContainer"})).parameters.PackageMode, "AppContainer");
+  for (const overrides of [{packageMode:"Other"},{executable:"arg.exe"}, {checkout:review.path}, {checkout:review.path + "\\nested"},
     {cli:review.path + "\\aiw.exe"}, {output:review.path + "\\output.msix"}, {checkout:"..\\checkout"},
     {cli:"C:\\evil\r\n'@\\aiw.exe"}, {publisher:"CN=Good\n"}, {version:"1.2.3.65536"}]) {
     assert.throws(() => msix.command(review, {...input, ...overrides}));
@@ -165,7 +166,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   };
   const calls = [];
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
-  let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false;
+  let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false, wrongMode = false;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
@@ -176,7 +177,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
         return new Promise((resolve) => { finishPreparation = resolve; });
       }
       if (name === "review_portable_msix") return {status:"review",planSha256:"c".repeat(64),makeAppxVersion:"10.0.28000.3231",
-        plan:{...args.request,payload:[{}],fullTrust:true}};
+        plan:{...args.request,payload:[{}],fullTrust:wrongMode || args.request.packageMode === "FullTrust"}};
       if (name === "build_portable_msix") return {status:"pre-sign candidate",planSha256:args.approval,signed:false,sha256:"d".repeat(64),contentSha256:"e".repeat(64),path:args.request.output};
       if (name === "save_portable_msix_receipts") {savedPair = JSON.parse(JSON.stringify(args.receipts)); return "C:\\trusted\\receipt.json";}
       if (name === "load_portable_msix_receipts") {
@@ -236,6 +237,8 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).name, "review_portable_msix");
   const nativeRequest = JSON.parse(JSON.stringify(calls.at(-1).args.request));
   assert.equal(nativeRequest.manifestSha256, review.packageManifestSha256);
+  assert.equal(request.parameters.PackageMode, "FullTrust");
+  assert.equal(nativeRequest.packageMode, "FullTrust");
   assert.equal(nativeRequest.executable, "bin/tool.exe");
   assert.equal(nativeRequest.checkout, undefined);
   assert.equal(nativeRequest.cli, undefined);
@@ -247,6 +250,15 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   await click("buildMsix");
   assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 0);
   await click("reviewMsix");
+  element("msixPackageMode").value = "AppContainer"; element("msixPackageMode").handlers.change();
+  assert.equal(element("buildMsix").disabled, true);
+  await click("reviewMsix");
+  assert.match(element("msixPlanSummary").textContent, /AppContainer requested; no capabilities/);
+  wrongMode = true;
+  await click("reviewMsix");
+  assert.match(element("msixStatus").textContent, /mode does not match/);
+  assert.equal(element("buildMsix").disabled, true);
+  wrongMode = false;
   element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();
   await click("buildMsix");
   assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 0);
@@ -256,7 +268,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(calls.at(-1).args.approval, "c".repeat(64));
   assert.equal(calls.at(-1).args.request.version, "2.0.0.0");
   assert.equal(element("msixReceipt").hidden, false);
-  assert.match(element("msixStatus").textContent, /unsigned full-trust candidate created/i);
+  assert.match(element("msixStatus").textContent, /Unsigned AppContainer candidate created/);
   assert.equal(element("signedMsixInputs").hidden, false);
   assert.equal(element("originalUnsignedMsix").value, "C:\\out\\test.msix");
   assert.equal(element("verifySignedMsix").disabled, true);
@@ -295,6 +307,15 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("verifySignedMsix").disabled, true);
   await click("buildMsix");
   assert.equal(calls.filter(c => c.name === "build_portable_msix").length, 1);
+  element("msixPackageMode").value = "AppContainer"; element("msixPackageMode").handlers.change();
+  assert.equal(element("buildMsix").disabled, true);
+  await click("reviewMsix");
+  assert.match(element("msixPlanSummary").textContent, /AppContainer requested; no capabilities/);
+  wrongMode = true;
+  await click("reviewMsix");
+  assert.match(element("msixStatus").textContent, /mode does not match/);
+  assert.equal(element("buildMsix").disabled, true);
+  wrongMode = false;
   element("msixVersion").value = "2.0.0.0"; element("msixVersion").handlers.input();
   assert.equal(element("msixCommand").value, "");
   assert.equal(element("generateReplayCommand").hidden, true);

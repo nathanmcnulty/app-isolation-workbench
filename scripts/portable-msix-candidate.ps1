@@ -14,6 +14,7 @@ function Invoke-AiwPortableMsixCandidate {
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]{2,49}$')][string]$Name,
     [Parameter(Mandatory)][ValidatePattern('^CN=[A-Za-z0-9][A-Za-z0-9 .-]{0,62}(, ?(?:O|OU|L|S|ST|C)=[A-Za-z0-9][A-Za-z0-9 .-]{0,62})*$')][string]$Publisher,
     [Parameter(Mandatory)][version]$Version,
+    [ValidateSet('FullTrust','AppContainer')][string]$PackageMode='FullTrust',
     [Parameter(Mandatory)][string]$Output,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovePlanSha256
     )
@@ -46,14 +47,15 @@ function Invoke-AiwPortableMsixCandidate {
     if (@($launches | Where-Object { $_.arguments.Count -eq 0 }).Count -eq 0 -or @($files | Where-Object source -ceq $Executable).Count -ne 1 -or
         -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose an exact executable launched without arguments by the reviewed replay project.' }
     Assert-AiwMsixX64 (Join-Path (Join-Path $root 'payload') $Executable)
-    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable
+    $fullTrust = $PackageMode -ieq 'FullTrust'
+    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust
     # Preserve the original Windows manifest bytes whether the shared function
     # came from a CRLF checkout or LF embedded native transport.
     $manifest = $manifest.Replace([string][char]13+[char]10,[string][char]10).Replace([string][char]10,[string][char]13+[char]10)
     $utf8 = [Text.UTF8Encoding]::new($false)
     $manifestBytes = $utf8.GetBytes($manifest)
     $plan = [ordered]@{schema='aiw.dev/portable-msix-candidate/v1'; sourcePackage=$root; sourcePackageSha256=$PackageSha256; name=$Name;
-        publisher=$Publisher; version=$Version.ToString(); architecture='x64'; fullTrust=$true; executable=$Executable;
+        publisher=$Publisher; version=$Version.ToString(); architecture='x64'; fullTrust=$fullTrust; executable=$Executable;
         payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
         verificationEngine=$VerificationEngine; verificationEngineSha256=$VerificationEngineSha256; makeAppxSha256=$kitPin; output=$out}
     $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))

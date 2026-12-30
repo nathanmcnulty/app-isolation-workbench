@@ -83,6 +83,22 @@ try {
         $result
     }
     if ($receipts[0].contentSha256 -cne $receipts[1].contentSha256) { throw 'Two fresh builds have different logical contents.' }
+    if ($review.plan.fullTrust -ne $true -or $review.plan.manifestSha256 -cne '4fdc2802c923e71c5e2c2502ce35106154b18f1d72cfc48e27acd5b3912994a1') {
+        throw 'Default must preserve the original V1 full-trust manifest bytes.'
+    }
+    $modeArgs=@{} + $argsForCandidate
+    $modeArgs.Output=Join-Path $root 'restricted.msix'
+    $desktop=& $entry @modeArgs
+    $explicit=& $entry @modeArgs -PackageMode FullTrust
+    if ($desktop.planSha256 -cne $explicit.planSha256) { throw 'Explicit and default desktop plans differ.' }
+    $restricted=& $entry @modeArgs -PackageMode AppContainer
+    if ($restricted.plan.fullTrust -ne $false -or $restricted.plan.Count -ne 16 -or $restricted.planSha256 -ceq $desktop.planSha256) { throw 'Wrong restricted plan.' }
+    Expect-Refusal { & $entry @modeArgs -PackageMode AppContainer -ApprovePlanSha256 $desktop.planSha256 } 'approval'
+    if (Test-Path -LiteralPath $modeArgs.Output) { throw 'Wrong-mode approval created output.' }
+    $isolated=& $entry @modeArgs -PackageMode AppContainer -ApprovePlanSha256 $restricted.planSha256
+    if ($isolated.contentSha256 -ceq $receipts[0].contentSha256 -or $isolated.payloadFiles -ne 2 -or $isolated.signed) { throw 'Wrong restricted package result.' }
+    . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
+    Test-AiwPortableMsixMode $isolated.path $restricted.plan
     if ($SignedCopyControl -and -not $WorkbenchNativeControl) {
         . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
         Test-AiwSignedPortableControl $root $review $receipts[1] $receipts[0].path
@@ -107,6 +123,9 @@ try {
             (Get-FileHash -LiteralPath $nativeTarget).Hash -ine $native.sha256) {
             throw "Native Workbench assembly differs from the independent CLI controls. Native content $($native.contentSha256); CLI content $($receipts[0].contentSha256)."
         }
+        $nativeRestricted=Get-Content -LiteralPath (Join-Path $root 'native-restricted.json') -Raw | ConvertFrom-Json
+        if ($nativeRestricted.review.plan.fullTrust -ne $false -or $nativeRestricted.buildReceipt.contentSha256 -cne $isolated.contentSha256 -or
+            (Get-FileHash -LiteralPath $nativeRestricted.buildReceipt.path).Hash -ine $nativeRestricted.buildReceipt.sha256) { throw 'Native restricted candidate differs from CLI.' }
         Write-Host "Native Workbench assembly: $($native.sha256), content $($native.contentSha256)"
         if ($SignedCopyControl) {
             . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
@@ -135,7 +154,6 @@ try {
         }
         Write-Host "Workbench handoff: cancel kept output absent; BUILD produced $($assembled.sha256), content $($assembled.contentSha256)"
     }
-    . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
     $opcPin=Test-AiwPortableMsixOpc $root $receipts[1].path $review.plan
     $argsForCandidate.Output=Join-Path $root 'refused.msix'
     $argsForCandidate.Executable='missing.exe'
@@ -145,7 +163,7 @@ try {
     [IO.File]::AppendAllText((Join-Path $package 'payload/data.txt'),'drift')
     Expect-Refusal { & $entry @argsForCandidate -ApprovePlanSha256 $review.planSha256 } 'verification failed'
     if (Test-Path -LiteralPath $argsForCandidate.Output) { throw 'Refusal published an output.' }
-    [pscustomobject]@{archiveHashes=@($receipts.sha256); contentSha256=$receipts[0].contentSha256; opcControlContentSha256=$opcPin; assemblyCount=2; sdkVersion=$expectedSdk.version; sdkSha256=$expectedSdk.sha256; installed=$false}
+    [pscustomobject]@{archiveHashes=@($receipts.sha256); contentSha256=$receipts[0].contentSha256; opcControlContentSha256=$opcPin; restrictedContentSha256=$isolated.contentSha256; assemblyCount=3; sdkVersion=$expectedSdk.version; sdkSha256=$expectedSdk.sha256; installed=$false}
 } finally {
     if ([IO.Path]::GetDirectoryName($root).TrimEnd('\') -ceq [IO.Path]::GetTempPath().TrimEnd('\') -and
         [IO.Path]::GetFileName($root) -cmatch '^aiw-portable-msix-test-[a-f0-9]{32}$') {
