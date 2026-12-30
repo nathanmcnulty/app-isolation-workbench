@@ -562,8 +562,8 @@ impl InstalledExeOperatorContract {
         let command_line = aiw_windows_command_line::join_arguments(
             std::iter::once(path.as_str()).chain(self.arguments.iter().map(String::as_str)),
         );
-        command_line.encode_utf16().count() + 1
-            <= aiw_windows_command_line::MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS
+        command_line.encode_utf16().count()
+            < aiw_windows_command_line::MAX_CREATE_PROCESS_WITH_LOGON_COMMAND_LINE_UNITS
     }
 }
 
