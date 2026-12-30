@@ -234,8 +234,15 @@ fn basic_check(
     mode: AssessmentMode,
 ) -> Result<(Project, AssessmentSettings)> {
     let project = project_for_entry(kind, manifest, entry, mode, ApplicationArchitecture::X64)?;
+    let settings = basic_settings(&project);
+    assessment::compile_assessment(&project, &settings, manifest)
+        .map_err(|e| anyhow!("Cannot author this check: {e:?}"))?;
+    Ok((project, settings))
+}
+
+fn basic_settings(project: &Project) -> AssessmentSettings {
     let candidate_id = project.candidates[0].id.clone();
-    let settings = AssessmentSettings {
+    AssessmentSettings {
         schema_version: assessment::ASSESSMENT_SETTINGS_SCHEMA.into(),
         scenario_id: "basic".into(),
         candidate_id,
@@ -252,10 +259,7 @@ fn basic_check(
         stdout_max_bytes: 65536,
         stderr_max_bytes: 65536,
         file_max_bytes: 65536,
-    };
-    assessment::compile_assessment(&project, &settings, manifest)
-        .map_err(|e| anyhow!("Cannot author this check: {e:?}"))?;
-    Ok((project, settings))
+    }
 }
 
 /// Use the existing portable replay format as a new packaging input. Only
@@ -267,12 +271,30 @@ pub fn export_operator_packaging_source(
     parent: &Path,
     leaf: &str,
 ) -> Result<(PathBuf, String)> {
-    let (mut project, settings) = basic_check(
-        PortableKind::Folder,
-        &retained.manifest,
-        &retained.executable,
-        retained.mode,
-    )?;
+    let x86 = retained.architecture == ApplicationArchitecture::X86;
+    let (mut project, settings) = if x86 {
+        let mut project = project_for_entry(
+            PortableKind::Folder,
+            &retained.manifest,
+            &retained.executable,
+            retained.mode,
+            ApplicationArchitecture::X86,
+        )?;
+        // Packaging-only entry projection, not a fabricated unattended check.
+        project.scenarios[0].steps.pop();
+        let mut settings = basic_settings(&project);
+        settings.assertions.clear();
+        (project, settings)
+    } else if retained.architecture == ApplicationArchitecture::X64 {
+        basic_check(
+            PortableKind::Folder,
+            &retained.manifest,
+            &retained.executable,
+            retained.mode,
+        )?
+    } else {
+        bail!("Unsupported measured packaging source architecture.");
+    };
     project.metadata.name = "portable-msix-source".into();
     project.metadata.display_name = format!("Packaging source: {}", retained.executable);
     project.metadata.labels.extend([
@@ -291,6 +313,20 @@ pub fn export_operator_packaging_source(
             .metadata
             .labels
             .insert("aiw.sourceReceiptSha256".into(), pin);
+    }
+    if x86 {
+        project.scenarios[0].description =
+            "Reviewed x86 no-argument packaging entry only; no unattended replay or runtime claim."
+                .into();
+        return crate::application_package::export_x86_packaging_source(
+            &project,
+            &settings,
+            &retained.source,
+            retained.standalone_exe,
+            &retained.manifest.manifest_sha256,
+            parent,
+            leaf,
+        );
     }
     project.scenarios[0].description =
         "New no-argument basic check for packaging; not executed by the source assessment.".into();
@@ -333,7 +369,7 @@ pub fn author_basic_check(
     }
     if architectures.get(entry) == Some(&ApplicationArchitecture::X86) {
         bail!(
-            "Use it myself is the supported assessment for a measured x86 portable executable; unattended/basic checks and packaging remain x64 only."
+            "Use it myself is the supported assessment for a measured x86 portable executable; unattended/basic checks remain x64 only; unsigned packaging is a separate Results action."
         );
     }
     basic_check(kind, &manifest, entry, mode)

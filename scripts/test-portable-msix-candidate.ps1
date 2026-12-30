@@ -18,6 +18,8 @@ try {
     . (Join-Path $PSScriptRoot 'portable-msix-manifest.ps1')
     . (Join-Path $PSScriptRoot 'machine-sdk.ps1')
     . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+    . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
+    Test-AiwPortableMsixArchitectures $root $ControlExe
     $wrongSdk=Join-Path $root 'sdk-fixture'
     Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'Pinned MakeAppx is missing'
     $wrongOld=Join-Path $wrongSdk 'bin\10.0.26100.0\x64\makeappx.exe'

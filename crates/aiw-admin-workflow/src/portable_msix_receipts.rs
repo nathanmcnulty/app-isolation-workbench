@@ -176,6 +176,11 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
 
 fn verify_bound(request: &SignedCopyRequest) -> Result<VerifiedSignedReceipt> {
     let binding = request.receipts.binding()?;
+    if request.receipts.review["plan"]["architecture"] == "x86" {
+        bail!(
+            "Signed copy verification and package runtime testing currently support x64 only; x86 is unsigned packaging only."
+        );
+    }
     if !is_local_dos(&request.unsigned) || !is_local_dos(&request.signed_copy) {
         bail!("Choose the unchanged original unsigned file and a separately signed copy.");
     }
@@ -305,6 +310,22 @@ mod tests {
         let extra = json!({"receipts":restored,"unsigned":r"C:\Fixture\original.msix",
             "signedCopy":r"C:\Fixture\signed.msix", "script":"untrusted"});
         assert!(serde_json::from_value::<SignedCopyRequest>(extra).is_err());
+    }
+
+    #[test]
+    fn x86_unsigned_receipts_roundtrip_but_signed_verification_refuses_before_opening() {
+        let mut original = pair();
+        original.review["plan"]["architecture"] = json!("x86");
+        let bytes = original.export_bytes().unwrap();
+        let restored: ReceiptPair = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(original, restored);
+        let request = SignedCopyRequest {
+            receipts: restored,
+            unsigned: PathBuf::from(r"C:\Fixture\not-needed.msix"),
+            signed_copy: PathBuf::from(r"C:\Fixture\not-needed-signed.msix"),
+        };
+        let error = verify(request).unwrap_err();
+        assert!(error.to_string().contains("unsigned packaging only"));
     }
 
     #[test]

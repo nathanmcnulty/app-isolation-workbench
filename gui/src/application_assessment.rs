@@ -445,7 +445,7 @@ fn render_operator_result(
             "Actual x86-on-x64 WOW64 root evidence was not verified."
         };
         format!(
-            "{summary} Reviewed architecture: x86. {fact} Interactive assessment only; x86 unattended/basic assessment, capture and packaging are not supported."
+            "{summary} Reviewed architecture: x86. {fact} Unsigned packaging-only source export is available from retained Results; x86 unattended/basic assessment, installer capture, signing and package runtime testing are not supported."
         )
     } else {
         summary
@@ -2834,6 +2834,13 @@ mod tests {
         );
         assert_eq!(verified.package.compiled.mode, historical.requested_mode);
         assert!(verified.inputs.is_empty());
+        let x86 = historical.requested_architecture
+            == aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86;
+        assert_eq!(verified.package.is_packaging_only(), x86);
+        if x86 {
+            assert!(verified.package.compiled.settings.assertions.is_empty());
+            assert!(verified.package.compiled.validate().is_err());
+        }
         assert_eq!(
             verified.package.project.metadata.labels["aiw.sourceRunId"],
             fixture.run_id
@@ -2872,12 +2879,18 @@ mod tests {
         let reviewed = review(request.clone()).unwrap();
         assert_eq!(reviewed["status"], "review");
         assert_eq!(reviewed["plan"]["fullTrust"], !restricted);
+        assert_eq!(
+            reviewed["plan"]["architecture"],
+            if x86 { "x86" } else { "x64" }
+        );
         assert!(!request.output.exists());
         let approval = reviewed["planSha256"].as_str().unwrap();
         let built = build(request, approval.to_owned()).unwrap();
         assert_eq!(built["status"], "pre-sign candidate");
         assert_eq!(built["planSha256"], approval);
         assert_eq!(built["signed"], false);
+        assert_eq!(built["installationTested"], false);
+        assert_eq!(built["isolationTested"], false);
         let (_, after) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)
             .unwrap()
             .unwrap();
@@ -3002,15 +3015,8 @@ mod tests {
                 );
                 assert_eq!(root["token"]["isElevated"], false);
                 assert!(result.summary.contains("WOW64"));
-                let error = export_operator_packaging_source(
-                    Path::new(&result.workspace),
-                    &result.run_id,
-                    &fixture.evidence_parent,
-                    "x86-not-exported",
-                )
-                .expect_err("x86 packaging must remain unsupported");
-                assert!(error.to_string().contains("x86"));
-                assert!(!fixture.evidence_parent.join("x86-not-exported").exists());
+                // Unsigned packaging is independently qualified from a retained
+                // result; do not repeat provider runs just to build a package.
             }
         }
         if let Some(expected) = &fixture.expected_sampled_workers {

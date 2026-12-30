@@ -27,7 +27,7 @@ function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publish
  }
  if(!$modeOk -or $identity.Count -ne 1 -or $identity[0].GetAttribute('Name') -cne $Name -or
     $identity[0].GetAttribute('Publisher') -cne $Publisher -or $identity[0].GetAttribute('Version') -cne $Version -or
-    $Architecture -cne 'x64' -or $identity[0].GetAttribute('ProcessorArchitecture') -cne $Architecture -or
+    $Architecture -cnotin @('x64','x86') -or $identity[0].GetAttribute('ProcessorArchitecture') -cne $Architecture -or
     $apps[0].GetAttribute('Id') -cne 'App' -or $apps[0].GetAttribute('Executable') -cne ('App\'+$Executable.Replace('/','\'))){
   throw 'Manifest differs from administrator intent (identity or requested runtime).'
  }
