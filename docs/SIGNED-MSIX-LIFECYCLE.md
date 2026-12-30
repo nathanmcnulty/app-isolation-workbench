@@ -3,7 +3,9 @@
 The [portable candidate](PORTABLE-MSIX-CANDIDATE.md) may request full-trust
 MSIX delivery or restricted AppContainer execution. Signing and manifest
 intent alone do not measure runtime or prove broader isolation. A verified
-signed copy has not thereby passed installation or activation.
+signed copy has not thereby passed installation or activation. This lifecycle
+worker supports x64 packages only. A signed x86 copy can be verified using
+the same verifier, but cannot yet enter this runtime workflow.
 
 Use a **separate disposable Windows test PC** with your trusted current
 AIW worker and an ordinary signed-in, unelevated interactive user. Workbench

@@ -177,7 +177,7 @@ function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$Sig
     }
     $planPin=Get-AiwReviewedMsixPlanDigest $Review.plan
     if ($planPin -cne $Review.planSha256) { throw 'Review plan no longer matches its trusted digest.' }
-    if ($Review.plan.architecture -cne 'x64') { throw 'Signed copy verification and package runtime testing currently support x64 only; x86 is unsigned packaging only.' }
+    if ($Review.plan.architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed package architecture.' }
     $u=Get-AiwSignedCopyPath $Unsigned
     $s=Get-AiwSignedCopyPath $SignedCopy
     if ($u -ieq $s) { throw 'Keep the original unsigned package and select a separately signed copy.' }
