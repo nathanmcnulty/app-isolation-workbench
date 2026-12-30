@@ -14,6 +14,10 @@ pub struct WsbPortableOperatorSessionReport {
     pub project_revision_sha256: String,
     pub source_manifest_sha256: String,
     pub semantic_sha256: String,
+    pub requested_executable: String,
+    pub requested_task: String,
+    pub requested_use_seconds: u32,
+    pub requested_window_wait_seconds: u32,
     pub evidence_status: String,
     pub recorded_cleanup_verified: Option<bool>,
     pub recorded_outcome: Option<RunOutcome>,
@@ -187,10 +191,16 @@ pub fn report_windows_sandbox_portable_operator_session(
     } else {
         None
     };
+    let scenario = project
+        .scenarios
+        .iter()
+        .find(|s| s.id == operator.scenario_id)
+        .ok_or(RunnerError::ApprovalBinding)?;
     let mut report=WsbPortableOperatorSessionReport{
         schema_version:"aiw.dev/wsb-portable-operator-session-report/v1".into(),
         run_id:run_id.into(),project_revision_sha256:request.project_revision_sha256.clone(),
         semantic_sha256:request.session.semantic_sha256.clone(),source_manifest_sha256:request.session.portable_manifest_sha256.clone(),
+        requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,
         evidence_status:if inspection.transaction.is_some(){"incompletePublication".into()}else{"notRun".into()},
         recorded_cleanup_verified:cleanup,recorded_outcome:terminal.map(|r|r.outcome),
         receipt_sha256:None,evidence_root_hash:None,observation:None,

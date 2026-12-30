@@ -297,6 +297,10 @@ fn render_operator_result(
             "The operator session did not produce fully verified window, exit and cleanup observations. Review the retained diagnostics. The requested task was not independently measured.",
         )
     };
+    let summary = format!(
+        "{summary} Requested: {} (up to {} seconds). Task: {}. The staged application was read-only.",
+        report.requested_executable, report.requested_use_seconds, report.requested_task
+    );
     Ok((
         phase,
         operator_result_view(
@@ -304,7 +308,7 @@ fn render_operator_result(
             workspace,
             evidence,
             outcome,
-            summary.into(),
+            summary,
             serde_json::to_string_pretty(&report)?,
         ),
     ))
@@ -1254,6 +1258,13 @@ mod tests {
         assert!(gate.offered_start.get());
         let report: Value = serde_json::from_str(&result.report_markdown).unwrap();
         assert_eq!(report["evidenceStatus"], "receiptBound");
+        assert_eq!(report["requestedExecutable"], fixture.entry);
+        assert_eq!(
+            report["requestedTask"],
+            "Observe the harmless control window and its normal exit."
+        );
+        assert_eq!(report["requestedUseSeconds"], 60);
+        assert_eq!(report["requestedWindowWaitSeconds"], 30);
         assert_eq!(report["recordedCleanupVerified"], true);
         assert_eq!(report["observation"]["windowObserved"], true);
         assert_eq!(report["observation"]["exitCode"], 0);
