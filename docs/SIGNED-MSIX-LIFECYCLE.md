@@ -3,11 +3,9 @@
 The [portable candidate](PORTABLE-MSIX-CANDIDATE.md) may request full-trust
 MSIX delivery or restricted AppContainer execution. Signing and manifest
 intent alone do not measure runtime or prove broader isolation. A verified
-signed copy has not thereby passed installation or activation. This lifecycle
-worker supports x64 packages only. A signed x86 copy can be verified using
-the same verifier, but cannot yet enter this runtime workflow.
+signed copy has not thereby passed installation or activation.
 
-Use a **separate disposable Windows test PC** with your trusted current
+Use a **separate disposable x64 Windows test PC** with your trusted current
 AIW worker and an ordinary signed-in, unelevated interactive user. Workbench
 does not install or run the package on the controller, enroll a user, reset
 a VM, install certificates, invoke a signer or publish an application. The
@@ -63,7 +61,7 @@ generic worker does not use the old fixed application recipes.
 
    The CLI's omitted worker ID is retained only for the original development
    bridge; supply your chosen PC ID for a new test. Read the generated request before starting. It contains the signed archive
-   digest, reviewed package identity, requested runtime, exact executable and
+   digest, reviewed package identity and architecture, requested runtime, exact executable and
    payload inventory. Keep the printed request digest separately from the
    transfer. Preparation repeats the trusted signed-copy verification and
    performs no application execution.
@@ -96,7 +94,11 @@ generic worker does not use the old fixed application recipes.
    folder you retained here and the returned report. Workbench rechecks the local
    request and original signed package digests and matches the report to the
    exact request, signed package, plan and worker. It shows the recorded outcome,
-   observed root mode and exit, and registration cleanup independently. The
+   observed root mode and exit, and registration cleanup independently. An x86
+   request shows the requested architecture separately from the actual held root
+   WOW64 observation (I386 on native AMD64); for operator use, Results also
+   shows the measurement at the owned visible window. Missing or inconsistent
+   architecture observations cannot establish a successful x86 run. The
    report is the worker's recorded statement, not a signed attestation.
    Earlier fixed-worker reports can lack separate actual PC or mode summary
    fields; Workbench labels those historical observations and requires the
@@ -112,7 +114,9 @@ generic worker does not use the old fixed application recipes.
   the installed package family's `!App` identity and no arguments. It does
   **not** directly launch an executable. It retains the returned PID promptly,
   measures the actual process's package, image, token and session when
-  possible, observes natural exit or asks its positively bound window to
+  possible. For x86 it additionally requires actual I386-on-AMD64 WOW64 from
+  the held process, not a filename or manifest claim. It observes natural exit
+  or asks its positively bound window to
   close. The worker never terminates a process by name or unbound PID. A
   bounded timeout may stop only a process already proved to be this activation;
   that is a failed basic open-and-close check, not a successful one.

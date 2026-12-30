@@ -29,6 +29,8 @@ pub struct TestPackageHandoff {
     pub package_name: String,
     pub full_trust: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub operator_use: Option<SignedMsixOperatorUse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operator_artifact: Option<OperatorArtifactContract>,
@@ -229,6 +231,7 @@ fn write_verified(
         worker_id: request.worker_uuid.clone(),
         package_name: request.package_name.clone(),
         full_trust: request.full_trust,
+        architecture: (request.architecture == "x86").then(|| request.architecture.clone()),
         operator_use: request.operator_use.clone(),
         operator_artifact: request.operator_artifact.clone(),
         operator_artifact_data_subpath: request
