@@ -51,6 +51,7 @@ mod failure_snapshots;
 mod imported_msi;
 mod machine_x86_msi_capture;
 pub use machine_x86_msi_capture::{
+    CurrentUserX86MsiCaptureObservation, IntelMsiCaptureContract, IntelMsiCaptureObservation,
     MachineX86MsiCaptureContract, MachineX86MsiCaptureObservation,
     validate_machine_x86_msi_template,
 };
@@ -159,8 +160,8 @@ pub use scenario::{
     NOTEPAD_PLUS_PLUS_MSI_PROFILE, OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE,
     OPERATOR_ARTIFACT_INPUT_PATH, OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError,
     capture_entry_relative, compile_current_user_msi_capture, compile_current_user_msi_install,
-    compile_current_user_msi_installed_operator, compile_generic_msi_install,
-    compile_imported_msi_scenario, compile_machine_x86_msi_capture,
+    compile_current_user_msi_installed_operator, compile_current_user_x86_msi_capture,
+    compile_generic_msi_install, compile_imported_msi_scenario, compile_machine_x86_msi_capture,
     compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
     compile_reviewed_msi_capture, compile_reviewed_msi_launch,
 };

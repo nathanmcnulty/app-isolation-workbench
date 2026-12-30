@@ -753,6 +753,8 @@ fn windows_path_contains(parent: &Path, child: &Path) -> bool {
 pub struct WsbMsiUnsuccessfulReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_x86_capture_contract: Option<aiw_provider_wsb::MachineX86MsiCaptureContract>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_user_x86_capture_contract: Option<aiw_provider_wsb::IntelMsiCaptureContract>,
     /// Approved installed-context request, not evidence of execution.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_user_installed_operator_contract:
@@ -1071,8 +1073,7 @@ pub(crate) fn with_bound_msi_report<T>(
     {
         return Err(RunnerError::Drift);
     }
-    preparation::verify_machine_x86_msi_template(msi, &msi_observed)
-        .map_err(|_| RunnerError::Drift)?;
+    preparation::verify_intel_msi_template(msi, &msi_observed).map_err(|_| RunnerError::Drift)?;
     let staged_document = if let Some((expected, contract)) = msi
         .staged_document
         .as_ref()
@@ -1165,6 +1166,7 @@ pub(crate) fn with_bound_msi_report<T>(
         revalidate()?;
         let report = WsbMsiRunReport::UnsuccessfulAttempt(Box::new(WsbMsiUnsuccessfulReport {
             machine_x86_capture_contract: msi.scenario.machine_x86_capture.clone(),
+            current_user_x86_capture_contract: msi.scenario.current_user_x86_capture.clone(),
             current_user_installed_operator_contract: msi
                 .scenario
                 .current_user_installed_operator
@@ -1176,7 +1178,7 @@ pub(crate) fn with_bound_msi_report<T>(
             },
             approved_document_transfer: msi.scenario.interactive_document.clone(),
             interactive_session_seconds: msi.scenario.interactive_session_seconds,
-            schema_version: if msi.scenario.is_machine_x86_capture() {
+            schema_version: if msi.scenario.is_intel_capture() {
                 "aiw.dev/wsb-msi-unsuccessful-report/v0alpha8"
             } else if msi.scenario.is_current_user_installed_operator() {
                 "aiw.dev/wsb-msi-unsuccessful-report/v0alpha7"
@@ -1396,7 +1398,7 @@ pub(crate) fn with_bound_msi_report<T>(
             .scenario
             .current_user_installed_operator
             .clone(),
-        schema_version: if msi.scenario.is_machine_x86_capture() {
+        schema_version: if msi.scenario.is_intel_capture() {
             "aiw.dev/wsb-msi-assessment-report/v0alpha15"
         } else if msi.scenario.is_current_user_installed_operator() {
             "aiw.dev/wsb-msi-assessment-report/v0alpha14"

@@ -300,6 +300,15 @@ impl WsbMsiUnsuccessfulReport {
                     cell(&contract.operator.selected.relative_path)
                 ),
             )
+        } else if let Some(contract) = &self.current_user_x86_capture_contract {
+            (
+                "Current-user x86 MSI installed-file capture unsuccessful attempt",
+                format!(
+                    "ordinary guest MSI installation with declared Intel package template `{}` and one reviewed initially absent LocalAppData Programs subtree `{}`. No exportable capture was accepted.",
+                    cell(&contract.package_template),
+                    cell(&contract.root_relative_path)
+                ),
+            )
         } else if let Some(contract) = &self.machine_x86_capture_contract {
             (
                 "Machine x86 MSI installed-file capture unsuccessful attempt",

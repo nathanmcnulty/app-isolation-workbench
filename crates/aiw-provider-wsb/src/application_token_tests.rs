@@ -38,6 +38,7 @@ fn scenario() -> CompiledMsiScenario {
         capture_root_relative_path: None,
         current_user_installed_operator: None,
         machine_x86_capture: None,
+        current_user_x86_capture: None,
     }
 }
 
