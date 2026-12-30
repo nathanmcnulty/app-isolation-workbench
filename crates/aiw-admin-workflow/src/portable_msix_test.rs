@@ -138,9 +138,8 @@ pub fn load_report(
     if let Some(artifact) = &retained_artifact {
         artifact.revalidate()?;
     }
-    let legacy_worker_id_unobserved = request.is_basic()
-        && request.worker_uuid == aiw_probe::MSIX_WORKER_UUID
-        && result["observedWorkerUuid"].is_null();
+    let legacy_worker_id_unobserved =
+        request.permits_legacy_fixed_worker() && result["observedWorkerUuid"].is_null();
     let legacy_root_mode_from_token = result["status"] == "passed"
         && aiw_probe::signed_msix_legacy_full_trust_mode_missing(&request, &result);
     Ok(RetainedTestReport {
@@ -244,6 +243,144 @@ mod tests {
         });
         validate_report(&request, &pin, &report).unwrap();
         assert!(validate_report(&request, &"0".repeat(64), &report).is_err());
+        // Same existing request/receipt schemas; x86 needs actual held
+        // I386-on-AMD64 evidence, never inferred from registration identity.
+        let mut x86 = request.clone();
+        x86.architecture = "x86".into();
+        let (_, x86_pin) = encode_request(&x86).unwrap();
+        let mut x86_report = report.clone();
+        x86_report["requestSha256"] = json!(x86_pin);
+        x86_report["workerScriptCleanup"] = json!("removed");
+        x86_report["installation"]["packageFullName"] =
+            json!("AIW.Test_1.0.0.0_x86__q1fhfzcjv9wt6");
+        x86_report["installation"]["installLocation"] =
+            json!(r"C:\Program Files\WindowsApps\AIW.Test_1.0.0.0_x86__q1fhfzcjv9wt6");
+        x86_report["activation"]["observation"]["imagePath"] =
+            json!(r"c:\program files\windowsapps\AIW.Test_1.0.0.0_x86__q1fhfzcjv9wt6\App\tool.exe");
+        x86_report["activation"]["observation"]["token"]["PackageFullName"] =
+            x86_report["installation"]["packageFullName"].clone();
+        assert!(validate_report(&x86, &x86_pin, &x86_report).is_err());
+        let wow = json!({"processMachine":332,"nativeMachine":34404});
+        x86_report["activation"]["observation"]["wow64Architecture"] = wow.clone();
+        validate_report(&x86, &x86_pin, &x86_report).unwrap();
+        for (field, wrong) in [
+            ("expectedRuntime", json!("mediumIntegrityFullTrust")),
+            ("error", json!("unexpected error")),
+            (
+                "workerScriptCleanupError",
+                json!("unexpected cleanup error"),
+            ),
+            ("workerScriptCleanup", Value::Null),
+            ("workerScriptCleanup", json!("retained")),
+        ] {
+            let mut bad = x86_report.clone();
+            bad[field] = wrong;
+            assert!(
+                !aiw_probe::signed_msix_recorded_pass_matches(&x86, &bad),
+                "x86 contradiction {field}"
+            );
+            assert!(validate_report(&x86, &x86_pin, &bad).is_err());
+        }
+        for section in ["activation", "cleanup"] {
+            let mut bad = x86_report.clone();
+            bad[section]["error"] = json!("unexpected error");
+            assert!(
+                !aiw_probe::signed_msix_recorded_pass_matches(&x86, &bad),
+                "x86 contradiction {section}"
+            );
+            assert!(validate_report(&x86, &x86_pin, &bad).is_err());
+        }
+        let mut mismatch = x86_report.clone();
+        mismatch["activation"]["observation"]["wow64Architecture"]["nativeMachine"] = json!(0xaa64);
+        assert!(validate_report(&x86, &x86_pin, &mismatch).is_err());
+        mismatch["status"] = json!("failed");
+        validate_report(&x86, &x86_pin, &mismatch).unwrap();
+        let mut mismatch = report.clone();
+        mismatch["activation"]["observation"]["wow64Architecture"] = wow.clone();
+        assert!(validate_report(&request, &pin, &mismatch).is_err());
+
+        let mut x86_full = x86.clone();
+        x86_full.full_trust = true;
+        let (_, full_pin) = encode_request(&x86_full).unwrap();
+        let mut full_report = x86_report.clone();
+        full_report["requestSha256"] = json!(full_pin);
+        full_report["expectedRuntime"] = json!("mediumIntegrityFullTrust");
+        full_report["activation"]["observedRootTokenMode"] = json!("nonAppContainer");
+        full_report["activation"]["expectedAppContainerSid"] = Value::Null;
+        full_report["activation"]["restrictedCapabilityEvidence"] = Value::Null;
+        full_report["activation"]["observation"]["token"]["IsAppContainer"] = json!(false);
+        full_report["activation"]["observation"]["token"]["IntegritySid"] = json!("S-1-16-8192");
+        full_report["activation"]["observation"]["token"]["AppContainerSid"] = Value::Null;
+        full_report["activation"]["observation"]["token"]["Capabilities"] = json!([]);
+        validate_report(&x86_full, &full_pin, &full_report).unwrap();
+
+        // The historical fixed worker never grants x86 an inferred mode or
+        // unobserved PC identity. Both actual observations remain mandatory.
+        x86_full.worker_uuid = aiw_probe::MSIX_WORKER_UUID.into();
+        let (_, fixed_pin) = encode_request(&x86_full).unwrap();
+        full_report["requestSha256"] = json!(fixed_pin);
+        full_report["workerUuid"] = json!(x86_full.worker_uuid);
+        full_report["observedWorkerUuid"] = json!(x86_full.worker_uuid);
+        validate_report(&x86_full, &fixed_pin, &full_report).unwrap();
+        let mut missing = full_report.clone();
+        missing["observedWorkerUuid"] = Value::Null;
+        assert!(validate_report(&x86_full, &fixed_pin, &missing).is_err());
+        let mut missing = full_report.clone();
+        missing["activation"]["observedRootTokenMode"] = Value::Null;
+        assert!(!aiw_probe::signed_msix_legacy_full_trust_mode_missing(
+            &x86_full, &missing
+        ));
+        assert!(validate_report(&x86_full, &fixed_pin, &missing).is_err());
+
+        // An operator window needs a second independently recorded WOW64
+        // pair on the same eligible held root, including saved-file mode.
+        let x86_guided = x86
+            .clone()
+            .with_operator_use(aiw_probe::SignedMsixOperatorUse {
+                timeout_seconds: 120,
+                task: "Open and close".into(),
+            })
+            .unwrap();
+        let (_, x86_guided_pin) = encode_request(&x86_guided).unwrap();
+        let mut window_report = x86_report.clone();
+        window_report["schema"] = json!(x86_guided.result_schema());
+        window_report["requestSha256"] = json!(x86_guided_pin);
+        window_report["operatorUse"] = json!(x86_guided.operator_use);
+        window_report["activation"]["operatorWindowObserved"] = json!(true);
+        window_report["activation"]["windowOwnerProcessId"] = json!(321);
+        window_report["activation"]["windowWaitElapsedMilliseconds"] = json!(341);
+        window_report["activation"]["operatorSessionElapsedMilliseconds"] = json!(7000);
+        window_report["activation"]["closeRequested"] = json!(false);
+        assert!(validate_report(&x86_guided, &x86_guided_pin, &window_report).is_err());
+        window_report["activation"]["windowWow64Architecture"] = wow.clone();
+        validate_report(&x86_guided, &x86_guided_pin, &window_report).unwrap();
+        let x86_artifact = x86_guided
+            .clone()
+            .with_operator_artifact(
+                serde_json::from_value(
+                    json!({"output":{"leaf":"saved.txt","sha256":"a".repeat(64),"sizeBytes":1}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (_, artifact_pin) = encode_request(&x86_artifact).unwrap();
+        let mut artifact_report = window_report.clone();
+        artifact_report["schema"] = json!(x86_artifact.result_schema());
+        artifact_report["requestSha256"] = json!(artifact_pin);
+        artifact_report["operatorArtifact"] = json!(x86_artifact.operator_artifact);
+        artifact_report["verifiedArtifact"] = json!(x86_artifact.operator_artifact);
+        artifact_report["workerScriptCleanup"] = json!("removed");
+        artifact_report["candidateCleanup"] = json!("removed");
+        validate_report(&x86_artifact, &artifact_pin, &artifact_report).unwrap();
+        artifact_report["activation"]["windowWow64Architecture"] = Value::Null;
+        assert!(validate_report(&x86_artifact, &artifact_pin, &artifact_report).is_err());
+        artifact_report["status"] = json!("failed");
+        assert!(
+            validate_report(&x86_artifact, &artifact_pin, &artifact_report).is_err(),
+            "failed result must not retain an accepted file"
+        );
+        artifact_report["verifiedArtifact"] = Value::Null;
+        validate_report(&x86_artifact, &artifact_pin, &artifact_report).unwrap();
 
         let guided = request
             .clone()
