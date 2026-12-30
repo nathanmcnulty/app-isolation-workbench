@@ -102,6 +102,36 @@ pub fn hold_exe_install_capture_source(
     path: &Path,
 ) -> Result<aiw_windows_platform::HeldApplicationFile, WsbPreparationError> {
     use aiw_windows_platform::{HeldApplicationFile, hold_existing_fixed_file};
+    use std::path::{Component, Prefix};
+
+    // The native desktop picker supplies the held canonical local DOS spelling
+    // (normally verbatim). Admit only that exact verbatim disk prefix, then
+    // use the existing ordinary raw-component/fixed-volume walker as before.
+    // Never normalize a network, device, traversal or trailing-dot/space name.
+    let path = match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => path,
+            Prefix::VerbatimDisk(_) => {
+                let ordinary = path
+                    .to_str()
+                    .and_then(|text| text.strip_prefix(r"\\?\"))
+                    .ok_or_else(|| {
+                        WsbPreparationError::Contract("invalid canonical DOS installer path".into())
+                    })?;
+                Path::new(ordinary)
+            }
+            _ => {
+                return Err(WsbPreparationError::Contract(
+                    "choose an installer on a local DOS drive".into(),
+                ));
+            }
+        },
+        _ => {
+            return Err(WsbPreparationError::Contract(
+                "choose an installer on a local DOS drive".into(),
+            ));
+        }
+    };
     let location = hold_existing_fixed_file(path).map_err(native_error)?;
     let held = HeldApplicationFile::open_bounded_with_download_metadata(
         location.path(),
@@ -285,8 +315,31 @@ mod tests {
             )
             .is_err()
         );
+        assert!(matches!(
+            installer.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+        ));
+        let ordinary_installer =
+            Path::new(installer.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        let ordinary_held = hold_exe_install_capture_source(ordinary_installer).unwrap();
         let held = hold_exe_install_capture_source(&installer).unwrap();
+        assert_eq!(held.observation(), ordinary_held.observation());
         assert_eq!(held.observation().download_metadata.len(), 1);
+        drop(ordinary_held);
+        // The exact prefix conversion is not permission to reinterpret other
+        // verbatim namespaces or ambiguous path components.
+        assert!(
+            hold_exe_install_capture_source(Path::new(r"\\?\UNC\unreachable\share\file.exe"))
+                .is_err()
+        );
+        fs::create_dir(root.join("child")).unwrap();
+        // Build the raw spelling, not PathBuf::join on a verbatim path
+        // (which can itself normalize ..). The normalized target exists.
+        let traversal = format!(r"{}\child\..\downloaded.exe", root.display());
+        assert!(hold_exe_install_capture_source(Path::new(&traversal)).is_err());
+        let trailing_dot = format!(r"{}\downloaded.exe.", root.display());
+        assert!(hold_exe_install_capture_source(Path::new(&trailing_dot)).is_err());
         let workspace = HeldRunWorkspace::create(&root, "capture-run").unwrap();
         let receipt = import_installer(&workspace, &held).unwrap();
         // The same ordinary/metadata receipt validator is shared, but only
