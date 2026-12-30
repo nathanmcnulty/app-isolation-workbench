@@ -341,6 +341,7 @@ fn run_prepared_capture(
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: locator,
+            msi_installed_operator: None,
             exe_install_capture: None,
             exe_installed_operator: None,
             assessment_report_run: None,
@@ -352,4 +353,257 @@ fn run_prepared_capture(
             report_markdown,
         },
     ))
+}
+
+/// Shared installed-app controls; this entry derives its authority from a verified
+/// current-user MSI capture rather than from a machine discovery or EXE capture.
+pub fn run_installed_operator(
+    inputs: crate::exe_install_capture::InstalledExeOperatorInputs,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    use aiw_admin_workflow::msi_replay_package::{
+        InstalledCurrentUserMsiOperatorPrepareInput, prepare_installed_current_user_msi_operator,
+    };
+    use aiw_runner::WsbCurrentUserMsiInstalledOperatorReport;
+    let prior_pin = inputs.guest_agent_sha256.to_ascii_lowercase();
+    let fresh_pin = inputs
+        .current_guest_agent_sha256
+        .as_ref()
+        .map(|pin| pin.to_ascii_lowercase());
+    let current_agent = match (&inputs.current_guest_agent, &fresh_pin) {
+        (Some(path), Some(_)) => Some(hold("replacement enrolled guest-agent file", path, File)?),
+        (None, None) => None,
+        _ => bail!(
+            "Choose both a replacement guest agent and its independently recorded SHA-256, or keep the prior agent."
+        ),
+    };
+    gate.progress("Rechecking the retained current-user MSI, measured executable and capture receipt. Nothing has started.");
+    let prepared = {
+        let workspace = hold(
+            "retained MSI capture workspace",
+            &inputs.workspace,
+            Directory,
+        )?;
+        let project = hold("retained MSI capture project", &inputs.project, File)?;
+        let project = application_assessment::read_assessment_project(project.resolved_path())?;
+        let parent = workspace
+            .resolved_path()
+            .parent()
+            .ok_or_else(|| anyhow!("Retained workspace has no evidence parent."))?;
+        let parent = hold(
+            "evidence parent for the fresh installed-app test",
+            parent,
+            Directory,
+        )?;
+        prepare_installed_current_user_msi_operator(InstalledCurrentUserMsiOperatorPrepareInput {
+            workspace: workspace.resolved_path(),
+            run_id: &inputs.run_id,
+            project: &project,
+            guest_agent_sha256: &prior_pin,
+            current_guest_agent: current_agent.as_ref().map(|held| held.resolved_path()),
+            current_guest_agent_sha256: fresh_pin.as_deref(),
+            receipt_sha256: &inputs.receipt_sha256,
+            evidence_root_hash: &inputs.evidence_root_hash,
+            selected_entrypoint: &inputs.entry_point,
+            task: &inputs.task,
+            arguments: &inputs.arguments,
+            window_wait_seconds: inputs.window_wait_seconds,
+            operator_session_seconds: inputs.operator_session_seconds,
+            evidence_parent: parent.resolved_path(),
+            operator: &inputs.operator,
+        })?
+    };
+    let pin = fresh_pin.as_deref().unwrap_or(&prior_pin);
+    let held = hold("generated installed-app project", &prepared.project, File)?;
+    let project = application_assessment::read_assessment_project(held.resolved_path())?;
+    let review = prepared.review;
+    if aiw_orchestrator::project_revision_hash(&project)? != review.plan.project_revision_hash {
+        bail!("The generated installed-app project changed before approval.");
+    }
+    let dispatch = dispatch_with_gate(gate, &review, || {
+        gate.progress("Installing the reviewed MSI with a fresh ordinary user in the offline Sandbox. Once the verified installed application window appears, use it in the same ordinary logon and close it normally. AIW does not elevate the client.");
+        let result = aiw_runner::start_approved_windows_sandbox(
+            &review.workspace,
+            held.resolved_path(),
+            &project,
+            pin,
+            1800,
+        )?;
+        let aiw_runner::WsbApprovedExecution::ImportedMsi(result) = result else {
+            bail!("Start returned another workflow kind.");
+        };
+        if !result.cleanup_complete || result.scenario.current_user_installed_operator.is_none() {
+            bail!("Installed-app observations or cleanup not verified.");
+        }
+        Ok(())
+    })?;
+    let (phase, outcome, summary, observed, locator) = match dispatch {
+        AssessmentDispatch::ApprovalDeclined => (
+            Phase::Cancelled,
+            ResultOutcome::NotRun,
+            "Approval was not recorded. No installer or app ran.".into(),
+            String::new(),
+            None,
+        ),
+        AssessmentDispatch::StartDeclined => (
+            Phase::Cancelled,
+            ResultOutcome::NotRun,
+            "Start was not requested. No installer or app ran.".into(),
+            String::new(),
+            None,
+        ),
+        AssessmentDispatch::Attempted(start) => {
+            match aiw_runner::report_windows_sandbox_current_user_msi_installed_operator(
+                &review.workspace,
+                &review.run_id,
+                &project,
+                pin,
+            ) {
+                Ok(WsbCurrentUserMsiInstalledOperatorReport::CompletedInstalledOperator(
+                    report,
+                )) if start.is_ok() && report.recorded_cleanup_verified => {
+                    let locator = MsiDiscoveryLocator {
+                        project: held.resolved_path().to_path_buf(),
+                        guest_agent_sha256: pin.to_owned(),
+                        receipt_sha256: report.receipt_sha256.clone(),
+                        evidence_root_hash: report.evidence_root_hash.clone(),
+                    };
+                    (Phase::Completed,ResultOutcome::Verified,"Current-user MSI registration, same ordinary-user installed application window, natural exit and cleanup observed. The manual task itself was not independently measured.".into(),installed_operator_summary(&report),Some(locator))
+                }
+                Ok(WsbCurrentUserMsiInstalledOperatorReport::UnsuccessfulAttempt(report)) => {
+                    let diagnostic = crate::retained_assessments::reviewed_msi_diagnostic(&report)
+                        .map(|value| {
+                            format!(
+                                "{}: {}",
+                                if value.receipt_bound {
+                                    "Receipt-bound diagnostic"
+                                } else {
+                                    "Unverified guest diagnostic"
+                                },
+                                value.summary
+                            )
+                        })
+                        .unwrap_or_else(|| "No accepted guest diagnostic.".into());
+                    let phase = if report.outcome == aiw_orchestrator::RunOutcome::Cancelled {
+                        Phase::Cancelled
+                    } else {
+                        Phase::Failed
+                    };
+                    (phase,ResultOutcome::Incomplete,"No fully verified installed-app test was accepted. See historical cleanup and diagnostic.".into(),format!("Recorded outcome: {:?}. Sandbox cleanup verified: {}. {diagnostic}\n\nStart detail: {}",report.outcome,report.recorded_cleanup_verified,start.err().map(|e|format!("{e:#}")).unwrap_or_default()),None)
+                }
+                report => (
+                    Phase::Failed,
+                    ResultOutcome::Incomplete,
+                    "No matching completed installed-app and cleanup report was accepted.".into(),
+                    format!(
+                        "Start detail: {}\n\nReport detail: {}",
+                        start.err().map(|e| format!("{e:#}")).unwrap_or_default(),
+                        report.err().map(|e| e.to_string()).unwrap_or_default()
+                    ),
+                    None,
+                ),
+            }
+        }
+    };
+    let report_markdown = format!(
+        "# Current-user MSI installed application test\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. No export is produced. MSI service and custom-action behavior beyond the owned client job, other app processes, external dependencies, manual task functionality and effective isolation remain unmeasured.",
+        held.resolved_path().display()
+    );
+    Ok((
+        phase,
+        ResultView {
+            portable_operator_mode: None,
+            outcome,
+            live_generic_assessment: false,
+            msi_discovery: None,
+            msi_capture: None,
+            msi_installed_operator: locator,
+            exe_install_capture: None,
+            exe_installed_operator: None,
+            assessment_report_run: None,
+            run_id: review.run_id,
+            workspace: review.workspace.display().to_string(),
+            evidence_root: review.evidence_root.display().to_string(),
+            summary,
+            can_export_document: false,
+            report_markdown,
+        },
+    ))
+}
+
+pub fn load_installed_operator(
+    workspace: &Path,
+    run_id: &str,
+    project: &Path,
+    pin: &str,
+) -> Result<Value> {
+    use aiw_runner::WsbCurrentUserMsiInstalledOperatorReport;
+    let workspace = hold(
+        "retained installed-app workspace",
+        workspace,
+        LocalLocationKind::Directory,
+    )?;
+    let project = hold(
+        "retained installed-app project",
+        project,
+        LocalLocationKind::File,
+    )?;
+    let project = application_assessment::read_assessment_project(project.resolved_path())?;
+    match aiw_runner::report_windows_sandbox_current_user_msi_installed_operator(
+        workspace.resolved_path(),
+        run_id,
+        &project,
+        &pin.to_ascii_lowercase(),
+    )? {
+        WsbCurrentUserMsiInstalledOperatorReport::CompletedInstalledOperator(report) => {
+            let mut value = serde_json::to_value(report)?;
+            value["reportKind"] = json!("completedInstalledOperator");
+            value["evidenceStatus"] = json!("receiptBound");
+            Ok(value)
+        }
+        WsbCurrentUserMsiInstalledOperatorReport::UnsuccessfulAttempt(report) => Ok(
+            json!({"reportKind":"unsuccessfulAttempt","runId":report.run_id,"outcomeRecorded":report.outcome,"recordedCleanupVerified":report.recorded_cleanup_verified,"currentUserInstalledOperatorContract":report.current_user_installed_operator_contract,"diagnostic":crate::retained_assessments::reviewed_msi_diagnostic(&report)}),
+        ),
+    }
+}
+fn installed_operator_summary(report: &aiw_runner::WsbMsiAssessmentReport) -> String {
+    let observation = report.scenario.current_user_installed_operator.as_ref();
+    let discovery = report.scenario.install_discovery.as_ref();
+    let contract = report.current_user_installed_operator_contract.as_ref();
+    let same_logon = observation
+        .zip(discovery)
+        .is_some_and(|(observed, discovery)| observed.same_logon_verified(discovery));
+    let app = observation.map(|observed| &observed.operator);
+    let fact = |verified: bool| {
+        if verified {
+            "verified"
+        } else {
+            "unverified or not observed"
+        }
+    };
+    format!(
+        "Requested executable: {}. Requested task (not independently measured): {}. MSI client exit: {}. Ordinary same-account, session and logon: {}. Installer job empty: {}. Application window: {}. Natural application exit: {}. Application job empty: {}. Temporary ordinary account cleanup: {}. Historical Sandbox cleanup: {}.",
+        contract
+            .map(|c| c.operator.selected.relative_path.as_str())
+            .unwrap_or("not recorded"),
+        contract
+            .map(|c| c.operator.task.as_str())
+            .unwrap_or("not recorded"),
+        report.scenario.install_exit_code,
+        fact(same_logon),
+        fact(observation.is_some_and(|o| o.job_empty)),
+        fact(app.is_some_and(|a| a.window_observed)),
+        app.and_then(|a| a.exit_code)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "not observed".into()),
+        fact(app.is_some_and(|a| a.job_empty == Some(true))),
+        fact(
+            observation.is_some_and(|o| o.account_cleanup.environment_destroyed == Some(true)
+                && o.account_cleanup.profile_unloaded == Some(true)
+                && o.account_cleanup.account_deleted == Some(true)
+                && o.account_cleanup.errors.is_empty())
+        ),
+        fact(report.recorded_cleanup_verified)
+    )
 }

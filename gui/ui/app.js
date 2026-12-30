@@ -664,7 +664,7 @@
       { kind: "assessment-project", button: $("chooseReviewedMsiProject"), input: $("reviewedMsiProject"), selected: null },
     ];
     const run = $("reviewedMsiRunId"), hash = $("reviewedMsiGuestHash"), open = $("openReviewedMsiSession");
-    const discovery = $("openMsiDiscovery"), captureOpen = $("openMsiCapture"), exeCaptureOpen=$("openExeCapture");
+    const discovery = $("openMsiDiscovery"), captureOpen = $("openMsiCapture"), exeCaptureOpen=$("openExeCapture"), msiInstalledOpen=$("openMsiInstalledOperator");
     const pickers = [
       ["chooseExportInstaller", "msiExportInstaller", "installer"],
       ["chooseExportProject", "msiExportProject", "assessment-project"],
@@ -752,7 +752,7 @@
           !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
         !artifactForm.ready();
       run.disabled = hash.disabled = !invoke || busy;
-      discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = !invoke || busy || !ready();
+      discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = msiInstalledOpen.disabled = !invoke || busy || !ready();
       $("chooseMsiCaptureParent").disabled = !captureSource || busy;
       captureName.disabled = !captureSource || busy;
       exeCaptureEntry.disabled = !captureSource || busy || !["exe","msiUser"].includes(captureKind);
@@ -1020,6 +1020,10 @@
         exeCaptureEntry.value=measured.candidates.length===1?measured.candidates[0].relativePath:"";
         if(measured.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
         show("exeCaptureEntryField",true);
+        installedEligible=true;
+        text("exeInstalledScopeHint","Reinstall the exact reviewed current-user MSI in a fresh offline Sandbox, then use the measured installed executable as the same ordinary user and logon. AIW does not elevate its MSI client or independently verify installer service/custom-action behavior. Separate Review, approval and Start. No new portable export or isolation test.");
+        show("exeInstalledOperatorPanel",true);
+        if(!value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
       }
       text("msiCaptureSummary", (currentUser?"LocalAppData\\Programs\\":"Program Files\\")+payload.rootRelativePath+
         (currentUser?"; same-user unmanaged MSI registration verified; ordinary-user session and empty installer job measured; environment destroyed, profile unloaded, account deleted; "+measured.candidates.length+" measured x64 candidate(s)":"; entry point: "+result.entrypointRelativePath)+
@@ -1144,6 +1148,40 @@
       $("resultsView").click();exeCaptureOpen.focus();
       return verifyExeCapture({workflowId:state.current.workflowId,workspace:result.workspace,locator,locatorKey:"exeInstalledOperator"});
     });
+    const verifyMsiInstalled=openReport(msiInstalledOpen,"load_installed_current_user_msi_operator","Verifying the retained MSI installed application test.",result=>{
+      text("msiCaptureTitle","Current-user MSI installed application test");
+      const requested=result.currentUserInstalledOperatorContract?.operator;
+      if(result.reportKind==="unsuccessfulAttempt"){
+        const diagnostic=result.diagnostic?.summary ? (result.diagnostic.receiptBound===true?"Receipt-bound diagnostic: ":"Unverified guest diagnostic: ")+result.diagnostic.summary : "No accepted guest diagnostic.";
+        text("msiCaptureSummary","Installed application test observations are incomplete or unverified. Requested executable: "+(requested?.selected?.relativePath??"not recorded")+". Historical Sandbox cleanup: "+(result.recordedCleanupVerified===true?"verified":"unverified")+". "+diagnostic+" No portable export is produced.");
+      }else if(result.reportKind==="completedInstalledOperator"){
+        const scenario=result.scenario, obs=scenario?.currentUserInstalledOperator, app=obs?.operator, user=scenario?.installDiscovery?.currentUser;
+        const installerToken=user?.installerToken, appToken=app?.process?.token, context=user?.context, cleanup=obs?.accountCleanup;
+        const fact=v=>v===true?"verified":v===false?"not verified":"not observed";
+        const receiptBound=result.evidenceStatus==="receiptBound"&&[result.receiptSha256,result.evidenceRootHash].every(v=>/^[a-f0-9]{64}$/.test(v));
+        const ordinary=token=>token?.isElevated===false&&token?.isAppContainer===false&&token?.integrity?.rid===8192&&token?.userSid===context?.userSid;
+        const session=obs?.processSessionId;
+        const sameLogon=receiptBound&&context?.administratorsEnabled===false&&!!context?.userSid&&ordinary(installerToken)&&ordinary(appToken)&&!!obs?.agentUserSid&&obs.agentUserSid!==context.userSid&&Number.isSafeInteger(session)&&session>0&&obs?.tokenSessionId===session&&obs?.agentSessionId===session&&app?.process?.processSessionId===session&&app?.process?.tokenSessionId===session&&/^[a-f0-9]{16}$/.test(obs?.installerAuthenticationId??"")&&obs.installerAuthenticationId!=="0000000000000000"&&app?.authenticationId===obs.installerAuthenticationId;
+        const candidate=app?.selected, expected=requested?.selected;
+        const selected=!!candidate&&!!expected&&candidate.relativePath===expected.relativePath&&candidate.sha256===expected.sha256&&candidate.sizeBytes===expected.sizeBytes;
+        const account=cleanup?.environmentDestroyed===true&&cleanup?.profileUnloaded===true&&cleanup?.accountDeleted===true&&Array.isArray(cleanup.errors)&&cleanup.errors.length===0;
+        const registered=!!result.currentUserInstalledOperatorContract?.sourceProductCode&&scenario?.installDiscovery?.productCode===result.currentUserInstalledOperatorContract.sourceProductCode&&user?.before?.status==="notRegistered"&&user?.after?.status==="installed";
+        const verified=receiptBound&&result.recordedCleanupVerified===true&&sameLogon&&registered&&scenario?.installExitCode===0&&obs?.rootAbsentBefore===true&&obs?.candidateScanComplete===true&&obs?.jobEmpty===true&&selected&&app?.windowObserved===true&&app?.exitCode===0&&app?.jobEmpty===true&&account;
+        text("msiCaptureSummary",(verified?"Current-user MSI registration, ordinary installed application window, natural exit and cleanup observed.":"Installed application test observations are incomplete or unverified.")+" Requested executable: "+(expected?.relativePath??"not recorded")+". Task (not independently measured): "+(requested?.task??"not recorded")+". Installer exit: "+(scenario?.installExitCode??"not observed")+". Same-user unmanaged MSI registration: "+fact(registered)+". Installer root ordinary token: "+fact(ordinary(installerToken))+". Installer job empty: "+fact(obs?.jobEmpty)+". Installed executable remeasured: "+fact(selected)+". Application root ordinary token: "+fact(ordinary(appToken))+". Same measured ordinary account, session and logon: "+fact(sameLogon)+". Application window: "+fact(app?.windowObserved)+". Application natural exit: "+(app?.exitCode??"not observed")+". Application job empty: "+fact(app?.jobEmpty)+". Temporary ordinary account cleanup: "+fact(account)+". Historical Sandbox cleanup: "+fact(result.recordedCleanupVerified)+". No portable export is produced; MSI service and custom-action behavior beyond the owned client job and manual task completion remain unmeasured.");
+      }else throw new Error("Unrecognized installed MSI application report.");
+      show("msiCaptureResult",true);text(status,"Retained installed MSI application test read.");
+    },"msiInstalledOperator");
+    $("viewMsiInstalledOperatorResults").addEventListener("click",()=>{
+      const result=completedMsiResult(state.current,"msiInstalledOperator");
+      if(!result||busy||state.busy||state.stateReadError)return;
+      const locator=result.msiInstalledOperator;
+      for(const [i,path] of [result.workspace,locator.project].entries()){
+        locations[i].selected=path;locations[i].input.value=clean(path);
+      }
+      run.value=result.runId;hash.value=locator.guestAgentSha256;reset();
+      $("resultsView").click();msiInstalledOpen.focus();
+      return verifyMsiInstalled({workflowId:state.current.workflowId,workspace:result.workspace,locator});
+    });
     $("chooseExeInstalledNewAgent").addEventListener("click",()=>withControls($("chooseExeInstalledNewAgent"),async()=>{
       const selected=await call("choose_input",{kind:"assessment-agent"});
       if(selected && selected!==replacementAgent){replacementAgent=selected;$("exeInstalledNewAgent").value=clean(selected);$("exeInstalledNewAgentPin").value="";}
@@ -1153,7 +1191,7 @@
     installedButton.addEventListener("click",()=>withControls(installedButton,async()=>{
       if(!installedEligible||!captureSource||!exeCaptureEntry.value)return;
       text("exeInstalledStatus","Preparing a fresh installed application test for review. Nothing has started.");
-      await action("prepare_installed_exe_operator",{inputs:{...captureSource,entryPoint:exeCaptureEntry.value,task:value("exeInstalledTask"),
+      await action(captureKind==="msiUser"?"prepare_installed_current_user_msi_operator":"prepare_installed_exe_operator",{inputs:{...captureSource,entryPoint:exeCaptureEntry.value,task:value("exeInstalledTask"),
         arguments:installedArguments(),windowWaitSeconds:Number(value("exeInstalledWait")),operatorSessionSeconds:Number(value("exeInstalledSeconds")),operator:value("exeInstalledOperator"),...(replacementAgent?{currentGuestAgent:replacementAgent,currentGuestAgentSha256:value("exeInstalledNewAgentPin").toLowerCase()}: {})}},"exeInstalledStatus");
     }));
     exeCaptureEntry.addEventListener("input",()=>{clearCaptureExport();controls();});
@@ -1453,6 +1491,17 @@
         lifetime: "The Sandbox and its installation are temporary. Staged inputs and collected evidence stay on this computer. This step does not export a package.",
       };
     }
+    if(recipe?.schemaVersion==="aiw.dev/msi-current-user-installed-operator-review/v0alpha1"){
+      const contract=recipe.contract, operator=contract?.operator, selected=operator?.selected;
+      if(!selected?.relativePath||!selected?.sha256||!operator?.sourceReceiptSha256||!operator?.sourceEvidenceRootHash)return null;
+      return {execution:[
+        "Install the exact reviewed current-user MSI with the owned ordinary client in a fresh offline disposable Sandbox. No AIW elevation fallback. MSI SHA-256: "+contract.sourceInstallerSha256+"; ProductCode: "+contract.sourceProductCode+"; install timeout: "+recipe.installTimeoutSeconds+" seconds.",
+        "Prior capture run: "+operator.sourceRunId+". Receipt SHA-256: "+operator.sourceReceiptSha256+"; evidence SHA-256: "+operator.sourceEvidenceRootHash+". Prior guest-agent SHA-256: "+operator.sourceGuestAgentSha256+"; guest agent for this fresh test: "+recipe.guestAgentSha256+".",
+        "Require initially absent LocalAppData\\Programs\\"+contract.rootRelativePath+", same-user unmanaged MSI registration, and the exact measured x64 executable "+selected.relativePath+" (SHA-256 "+selected.sha256+").",
+        "Open the exact installed executable under that same measured ordinary user and logon. No portable export or elevation fallback. Exact arguments: "+JSON.stringify(operator.arguments)+". Window wait: "+operator.windowWaitSeconds+" seconds; use for up to "+operator.operatorSessionSeconds+" seconds and close normally.",
+        "Requested task (not independently measured): "+operator.task+". Installer/client and application observations are distinct; shared temporary ordinary-user and Sandbox cleanup are required. MSI service and custom-action behavior outside the owned client job remain unmeasured."
+      ].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. This is a current-user installed-context test, not portable export, packaging, functionality verification or an isolation verdict."};
+    }
     if(recipe?.schemaVersion==="aiw.dev/exe-installed-operator-review/v0alpha1"){
       const capture=recipe.capture, operator=capture?.operator, selected=operator?.selected;
       const scope=capture?.scope??"machineProgramFiles", currentUser=scope==="currentUserLocalAppDataPrograms";
@@ -1658,6 +1707,7 @@
     show("resultCard", !!result);
     show("viewInstallResults", !!completedMsiResult(state.current));
     show("viewCaptureResults", !!completedMsiResult(state.current,"msiCapture"));
+    show("viewMsiInstalledOperatorResults", !!completedMsiResult(state.current,"msiInstalledOperator"));
     show("viewExeCaptureResults", !!completedMsiResult(state.current,"exeInstallCapture"));
     show("viewExeInstalledOperatorResults", !!completedMsiResult(state.current,"exeInstalledOperator"));
     show("assessmentReportExport", result?.canExportAssessmentReport === true);

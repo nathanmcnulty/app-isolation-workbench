@@ -564,6 +564,7 @@ mod tests {
             operator_artifact: None,
             reviewed_entry_point: None,
             capture_root_relative_path: None,
+            current_user_installed_operator: None,
         };
         ImportedMsiGuestRequest::new(
             "run-one",

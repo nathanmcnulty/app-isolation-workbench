@@ -48,22 +48,22 @@ pub struct ExeInstallCaptureExportInputs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InstalledExeOperatorInputs {
-    workspace: PathBuf,
-    run_id: String,
-    project: PathBuf,
-    guest_agent_sha256: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) run_id: String,
+    pub(crate) project: PathBuf,
+    pub(crate) guest_agent_sha256: String,
     #[serde(default)]
-    current_guest_agent: Option<PathBuf>,
+    pub(crate) current_guest_agent: Option<PathBuf>,
     #[serde(default)]
-    current_guest_agent_sha256: Option<String>,
-    receipt_sha256: String,
-    evidence_root_hash: String,
-    entry_point: String,
-    task: String,
-    arguments: Vec<String>,
-    window_wait_seconds: u32,
-    operator_session_seconds: u32,
-    operator: String,
+    pub(crate) current_guest_agent_sha256: Option<String>,
+    pub(crate) receipt_sha256: String,
+    pub(crate) evidence_root_hash: String,
+    pub(crate) entry_point: String,
+    pub(crate) task: String,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) window_wait_seconds: u32,
+    pub(crate) operator_session_seconds: u32,
+    pub(crate) operator: String,
 }
 
 pub fn run_installed_operator(
@@ -254,6 +254,7 @@ fn run_prepared(
             portable_operator_mode: None,
             msi_discovery: None,
             msi_capture: None,
+            msi_installed_operator: None,
             exe_install_capture: if installed_operator {
                 None
             } else {

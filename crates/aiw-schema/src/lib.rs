@@ -1713,14 +1713,21 @@ fn validate_scenario_steps(
         match step {
             ScenarioStep::InstallMsiForCurrentUser { timeout_seconds } => {
                 if !matches!(application, ApplicationSource::Msi(_))
-                    || steps.len() != 1
+                    || !matches!(
+                        steps,
+                        [ScenarioStep::InstallMsiForCurrentUser { .. }]
+                            | [
+                                ScenarioStep::InstallMsiForCurrentUser { .. },
+                                ScenarioStep::OperatorCheckpoint { .. }
+                            ]
+                    )
                     || !(1..=300).contains(timeout_seconds)
                 {
                     issue(
                         issues,
                         &path,
                         "invalidCurrentUserMsiInstall",
-                        "current-user MSI install requires one MSI install step with a timeout of 1 to 300 seconds",
+                        "current-user MSI requires an install step with a timeout of 1 to 300 seconds, optionally followed by one operator checkpoint",
                     );
                 }
             }

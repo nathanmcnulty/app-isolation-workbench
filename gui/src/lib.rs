@@ -72,6 +72,8 @@ pub struct ResultView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msi_capture: Option<MsiDiscoveryLocator>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub msi_installed_operator: Option<RetainedInstallerLocator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exe_install_capture: Option<RetainedInstallerLocator>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exe_installed_operator: Option<RetainedInstallerLocator>,
@@ -762,6 +764,7 @@ mod tests {
             live_generic_assessment: true,
             msi_discovery: None,
             msi_capture: None,
+            msi_installed_operator: None,
             exe_install_capture: None,
             exe_installed_operator: None,
             assessment_report_run: None,
@@ -1083,6 +1086,7 @@ mod tests {
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,
+            msi_installed_operator: None,
             exe_install_capture: None,
             exe_installed_operator: None,
             #[cfg(windows)]

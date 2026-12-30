@@ -202,10 +202,11 @@ pub(super) struct StagedRole {
     pub(super) launcher: HeldApplicationFile,
     pub(super) request_file: HeldApplicationFile,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FixedBrokerRole {
     Restricted,
     CurrentUserInstalled,
+    CurrentUserMsiInstalled,
 }
 #[derive(Clone, Copy)]
 pub(super) enum FixedBrokerResource {
@@ -228,12 +229,22 @@ impl FixedBrokerRole {
             (Self::CurrentUserInstalled, FixedBrokerResource::Launcher) => {
                 r"C:\AIW\ExeInstallCapture\OperatorLauncher\launcher.exe"
             }
+            (Self::CurrentUserMsiInstalled, FixedBrokerResource::Control) => {
+                r"C:\AIW\InstallerStage\OperatorLauncher"
+            }
+            (Self::CurrentUserMsiInstalled, FixedBrokerResource::Transfer) => {
+                r"C:\AIW\InstallerStage\OperatorLauncher\Transfer"
+            }
+            (Self::CurrentUserMsiInstalled, FixedBrokerResource::Launcher) => {
+                r"C:\AIW\InstallerStage\OperatorLauncher\launcher.exe"
+            }
         }
     }
     pub(super) fn request(self) -> &'static str {
         match self {
             Self::Restricted => REQUEST,
             Self::CurrentUserInstalled => r"C:\AIW\ExeInstallCapture\OperatorLauncher\request.json",
+            Self::CurrentUserMsiInstalled => r"C:\AIW\InstallerStage\OperatorLauncher\request.json",
         }
     }
 }
