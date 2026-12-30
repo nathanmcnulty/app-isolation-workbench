@@ -26,7 +26,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, HRESULT, PWSTR},
+    core::{BOOL, PWSTR},
 };
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -93,7 +93,7 @@ impl JobMemberSampler {
             Ok(list) => list,
             Err(error) => {
                 // No partial data is consumed from a failed native query.
-                if error.code() == HRESULT::from_win32(ERROR_MORE_DATA.0) {
+                if error.code() == ERROR_MORE_DATA.to_hresult() {
                     self.summary.truncated_samples += 1;
                 }
                 return;
@@ -232,7 +232,7 @@ fn observe_member(job: HANDLE, pid: u32, elapsed_ms: u32) -> Result<SampledJobMe
         )
     } {
         Ok(handle) => unsafe { OwnedHandle::from_raw_handle(handle.0) },
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) => {
+        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
             return Err(MemberGap::Disappeared);
         }
         Err(_) => return Err(MemberGap::Unavailable),

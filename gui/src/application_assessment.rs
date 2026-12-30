@@ -1557,6 +1557,10 @@ mod tests {
             assert_eq!(token["isAppContainer"], restricted);
             assert_eq!(token["isElevated"], false);
             assert_eq!(
+                token["capabilityCount"].as_u64().unwrap(),
+                root["token"]["capabilities"].as_array().unwrap().len() as u64
+            );
+            assert_eq!(
                 token["integrity"]["level"],
                 if restricted { "low" } else { "medium" }
             );
