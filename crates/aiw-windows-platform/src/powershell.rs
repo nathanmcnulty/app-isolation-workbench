@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod package;
+pub use package::PackagePowerShellOperation;
+
 pub struct HeldPowerShell {
     _directory: File,
     image: HeldApplicationFile,
@@ -79,60 +82,257 @@ impl HeldPowerShell {
         Ok(())
     }
 }
-/// Capture only the module's fixed read-only observations with the existing
-/// machine runtime timeout, output bound and no caller-supplied command data.
+// The fixed runtime observation, lifecycle worker and controller package
+// operations deliberately have different budgets. Controller package contents
+// can be large; retain its existing unbounded duration/output behavior rather
+// than apply the small worker receipt cap to a valid package review.
+#[derive(Clone, Copy)]
+enum CaptureProfile {
+    RuntimeObservation,
+    LifecycleWorker,
+    ControllerPackage,
+}
+
+#[derive(Clone, Copy)]
+struct CapturePolicy {
+    deadline: Option<Duration>,
+    stream_limit: Option<usize>,
+    poll: Duration,
+    pipe_grace: Duration,
+    timeout_message: &'static str,
+}
+
+impl CaptureProfile {
+    fn policy(self) -> CapturePolicy {
+        match self {
+            Self::RuntimeObservation => CapturePolicy {
+                deadline: Some(Duration::from_secs(45)),
+                stream_limit: Some(64 * 1024),
+                poll: Duration::from_millis(25),
+                pipe_grace: Duration::from_secs(1),
+                timeout_message: "PowerShell runtime proof exceeded 45 seconds",
+            },
+            Self::LifecycleWorker => CapturePolicy {
+                deadline: Some(Duration::from_secs(300)),
+                stream_limit: Some(256 * 1024),
+                poll: Duration::from_millis(50),
+                pipe_grace: Duration::from_secs(2),
+                timeout_message: "Worker deadline reached; inspect the started record and exact registration before retrying",
+            },
+            Self::ControllerPackage => CapturePolicy {
+                deadline: None,
+                stream_limit: None,
+                poll: Duration::from_millis(50),
+                // After the direct process exits, allow its concurrently drained
+                // streams to finish, but not an inherited pipe to hang Workbench.
+                pipe_grace: Duration::from_secs(10),
+                timeout_message: "Controller package process did not exit",
+            },
+        }
+    }
+}
+
+fn machine_command(program: &str) -> Command {
+    let mut command = Command::new(POWERSHELL_EXECUTABLE);
+    command.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        program,
+    ]);
+    command
+}
+
+fn capture_stream(
+    reader: impl Read + Send + 'static,
+    limit: Option<usize>,
+) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let read = match limit {
+            Some(limit) => reader.take((limit + 1) as u64).read_to_end(&mut bytes),
+            None => {
+                let mut reader = reader;
+                reader.read_to_end(&mut bytes)
+            }
+        };
+        let _ = sender.send(read.map(|_| bytes));
+    })?;
+    Ok(receiver)
+}
+
+fn receive_pipe<T>(
+    receiver: std::sync::mpsc::Receiver<std::io::Result<T>>,
+    deadline: Instant,
+    name: &str,
+) -> std::io::Result<T> {
+    receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| {
+            std::io::Error::new(
+                match error {
+                    std::sync::mpsc::RecvTimeoutError::Timeout => std::io::ErrorKind::TimedOut,
+                    std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                        std::io::ErrorKind::BrokenPipe
+                    }
+                },
+                format!("PowerShell {name} pipe did not finish: {error}"),
+            )
+        })?
+}
+
+/// One private transport for the fixed callers. Only the direct child we
+/// started is killed/reaped on a failed wait or capture; no process-tree claim.
+fn capture_process(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    policy: CapturePolicy,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    let mut child = command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let result = (|| {
+        // Read both pipes while writing JSON, which can exceed pipe capacity.
+        let stdout = capture_stream(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| std::io::Error::other("Missing PowerShell stdout"))?,
+            policy.stream_limit,
+        )?;
+        let stderr = capture_stream(
+            child
+                .stderr
+                .take()
+                .ok_or_else(|| std::io::Error::other("Missing PowerShell stderr"))?,
+            policy.stream_limit,
+        )?;
+        let writer = if let Some(input) = input {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| std::io::Error::other("Missing PowerShell stdin"))?;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::Builder::new().spawn(move || {
+                let result = stdin.write_all(&input);
+                drop(stdin);
+                let _ = sender.send(result);
+            })?;
+            Some(receiver)
+        } else {
+            None
+        };
+        let status = if let Some(limit) = policy.deadline {
+            let start = Instant::now();
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+                if start.elapsed() >= limit {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        policy.timeout_message,
+                    ));
+                }
+                std::thread::sleep(policy.poll);
+            }
+        } else {
+            // The controller retains its prior wait semantics; both reader
+            // threads and the input writer are active while it waits.
+            child.wait()?
+        };
+        // Process exit alone is not EOF: a descendant can inherit these
+        // handles. All three pipe completions share one post-exit deadline.
+        let deadline = Instant::now() + policy.pipe_grace;
+        let stdout = receive_pipe(stdout, deadline, "stdout")?;
+        let stderr = receive_pipe(stderr, deadline, "stderr")?;
+        if let Some(writer) = writer {
+            let written = receive_pipe(writer, deadline, "stdin");
+            if status.success() {
+                written?;
+            }
+        }
+        if let Some(limit) = policy.stream_limit
+            && (stdout.len() > limit || stderr.len() > limit)
+        {
+            return Err(std::io::Error::other(format!(
+                "PowerShell output exceeded {limit}-byte stream bound"
+            )));
+        }
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })();
+    if result.is_err() && !child.try_wait().is_ok_and(|status| status.is_some()) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+/// Read-only observation, before the runtime engine can be held and compared.
 fn capture_fixed_observation(command: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut child = Command::new(POWERSHELL_EXECUTABLE)
+    let outcome = capture_process(
+        &mut machine_command(command),
+        None,
+        CaptureProfile::RuntimeObservation.policy(),
+    )?;
+    if !outcome.status.success() {
+        return Err(format!(
+            "Native PowerShell runtime proof failed: {}",
+            String::from_utf8_lossy(&outcome.stderr)
+        )
+        .into());
+    }
+    Ok(outcome.stdout)
+}
+
+/// Only the lifecycle worker calls this after creating and verifying its fixed
+/// compiled script. Both script handles remain alive at the caller through
+/// capture, result validation and independently verified cleanup.
+pub(crate) fn capture_lifecycle_worker(
+    script: &crate::signed_msix_lifecycle::VerifiedLifecycleScript,
+    input: Vec<u8>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let runtime = HeldPowerShell::observe()?;
+    script.revalidate()?;
+    runtime.revalidate()?;
+    let mut command = Command::new(POWERSHELL_EXECUTABLE);
+    command
         .args([
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
-            "-Command",
-            command,
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
         ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take().ok_or("Runtime stdout absent")?;
-    let stderr = child.stderr.take().ok_or("Runtime stderr absent")?;
-    let (output_send, output) = std::sync::mpsc::channel();
-    let (error_send, error) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout.take(65537).read_to_end(&mut bytes).map(|_| bytes);
-        let _ = output_send.send(result);
-    });
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stderr.take(65537).read_to_end(&mut bytes).map(|_| bytes);
-        let _ = error_send.send(result);
-    });
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(45) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("PowerShell runtime proof exceeded 45 seconds".into());
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    let bytes = output
-        .recv_timeout(Duration::from_secs(1))
-        .map_err(|_| "Runtime output pipe did not close within bound")??;
-    let errors = error
-        .recv_timeout(Duration::from_secs(1))
-        .map_err(|_| "Runtime error pipe did not close within bound")??;
-    if !status.success() || bytes.len() > 65536 || errors.len() > 65536 {
+        .arg(script.path());
+    let outcome = capture_process(
+        &mut command,
+        Some(input),
+        CaptureProfile::LifecycleWorker.policy(),
+    )?;
+    if !outcome.status.success() {
         return Err(format!(
-            "Native PowerShell runtime proof failed: {}",
-            String::from_utf8_lossy(&errors)
+            "Lifecycle worker did not return a bounded result: {}",
+            String::from_utf8_lossy(&outcome.stderr)
         )
         .into());
     }
-    Ok(bytes)
+    runtime.revalidate()?;
+    Ok(serde_json::from_slice(&outcome.stdout)?)
 }
 
 /// Return the actual Windows-reported system identity. The worker and
@@ -234,98 +434,160 @@ fn bounded_test_output(
     timeout: Duration,
     phase: &str,
 ) -> std::io::Result<std::process::Output> {
-    const LIMIT: usize = 1024 * 1024;
     let description = format!("{command:?}");
     let started = Instant::now();
-    let deadline = started + timeout;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    fn capture(
-        reader: impl Read + Send + 'static,
-    ) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = reader
-                .take((LIMIT + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
-            let _ = sender.send(result);
-        });
-        receiver
-    }
-    let stdout = capture(
-        child
-            .stdout
-            .take()
-            .ok_or_else(|| std::io::Error::other("Missing inert stdout"))?,
-    );
-    let stderr = capture(
-        child
-            .stderr
-            .take()
-            .ok_or_else(|| std::io::Error::other("Missing inert stderr"))?,
-    );
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let diagnostic = stderr
-                    .recv_timeout(Duration::from_millis(500))
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or_default();
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "PowerShell {phase} wait failed after {:?}: {description}; status={result:?}; stderr={}",
-                        started.elapsed(),
-                        String::from_utf8_lossy(&diagnostic[..diagnostic.len().min(8192)])
-                    ),
-                ));
-            }
-        }
+    let policy = CapturePolicy {
+        deadline: Some(timeout),
+        stream_limit: Some(1024 * 1024),
+        poll: Duration::from_millis(20),
+        pipe_grace: Duration::from_secs(1),
+        timeout_message: "Inert PowerShell process exceeded test deadline",
     };
-    // Process exit is insufficient: a descendant can retain inherited pipes.
-    // Both channels have one shared finite deadline, independent of test threads.
-    let pipe_deadline = Instant::now() + Duration::from_secs(1);
-    let receive = |receiver: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
-                   stream: &str|
-     -> std::io::Result<Vec<u8>> {
-        let bytes = receiver
-            .recv_timeout(pipe_deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "PowerShell {phase} {stream} pipe did not close after {:?}: {description}",
-                        started.elapsed()
-                    ),
-                )
-            })??;
-        if bytes.len() > LIMIT {
-            return Err(std::io::Error::other(format!(
-                "PowerShell {phase} {stream} exceeded {LIMIT} bytes: {description}"
-            )));
-        }
-        Ok(bytes)
-    };
-    Ok(std::process::Output {
-        status,
-        stdout: receive(stdout, "stdout")?,
-        stderr: receive(stderr, "stderr")?,
+    capture_process(command, None, policy).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "PowerShell {phase} failed after {:?}: {description}; {error}",
+                started.elapsed()
+            ),
+        )
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_capture_profiles_keep_their_distinct_budgets() {
+        let observation = CaptureProfile::RuntimeObservation.policy();
+        assert_eq!(observation.deadline, Some(Duration::from_secs(45)));
+        assert_eq!(observation.stream_limit, Some(64 * 1024));
+        let worker = CaptureProfile::LifecycleWorker.policy();
+        assert_eq!(worker.deadline, Some(Duration::from_secs(300)));
+        assert_eq!(worker.stream_limit, Some(256 * 1024));
+        let controller = CaptureProfile::ControllerPackage.policy();
+        assert_eq!(controller.deadline, None);
+        assert_eq!(controller.stream_limit, None);
+        assert!(controller.pipe_grace >= worker.pipe_grace);
+    }
+
+    #[test]
+    fn capture_transfers_large_json_and_both_streams_without_truncation() {
+        let _startup = INERT_TEST_STARTUP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let input =
+            serde_json::to_vec(&serde_json::json!({"body": "a".repeat(384 * 1024)})).unwrap();
+        // A legacy wait-then-read implementation deadlocks here: stderr
+        // exceeds pipe capacity before the process drains its request.
+        let command = r#"
+[Console]::Error.Write(('e' * 320KB))
+$in = [Console]::In.ReadToEnd()
+$body = ($in | ConvertFrom-Json).body
+[Console]::Out.Write($body)
+"#;
+        let script = command;
+        let mut command = Command::new(test_executable());
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        let mut policy = CaptureProfile::ControllerPackage.policy();
+        // Test deadline only; the real controller deliberately has none.
+        policy.deadline = Some(Duration::from_secs(60));
+        let outcome = capture_process(&mut command, Some(input), policy).unwrap();
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+        assert_eq!(outcome.stdout, vec![b'a'; 384 * 1024]);
+        assert_eq!(outcome.stderr, vec![b'e'; 320 * 1024]);
+    }
+
+    #[test]
+    fn capture_refuses_stream_overrun_and_a_missing_pipe_completion() {
+        let _startup = INERT_TEST_STARTUP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut command = Command::new(test_executable());
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::Out.Write(('x' * 65537))",
+        ]);
+        let error = capture_process(
+            &mut command,
+            None,
+            CaptureProfile::RuntimeObservation.policy(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("65536-byte stream bound"));
+
+        let (sender, receiver) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
+        let start = Instant::now();
+        let error = receive_pipe(receiver, start + Duration::from_millis(75), "stdin").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(sender);
+    }
+
+    #[test]
+    fn capture_deadline_reaps_the_direct_child() {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        let _startup = INERT_TEST_STARTUP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = std::env::temp_dir().join(format!(
+            "aiw-capture-pid-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&fixture)
+                .unwrap(),
+        );
+        let script =
+            "$PID | Set-Content -LiteralPath $env:AIW_CAPTURE_PID; Start-Sleep -Seconds 30";
+        let mut command = Command::new(test_executable());
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("AIW_CAPTURE_PID", &fixture);
+        let mut policy = CaptureProfile::LifecycleWorker.policy();
+        policy.deadline = Some(Duration::from_secs(7));
+        let result = capture_process(&mut command, None, policy);
+        let pid_text = std::fs::read_to_string(&fixture);
+        std::fs::remove_file(&fixture).unwrap();
+        let pid: u32 = pid_text.unwrap().trim().parse().unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        // Opening an already reaped PID normally fails. If it remains
+        // queryable, the held process must already be in signaled state.
+        // SAFETY: PID came from the exact owned child. Only a synchronize
+        // handle is requested; it is closed after read-only status check.
+        match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(handle) => {
+                let signaled = unsafe { WaitForSingleObject(handle, 0) };
+                unsafe { CloseHandle(handle) }.unwrap();
+                assert_eq!(
+                    signaled, WAIT_OBJECT_0,
+                    "direct child remained live after deadline"
+                );
+            }
+            Err(error) => assert_eq!(
+                error.code().0 as u32,
+                0x80070057,
+                "unexpected child lookup error: {error}"
+            ),
+        }
+    }
 
     #[test]
     fn compiled_fragments_have_one_requirement_block_without_losing_runtime_guards() {
