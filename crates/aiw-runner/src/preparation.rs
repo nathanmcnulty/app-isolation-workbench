@@ -322,10 +322,14 @@ pub struct WsbMsiApplication {
 
 #[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WsbMsiDocument {
+#[schemars(rename = "WsbMsiDocument")]
+pub struct WsbStagedAuxiliaryInput {
     pub staged_payload: BinaryIdentity,
     pub staged_identity: WindowsFileIdentity,
 }
+
+/// Historical Rust/API alias; the serialized fields and schema name remain unchanged.
+pub type WsbMsiDocument = WsbStagedAuxiliaryInput;
 
 impl WsbMsiApplication {
     pub(crate) fn validate(
@@ -1874,7 +1878,7 @@ fn prepare_bundle(
     let held_document_input = match &application_input {
         Some(WsbPreparationApplicationInput::Msi(input, _)) => input
             .document_input
-            .map(|path| open_msi_auxiliary_input(path, operator_input))
+            .map(|path| open_auxiliary_input(path, operator_input))
             .transpose()?,
         _ => None,
     };
@@ -2013,7 +2017,7 @@ fn prepare_bundle(
         };
         let staged_document =
             if let (Some(document), Some(leaf)) = (&held_document_input, auxiliary_leaf) {
-                Some(stage_msi_auxiliary_input(
+                Some(stage_auxiliary_input(
                     document,
                     &workspace,
                     leaf,
@@ -2553,7 +2557,9 @@ fn open_verified_preparation_with_inspector(
     } else {
         None
     };
-    let held_document = if let Some(document) = receipt.msi.as_ref().and_then(|msi| {
+    let held_document = if let Some(operator) = &receipt.portable_operator_session {
+        portable_operator::open_staged_operator_artifact_input(&workspace, operator)?
+    } else if let Some(document) = receipt.msi.as_ref().and_then(|msi| {
         msi.staged_document
             .as_ref()
             .zip(msi.scenario.staged_auxiliary_input())
@@ -3065,7 +3071,7 @@ fn open_guest_agent_source(
 }
 
 #[cfg(windows)]
-fn open_msi_auxiliary_input(
+fn open_auxiliary_input(
     source_path: &Path,
     operator: bool,
 ) -> Result<aiw_windows_platform::HeldApplicationFile, WsbPreparationError> {
@@ -3132,12 +3138,12 @@ fn open_msi_auxiliary_input(
 }
 
 #[cfg(windows)]
-fn stage_msi_auxiliary_input(
+fn stage_auxiliary_input(
     source: &aiw_windows_platform::HeldApplicationFile,
     workspace: &aiw_windows_platform::HeldRunWorkspace,
     leaf: &str,
     operator: bool,
-) -> Result<WsbMsiDocument, WsbPreparationError> {
+) -> Result<WsbStagedAuxiliaryInput, WsbPreparationError> {
     let created = workspace
         .create_tools_file_new(leaf)
         .map_err(|error| WsbPreparationError::Workspace(error.to_string()))?;
@@ -3170,7 +3176,7 @@ fn stage_msi_auxiliary_input(
             "staged interactive document differs from the held source".to_owned(),
         ));
     }
-    Ok(WsbMsiDocument {
+    Ok(WsbStagedAuxiliaryInput {
         staged_payload: BinaryIdentity {
             canonical_path: provider_path(&staged.final_path().to_string_lossy()),
             sha256: observed.observation().sha256.clone(),
@@ -4460,9 +4466,9 @@ pub(crate) mod tests {
         let root = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
         let input = root.join("input.bin");
         std::fs::write(&input, b"input\0bytes").unwrap();
-        let held = open_msi_auxiliary_input(&input, true).unwrap();
+        let held = open_auxiliary_input(&input, true).unwrap();
         let workspace = aiw_windows_platform::HeldRunWorkspace::create(&root, "workspace").unwrap();
-        let staged = stage_msi_auxiliary_input(
+        let staged = stage_auxiliary_input(
             &held,
             &workspace,
             aiw_provider_wsb::OPERATOR_ARTIFACT_INPUT_FILE,

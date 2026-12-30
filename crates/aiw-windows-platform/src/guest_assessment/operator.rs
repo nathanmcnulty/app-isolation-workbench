@@ -139,9 +139,10 @@ fn note(report: &mut OperatorSessionObservation, error: impl std::fmt::Display) 
 /// natural exit and confirmed cleanup can qualify the scoped session.
 pub fn execute_portable_operator_session(
     request: &OperatorSessionGuestRequest,
-) -> Result<OperatorSessionObservation> {
+) -> Result<(OperatorSessionObservation, Option<Vec<u8>>)> {
     request.validate()?;
     let mut report = OperatorSessionObservation::empty(request);
+    let mut artifact_bytes = None;
     let outer = (|| -> Result<()> {
         guard_no_impersonation()?;
         let agent = aiw_token::collect_current_process_token().map_err(|e| e.to_string())?;
@@ -205,8 +206,30 @@ pub fn execute_portable_operator_session(
                 &user.context().user_sid,
                 profile.as_ref().map(|owned| owned.text.as_str()),
             )?;
+            // Work already has the same scoped ordinary-user/profile ACL and
+            // integrity label as the existing operator path. Its fresh child
+            // inherits that boundary; no host mapping or extra grant.
+            let artifact = request
+                .session
+                .operator_artifact
+                .as_ref()
+                .map(|contract| {
+                    let input = contract
+                        .input
+                        .as_ref()
+                        .map(files::read_operator_input)
+                        .transpose()?;
+                    crate::guest_document::OperatorGuestArtifact::prepare_portable(
+                        contract,
+                        input.as_deref(),
+                    )
+                })
+                .transpose()?;
             staged.revalidate()?;
             image.revalidate().map_err(|e| e.to_string())?;
+            if let Some(artifact) = &artifact {
+                artifact.verify_initial()?;
+            }
             let deadline = Instant::now()
                 .checked_add(Duration::from_secs(
                     request.session.window_wait_seconds.into(),
@@ -337,6 +360,14 @@ pub fn execute_portable_operator_session(
             if report.job_empty != Some(true) {
                 return Err("owned application job cleanup is unresolved".into());
             }
+            // Only the exact declared output is observed, after the held root
+            // exited naturally and every process in the owned job is gone.
+            // Never publish a missing/mismatched or arbitrary guest file.
+            if let Some(artifact) = artifact {
+                let bytes = artifact.observe_output()?;
+                report.operator_artifact = request.session.operator_artifact.clone();
+                artifact_bytes = Some(bytes);
+            }
             Ok(())
         })();
         if let Some(mut owned) = profile {
@@ -377,6 +408,12 @@ pub fn execute_portable_operator_session(
     if !report.passed() && report.error.is_none() {
         note(&mut report, "operator session was not fully observed");
     }
+    if !report.passed() {
+        // A later custody or cleanup failure retains the honest diagnostic,
+        // but never produces a successful file check or output publication.
+        report.operator_artifact = None;
+        artifact_bytes = None;
+    }
     report.validate_for(request)?;
-    Ok(report)
+    Ok((report, artifact_bytes))
 }

@@ -160,6 +160,7 @@ pub fn run_guided_portable_operator(
     guest_agent_sha256: &str,
     evidence_parent: &Path,
     operator: &str,
+    artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
     gate: &dyn ApprovalGate,
 ) -> Result<(Phase, ResultView)> {
     use LocalLocationKind::{Directory, File};
@@ -174,6 +175,10 @@ pub fn run_guided_portable_operator(
         bail!("Choose an evidence folder outside the application source.");
     }
     gate.progress("Checking the measured application and preparing the requested visible session.");
+    let contract = artifact
+        .as_ref()
+        .map(aiw_admin_workflow::operator_artifact::measure_operator_selection)
+        .transpose()?;
     let project = aiw_admin_workflow::guided_assessment::author_operator_session_for_mode(
         source.resolved_path(),
         kind,
@@ -182,6 +187,7 @@ pub fn run_guided_portable_operator(
         seconds,
         task,
         mode,
+        contract,
     )?;
     let prepared = aiw_admin_workflow::guided_assessment::prepare_operator_session(
         project,
@@ -190,6 +196,9 @@ pub fn run_guided_portable_operator(
         guest_agent_sha256,
         evidence.resolved_path(),
         operator,
+        artifact
+            .as_ref()
+            .and_then(|selection| selection.input.as_deref()),
     )?;
     run_prepared_portable_operator(prepared, gate)
 }
@@ -208,7 +217,18 @@ fn run_prepared_portable_operator(
         bail!("Retained operator project changed before approval.");
     }
     let dispatch = dispatch_with_gate(gate, review, || {
-        gate.progress(&format!("Starting the approved Sandbox. When the selected application window appears, use it and close it normally within {seconds} seconds."));
+        let file_check = prepared
+            .operator_artifact
+            .as_ref()
+            .map(|contract| {
+                format!(
+                    " Save {} under {} before closing.",
+                    contract.output.leaf,
+                    aiw_admin_workflow::operator_artifact::PORTABLE_OPERATOR_ARTIFACT_GUEST_ROOT
+                )
+            })
+            .unwrap_or_default();
+        gate.progress(&format!("Starting the approved Sandbox. When the selected application window appears, use it and close it normally within {seconds} seconds.{file_check}"));
         match aiw_runner::start_approved_windows_sandbox(
             root.resolved_path(),
             project.resolved_path(),
@@ -316,7 +336,13 @@ fn render_operator_result(
         (
             ResultOutcome::Verified,
             if restricted {
-                "Visible application window, Low AppContainer root token, natural exit and profile cleanup observed. Your requested task was not independently measured. This is not a broad isolation verdict."
+                if report.requested_artifact.is_some() {
+                    "Visible application window, Low AppContainer root token, natural exit and profile cleanup observed. This is not a broad isolation verdict."
+                } else {
+                    "Visible application window, Low AppContainer root token, natural exit and profile cleanup observed. Your requested task was not independently measured. This is not a broad isolation verdict."
+                }
+            } else if report.requested_artifact.is_some() {
+                "Visible application window, ordinary-user token, natural exit and cleanup observed. This is not an isolation verdict."
             } else {
                 "Visible application window, ordinary-user token, natural exit and cleanup observed. Your requested task was not independently measured. This is not an isolation verdict."
             },
@@ -324,8 +350,30 @@ fn render_operator_result(
     } else {
         (
             ResultOutcome::Incomplete,
-            "The operator session did not produce fully verified window, exit and cleanup observations. Review the retained diagnostics. The requested task was not independently measured.",
+            if report.requested_artifact.is_some() {
+                "The operator session did not satisfy all reviewed checks. Inspect the retained window, exit, cleanup and file-check observations and diagnostic."
+            } else {
+                "The operator session did not produce fully verified window, exit and cleanup observations. Review the retained diagnostics. The requested task was not independently measured."
+            },
         )
+    };
+    let summary = if let Some(requested) = &report.requested_artifact {
+        let state = if report
+            .observation
+            .as_ref()
+            .and_then(|o| o.operator_artifact.as_ref())
+            == Some(requested)
+        {
+            "Saved file matched the reviewed size and SHA-256."
+        } else {
+            "The reviewed saved file was not verified."
+        };
+        format!(
+            "{summary} {state} Expected file: {} ({} bytes, SHA-256 {}). Other task details are not independently measured.",
+            requested.output.leaf, requested.output.size_bytes, requested.output.sha256
+        )
+    } else {
+        summary.into()
     };
     let summary = format!(
         "{summary} Requested: {mode_label}, {} (up to {} seconds). Task: {}. The reviewed plan uses a read-only staged copy.",
@@ -446,11 +494,50 @@ pub fn run_repeat_portable_operator(
                     &repeat.guest_agent_sha256,
                     parent.resolved_path(),
                     operator,
+                    repeat.artifact_input.as_deref(),
                 )
             },
         )??
     };
     run_prepared_portable_operator(prepared, gate)
+}
+
+/// Prepare only a new data-only package source from a verified retained
+/// operator result. Never revisit the original app path, execute a check,
+/// include task files or carry forward a prior approval.
+pub fn export_operator_packaging_source(
+    workspace: &Path,
+    run_id: &str,
+    output_parent: &Path,
+    package_id: &str,
+) -> Result<(PathBuf, String)> {
+    let run = open_operator_run(workspace, run_id)?
+        .ok_or_else(|| anyhow!("Choose a retained portable operator session."))?;
+    let root = run.root.resolved_path();
+    let output_parent = hold_location(
+        "packaging source destination",
+        output_parent,
+        LocalLocationKind::Directory,
+    )?;
+    let retained_parent = root
+        .parent()
+        .ok_or_else(|| anyhow!("Retained operator workspace parent missing"))?;
+    if contains_path(retained_parent, output_parent.resolved_path()) {
+        bail!("Choose a new destination outside the retained operator evidence folder.");
+    }
+    aiw_runner::with_verified_portable_operator_package_source(
+        root,
+        run_id,
+        &run.project,
+        &run.agent,
+        |retained| {
+            aiw_admin_workflow::guided_assessment::export_operator_packaging_source(
+                retained,
+                output_parent.resolved_path(),
+                package_id,
+            )
+        },
+    )?
 }
 
 /// Export selected portable inputs, not an assessment result or approval.
@@ -1329,6 +1416,7 @@ mod tests {
                 requested_use_seconds: 60,
                 requested_window_wait_seconds: 30,
                 requested_mode: aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
+                requested_artifact: None,
                 evidence_status: status.into(),
                 recorded_cleanup_verified: None,
                 recorded_outcome: None,
@@ -1356,6 +1444,43 @@ mod tests {
             assert!(!result.can_export_document);
         }
     }
+    #[test]
+    fn requested_file_check_without_a_verified_observation_never_claims_a_match() {
+        let report = aiw_runner::WsbPortableOperatorSessionReport {
+            schema_version: "aiw.dev/wsb-portable-operator-session-report/v4".into(),
+            run_id: "synthetic".into(),
+            project_revision_sha256: "a".repeat(64),
+            source_manifest_sha256: "b".repeat(64),
+            semantic_sha256: "c".repeat(64),
+            requested_executable: "tool.exe".into(),
+            requested_task: "Save the sample".into(),
+            requested_use_seconds: 60,
+            requested_window_wait_seconds: 30,
+            requested_mode:
+                aiw_admin_workflow::guided_assessment::AssessmentMode::ClassicAppContainer,
+            requested_artifact: Some(
+                serde_json::from_value(serde_json::json!({
+                    "output":{"leaf":"saved.txt","sha256":"a".repeat(64),"sizeBytes":9}
+                }))
+                .unwrap(),
+            ),
+            evidence_status: "incompletePublication".into(),
+            recorded_cleanup_verified: Some(true),
+            recorded_outcome: None,
+            receipt_sha256: None,
+            evidence_root_hash: None,
+            observation: None,
+            gaps: vec![],
+        };
+        let (_, result) =
+            render_operator_result(Path::new("workspace"), Path::new("evidence"), report).unwrap();
+        assert_eq!(result.outcome, ResultOutcome::Incomplete);
+        assert!(result.summary.contains("saved file was not verified"));
+        assert!(result.summary.contains("Expected file: saved.txt"));
+        assert!(!result.summary.contains("matched the reviewed"));
+        assert!(!result.can_export_document);
+    }
+
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct NativeOperatorFixture {
@@ -1366,6 +1491,10 @@ mod tests {
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
         operator: String,
+        #[serde(default)]
+        artifact: Option<aiw_admin_workflow::operator_artifact::OperatorArtifactSelection>,
+        #[serde(default)]
+        task: Option<String>,
     }
 
     #[test]
@@ -1396,6 +1525,7 @@ mod tests {
             &fixture.guest_agent_sha256,
             &fixture.evidence_parent,
             &fixture.operator,
+            None,
             &gate,
         )
         .unwrap();
@@ -1738,6 +1868,132 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "requires a settled retained operator result and pinned local MakeAppx tools; never executes the application"]
+    fn native_retained_operator_to_unsigned_msix() {
+        use aiw_admin_workflow::portable_msix::{CandidateRequest, PackageMode, build, review};
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fixture {
+            workspace: PathBuf,
+            run_id: String,
+            output_parent: PathBuf,
+        }
+        let fixture_path = PathBuf::from(
+            std::env::var_os("AIW_DESKTOP_OPERATOR_PACKAGE_FIXTURE").expect("fixture path"),
+        );
+        let fixture: Fixture =
+            serde_json::from_slice(&std::fs::read(fixture_path).unwrap()).unwrap();
+        let (_, before) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)
+            .unwrap()
+            .expect("retained operator result");
+        let historical = {
+            let run = open_operator_run(&fixture.workspace, &fixture.run_id)
+                .unwrap()
+                .unwrap();
+            aiw_runner::report_windows_sandbox_portable_operator_session(
+                run.root.resolved_path(),
+                &fixture.run_id,
+                &run.project,
+                &run.agent,
+            )
+            .unwrap()
+        };
+        assert_eq!(historical.recorded_cleanup_verified, Some(true));
+        assert!(
+            export_operator_packaging_source(
+                &fixture.workspace,
+                "wrong-run",
+                &fixture.output_parent,
+                "wrong"
+            )
+            .is_err()
+        );
+        assert!(!fixture.output_parent.join("wrong").exists());
+        assert!(
+            export_operator_packaging_source(
+                &fixture.workspace,
+                &fixture.run_id,
+                &fixture.workspace,
+                "invalid-output"
+            )
+            .is_err()
+        );
+        assert!(!fixture.workspace.join("invalid-output").exists());
+        let (package, manifest_sha256) = export_operator_packaging_source(
+            &fixture.workspace,
+            &fixture.run_id,
+            &fixture.output_parent,
+            "packaging-source",
+        )
+        .unwrap();
+        let verified =
+            aiw_admin_workflow::application_package::verify_package_with_manifest_sha256(
+                &package,
+                Some(&manifest_sha256),
+            )
+            .unwrap();
+        assert_eq!(
+            verified.package.compiled.portable_manifest_sha256,
+            historical.source_manifest_sha256
+        );
+        assert_eq!(verified.package.compiled.mode, historical.requested_mode);
+        assert!(verified.inputs.is_empty());
+        assert_eq!(
+            verified.package.project.metadata.labels["aiw.sourceRunId"],
+            fixture.run_id
+        );
+        assert_eq!(
+            verified.package.project.metadata.labels["aiw.sourceProjectRevisionSha256"],
+            historical.project_revision_sha256
+        );
+        let steps = serde_json::to_value(&verified.package.compiled.steps).unwrap();
+        assert!(
+            steps
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step["type"] == "launch"
+                    && step["path"] == historical.requested_executable
+                    && step["arguments"].as_array().is_some_and(Vec::is_empty))
+        );
+        let restricted = historical.requested_mode
+            == aiw_admin_workflow::guided_assessment::AssessmentMode::ClassicAppContainer;
+        drop(verified);
+        let request = CandidateRequest {
+            package,
+            manifest_sha256,
+            package_mode: if restricted {
+                PackageMode::AppContainer
+            } else {
+                PackageMode::FullTrust
+            },
+            executable: historical.requested_executable.clone(),
+            name: "AIW.Retained.OperatorControl".into(),
+            publisher: "CN=AIW Native Operator Lab".into(),
+            version: "1.0.0.0".into(),
+            output: fixture.output_parent.join("operator-candidate.msix"),
+        };
+        let reviewed = review(request.clone()).unwrap();
+        assert_eq!(reviewed["status"], "review");
+        assert_eq!(reviewed["plan"]["fullTrust"], !restricted);
+        assert!(!request.output.exists());
+        let approval = reviewed["planSha256"].as_str().unwrap();
+        let built = build(request, approval.to_owned()).unwrap();
+        assert_eq!(built["status"], "pre-sign candidate");
+        assert_eq!(built["planSha256"], approval);
+        assert_eq!(built["signed"], false);
+        let (_, after) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.report_markdown, after.report_markdown);
+        println!(
+            "{}",
+            json!({"runId":fixture.run_id,"sourceManifestSha256":historical.source_manifest_sha256,
+            "review":reviewed,"build":built,"historicalReportUnchanged":true})
+        );
+    }
+
+    #[test]
     #[ignore = "requires an enrolled harmless portable GUI control and an operator to close each reviewed window in separate disposable Windows Sandbox sessions"]
     fn native_portable_operator_repeat_control() {
         let fixture_path = PathBuf::from(
@@ -1756,18 +2012,22 @@ mod tests {
         println!(
             "Preparing ordinary reviewed session. When its window appears, type AIW portable operator control and close normally."
         );
+        let measured_file_check = fixture.artifact.is_some();
         let (phase, ordinary) = run_guided_portable_operator(
             &fixture.source,
             fixture.kind,
             &choices.manifest_sha256,
             &fixture.entry,
             240,
-            "Type AIW portable operator control into the visible field and close normally.",
+            fixture.task.as_deref().unwrap_or(
+                "Type AIW portable operator control into the visible field and close normally.",
+            ),
             aiw_admin_workflow::guided_assessment::AssessmentMode::Ordinary,
             &fixture.guest_agent,
             &fixture.guest_agent_sha256,
             &fixture.evidence_parent,
             &fixture.operator,
+            fixture.artifact,
             &ordinary_gate,
         )
         .unwrap();
@@ -1825,6 +2085,24 @@ mod tests {
         assert_eq!(comparison["comparable"], true);
         assert_eq!(comparison["baseline"]["workflowStatus"], "passed");
         assert_eq!(comparison["candidate"]["workflowStatus"], "passed");
+        assert_eq!(comparison["measuredFileCheck"], measured_file_check);
+        if measured_file_check {
+            let ordinary: Value = serde_json::from_str(&ordinary.report_markdown).unwrap();
+            let restricted: Value = serde_json::from_str(&restricted.report_markdown).unwrap();
+            assert_eq!(
+                ordinary["requestedArtifact"],
+                restricted["requestedArtifact"]
+            );
+            assert_eq!(
+                ordinary["requestedArtifact"],
+                ordinary["observation"]["operatorArtifact"]
+            );
+            assert_eq!(
+                restricted["requestedArtifact"],
+                restricted["observation"]["operatorArtifact"]
+            );
+            assert!(ordinary["requestedArtifact"]["output"]["sha256"].is_string());
+        }
     }
 
     #[test]

@@ -16,9 +16,10 @@ pub use portable_operator_report::{
 };
 #[cfg(windows)]
 pub use portable_operator_report::{
-    WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
+    WsbPortableOperatorPackageSource, WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
     compare_windows_sandbox_portable_operator_sessions,
-    report_windows_sandbox_portable_operator_session, with_verified_portable_operator_repeat,
+    report_windows_sandbox_portable_operator_session,
+    with_verified_portable_operator_package_source, with_verified_portable_operator_repeat,
 };
 pub use preparation::WsbPortableOperatorSession;
 #[cfg(windows)]
@@ -121,6 +122,7 @@ pub use discard::{
 };
 mod msi_capture;
 mod msi_document;
+mod operator_artifact;
 pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
 #[cfg(windows)]
 pub use msi_capture::{export_verified_msi_captured_payload, report_windows_sandbox_msi_capture};
@@ -161,8 +163,8 @@ pub use preparation::{
     WSB_MSI_PREPARATION_RECEIPT_SCHEMA_VERSION, WSB_PLANNING_IMPORT_RESULT_SCHEMA_VERSION,
     WSB_PREPARATION_RECEIPT_SCHEMA_VERSION, WsbBambuApplication, WsbMsiApplication, WsbMsiDocument,
     WsbPlanningImportDisposition, WsbPlanningImportReceipt, WsbPlanningImportResult,
-    WsbPreparationError, WsbPreparationReceipt, WsbPreparationStatus, build_wsb_msi_preparation,
-    build_wsb_preparation,
+    WsbPreparationError, WsbPreparationReceipt, WsbPreparationStatus, WsbStagedAuxiliaryInput,
+    build_wsb_msi_preparation, build_wsb_preparation,
 };
 
 #[cfg(windows)]
@@ -948,7 +950,14 @@ fn execute_wsb_golden_probe_with_channel(
     #[cfg(windows)]
     let operator_output_custody = if request.portable_operator_session.is_some() {
         Some(finish_cleaned_attempt(layout, || {
-            portable_operator_report::hold_operator_output(&context.output_root)
+            portable_operator_report::hold_operator_output(
+                &context.output_root,
+                &request
+                    .portable_operator_session
+                    .as_ref()
+                    .ok_or(RunnerError::ApprovalBinding)?
+                    .compiled,
+            )
         })?)
     } else {
         None
@@ -984,10 +993,18 @@ fn execute_wsb_golden_probe_with_channel(
                 &context.output_root,
                 &context.completion,
                 &expected.scenario,
-            ),
-            _ => verify_completion_receipt(&context.output_root, &context.completion),
-        }
-        .map_err(|error| RunnerError::Receipt(error.to_string())),
+            )
+            .map_err(|error| RunnerError::Receipt(error.to_string())),
+            ExecutionGuestRequest::PortableOperatorSession(expected) => {
+                portable_operator_report::verify_operator_completion(
+                    &context.output_root,
+                    &context.completion,
+                    expected,
+                )
+            }
+            _ => verify_completion_receipt(&context.output_root, &context.completion)
+                .map_err(|error| RunnerError::Receipt(error.to_string())),
+        },
     };
     let verification = match verification {
         Ok(value)
@@ -3354,6 +3371,7 @@ fn ensure_approval(
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
             classic_app_container,
+            measured_file_check,
             intake_receipt_sha256,
             source_manifest_sha256,
             session_sha256,
@@ -3366,6 +3384,7 @@ fn ensure_approval(
             .validate(&request.workspace)
             .map_err(|_| RunnerError::ApprovalBinding)?;
         if *classic_app_container != operator.compiled.is_restricted()
+            || *measured_file_check != operator.compiled.operator_artifact.is_some()
             || plan
                 .trust_deltas
                 .iter()

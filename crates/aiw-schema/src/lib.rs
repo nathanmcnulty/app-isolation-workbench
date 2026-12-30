@@ -1735,8 +1735,12 @@ fn validate_scenario_steps(
                 }
             }
             ScenarioStep::VerifyOperatorArtifact { contract } => {
-                if !matches!(application, ApplicationSource::Msi(_))
-                    || !contract.valid()
+                if !matches!(
+                    application,
+                    ApplicationSource::Msi(_)
+                        | ApplicationSource::PortableDirectory(_)
+                        | ApplicationSource::Exe(_)
+                ) || !contract.valid()
                     || !matches!(
                         step_index.checked_sub(1).and_then(|i| steps.get(i)),
                         Some(ScenarioStep::WaitForUserClose { .. })
@@ -1746,7 +1750,7 @@ fn validate_scenario_steps(
                         issues,
                         &path,
                         "invalidOperatorArtifact",
-                        "operator artifact verification requires bounded distinct Windows leaf files and a preceding MSI operator wait",
+                        "operator artifact verification requires bounded distinct Windows leaf files and a preceding operator wait",
                     );
                 }
             }

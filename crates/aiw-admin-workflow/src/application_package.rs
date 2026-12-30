@@ -897,6 +897,74 @@ mod tests {
     }
 
     #[test]
+    fn retained_operator_source_authoring_preserves_mode_and_only_application_payload() {
+        use aiw_runner::WsbPortableOperatorPackageSource;
+        let (root, folder, _, _, _) = fixture();
+        let held = aiw_windows_platform::HeldPortableDirectory::open(&folder).unwrap();
+        let folder_manifest = held.manifest().clone();
+        drop(held);
+        let exe = root.join("single.exe");
+        let bytes = b"inert standalone bytes";
+        std::fs::write(&exe, bytes).unwrap();
+        let single_manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+            &hex::encode(Sha256::digest(bytes)),
+            bytes.len() as u64,
+        );
+        for (index, (source, manifest, standalone, entry)) in [
+            (folder, folder_manifest, false, "tool.exe"),
+            (exe, single_manifest, true, "payload.exe"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let original = manifest.clone();
+            let (output, pin) = super::super::guided_assessment::export_operator_packaging_source(
+                WsbPortableOperatorPackageSource {
+                    source,
+                    manifest,
+                    standalone_exe: standalone,
+                    executable: entry.into(),
+                    mode: AssessmentMode::ClassicAppContainer,
+                    run_id: "retained-run".into(),
+                    project_revision_sha256: "a".repeat(64),
+                    receipt_sha256: Some("b".repeat(64)),
+                },
+                &root,
+                &format!("candidate-{index}"),
+            )
+            .unwrap();
+            let verified = verify_package_with_manifest_sha256(&output, Some(&pin)).unwrap();
+            assert_eq!(verified.package.compiled.portable_entries, original.entries);
+            assert_eq!(
+                verified.package.compiled.portable_manifest_sha256,
+                original.manifest_sha256
+            );
+            assert_eq!(
+                verified.package.compiled.mode,
+                AssessmentMode::ClassicAppContainer
+            );
+            assert!(verified.inputs.is_empty());
+            assert!(verified.package.compiled.settings.inputs.is_empty());
+            assert_eq!(
+                verified.package.project.metadata.labels["aiw.sourceRunId"],
+                "retained-run"
+            );
+            assert_eq!(
+                verified.package.project.metadata.labels["aiw.sourceReceiptSha256"],
+                "b".repeat(64)
+            );
+            assert!(
+                verified.package.project.scenarios[0]
+                    .description
+                    .contains("not executed")
+            );
+            assert!(verified.package.compiled.steps.iter().any(|step| matches!(step,
+                CompiledAssessmentStep::Launch { path, arguments, .. } if path == entry && arguments.is_empty())));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn replay_package_roundtrip_recompiles_same_data_and_refuses_drift() {
         let (root, source, mut project, settings, inputs) = fixture();
         let catalog_bytes = b"opaque message catalog bytes";

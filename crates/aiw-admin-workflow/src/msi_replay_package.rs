@@ -620,62 +620,15 @@ pub fn requested_operator_task(project: &Project) -> Option<&str> {
     Some(task)
 }
 
-/// Optional file-check selection. The reference is measured locally only;
-/// the approved project contains its digest and size, never a host path.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OperatorArtifactSelection {
-    pub input: Option<PathBuf>,
-    pub expected_reference: PathBuf,
-    pub output_leaf: String,
-}
-
+use crate::operator_artifact::measure_operator_selection;
+pub use crate::operator_artifact::{
+    MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract, OperatorArtifactSelection,
+};
 pub use aiw_provider_wsb::{
     MAX_GENERIC_MSI_BYTES, MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES,
     OPERATOR_ARTIFACT_GUEST_ROOT,
 };
 pub use aiw_schema::Project as MsiProject;
-pub use aiw_schema::{MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract};
-
-fn measure_operator_file(path: &Path, leaf: String) -> Result<aiw_schema::OperatorArtifactFile> {
-    let held_path = aiw_windows_platform::hold_existing_fixed_file(path)?;
-    let held = HeldApplicationFile::open_bounded(held_path.path(), MAX_OPERATOR_ARTIFACT_BYTES)?;
-    let result = aiw_schema::OperatorArtifactFile {
-        leaf,
-        sha256: held.observation().sha256.clone(),
-        size_bytes: held.observation().size_bytes,
-    };
-    if !result.valid() {
-        bail!("Choose a bounded ordinary file and a safe single Windows filename.");
-    }
-    held.revalidate()?;
-    held_path.revalidate()?;
-    Ok(result)
-}
-
-fn measure_operator_selection(
-    selection: &OperatorArtifactSelection,
-) -> Result<aiw_schema::OperatorArtifactContract> {
-    let input = selection
-        .input
-        .as_ref()
-        .map(|path| {
-            let leaf = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| anyhow!("Input needs a safe filename."))?
-                .to_owned();
-            measure_operator_file(path, leaf)
-        })
-        .transpose()?;
-    let output =
-        measure_operator_file(&selection.expected_reference, selection.output_leaf.clone())?;
-    let contract = aiw_schema::OperatorArtifactContract { input, output };
-    if !contract.valid() {
-        bail!("Input and output must use distinct safe Windows filenames.");
-    }
-    Ok(contract)
-}
 
 /// Describe a basic launch for the exact executable from retained discovery.
 /// Export still compiles and verifies this project through the normal path.

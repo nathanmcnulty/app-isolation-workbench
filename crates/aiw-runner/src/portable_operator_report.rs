@@ -25,6 +25,8 @@ pub struct WsbPortableOperatorSessionReport {
     pub requested_window_wait_seconds: u32,
     #[serde(skip_serializing_if = "ordinary_mode")]
     pub requested_mode: AssessmentMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_artifact: Option<aiw_schema::OperatorArtifactContract>,
     pub evidence_status: String,
     pub recorded_cleanup_verified: Option<bool>,
     pub recorded_outcome: Option<RunOutcome>,
@@ -55,6 +57,21 @@ pub struct WsbPortableOperatorRepeat {
     pub guest_agent_sha256: String,
     pub source_manifest_sha256: String,
     pub mode: AssessmentMode,
+    pub artifact_input: Option<PathBuf>,
+}
+
+/// The exact retained application snapshot, not the operator's input,
+/// reference, output, or a new execution authorization.
+#[cfg(windows)]
+pub struct WsbPortableOperatorPackageSource {
+    pub source: PathBuf,
+    pub manifest: aiw_probe::PortableContentManifest,
+    pub standalone_exe: bool,
+    pub executable: String,
+    pub mode: AssessmentMode,
+    pub run_id: String,
+    pub project_revision_sha256: String,
+    pub receipt_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -72,6 +89,44 @@ pub(crate) fn configure_completion(expectation: &mut WindowsSandboxCompletionExp
     expectation.artifacts[0].role = aiw_evidence::ArtifactRole::ScenarioResults;
     expectation.artifacts[0].maximum_bytes = 64 * 1024;
 }
+
+/// An operator may close normally but fail the measured file check. A failed
+/// observation has no mismatched payload publication. Select the exact closed
+/// receipt inventory from the held typed observation, then verify its evidence
+/// and expected bytes independently before accepting it.
+pub(crate) fn verify_operator_completion(
+    output: &Path,
+    expectation: &WindowsSandboxCompletionExpectation,
+    request: &OperatorSessionGuestRequest,
+) -> Result<WindowsSandboxCompletionVerification, RunnerError> {
+    let mut expectation = expectation.clone();
+    if operator_matched_artifact(output, &request.session)?.is_some() {
+        expectation.artifacts.push(CompletionArtifactExpectation {
+            path: aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE.into(),
+            role: aiw_evidence::ArtifactRole::ScenarioResults,
+            sensitivity: aiw_evidence::DataSensitivity::Internal,
+            media_type: "application/octet-stream".into(),
+            maximum_bytes: aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+        });
+    }
+    verify_completion_receipt(output, &expectation).map_err(|e| RunnerError::Receipt(e.to_string()))
+}
+
+fn operator_matched_artifact(
+    output: &Path,
+    session: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
+) -> Result<Option<aiw_schema::OperatorArtifactContract>, RunnerError> {
+    let observed: OperatorSessionObservation =
+        read_bounded_json(&output.join("operator-session-result.json"), 64 * 1024)?;
+    if observed.operator_artifact.as_ref().is_some_and(|matched| {
+        session.operator_artifact.as_ref() != Some(matched) || !observed.passed()
+    }) {
+        return Err(RunnerError::Receipt(
+            "operator file result differs from the approved contract or full successful observation".into(),
+        ));
+    }
+    Ok(observed.operator_artifact)
+}
 pub(crate) fn verify_operator_output(
     output: &Path,
     request: &OperatorSessionGuestRequest,
@@ -82,6 +137,13 @@ pub(crate) fn verify_operator_output(
     let bytes = read_bounded_bytes(&output.join("evidence.jsonl"), 1024 * 1024)?;
     verify_operator_session_evidence(&bytes, &verified.evidence_root_hash, request, &observed)
         .map_err(RunnerError::Receipt)?;
+    if let Some(matched) = &observed.operator_artifact {
+        let bytes = read_bounded_bytes(
+            &output.join(aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE),
+            aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+        )?;
+        operator_artifact::verify_bytes(&bytes, &matched.output)?;
+    }
     if verified.successful != observed.passed() {
         return Err(RunnerError::Receipt(
             "operator session completion disagrees with observed facts".into(),
@@ -92,8 +154,9 @@ pub(crate) fn verify_operator_output(
 #[cfg(windows)]
 pub(crate) fn hold_operator_output(
     output: &Path,
+    session: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
 ) -> Result<Vec<aiw_windows_platform::HeldApplicationFile>, RunnerError> {
-    [
+    let mut held = [
         ("completion.json", 1024 * 1024),
         ("operator-session-result.json", 64 * 1024),
         ("evidence.jsonl", 1024 * 1024),
@@ -103,7 +166,21 @@ pub(crate) fn hold_operator_output(
         aiw_windows_platform::HeldApplicationFile::open_bounded(&output.join(leaf), bound)
             .map_err(|_| RunnerError::Drift)
     })
-    .collect()
+    .collect::<Result<Vec<_>, _>>()?;
+    // The result is already held above. A reported matching artifact MUST
+    // be present and held before any receipt validation; do not select a
+    // roster by an existence probe that could race later publication.
+    if operator_matched_artifact(output, session)?.is_some() {
+        let path = output.join(aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE);
+        held.push(
+            aiw_windows_platform::HeldApplicationFile::open_bounded(
+                &path,
+                aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES,
+            )
+            .map_err(|_| RunnerError::Drift)?,
+        );
+    }
+    Ok(held)
 }
 #[cfg(windows)]
 pub fn report_windows_sandbox_portable_operator_session(
@@ -192,6 +269,9 @@ fn with_bound_operator_report<T>(
     let content =
         preparation::application_assessment::HeldAssessmentIntake::open(&operator.intake_receipt)
             .map_err(|_| RunnerError::Drift)?;
+    let artifact_input =
+        preparation::portable_operator::open_staged_operator_artifact_input(&held, operator)
+            .map_err(|_| RunnerError::Drift)?;
     let agent_file = held
         .reopen_tools_file_readonly("aiw-guest-agent.exe")
         .map_err(|_| RunnerError::Drift)?;
@@ -265,10 +345,15 @@ fn with_bound_operator_report<T>(
         .find(|s| s.id == operator.scenario_id)
         .ok_or(RunnerError::ApprovalBinding)?;
     let mut report=WsbPortableOperatorSessionReport{
-        schema_version:if operator.compiled.is_restricted(){"aiw.dev/wsb-portable-operator-session-report/v2"}else{"aiw.dev/wsb-portable-operator-session-report/v1"}.into(),
+        schema_version:match (operator.compiled.is_restricted(),operator.compiled.operator_artifact.is_some()) {
+            (false,false) => "aiw.dev/wsb-portable-operator-session-report/v1",
+            (true,false) => "aiw.dev/wsb-portable-operator-session-report/v2",
+            (false,true) => "aiw.dev/wsb-portable-operator-session-report/v3",
+            (true,true) => "aiw.dev/wsb-portable-operator-session-report/v4",
+        }.into(),
         run_id:run_id.into(),project_revision_sha256:request.project_revision_sha256.clone(),
         semantic_sha256:request.session.semantic_sha256.clone(),source_manifest_sha256:request.session.portable_manifest_sha256.clone(),
-        requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,requested_mode:operator.compiled.mode,
+        requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,requested_mode:operator.compiled.mode,requested_artifact:operator.compiled.operator_artifact.clone(),
         evidence_status:if inspection.transaction.is_some(){"incompletePublication".into()}else{"notRun".into()},
         recorded_cleanup_verified:cleanup,recorded_outcome:terminal.map(|r|r.outcome),
         receipt_sha256:None,evidence_root_hash:None,observation:None,
@@ -278,7 +363,7 @@ fn with_bound_operator_report<T>(
     let mut output_custody = Vec::new();
     if let Some(result) = terminal.filter(|r| r.cleanup_complete && r.evidence_root.is_some()) {
         let output = held.output_path();
-        let custody = hold_operator_output(&output)?;
+        let custody = hold_operator_output(&output, &request.session)?;
         let mut expectation = completion_expectation(
             run_id,
             &request.sandbox_id,
@@ -287,8 +372,7 @@ fn with_bound_operator_report<T>(
             &request.request_sha256,
         );
         configure_completion(&mut expectation);
-        let verified = verify_completion_receipt(&output, &expectation)
-            .map_err(|e| RunnerError::Receipt(e.to_string()))?;
+        let verified = verify_operator_completion(&output, &expectation, &request)?;
         let observed = verify_operator_output(&output, &request, &verified)?;
         if result.evidence_root.as_deref() != Some(verified.evidence_root_hash.as_str())
             || result.outcome
@@ -311,6 +395,10 @@ fn with_bound_operator_report<T>(
             file.revalidate().map_err(|_| RunnerError::Drift)?;
         }
         content.revalidate().map_err(|_| RunnerError::Drift)?;
+        if let Some((file, observed)) = &artifact_input {
+            file.revalidate().map_err(|_| RunnerError::Drift)?;
+            observed.revalidate().map_err(|_| RunnerError::Drift)?;
+        }
         agent_file.revalidate().map_err(|_| RunnerError::Drift)?;
         agent.revalidate().map_err(|_| RunnerError::Drift)?;
         for file in std::iter::once(&receipt_file).chain(&files) {
@@ -378,6 +466,61 @@ fn retained_operator_manifest(
     }
 }
 
+#[cfg(windows)]
+fn retained_operator_source(operator: &WsbPortableOperatorSession) -> PathBuf {
+    use preparation::application_assessment::AssessmentIntakeReceipt;
+    PathBuf::from(match &operator.intake_receipt {
+        AssessmentIntakeReceipt::Portable(receipt) => &receipt.payload_directory.final_path,
+        AssessmentIntakeReceipt::Exe(receipt) => &receipt.payload.final_path,
+    })
+}
+
+/// Open an existing settled result and expose only its held application
+/// input while the exact retained source/plan/agent/report leases remain live.
+/// Its requested mode is a packaging suggestion, not proof of package
+/// runtime compatibility. A failed completed assessment remains useful.
+#[cfg(windows)]
+pub fn with_verified_portable_operator_package_source<T>(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    use_source: impl FnOnce(WsbPortableOperatorPackageSource) -> T,
+) -> Result<T, RunnerError> {
+    with_bound_operator_report(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        true,
+        |report, operator, _, _| {
+            if report.recorded_outcome.is_none()
+                || report.recorded_cleanup_verified != Some(true)
+                || report.evidence_status == "notRun"
+            {
+                return Err(RunnerError::Receipt(
+                    "Packaging requires a settled retained attempt with verified historical Sandbox cleanup".into(),
+                ));
+            }
+            if !operator.compiled.arguments.is_empty() {
+                return Err(RunnerError::Preparation(
+                    "Unsigned MSIX currently supports a reviewed no-argument executable; this session used arguments".into(),
+                ));
+            }
+            Ok(use_source(WsbPortableOperatorPackageSource {
+                source: retained_operator_source(operator),
+                manifest: retained_operator_manifest(operator),
+                standalone_exe: operator.compiled.standalone_exe,
+                executable: operator.compiled.path.clone(),
+                mode: operator.compiled.mode,
+                run_id: report.run_id,
+                project_revision_sha256: report.project_revision_sha256,
+                receipt_sha256: report.receipt_sha256,
+            }))
+        },
+    )?
+}
+
 /// Prepare the other mode from the exact retained source and agent, not from
 /// the original path or an editable UI selection. The callback must only
 /// prepare the new plan; Review, approval and Start remain independent.
@@ -389,7 +532,6 @@ pub fn with_verified_portable_operator_repeat<T>(
     expected_agent: &str,
     use_repeat: impl FnOnce(WsbPortableOperatorRepeat) -> T,
 ) -> Result<T, RunnerError> {
-    use preparation::application_assessment::AssessmentIntakeReceipt;
     with_bound_operator_report(
         root,
         run_id,
@@ -412,18 +554,18 @@ pub fn with_verified_portable_operator_repeat<T>(
             if compiled.mode == operator.compiled.mode {
                 return Err(RunnerError::ApprovalBinding);
             }
-            let source = match &operator.intake_receipt {
-                AssessmentIntakeReceipt::Portable(receipt) => &receipt.payload_directory.final_path,
-                AssessmentIntakeReceipt::Exe(receipt) => &receipt.payload.final_path,
-            };
             Ok(use_repeat(WsbPortableOperatorRepeat {
                 project,
                 scenario_id: operator.scenario_id.clone(),
-                source: PathBuf::from(source),
+                source: retained_operator_source(operator),
                 guest_agent: agent.to_path_buf(),
                 guest_agent_sha256: expected_agent.to_owned(),
                 source_manifest_sha256: compiled.portable_manifest_sha256.clone(),
                 mode: compiled.mode,
+                artifact_input: operator
+                    .staged_artifact_input
+                    .as_ref()
+                    .map(|input| PathBuf::from(&input.staged_payload.canonical_path)),
             }))
         },
     )?
@@ -545,7 +687,7 @@ pub fn compare_windows_sandbox_portable_operator_sessions(
                         )
                     {
                         return Err(RunnerError::Receipt(
-                    "Comparison requires opposite modes with the same reviewed source, executable, arguments, task, time bounds and guest-agent SHA-256".into(),
+                    "Comparison requires opposite modes with the same reviewed source, executable, arguments, task, time bounds, optional file contract and guest-agent SHA-256".into(),
                 ));
                     }
                     let (ordinary, restricted) = if left_operator.compiled.is_restricted() {
@@ -570,26 +712,39 @@ pub fn compare_windows_sandbox_portable_operator_sessions(
                             "Recorded worker context differs or was not measured; these observations are not a mode comparison."
                         }
                         (true, true, true) => {
-                            "Both modes produced complete reviewed launch, window, natural exit and cleanup observations."
+                            if ordinary.requested_artifact.is_some() {
+                                "Both modes produced complete reviewed runtime and cleanup observations and the same expected file bytes."
+                            } else {
+                                "Both modes produced complete reviewed launch, window, natural exit and cleanup observations."
+                            }
                         }
                         (false, _, _) => {
                             "The ordinary baseline did not produce complete successful runtime observations. This does not establish an isolation failure."
                         }
                         (true, false, true) => {
-                            "Ordinary baseline completed; the restricted root and cleanup were measured, but its window or natural exit check did not complete successfully. Inspect the separately retained facts and diagnostics."
+                            if ordinary.requested_artifact.is_some() {
+                                "Ordinary baseline completed; the restricted root and cleanup were measured, but its reviewed runtime or file check did not complete successfully. Inspect the separately retained facts and diagnostics."
+                            } else {
+                                "Ordinary baseline completed; the restricted root and cleanup were measured, but its window or natural exit check did not complete successfully. Inspect the separately retained facts and diagnostics."
+                            }
                         }
                         (true, _, false) => {
                             "Ordinary baseline completed; the restricted attempt lacks complete successful runtime observations. Inspect the separately retained facts and diagnostics."
                         }
                     };
+                    let limitation = if ordinary.requested_artifact.is_some() {
+                        "Only a receipt-bound matching output establishes the reviewed file check. Other task details, general compatibility and isolation effectiveness remain unmeasured."
+                    } else {
+                        "The operator task was requested, not independently measured. The two runtime observations do not establish general compatibility, isolation effectiveness or a broad denial guarantee."
+                    };
                     Ok(WsbPortableOperatorComparison {
-                ordinary,
-                restricted,
-                comparable,
-                context_gaps,
-                interpretation: interpretation.into(),
-                limitation: "The operator task was requested, not independently measured. The two runtime observations do not establish general compatibility, isolation effectiveness or a broad denial guarantee.".into(),
-            })
+                        ordinary,
+                        restricted,
+                        comparable,
+                        context_gaps,
+                        interpretation: interpretation.into(),
+                        limitation: limitation.into(),
+                    })
                 },
             )?
         },
@@ -597,7 +752,7 @@ pub fn compare_windows_sandbox_portable_operator_sessions(
 }
 
 #[cfg(test)]
-mod comparison_tests {
+pub(crate) mod comparison_tests {
     use super::*;
     use aiw_provider_wsb::operator_execution::{
         OPERATOR_SESSION_OBSERVATION_SCHEMA, OperatorProcessObservation,
@@ -672,6 +827,7 @@ mod comparison_tests {
             },
             profile_sid: restricted.then(|| sid.into()),
             profile_cleanup: restricted.then_some(true),
+            operator_artifact: None,
             error: None,
         };
         WsbPortableOperatorSessionReport {
@@ -685,6 +841,7 @@ mod comparison_tests {
             requested_use_seconds: 120,
             requested_window_wait_seconds: 30,
             requested_mode: mode,
+            requested_artifact: None,
             evidence_status: "receiptBound".into(),
             recorded_cleanup_verified: Some(true),
             recorded_outcome: Some(RunOutcome::InsufficientEvidence),
@@ -693,6 +850,171 @@ mod comparison_tests {
             observation: Some(observation),
             gaps: vec![],
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn assert_artifact_receipt_controls(
+        root: &Path,
+        compiled: &aiw_provider_wsb::operator_session::CompiledOperatorSession,
+    ) {
+        use aiw_evidence::{ArtifactRole, EvidenceEvent, EvidenceLog};
+        use aiw_provider_wsb::{
+            CompletionArtifact, CompletionStatus, WindowsSandboxCompletionReceipt,
+        };
+        let request = OperatorSessionGuestRequest::new(
+            "artifact-control",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+            compiled.clone(),
+        )
+        .unwrap();
+        let mut expectation = completion_expectation(
+            &request.run_id,
+            &request.sandbox_id,
+            &request.config_sha256,
+            &request.agent_sha256,
+            &request.request_sha256,
+        );
+        configure_completion(&mut expectation);
+        let archive = root.join(aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE);
+        let publish = |observation: &OperatorSessionObservation, output: Option<&[u8]>| {
+            let result = serde_json::to_vec(observation).unwrap();
+            fs::write(root.join("operator-session-result.json"), &result).unwrap();
+            let mut evidence = EvidenceLog::new();
+            evidence
+                .append(EvidenceEvent {
+                    observed_utc: "fixture-time".into(),
+                    kind: aiw_provider_wsb::operator_execution::OPERATOR_SESSION_EVENT.into(),
+                    source: "aiw-guest-agent".into(),
+                    payload: serde_json::to_value(observation).unwrap(),
+                })
+                .unwrap();
+            let mut evidence_bytes = Vec::new();
+            for record in evidence.records() {
+                serde_json::to_writer(&mut evidence_bytes, record).unwrap();
+                evidence_bytes.push(b'\n');
+            }
+            fs::write(root.join("evidence.jsonl"), &evidence_bytes).unwrap();
+            let artifact = |path: &str, role, media: &str, bytes: &[u8]| CompletionArtifact {
+                path: path.into(),
+                role,
+                media_type: media.into(),
+                size_bytes: bytes.len() as u64,
+                sha256: hex::encode(Sha256::digest(bytes)),
+            };
+            let mut artifacts = vec![
+                artifact(
+                    "operator-session-result.json",
+                    ArtifactRole::ScenarioResults,
+                    "application/json",
+                    &result,
+                ),
+                artifact(
+                    "evidence.jsonl",
+                    ArtifactRole::EvidenceLog,
+                    "application/x-ndjson",
+                    &evidence_bytes,
+                ),
+            ];
+            if let Some(bytes) = output {
+                fs::write(&archive, bytes).unwrap();
+                artifacts.push(artifact(
+                    aiw_provider_wsb::OPERATOR_ARTIFACT_OUTPUT_FILE,
+                    ArtifactRole::ScenarioResults,
+                    "application/octet-stream",
+                    bytes,
+                ));
+            } else if archive.exists() {
+                fs::remove_file(&archive).unwrap();
+            }
+            let receipt = WindowsSandboxCompletionReceipt {
+                schema_version: aiw_provider_wsb::WINDOWS_SANDBOX_COMPLETION_RECEIPT_SCHEMA_VERSION
+                    .into(),
+                run_id: request.run_id.clone(),
+                sandbox_id: request.sandbox_id.clone(),
+                config_sha256: request.config_sha256.clone(),
+                request_sha256: request.request_sha256.clone(),
+                agent_sha256: request.agent_sha256.clone(),
+                status: if observation.passed() {
+                    CompletionStatus::Succeeded
+                } else {
+                    CompletionStatus::Failed
+                },
+                exit_code: if observation.passed() { 0 } else { 1 },
+                evidence_root_hash: evidence.manifest().unwrap().root_hash,
+                artifacts,
+            };
+            fs::write(
+                root.join("completion.json"),
+                serde_json::to_vec(&receipt).unwrap(),
+            )
+            .unwrap();
+        };
+        let mut failed = OperatorSessionObservation::empty(&request);
+        failed.error = Some("Expected file not produced".into());
+        publish(&failed, None);
+        let receipt = verify_operator_completion(root, &expectation, &request).unwrap();
+        assert_eq!(receipt.artifact_count, 2);
+        assert!(!receipt.successful);
+        assert_eq!(
+            *verify_operator_output(root, &request, &receipt).unwrap(),
+            failed
+        );
+        fs::write(&archive, b"unreviewed bytes").unwrap();
+        assert!(verify_operator_completion(root, &expectation, &request).is_err());
+
+        let mut matched = retained(AssessmentMode::Ordinary).observation.unwrap();
+        matched.schema_version = OperatorSessionObservation::empty(&request).schema_version;
+        matched.request_sha256 = request.request_sha256.clone();
+        matched.source_manifest_sha256 = compiled.portable_manifest_sha256.clone();
+        matched.semantic_sha256 = compiled.semantic_sha256.clone();
+        matched.process.as_mut().unwrap().image_sha256 = compiled.sha256.clone();
+        matched.process.as_mut().unwrap().image_size_bytes = compiled.size_bytes;
+        matched.operator_artifact = compiled.operator_artifact.clone();
+        assert!(matched.passed());
+        matched.validate_for(&request).unwrap();
+        publish(&matched, Some(b"done"));
+        let receipt = verify_operator_completion(root, &expectation, &request).unwrap();
+        assert!(receipt.successful);
+        assert_eq!(receipt.artifact_count, 3);
+        assert_eq!(
+            *verify_operator_output(root, &request, &receipt).unwrap(),
+            matched
+        );
+        // Matching bytes in a self-consistent failed receipt do not establish
+        // successful artifact evidence. The guest strips any such output.
+        for cleanup_failed in [false, true] {
+            let mut invalid = matched.clone();
+            invalid.error = Some("Later cleanup or custody failed".into());
+            if cleanup_failed {
+                invalid.account_cleanup.account_deleted = Some(false);
+            }
+            assert!(!invalid.passed());
+            publish(&invalid, Some(b"done"));
+            assert!(verify_operator_completion(root, &expectation, &request).is_err());
+            assert!(invalid.validate_for(&request).is_err());
+            invalid.operator_artifact = None;
+            publish(&invalid, None);
+            let failure = verify_operator_completion(root, &expectation, &request).unwrap();
+            assert_eq!(failure.artifact_count, 2);
+            assert!(!failure.successful);
+            assert_eq!(
+                *verify_operator_output(root, &request, &failure).unwrap(),
+                invalid
+            );
+        }
+
+        // A self-consistent receipt for the wrong bytes cannot stand in for the
+        // independent, pre-reviewed expected output.
+        publish(&matched, Some(b"bad!"));
+        let receipt = verify_operator_completion(root, &expectation, &request).unwrap();
+        assert!(verify_operator_output(root, &request, &receipt).is_err());
+        let mut changed = matched;
+        changed.operator_artifact.as_mut().unwrap().output.sha256 = "f".repeat(64);
+        publish(&changed, Some(b"done"));
+        assert!(verify_operator_completion(root, &expectation, &request).is_err());
     }
 
     #[test]

@@ -346,6 +346,23 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn export_operator_packaging_source(
+        workspace: PathBuf,
+        run_id: String,
+        output_parent: PathBuf,
+        package_id: String,
+    ) -> std::result::Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let (package, pin) = aiw_desktop::application_assessment::export_operator_packaging_source(
+                &workspace, &run_id, &output_parent, &package_id,
+            ).map_err(|error| format!("{error:#}"))?;
+            Ok(serde_json::json!({"package": path_text(&package).map_err(|err| err.to_string())?, "packageManifestSha256": pin}))
+        })
+        .await
+        .map_err(|_| "The desktop could not finish the packaging source export.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn inspect_portable_executables(
         source: PathBuf,
         kind: service::guided_assessment::PortableKind,
@@ -436,6 +453,7 @@ mod desktop {
         seconds: u32,
         task: String,
         mode: service::guided_assessment::AssessmentMode,
+        artifact: Option<service::operator_artifact::OperatorArtifactSelection>,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
@@ -461,6 +479,7 @@ mod desktop {
                 &guest_agent_sha256,
                 &evidence_parent,
                 &operator,
+                artifact,
                 &gate,
             )
         });
@@ -1812,6 +1831,7 @@ mod desktop {
                 save_basic_portable_check,
                 preview_application_assessment,
                 export_portable_replay,
+                export_operator_packaging_source,
                 prepare_application_assessment,
                 prepare_portable_operator_session,
                 repeat_portable_operator,

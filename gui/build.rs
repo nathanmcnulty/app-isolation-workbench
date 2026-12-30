@@ -11,6 +11,7 @@ fn main() {
             "save_basic_portable_check",
             "preview_application_assessment",
             "export_portable_replay",
+            "export_operator_packaging_source",
             "prepare_application_assessment",
             "prepare_portable_operator_session",
             "repeat_portable_operator",
