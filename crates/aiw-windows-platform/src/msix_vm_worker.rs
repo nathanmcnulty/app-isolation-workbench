@@ -226,6 +226,20 @@ fn collect(root: &Path, destination: &Path) -> Result<BTreeMap<String, Vec<u8>>>
 
 pub fn run() -> Result<()> {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .first()
+        .is_some_and(|op| op == "candidate-lifecycle")
+    {
+        if arguments.len() != 4 {
+            return Err("candidate-lifecycle <request.json> <request-sha256> <signed.msix>".into());
+        }
+        return crate::signed_msix_lifecycle::run(
+            Path::new(&arguments[1]),
+            &arguments[2],
+            Path::new(&arguments[3]),
+        );
+    }
+
     if arguments.len() != 2
         || !aiw_probe::valid_msix_run_id(&arguments[1])
         || !matches!(

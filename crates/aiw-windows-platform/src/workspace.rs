@@ -1749,6 +1749,20 @@ pub struct HeldExistingFixedFile {
 }
 
 impl HeldExistingFixedFile {
+    pub(crate) fn create_new_sibling_file(&self, leaf: &str) -> Result<File, WorkspaceError> {
+        self.revalidate()?;
+        let parent = self
+            .chain
+            .get(
+                self.chain
+                    .len()
+                    .checked_sub(2)
+                    .ok_or(WorkspaceError::InvalidParent)?,
+            )
+            .ok_or(WorkspaceError::InvalidParent)?;
+        create_new_file_relative(parent, leaf)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

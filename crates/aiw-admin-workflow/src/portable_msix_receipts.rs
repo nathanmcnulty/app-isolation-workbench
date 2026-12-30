@@ -170,6 +170,43 @@ pub fn verify(request: SignedCopyRequest) -> Result<Value> {
     Ok(result)
 }
 
+/// Create a worker handoff only after repeating the actual trusted signed-copy
+/// verification; it does not install, activate, transfer or schedule anything.
+pub fn prepare_lifecycle(
+    request: SignedCopyRequest,
+) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    let review = request.receipts.review.clone();
+    let proof = verify(request)?;
+    let plan = &review["plan"];
+    fn string(record: &Value, field: &str) -> Result<String> {
+        record[field]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("Missing verified {field}"))
+    }
+    let prepared = aiw_probe::SignedMsixLifecycleRequest {
+        schema: aiw_probe::SIGNED_MSIX_LIFECYCLE_SCHEMA.into(),
+        worker_uuid: aiw_probe::MSIX_WORKER_UUID.into(),
+        plan_sha256: string(&proof, "planSha256")?,
+        unsigned_sha256: string(&proof, "unsignedSha256")?,
+        signed_sha256: string(&proof, "signedSha256")?,
+        content_sha256: string(&proof, "contentSha256")?,
+        package_name: string(plan, "name")?,
+        publisher: string(plan, "publisher")?,
+        version: string(plan, "version")?,
+        architecture: string(plan, "architecture")?,
+        full_trust: plan["fullTrust"] == true,
+        executable: string(plan, "executable")?,
+        manifest_sha256: string(plan, "manifestSha256")?,
+        logo_sha256: string(plan, "logoSha256")?,
+        signer_certificate_sha256: string(&proof, "signerCertificateSha256")?,
+        timestamp_certificate_sha256: string(&proof, "timestampCertificateSha256")?,
+        payload: serde_json::from_value(plan["payload"].clone())?,
+    };
+    prepared.validate().map_err(anyhow::Error::msg)?;
+    Ok(prepared)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

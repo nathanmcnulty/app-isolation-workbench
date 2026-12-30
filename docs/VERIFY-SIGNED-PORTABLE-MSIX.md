@@ -22,3 +22,5 @@ Success means that on **this Windows machine**, the embedded package signature i
 This does not establish installability, runtime behavior, isolation or a public release. See [Microsoft's MSIX signing guidance](https://learn.microsoft.com/windows/msix/package/signing-known-issues) for the full Publisher match and signing digest requirements.
 
 **Developer check:** add `-SignedCopyControl` to the documented native portable packaging test. It uses a short-lived certificate for the project-owned control, signs a fresh copy without a timestamp, and expects verification to refuse it. It does not install a certificate, contact a timestamp service, or exercise a production signing identity. Combine it with the documented `-WorkbenchNativeControl` option to reuse that same inert signed-copy fixture against the actual native Review/Build receipt pair and Workbench verification route. The native check must reach signature/timestamp policy, not fail on a filesystem or file-sharing error.
+
+For a verified candidate's next standalone development test (not an isolation claim), see [Test a signed MSIX in the disposable worker](SIGNED-MSIX-LIFECYCLE.md).

@@ -1,6 +1,6 @@
 [package]
 name = "aiw-msix-worker"
-description = "Fixed run-bound Notepad MSIX worker for an enrolled disposable VM"
+description = "MSIX lifecycle worker for an enrolled disposable VM"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
