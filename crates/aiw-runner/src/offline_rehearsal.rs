@@ -101,6 +101,7 @@ impl Fixture {
             seven_zip: None,
             application_assessment: None,
             portable_operator_session: None,
+            exe_install_capture: None,
         };
         Self {
             parent,

@@ -49,6 +49,40 @@ and validation remain separate. The new basic check has not run, and creating th
 compatibility conclusion. Existing advanced argument-bearing operator sessions cannot use the no-argument MSIX
 packaging handoff.
 
+## Capture files from an offline EXE installer
+
+Select the **EXE installer** operation instead of the standalone executable
+option in Assess. This is a separate reviewed installation operation, not a
+portable launch. Supply a locally acquired x64 EXE, explicit arguments (empty
+is fine for an interactive installer), a known new non-root directory relative
+to `C:\Program Files` and a bounded installation timeout. AIW never guesses
+silent switches. It does not support installer reboot or online bootstrapper
+acquisition in this operation. This first EXE path uses the existing ordinary
+single-file intake; installers with archived download-metadata streams are
+not yet accepted by this workflow. Do not remove original provenance metadata
+to make an unreviewed file pass intake.
+
+Review the exact pinned source, argument vector, expected directory, disposable
+guest elevation and deadline. Approval and Start remain separate. The installer
+is staged and launched in the existing offline, interactive Sandbox, not on the
+host. Complete the installer normally, choosing the reviewed directory where
+applicable. AIW does not use keyboard automation to click through a particular
+installer. The selected directory must have been absent before launch; the
+exact root process must exit successfully and its owned job be empty before
+capture. A missing or changed source, occupied directory, unexpected exit,
+timeout, incomplete scan or cleanup failure does not yield an exportable payload.
+
+Results reopen the receipt-bound observed installation, candidate executable
+hashes and bounded archive, or the retained unsuccessful observations. The
+administrator chooses a measured candidate from the completed result and
+exports the verified closed subtree to a fresh protected directory. From there
+the normal **portable application** Assess, Compare and unsigned MSIX paths
+apply; no application launches merely because a candidate was found or exported.
+The files are not an installer conversion. MSI ProductCode/registration,
+registry and services, drivers, external dependencies and actual application
+behavior are not inferred. Output evidence is receipt-correlated rather than
+the authenticated signed collector used by the generic noninteractive CLI.
+
 ## Review a machine MSI install
 
 On Windows, use the existing `application import --kind msi` command to create

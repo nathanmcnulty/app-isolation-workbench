@@ -245,6 +245,7 @@ fn protected_pair_rehearsal(unknown_cleanup: bool) {
         seven_zip: None,
         application_assessment: None,
         portable_operator_session: None,
+        exe_install_capture: None,
     };
     assert_eq!(
         start.run_root, artifacts.receipt.workspace.root.final_path,

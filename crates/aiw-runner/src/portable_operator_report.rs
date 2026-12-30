@@ -216,35 +216,14 @@ fn with_bound_operator_report<T>(
         &WsbPreparationReceipt,
     ) -> T,
 ) -> Result<T, RunnerError> {
-    let layout = RunLayout::new(root, run_id).map_err(journal_error)?;
-    let before = layout.retained_snapshot().map_err(journal_error)?;
-    let (_, receipt) =
-        preparation::open_preparation_receipt(root).map_err(|_| RunnerError::Drift)?;
-    let held = aiw_windows_platform::HeldRunWorkspace::reopen_bound(&receipt.workspace)
-        .map_err(|_| RunnerError::Drift)?;
-    if !same_windows_path(
-        root.canonicalize().map_err(|_| RunnerError::Drift)?,
-        held.root_path(),
-    ) {
-        return Err(RunnerError::Drift);
-    }
-    let receipt_file = preparation::hold_matching_preparation_receipt(&held, &receipt)
-        .map_err(|_| RunnerError::Drift)?;
-    let files = ["plan.json", "wsb-plan.json"]
-        .into_iter()
-        .map(|leaf| {
-            held.reopen_root_file_readonly(leaf)
-                .map_err(|_| RunnerError::Drift)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let artifacts = PreparedWsbArtifacts {
-        receipt,
-        run_plan: read_bounded_json(&root.join("plan.json"), 2 * 1024 * 1024)?,
-        wsb_plan: read_bounded_json(&root.join("wsb-plan.json"), 2 * 1024 * 1024)?,
-    };
-    artifacts
-        .validate()
-        .map_err(|e| RunnerError::Preparation(e.to_string()))?;
+    let retained = crate::retained_interactive::RetainedInteractiveRun::open(
+        root,
+        run_id,
+        project,
+        expected_agent,
+    )?;
+    let artifacts = &retained.artifacts;
+    let held = &retained.held;
     let operator = artifacts
         .receipt
         .portable_operator_session
@@ -253,36 +232,12 @@ fn with_bound_operator_report<T>(
     operator
         .validate_project(project)
         .map_err(|e| RunnerError::Preparation(e.to_string()))?;
-    let import: WsbPlanningImportReceipt = read_bounded_json(
-        &layout.run_dir().join("wsb-planning-import.json"),
-        1024 * 1024,
-    )?;
-    if before.plan != artifacts.run_plan
-        || artifacts.receipt.run_id != run_id
-        || artifacts.receipt.guest_agent.sha256 != expected_agent
-        || artifacts.receipt.project_revision_sha256
-            != project_revision_hash(project).map_err(journal_error)?
-        || import.preparation_receipt_sha256 != canonical_hash(&artifacts.receipt)?
-    {
-        return Err(RunnerError::ApprovalBinding);
-    }
     let content =
         preparation::application_assessment::HeldAssessmentIntake::open(&operator.intake_receipt)
             .map_err(|_| RunnerError::Drift)?;
     let artifact_input =
-        preparation::portable_operator::open_staged_operator_artifact_input(&held, operator)
+        preparation::portable_operator::open_staged_operator_artifact_input(held, operator)
             .map_err(|_| RunnerError::Drift)?;
-    let agent_file = held
-        .reopen_tools_file_readonly("aiw-guest-agent.exe")
-        .map_err(|_| RunnerError::Drift)?;
-    let agent = aiw_windows_platform::HeldApplicationFile::open(agent_file.final_path())
-        .map_err(|_| RunnerError::Drift)?;
-    if agent.observation().identity != *agent_file.identity()
-        || agent.observation().sha256 != expected_agent
-        || agent.observation().size_bytes != artifacts.receipt.guest_agent.size_bytes
-    {
-        return Err(RunnerError::Drift);
-    }
     let request = OperatorSessionGuestRequest::new(
         run_id,
         &deterministic_sandbox_id(run_id),
@@ -294,51 +249,12 @@ fn with_bound_operator_report<T>(
         operator.compiled.clone(),
     )
     .map_err(RunnerError::Receipt)?;
-    let inspection = session::inspect_for_recovery(&layout)?;
-    let mut cleanup = None;
-    if let Some(transaction) = &inspection.transaction {
-        let recovery = transaction.recovery.as_ref().ok_or(RunnerError::Drift)?;
-        if before.approval.is_none()
-            || transaction.descriptor_sha256.is_some()
-            || transaction.run_id != run_id
-            || transaction.plan_hash != before.plan.hash().map_err(journal_error)?
-            || transaction.project_revision_hash != request.project_revision_sha256
-            || transaction.provider_sha256 != artifacts.receipt.provider.sha256
-            || transaction.workspace_identity_sha256 != artifacts.receipt.workspace_identity_sha256
-            || transaction.session_id != request.sandbox_id
-            || transaction.config_sha256 != request.config_sha256
-            || transaction.request_sha256 != request.request_sha256
-            || recovery.workspace != artifacts.receipt.workspace
-            || recovery.provider_protocol != artifacts.receipt.provider_protocol
-            || recovery.request_relative_path != "operator-session-request.json"
-        {
-            return Err(RunnerError::Drift);
-        }
-        if !inspection.pending_present()
-            && transaction.current_state() == SessionTransactionState::CleanupVerified
-            && start_settled(transaction)
-            && !recovery_request_present(&held.tools_path().join("operator-session-request.json"))?
-            && !recovery_request_present(
-                &held
-                    .tools_path()
-                    .join("operator-session-request.json.pending"),
-            )?
-        {
-            cleanup = Some(true);
-        }
-    }
-    let terminal = if let aiw_orchestrator::RecoveryStatus::Terminal { result, .. } = &before.status
-    {
-        if result.cleanup_complete && cleanup != Some(true) {
-            return Err(RunnerError::Drift);
-        }
-        if !result.cleanup_complete {
-            cleanup = None;
-        }
-        Some(result)
-    } else {
-        None
-    };
+    let (cleanup, terminal) = retained.terminal(
+        &request.sandbox_id,
+        &request.config_sha256,
+        &request.request_sha256,
+        "operator-session-request.json",
+    )?;
     let scenario = project
         .scenarios
         .iter()
@@ -354,7 +270,7 @@ fn with_bound_operator_report<T>(
         run_id:run_id.into(),project_revision_sha256:request.project_revision_sha256.clone(),
         semantic_sha256:request.session.semantic_sha256.clone(),source_manifest_sha256:request.session.portable_manifest_sha256.clone(),
         requested_executable:request.session.path.clone(),requested_task:scenario.description.clone(),requested_use_seconds:request.session.operator_session_seconds,requested_window_wait_seconds:request.session.window_wait_seconds,requested_mode:operator.compiled.mode,requested_artifact:operator.compiled.operator_artifact.clone(),
-        evidence_status:if inspection.transaction.is_some(){"incompletePublication".into()}else{"notRun".into()},
+        evidence_status:if retained.has_transaction(){"incompletePublication".into()}else{"notRun".into()},
         recorded_cleanup_verified:cleanup,recorded_outcome:terminal.map(|r|r.outcome),
         receipt_sha256:None,evidence_root_hash:None,observation:None,
         gaps:vec!["Receipt-bound interactive observation, not authenticated signedCollector evidence. Operator task completion, effective isolation and general compatibility are not independently measured.".into(),
@@ -399,24 +315,14 @@ fn with_bound_operator_report<T>(
             file.revalidate().map_err(|_| RunnerError::Drift)?;
             observed.revalidate().map_err(|_| RunnerError::Drift)?;
         }
-        agent_file.revalidate().map_err(|_| RunnerError::Drift)?;
-        agent.revalidate().map_err(|_| RunnerError::Drift)?;
-        for file in std::iter::once(&receipt_file).chain(&files) {
-            file.revalidate().map_err(|_| RunnerError::Drift)?;
-        }
-        held.revalidate().map_err(|_| RunnerError::Drift)?;
-        if layout.retained_snapshot().map_err(journal_error)? != before
-            || session::inspect_for_recovery(&layout)? != inspection
-        {
-            return Err(RunnerError::Drift);
-        }
+        retained.revalidate()?;
         Ok(())
     };
     revalidate()?;
     let result = use_report(
         report,
         operator,
-        agent_file.final_path(),
+        retained.agent_file.final_path(),
         &artifacts.receipt,
     );
     if revalidate_after_use {

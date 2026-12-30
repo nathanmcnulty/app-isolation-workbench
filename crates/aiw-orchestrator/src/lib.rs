@@ -56,6 +56,10 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V3: &str =
     "aiw.dev/run-plan/application-assessment/v3";
 pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
     "aiw.dev/run-plan/application-assessment/v2";
+pub const EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/exe-install-capture/v1";
+pub const WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import/exe-install-capture/v1";
+pub const EXE_INSTALL_CAPTURE_TRUST_DELTA: &str = "runs the exact reviewed EXE installer and explicit arguments elevated in one fresh offline disposable Windows Sandbox, requires successful natural exit and empty owned job, captures only one reviewed initially absent Program Files subtree into bounded retained evidence; no host install, application launch, MSI registration, automatic export, reboot, or compatibility/isolation claim";
 pub const PORTABLE_OPERATOR_RUN_PLAN_SCHEMA: &str = "aiw.dev/run-plan/portable-operator-session/v1";
 pub const WSB_PORTABLE_OPERATOR_IMPORT_SCHEMA: &str =
     "aiw.dev/wsb-planning-import-receipt/portable-operator-session/v1";
@@ -146,6 +150,16 @@ pub enum PlannedAction {
         intake_receipt_sha256: String,
         source_manifest_sha256: String,
         assessment_sha256: String,
+    },
+    ExecuteWindowsSandboxExeInstallCapture {
+        provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
+        sandbox_plan_sha256: String,
+        provider_sha256: String,
+        guest_agent_sha256: String,
+        workspace: Box<WorkspaceBindingEvidence>,
+        workspace_identity_sha256: String,
+        intake_receipt_sha256: String,
+        capture_sha256: String,
     },
     ExecuteWindowsSandboxPortableOperatorSession {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -253,6 +267,14 @@ impl PlannedAction {
     pub fn windows_sandbox_binding(&self) -> Option<WindowsSandboxActionBinding<'_>> {
         match self {
             Self::ExecuteWindowsSandboxApplicationAssessment {
+                sandbox_plan_sha256,
+                provider_sha256,
+                guest_agent_sha256,
+                workspace,
+                workspace_identity_sha256,
+                ..
+            }
+            | Self::ExecuteWindowsSandboxExeInstallCapture {
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -407,6 +429,13 @@ impl RunPlan {
             schema: if actions.iter().any(|action| {
                 matches!(
                     action,
+                    PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
+                )
+            }) {
+                EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
                     PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
                 )
             }) {
@@ -479,7 +508,10 @@ impl RunPlan {
 
     fn action_sandbox_protocol(&self) -> Option<&aiw_probe::WindowsSandboxCliProtocol> {
         self.actions.iter().find_map(|action| match action {
-            PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
+            PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                provider_protocol, ..
+            }
+            | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
                 provider_protocol,
                 ..
             } => Some(provider_protocol),
@@ -555,6 +587,7 @@ impl RunPlan {
             Some(RUN_PLAN_SCHEMA_VERSION)
                 | Some(APPLICATION_ASSESSMENT_RUN_PLAN_SCHEMA)
                 | Some(PORTABLE_OPERATOR_RUN_PLAN_SCHEMA)
+                | Some(EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
                 | Some(IMPORTED_MSI_RUN_PLAN_SCHEMA_VERSION)
@@ -4218,7 +4251,15 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
         )
     });
-    let expected_schema = if has_portable_operator {
+    let has_exe_install_capture = plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
+        )
+    });
+    let expected_schema = if has_exe_install_capture {
+        EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+    } else if has_portable_operator {
         PORTABLE_OPERATOR_RUN_PLAN_SCHEMA
     } else if has_application_assessment
         && historical
@@ -4371,6 +4412,44 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                     return Err(run_error(
                         "AIW_APPLICATION_ASSESSMENT_BINDING_INVALID",
                         "application assessment workspace does not match its reviewed binding",
+                        "plan",
+                        &plan.run_id,
+                    ));
+                }
+            }
+            PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                provider_protocol,
+                sandbox_plan_sha256,
+                provider_sha256,
+                guest_agent_sha256,
+                workspace,
+                workspace_identity_sha256,
+                intake_receipt_sha256,
+                capture_sha256,
+            } => {
+                for (field, hash) in [
+                    ("sandboxPlanSha256", sandbox_plan_sha256),
+                    ("providerSha256", provider_sha256),
+                    ("guestAgentSha256", guest_agent_sha256),
+                    ("workspaceIdentitySha256", workspace_identity_sha256),
+                    ("intakeReceiptSha256", intake_receipt_sha256),
+                    ("captureSha256", capture_sha256),
+                ] {
+                    validate_hash(hash, field, &plan.run_id)?;
+                }
+                if provider_protocol.adapter().is_err()
+                    || workspace.validate().is_err()
+                    || hash_value(workspace)? != *workspace_identity_sha256
+                    || plan
+                        .trust_deltas
+                        .iter()
+                        .filter(|v| v.as_str() == EXE_INSTALL_CAPTURE_TRUST_DELTA)
+                        .count()
+                        != 1
+                {
+                    return Err(run_error(
+                        "AIW_EXE_INSTALL_CAPTURE_BINDING_INVALID",
+                        "EXE installer capture requires exact protocol, protected workspace and reviewed install trust delta",
                         "plan",
                         &plan.run_id,
                     ));
@@ -4700,6 +4779,7 @@ fn wsb_workspace(plan: &RunPlan) -> Result<&WorkspaceBindingEvidence, AiwError> 
         PlannedAction::ExecuteWindowsSandboxGoldenProbe { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { workspace, .. }
+        | PlannedAction::ExecuteWindowsSandboxExeInstallCapture { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxSevenZipAssessment { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxPairedControls { workspace, .. }
         | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario { workspace, .. }
@@ -4728,6 +4808,21 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
         workspace,
         workspace_identity_sha256,
     ) = match action {
+        PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            sandbox_plan_sha256,
+            provider_sha256,
+            guest_agent_sha256,
+            workspace,
+            workspace_identity_sha256,
+            ..
+        } => (
+            WSB_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA,
+            sandbox_plan_sha256,
+            provider_sha256,
+            guest_agent_sha256,
+            workspace,
+            workspace_identity_sha256,
+        ),
         PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
             sandbox_plan_sha256,
             provider_sha256,
@@ -4887,6 +4982,7 @@ fn action_allowed(lifecycle: RunLifecycleKind, action: &PlannedAction) -> bool {
             PlannedAction::AssessHost
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
                 | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+                | PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
                 | PlannedAction::PrepareWorkspace
                 | PlannedAction::ExecuteScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxGoldenProbe { .. }
@@ -4910,6 +5006,7 @@ fn action_allowed(lifecycle: RunLifecycleKind, action: &PlannedAction) -> bool {
             PlannedAction::LaunchValidatedProfile { .. }
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
                 | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+                | PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
                 | PlannedAction::ExecuteVmMsix { .. }
                 | PlannedAction::ExecuteWindowsSandboxPairedControls { .. }
                 | PlannedAction::ExecuteWindowsSandboxSevenZipAssessment { .. }
@@ -6958,6 +7055,70 @@ mod tests {
                 .starts_with("aiw-orchestrator-test-")
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn exe_installer_capture_is_a_distinct_approved_assessment_action() {
+        let workspace = wsb_workspace("exe-capture");
+        let action = PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            provider_protocol: aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol(),
+            sandbox_plan_sha256: "a".repeat(64),
+            provider_sha256: "b".repeat(64),
+            guest_agent_sha256: "c".repeat(64),
+            workspace_identity_sha256: hash_value(&workspace).unwrap(),
+            workspace: Box::new(workspace),
+            intake_receipt_sha256: "d".repeat(64),
+            capture_sha256: "e".repeat(64),
+        };
+        let make = |lifecycle, actions, trust: Vec<String>| {
+            RunPlan::new(
+                "exe-capture",
+                "project.one",
+                "f".repeat(64),
+                lifecycle,
+                "2026-10-22T00:00:00Z",
+                actions,
+                trust,
+            )
+        };
+        let trust = vec![EXE_INSTALL_CAPTURE_TRUST_DELTA.into()];
+        let plan = make(
+            RunLifecycleKind::Assessment,
+            vec![action.clone()],
+            trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(plan.schema, EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA);
+        assert!(RunPlan::from_value(serde_json::to_value(&plan).unwrap()).is_ok());
+        assert!(make(RunLifecycleKind::Assessment, vec![action.clone()], vec![]).is_err());
+        assert!(
+            make(
+                RunLifecycleKind::Launch,
+                vec![action.clone()],
+                trust.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            make(
+                RunLifecycleKind::Authoring,
+                vec![action.clone()],
+                trust.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![action.clone(), action],
+                trust
+            )
+            .is_err()
+        );
+        let approval = ApprovalRecord::for_plan(&plan, "operator", "2026-10-22T00:00:01Z").unwrap();
+        let mut changed = serde_json::to_value(plan).unwrap();
+        changed["actions"][0]["captureSha256"] = "1".repeat(64).into();
+        assert!(validate_approval(&approval, &RunPlan::from_value(changed).unwrap()).is_err());
     }
 
     fn msi_wsb_plan(run_id: &str) -> RunPlan {
