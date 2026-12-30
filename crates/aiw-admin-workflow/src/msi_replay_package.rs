@@ -182,12 +182,15 @@ enum MsiPreparationKind {
     GuidedLaunch,
     Capture,
     CurrentUserCapture,
+    MachineX86Capture,
 }
 
 impl MsiPreparationKind {
     fn project_leaf(self) -> Option<&'static str> {
         match self {
-            Self::NewInstall | Self::CurrentUserCapture => Some(INSTALL_PROJECT),
+            Self::NewInstall | Self::CurrentUserCapture | Self::MachineX86Capture => {
+                Some(INSTALL_PROJECT)
+            }
             Self::Replay => None,
             Self::GuidedLaunch | Self::Capture => Some(LAUNCH_PROJECT),
         }
@@ -218,7 +221,9 @@ fn incomplete_preparation(
             "MSI replay preparation did not complete",
             "msiReplayPreparation",
         ),
-        MsiPreparationKind::Capture | MsiPreparationKind::CurrentUserCapture => (
+        MsiPreparationKind::Capture
+        | MsiPreparationKind::CurrentUserCapture
+        | MsiPreparationKind::MachineX86Capture => (
             "AIW_MSI_CAPTURE_PREPARATION_INCOMPLETE",
             "MSI capture preparation did not complete",
             "msiCapturePreparation",
@@ -283,6 +288,7 @@ fn validate_installer_size(size_bytes: u64) -> Result<()> {
 pub enum InstallScope {
     Machine,
     CurrentUser,
+    MachineX86Capture,
 }
 
 fn install_project(
@@ -300,6 +306,14 @@ fn install_project(
         "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
         "scenarios":[{"id":"install","description":"Assess installation without launching an application.","required":true,"steps":[{"type":"install"}]}]
     }))?;
+    if matches!(scope, InstallScope::MachineX86Capture) {
+        let aiw_schema::ApplicationSource::Msi(application) = &mut project.application else {
+            unreachable!("authored MSI source");
+        };
+        application.architecture = aiw_schema::ApplicationArchitecture::X86;
+        project.scenarios[0].description="Capture one new Program Files (x86) directory after a reviewed machine MSI install without launching an installed app.".into();
+        return Ok(project);
+    }
     let standard = compile_generic_msi_install(&project, "install", None, true)?;
     if matches!(scope, InstallScope::CurrentUser) {
         project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
@@ -340,6 +354,23 @@ pub fn prepare_new_current_user_capture(
     )
 }
 
+/// Explicit machine x86 package capture; no guessed platform or prior discovery.
+pub fn prepare_new_machine_x86_capture(
+    source: &Path,
+    root_relative_path: &str,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
+    prepare_new_install_inner(
+        source,
+        InstallScope::MachineX86Capture,
+        agent,
+        pin,
+        parent,
+        Some(root_relative_path),
+    )
+}
 fn prepare_new_install_inner(
     source: &Path,
     scope: InstallScope,
@@ -352,7 +383,7 @@ fn prepare_new_install_inner(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
     {
-        bail!("Choose an x64 MSI file.");
+        bail!("Choose an MSI file for the selected scope.");
     }
     if !valid_sha256(pin) {
         bail!("An independently enrolled guest agent SHA-256 is required.");
@@ -361,6 +392,14 @@ fn prepare_new_install_inner(
         HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
     validate_installer_size(installer.observation().size_bytes)?;
     let hash = installer.observation().sha256.clone();
+    let package_template = if matches!(scope, InstallScope::MachineX86Capture) {
+        if capture_root.is_none() {
+            bail!("Choose one new directory under Program Files (x86).");
+        }
+        Some(aiw_windows_platform::read_msi_template(&installer).map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
     // Building the project only needs the local provider identity, not another
     // live readiness/session probe. The shared runner still validates preparation.
     let identity =
@@ -372,11 +411,28 @@ fn prepare_new_install_inner(
         scope,
     )?;
     let (id, kind) = if let Some(root) = capture_root {
-        aiw_provider_wsb::compile_current_user_msi_capture(&project, "install", root)?;
-        (
-            format!("msi-user-capture-{}", nonce()),
-            MsiPreparationKind::CurrentUserCapture,
-        )
+        if matches!(scope, InstallScope::MachineX86Capture) {
+            aiw_provider_wsb::compile_machine_x86_msi_capture(
+                &project,
+                "install",
+                &aiw_provider_wsb::MachineX86MsiCaptureContract {
+                    root_relative_path: root.into(),
+                    installer_architecture: aiw_schema::ApplicationArchitecture::X86,
+                    package_template: package_template
+                        .ok_or_else(|| anyhow!("MSI template was not measured."))?,
+                },
+            )?;
+            (
+                format!("msi-machine-x86-capture-{}", nonce()),
+                MsiPreparationKind::MachineX86Capture,
+            )
+        } else {
+            aiw_provider_wsb::compile_current_user_msi_capture(&project, "install", root)?;
+            (
+                format!("msi-user-capture-{}", nonce()),
+                MsiPreparationKind::CurrentUserCapture,
+            )
+        }
     } else {
         (
             format!("msi-install-{}", nonce()),
@@ -464,7 +520,9 @@ fn stage_install(
         installer,
         matches!(
             kind,
-            MsiPreparationKind::NewInstall | MsiPreparationKind::CurrentUserCapture
+            MsiPreparationKind::NewInstall
+                | MsiPreparationKind::CurrentUserCapture
+                | MsiPreparationKind::MachineX86Capture
         ),
     )
     .map_err(|error| {
@@ -473,7 +531,9 @@ fn stage_install(
             &error.to_string(),
         )
     })?;
-    let prepared = if matches!(kind, MsiPreparationKind::CurrentUserCapture) {
+    let prepared = if matches!(kind, MsiPreparationKind::MachineX86Capture) {
+        aiw_runner::prepare_windows_sandbox_machine_x86_msi_capture(run_id,project,guest_agent,guest_agent_sha256,evidence_parent,&now_rfc3339(),aiw_runner::WsbMachineX86MsiCapturePreparationInput { import_receipt:&intake,scenario_id,capture_root_relative_path:capture_root.ok_or_else(|| anyhow!("Machine x86 capture requires a relative root."))? })
+    } else if matches!(kind, MsiPreparationKind::CurrentUserCapture) {
         aiw_runner::prepare_windows_sandbox_current_user_msi_capture(
             run_id, project, guest_agent, guest_agent_sha256, evidence_parent, &now_rfc3339(),
             aiw_runner::WsbCurrentUserMsiCapturePreparationInput {

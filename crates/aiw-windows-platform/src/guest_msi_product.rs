@@ -8,6 +8,21 @@ use crate::guest_msi::{GuestMsiExecutionError, GuestMsiProductRegistrationObserv
 #[link(name = "Msi")]
 unsafe extern "system" {
     fn MsiOpenDatabaseW(path: PCWSTR, persist: PCWSTR, database: *mut u32) -> u32;
+    fn MsiGetSummaryInformationW(
+        database: u32,
+        path: PCWSTR,
+        update_count: u32,
+        summary: *mut u32,
+    ) -> u32;
+    fn MsiSummaryInfoGetPropertyW(
+        summary: u32,
+        property: u32,
+        data_type: *mut u32,
+        integer: *mut i32,
+        file_time: *mut windows::Win32::Foundation::FILETIME,
+        value: PWSTR,
+        length: *mut u32,
+    ) -> u32;
     fn MsiDatabaseOpenViewW(database: u32, query: PCWSTR, view: *mut u32) -> u32;
     fn MsiViewExecute(view: u32, record: u32) -> u32;
     fn MsiViewFetch(view: u32, record: *mut u32) -> u32;
@@ -66,6 +81,61 @@ fn failure(operation: &str, code: u32) -> GuestMsiExecutionError {
     GuestMsiExecutionError::Process(format!(
         "fixed MSI product {operation} failed with code {code}"
     ))
+}
+
+/// Read only PID_TEMPLATE from the exact held local MSI. The summary API
+/// receives no writable database/session, transform, or caller SQL. Its
+/// architecture is an MSI declaration, not a PE/process measurement.
+pub fn read_msi_template(held: &crate::HeldApplicationFile) -> Result<String, String> {
+    held.revalidate().map_err(|error| error.to_string())?;
+    let canonical = &held.observation().canonical_path;
+    let path = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
+    let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    let mut summary = 0;
+    // SAFETY: zero database and update count open a read-only summary from
+    // the exact canonical path protected by the caller's held file.
+    let status = unsafe { MsiGetSummaryInformationW(0, PCWSTR(wide.as_ptr()), 0, &mut summary) };
+    let summary =
+        handle_result(status, summary, "summary open").map_err(|error| error.to_string())?;
+    let mut data_type = 0;
+    let mut integer = 0;
+    let mut file_time = windows::Win32::Foundation::FILETIME::default();
+    let mut buffer = [0u16; 257];
+    let mut length = buffer.len() as u32;
+    // SAFETY: live summary, fixed PID_TEMPLATE (7), bounded writable string
+    // output. Other property representations are not requested or accepted.
+    let status = unsafe {
+        MsiSummaryInfoGetPropertyW(
+            summary.0,
+            7,
+            &mut data_type,
+            &mut integer,
+            &mut file_time,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut length,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(failure("summary template read", status).to_string());
+    }
+    let value = decode_msi_template(data_type, &buffer, length)?;
+    drop(summary);
+    held.revalidate().map_err(|error| error.to_string())?;
+    Ok(value)
+}
+
+fn decode_msi_template(data_type: u32, buffer: &[u16], length: u32) -> Result<String, String> {
+    // PID_TEMPLATE is a summary-information VT_LPSTR returned in Unicode
+    // by the W API. An empty, oversized or nonterminated value is unknown.
+    let length = length as usize;
+    if data_type != 30
+        || !(1..=256).contains(&length)
+        || buffer.get(length) != Some(&0)
+        || buffer[..length].contains(&0)
+    {
+        return Err("MSI package has no bounded string PID_TEMPLATE declaration".into());
+    }
+    String::from_utf16(&buffer[..length]).map_err(|error| error.to_string())
 }
 
 fn canonical_product_code(buffer: &[u16], length: u32) -> Result<String, GuestMsiExecutionError> {
@@ -314,15 +384,17 @@ fn stage_generic_msi(
     let native = |error: io::Error| GuestMsiExecutionError::Process(error.to_string());
     fs::create_dir(GENERIC_MSI_LOCAL_ROOT).map_err(native)?;
     let mut source = fs::File::open(&operation.installer_path).map_err(native)?;
-    let stage =
-        if operation.is_current_user_capture() || operation.is_current_user_installed_operator() {
-            Some(
-                crate::guest_assessment::Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT))
-                    .map_err(GuestMsiExecutionError::Process)?,
-            )
-        } else {
-            None
-        };
+    let stage = if operation.is_current_user_capture()
+        || operation.is_current_user_installed_operator()
+        || operation.is_machine_x86_capture()
+    {
+        Some(
+            crate::guest_assessment::Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT))
+                .map_err(GuestMsiExecutionError::Process)?,
+        )
+    } else {
+        None
+    };
     let mut output = if let Some(stage) = &stage {
         stage
             .create_measured_file("application.msi")
@@ -490,6 +562,17 @@ fn observe_current_user_msi_client(
     context: &aiw_provider_wsb::StandardUserRuntimeContext,
     agent_session_id: u32,
 ) -> Result<ObservedMsiClient, GuestMsiExecutionError> {
+    let client = observe_fixed_msi_client(handle, agent_session_id)?;
+    context
+        .validate_token(&client.token)
+        .map_err(GuestMsiExecutionError::Process)?;
+    Ok(client)
+}
+
+fn observe_fixed_msi_client(
+    handle: &std::os::windows::io::OwnedHandle,
+    agent_session_id: u32,
+) -> Result<ObservedMsiClient, GuestMsiExecutionError> {
     use std::os::windows::io::{AsHandle, AsRawHandle};
     use windows::Win32::{
         Foundation::HANDLE,
@@ -516,7 +599,6 @@ fn observe_current_user_msi_client(
         String::from_utf16(&image[..length as usize]).map_err(|error| native(error.to_string()))?;
     let token = aiw_token::collect_process_token(handle.as_handle())
         .map_err(|error| native(error.to_string()))?;
-    context.validate_token(&token).map_err(native)?;
     if pid == 0
         || token.process_id != pid
         || process_session != agent_session_id
@@ -524,7 +606,7 @@ fn observe_current_user_msi_client(
         || !path.eq_ignore_ascii_case(MSI_CLIENT)
     {
         return Err(native(
-            "held ordinary MSI client image/session/process differs".into(),
+            "held fixed MSI client image/session/process differs".into(),
         ));
     }
     Ok(ObservedMsiClient {
@@ -946,6 +1028,234 @@ pub fn execute_current_user_msi_capture(
     })
 }
 
+pub struct MachineX86MsiCaptureOutcome {
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    pub captured_payload: aiw_provider_wsb::MsiCapturedPayload,
+    pub archive: crate::HeldApplicationFile,
+    pub observation: aiw_provider_wsb::MachineX86MsiCaptureObservation,
+}
+
+/// Fresh direct machine install for one explicit Program Files (x86) child.
+/// Architectures are separate facts: MSI PID_TEMPLATE is a package declaration;
+/// the native System32 Windows Installer client is an observed AMD64 process;
+/// each candidate is independently classified from held captured PE bytes.
+pub fn execute_machine_x86_msi_capture(
+    operation: &aiw_provider_wsb::CompiledMsiScenario,
+    expected_bytes: u64,
+) -> Result<MachineX86MsiCaptureOutcome, GuestMsiExecutionError> {
+    use crate::{
+        guest_assessment::{self, Directories},
+        guest_msi::{GuestProcess, held_process_identity},
+        guest_msi_capture::{
+            InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
+            measured_candidates_for_scope,
+        },
+    };
+    use MsiMachineProductState::{Installed, NotRegistered};
+    use aiw_provider_wsb::{
+        GENERIC_MSI_LOCAL_ROOT, MachineX86MsiCaptureObservation, MsiInstallDiscovery,
+        exe_install_capture::ExeInstallCaptureScope, validate_machine_x86_msi_template,
+    };
+    use aiw_schema::ApplicationArchitecture;
+    use aiw_token::{IntegrityLevel, TokenEvidence, TokenType};
+    use std::{
+        os::windows::io::AsRawHandle,
+        path::Path,
+        time::{Duration, Instant},
+    };
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{
+            SystemInformation::IMAGE_FILE_MACHINE,
+            Threading::{GetCurrentProcess, GetCurrentProcessId, IsWow64Process2},
+        },
+    };
+    let native = |error: String| GuestMsiExecutionError::Process(error);
+    let elevated = |token: &TokenEvidence| {
+        token.is_elevated
+            && !token.is_app_container
+            && token.token_type == TokenType::Primary
+            && matches!(
+                token.integrity.level,
+                IntegrityLevel::High | IntegrityLevel::System
+            )
+    };
+    operation
+        .validate()
+        .map_err(|error| native(error.to_string()))?;
+    if !operation.is_machine_x86_capture() {
+        return Err(failure("machine x86 capture contract", ERROR_INVALID_DATA));
+    }
+    let contract = operation
+        .machine_x86_capture
+        .as_ref()
+        .ok_or_else(|| failure("machine x86 capture scope", ERROR_INVALID_DATA))?;
+    let relative = contract.root_relative_path.as_str();
+    guest_assessment::guard_no_impersonation().map_err(native)?;
+    let agent =
+        aiw_token::collect_current_process_token().map_err(|error| native(error.to_string()))?;
+    if !elevated(&agent) {
+        return Err(native(
+            "a native elevated interactive machine MSI guest is required".into(),
+        ));
+    }
+    let (agent_session_id, _) =
+        guest_assessment::session_ids(unsafe { GetCurrentProcess() }, unsafe {
+            GetCurrentProcessId()
+        })
+        .map_err(native)?;
+    let local = stage_generic_msi(operation, expected_bytes)?;
+    let stage = Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).map_err(native)?;
+    let read_template = || -> Result<String, GuestMsiExecutionError> {
+        let template = read_msi_template(&local).map_err(native)?;
+        validate_machine_x86_msi_template(&template).map_err(native)?;
+        if template != contract.package_template {
+            return Err(native(
+                "staged MSI declaration differs from the reviewed package template".into(),
+            ));
+        }
+        Ok(template)
+    };
+    let package_template = read_template()?;
+    let capture = ProductCapture::before_install()?;
+    if capture.before_install != NotRegistered {
+        return Err(failure(
+            "expected fresh machine x86 registration",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    let anchor = InstalledCaptureAnchor::MachineProgramFilesX86;
+    let anchor_hold = Directories::hold(Path::new(r"C:\Program Files (x86)")).map_err(native)?;
+    anchor.require_absent(relative)?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(
+            operation.install_timeout_seconds.into(),
+        ))
+        .ok_or_else(|| native("machine MSI installer deadline overflow".into()))?;
+    let mut measured = None;
+    let process =
+        GuestProcess::start_checked(MSI_CLIENT, &operation.install_arguments, |handle| {
+            guest_assessment::guard_no_impersonation().map_err(native)?;
+            let client = observe_fixed_msi_client(handle, agent_session_id)?;
+            let (pid, birth) = held_process_identity(handle)?;
+            let mut process_machine = IMAGE_FILE_MACHINE(0);
+            let mut native_machine = IMAGE_FILE_MACHINE(0);
+            // SAFETY: query the same owned suspended process, without reopening its PID.
+            unsafe {
+                IsWow64Process2(
+                    HANDLE(handle.as_raw_handle()),
+                    &mut process_machine,
+                    Some(&mut native_machine),
+                )
+            }
+            .map_err(|error| native(format!("held MSI client IsWow64Process2: {error}")))?;
+            if process_machine.0 != 0
+                || native_machine.0 != 0x8664
+                || !elevated(&client.token)
+                || client.token.user_sid != agent.user_sid
+                || client.token.process_id != pid
+            {
+                return Err(native(
+                    "held MSI client must be native AMD64 in the same elevated guest identity"
+                        .into(),
+                ));
+            }
+            stage.revalidate().map_err(native)?;
+            read_template()?;
+            anchor_hold.revalidate().map_err(native)?;
+            anchor.require_absent(relative)?;
+            if machine_state(&capture.product_code) != NotRegistered || Instant::now() >= deadline {
+                return Err(native(
+                    "machine registration changed or installer deadline elapsed before resume"
+                        .into(),
+                ));
+            }
+            measured = Some((client, pid, birth));
+            Ok(())
+        })?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let exit = process.wait_for_exit(remaining);
+    let cleanup = if exit.is_ok() {
+        process.verify_empty_after_success()
+    } else {
+        process.cleanup()
+    };
+    let code = complete_install_wait(false, exit, cleanup, || None)?;
+    if code != 0 {
+        return Err(native(format!("machine x86 MSI client exited with {code}")));
+    }
+    process.verify_held_root_signaled()?;
+    let (client, pid, birth) =
+        measured.ok_or_else(|| native("held machine MSI client observation missing".into()))?;
+    if held_process_identity(process.held_process())? != (pid, birth) {
+        return Err(native("held machine MSI client lifetime changed".into()));
+    }
+    let registration = capture.after_install();
+    if registration.after_install != Installed {
+        return Err(failure(
+            "completed machine x86 registration",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    anchor_hold.revalidate().map_err(native)?;
+    stage.revalidate().map_err(native)?;
+    let (held, manifest) = hold_installed_payload_at(anchor, relative)?;
+    let candidates = measured_candidates_for_scope(
+        &held,
+        &manifest,
+        ExeInstallCaptureScope::MachineProgramFilesX86,
+    )
+    .map_err(native)?;
+    if candidates.is_empty() {
+        return Err(native(
+            "captured machine MSI subtree has no measured x86 or x64 executable candidates".into(),
+        ));
+    }
+    let (captured_payload, archive) =
+        finish_installed_capture(&held, manifest, relative, Path::new(GENERIC_MSI_LOCAL_ROOT))?;
+    if machine_state(&registration.product_code) != Installed {
+        return Err(failure(
+            "machine registration changed during capture",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    anchor_hold.revalidate().map_err(native)?;
+    stage.revalidate().map_err(native)?;
+    read_template()?;
+    archive
+        .revalidate()
+        .map_err(|error| native(error.to_string()))?;
+    let discovery = MsiInstallDiscovery {
+        product_code: registration.product_code,
+        before_install: registration.before_install,
+        after_install: registration.after_install,
+        candidates: Vec::new(),
+        candidate_scan_complete: false,
+        reported_executable_outside_launch_root: false,
+        current_user: None,
+    };
+    Ok(MachineX86MsiCaptureOutcome {
+        discovery,
+        captured_payload,
+        archive,
+        observation: MachineX86MsiCaptureObservation {
+            package_template,
+            installer_image_path: client.image_path,
+            installer_process_id: pid,
+            installer_lifetime_id: birth.to_string(),
+            installer_token: client.token,
+            process_session_id: client.process_session_id,
+            token_session_id: client.token_session_id,
+            agent_session_id,
+            agent_user_sid: agent.user_sid,
+            client_architecture: ApplicationArchitecture::X64,
+            job_empty: true,
+            root_absent_before: true,
+            candidate_scan_complete: true,
+            candidates,
+        },
+    })
+}
 pub struct CurrentUserMsiInstalledOperatorOutcome {
     pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
     pub observation: aiw_provider_wsb::CurrentUserMsiInstalledOperatorObservation,
@@ -1902,5 +2212,36 @@ mod tests {
                 MsiMachineProductState::Unavailable { .. }
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::{decode_msi_template, read_msi_template};
+
+    #[test]
+    #[ignore = "requires exact reviewed local harmless MSI test fixture"]
+    fn held_msi_summary_template_from_reviewed_fixture() {
+        let path = std::env::var_os("AIW_MSI_TEMPLATE_FIXTURE").expect("fixture path");
+        let expected_sha =
+            std::env::var("AIW_MSI_TEMPLATE_FIXTURE_SHA256").expect("fixture SHA-256");
+        let expected_template =
+            std::env::var("AIW_MSI_TEMPLATE_FIXTURE_VALUE").expect("fixture template");
+        let held =
+            crate::HeldApplicationFile::open_bounded(std::path::Path::new(&path), 16 * 1024 * 1024)
+                .unwrap();
+        assert_eq!(held.observation().sha256, expected_sha);
+        assert_eq!(read_msi_template(&held).unwrap(), expected_template);
+        held.revalidate().unwrap();
+    }
+
+    #[test]
+    fn msi_summary_template_requires_exact_bounded_string() {
+        let value: Vec<u16> = "Intel;1033".encode_utf16().chain(Some(0)).collect();
+        assert_eq!(decode_msi_template(30, &value, 10).unwrap(), "Intel;1033");
+        assert!(decode_msi_template(3, &value, 10).is_err());
+        assert!(decode_msi_template(30, &value, 9).is_err());
+        assert!(decode_msi_template(30, &value, 257).is_err());
+        assert!(decode_msi_template(30, &[0], 0).is_err());
     }
 }

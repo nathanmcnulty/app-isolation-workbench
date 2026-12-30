@@ -611,13 +611,12 @@ mod desktop {
         operator: String,
         capture_root_relative_path: Option<String>,
     ) -> std::result::Result<(), String> {
-        if capture_root_relative_path.is_some()
-            && !matches!(
-                scope,
-                service::msi_replay_package::InstallScope::CurrentUser
-            )
+        use service::msi_replay_package::InstallScope;
+        if (capture_root_relative_path.is_some() && matches!(scope, InstallScope::Machine))
+            || (capture_root_relative_path.is_none()
+                && matches!(scope, InstallScope::MachineX86Capture))
         {
-            return Err("Direct installed-file capture requires current-user scope.".into());
+            return Err("Choose the explicit capture scope and its new relative folder.".into());
         }
         let c = c.inner().clone();
         let id = c.begin()?;
@@ -628,6 +627,17 @@ mod desktop {
         };
         spawn_work(app, c, id, move || {
             if let Some(root) = capture_root_relative_path {
+                if matches!(scope, InstallScope::MachineX86Capture) {
+                    return aiw_desktop::msi_capture::run_new_machine_x86(
+                        &source,
+                        &root,
+                        &guest_agent,
+                        &guest_agent_sha256,
+                        &evidence_parent,
+                        &operator,
+                        &gate,
+                    );
+                }
                 return aiw_desktop::msi_capture::run_new_current_user(
                     &source,
                     &root,

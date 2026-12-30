@@ -259,9 +259,10 @@ mod guest_msi_product;
 pub use guest_msi_capture::{ReviewedMsiCaptureOutcome, execute_reviewed_msi_capture};
 #[cfg(windows)]
 pub use guest_msi_product::{
-    CurrentUserMsiCaptureOutcome, CurrentUserMsiInstalledOperatorOutcome, ReviewedMsiNativeOutcome,
-    execute_current_user_msi_capture, execute_current_user_msi_installed_operator,
-    execute_generic_msi_install, execute_reviewed_msi_launch,
+    CurrentUserMsiCaptureOutcome, CurrentUserMsiInstalledOperatorOutcome,
+    MachineX86MsiCaptureOutcome, ReviewedMsiNativeOutcome, execute_current_user_msi_capture,
+    execute_current_user_msi_installed_operator, execute_generic_msi_install,
+    execute_machine_x86_msi_capture, execute_reviewed_msi_launch, read_msi_template,
 };
 #[cfg(windows)]
 mod guest_registry;

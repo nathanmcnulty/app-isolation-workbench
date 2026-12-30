@@ -93,6 +93,8 @@ pub struct CompiledMsiScenario {
     pub capture_root_relative_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_user_installed_operator: Option<crate::CurrentUserMsiInstalledOperatorContract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_x86_capture: Option<crate::MachineX86MsiCaptureContract>,
 }
 
 /// The only caller supplied value admitted by the interactive transfer
@@ -186,6 +188,10 @@ const CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-installed-operator/v0alpha1";
 pub const CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha21";
+const MACHINE_X86_MSI_CAPTURE_PROFILE: &str =
+    "aiw.dev/windows-sandbox/msi-machine-x86-capture/v0alpha1";
+pub const MACHINE_X86_MSI_CAPTURE_SCENARIO_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha22";
 const MSI_PROGRAM_FILES: &str = r"C:\Program Files";
 const MAX_LEGACY_MSI_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_GENERIC_MSI_BYTES: u64 = 512 * 1024 * 1024;
@@ -325,6 +331,35 @@ pub fn compile_current_user_msi_installed_operator(
     operation.schema_version = CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION.into();
     operation.install_arguments = current_user_msi_arguments();
     operation.current_user_installed_operator = Some(contract.clone());
+    operation.validate()?;
+    Ok(operation)
+}
+/// Direct elevated capture of one reviewed absent Program Files (x86) child.
+/// MSI package platform is declared by its held SummaryInformation template,
+/// never inferred from the PE architecture of the separate system MSI client.
+pub fn compile_machine_x86_msi_capture(
+    project: &Project,
+    scenario_id: &str,
+    contract: &crate::MachineX86MsiCaptureContract,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    let scenario = project
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.id == scenario_id)
+        .ok_or(ScenarioCompileError::UnsupportedScenario)?;
+    if !matches!(scenario.steps.as_slice(), [ScenarioStep::Install]) || !contract.valid() {
+        return Err(ScenarioCompileError::InvalidCompiledProfile);
+    }
+    let mut operation = generic_msi_operation_for_architecture(
+        project,
+        scenario_id,
+        300,
+        true,
+        ApplicationArchitecture::X86,
+    )?;
+    operation.profile = MACHINE_X86_MSI_CAPTURE_PROFILE.into();
+    operation.schema_version = MACHINE_X86_MSI_CAPTURE_SCENARIO_VERSION.into();
+    operation.machine_x86_capture = Some(contract.clone());
     operation.validate()?;
     Ok(operation)
 }
@@ -481,6 +516,22 @@ fn generic_msi_operation(
     timeout_seconds: u32,
     buffered: bool,
 ) -> Result<CompiledMsiScenario, ScenarioCompileError> {
+    generic_msi_operation_for_architecture(
+        project,
+        scenario_id,
+        timeout_seconds,
+        buffered,
+        ApplicationArchitecture::X64,
+    )
+}
+
+fn generic_msi_operation_for_architecture(
+    project: &Project,
+    scenario_id: &str,
+    timeout_seconds: u32,
+    buffered: bool,
+    architecture: ApplicationArchitecture,
+) -> Result<CompiledMsiScenario, ScenarioCompileError> {
     if !aiw_schema::validate_project_for_planning(project).is_empty() {
         return Err(ScenarioCompileError::InvalidProject);
     }
@@ -497,7 +548,7 @@ fn generic_msi_operation(
     let ApplicationSource::Msi(application) = &project.application else {
         return Err(ScenarioCompileError::UnsupportedApplicationSource);
     };
-    if application.architecture != ApplicationArchitecture::X64
+    if application.architecture != architecture
         || application.may_reboot
         || !application.silent_arguments.is_empty()
         || application.update_uninstall.is_some()
@@ -526,6 +577,7 @@ fn generic_msi_operation(
         reviewed_entry_point: None,
         capture_root_relative_path: None,
         current_user_installed_operator: None,
+        machine_x86_capture: None,
     })
 }
 
@@ -585,8 +637,14 @@ impl CompiledMsiScenario {
         self.profile == CURRENT_USER_MSI_CAPTURE_PROFILE
     }
 
+    pub fn is_machine_x86_capture(&self) -> bool {
+        self.profile == MACHINE_X86_MSI_CAPTURE_PROFILE
+    }
+
     pub fn is_capture(&self) -> bool {
-        self.is_reviewed_capture() || self.is_current_user_capture()
+        self.is_reviewed_capture()
+            || self.is_current_user_capture()
+            || self.is_machine_x86_capture()
     }
 
     pub fn is_current_user_installed_operator(&self) -> bool {
@@ -739,6 +797,29 @@ impl CompiledMsiScenario {
     /// Validates the fixed profile constants and the copied source binding.
     pub fn validate(&self) -> Result<(), ScenarioCompileError> {
         if self.operator_artifact.is_some() && !self.is_reviewed_operator_artifact() {
+            return Err(ScenarioCompileError::InvalidCompiledProfile);
+        }
+        if self.is_machine_x86_capture() {
+            if self.schema_version != MACHINE_X86_MSI_CAPTURE_SCENARIO_VERSION
+                || self
+                    .machine_x86_capture
+                    .as_ref()
+                    .is_none_or(|contract| !contract.valid())
+                || self.reviewed_entry_point.is_some()
+                || self.capture_root_relative_path.is_some()
+                || self.current_user_installed_operator.is_some()
+                || self.install_timeout_seconds != 300
+                || self.install_arguments != generic_install_arguments(true)
+            {
+                return Err(ScenarioCompileError::InvalidCompiledProfile);
+            }
+            let mut install = self.clone();
+            install.profile = GENERIC_MSI_INSTALL_PROFILE.into();
+            install.schema_version = GENERIC_MSI_SCENARIO_VERSION.into();
+            install.machine_x86_capture = None;
+            return install.validate_generic_install();
+        }
+        if self.machine_x86_capture.is_some() {
             return Err(ScenarioCompileError::InvalidCompiledProfile);
         }
         if self.is_current_user_installed_operator() {
@@ -1181,6 +1262,7 @@ pub fn compile_notepad_plus_plus_msi_scenario(
         reviewed_entry_point: None,
         capture_root_relative_path: None,
         current_user_installed_operator: None,
+        machine_x86_capture: None,
     };
     if interactive_seconds.is_some() {
         compiled.schema_version = "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha7".into();
@@ -1559,6 +1641,188 @@ mod tests {
                 after: Installed,
             }),
         }
+    }
+
+    #[test]
+    fn machine_x86_msi_capture_binds_declared_template_native_client_and_mixed_payload() {
+        use crate::{
+            MachineX86MsiCaptureContract, MachineX86MsiCaptureObservation, MsiMachineProductState,
+        };
+        for value in [
+            "Intel;1033",
+            ";1033",
+            "Intel ;1033,2046",
+            "Intel;",
+            ";",
+            "Intel;0",
+        ] {
+            crate::validate_machine_x86_msi_template(value).unwrap();
+        }
+        for value in [
+            "",
+            "Intel",
+            "x64;1033",
+            "Intel64;1033",
+            "Intel,x64;1033",
+            "Arm64;1033",
+            "Intel;1033,",
+            "Intel;bad",
+            "Unknown;0",
+        ] {
+            assert!(
+                crate::validate_machine_x86_msi_template(value).is_err(),
+                "{value}"
+            );
+        }
+        let mut project = project();
+        project.scenarios[0].steps = vec![ScenarioStep::Install];
+        let ApplicationSource::Msi(source) = &mut project.application else {
+            unreachable!()
+        };
+        source.architecture = ApplicationArchitecture::X86;
+        let contract = MachineX86MsiCaptureContract {
+            root_relative_path: "Vendor".into(),
+            installer_architecture: ApplicationArchitecture::X86,
+            package_template: ";1033".into(),
+        };
+        let operation = compile_machine_x86_msi_capture(&project, "first-run", &contract).unwrap();
+        assert!(
+            operation.is_capture()
+                && operation.is_machine_x86_capture()
+                && operation.uses_generic_installer()
+        );
+        assert!(
+            !operation.is_current_user_capture()
+                && !operation.is_reviewed_capture()
+                && !operation.uses_current_user_install()
+        );
+        assert_eq!(
+            operation.schema_version,
+            MACHINE_X86_MSI_CAPTURE_SCENARIO_VERSION
+        );
+        assert!(operation.reviewed_entry_point.is_none() && operation.launch_path.is_empty());
+        assert!(compile_generic_msi_install(&project, "first-run", None, true).is_err());
+        let mut wrong = contract.clone();
+        wrong.root_relative_path = r"C:\Program Files (x86)".into();
+        assert!(compile_machine_x86_msi_capture(&project, "first-run", &wrong).is_err());
+        let request = crate::ImportedMsiGuestRequest::new(
+            "fresh",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            "b".repeat(64),
+            "c".repeat(64),
+            operation,
+            "a".repeat(64),
+            4096,
+            "d".repeat(64),
+        )
+        .unwrap();
+        assert_eq!(
+            request.schema_version,
+            crate::MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION
+        );
+        let source = current_user_discovery_fixture();
+        let mut token = source.current_user.unwrap().installer_token;
+        token.is_elevated = true;
+        token.elevation_type = aiw_token::ElevationType::Full;
+        token.integrity = aiw_token::IntegrityEvidence {
+            sid: "S-1-16-12288".into(),
+            rid: 12288,
+            level: aiw_token::IntegrityLevel::High,
+        };
+        let discovery = crate::MsiInstallDiscovery {
+            product_code: source.product_code,
+            before_install: MsiMachineProductState::NotRegistered,
+            after_install: MsiMachineProductState::Installed,
+            candidates: vec![],
+            candidate_scan_complete: false,
+            reported_executable_outside_launch_root: false,
+            current_user: None,
+        };
+        let payload = crate::MsiCapturedPayload {
+            root_relative_path: "Vendor".into(),
+            manifest: crate::assessment::assessment_exe_manifest(&"e".repeat(64), 123),
+            archive_sha256: "f".repeat(64),
+            archive_size_bytes: 512,
+        };
+        let observation = MachineX86MsiCaptureObservation {
+            package_template: contract.package_template.clone(),
+            installer_image_path: crate::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.into(),
+            installer_process_id: token.process_id,
+            installer_lifetime_id: "1234".into(),
+            process_session_id: 1,
+            token_session_id: 1,
+            agent_session_id: 1,
+            agent_user_sid: token.user_sid.clone(),
+            installer_token: token,
+            client_architecture: ApplicationArchitecture::X64,
+            job_empty: true,
+            root_absent_before: true,
+            candidate_scan_complete: true,
+            candidates: vec![crate::InstalledExeCandidate {
+                relative_path: "payload.exe".into(),
+                sha256: "e".repeat(64),
+                size_bytes: 123,
+                architecture: ApplicationArchitecture::X86,
+            }],
+        };
+        let result = crate::ImportedMsiScenarioResult::machine_x86_captured(
+            &request,
+            discovery,
+            payload,
+            observation,
+        )
+        .unwrap();
+        assert_eq!(
+            result.schema_version,
+            crate::MACHINE_X86_MSI_CAPTURE_RESULT_VERSION
+        );
+        assert!(
+            !result.successful(),
+            "capture is not launched application success"
+        );
+        result.validate_for_request(&request).unwrap();
+        for change in 0..7 {
+            let mut wrong = result.clone();
+            let observation = wrong.machine_x86_capture.as_mut().unwrap();
+            match change {
+                0 => observation.package_template = "Intel;1033".into(),
+                1 => observation.client_architecture = ApplicationArchitecture::X86,
+                2 => observation.installer_token.is_elevated = false,
+                3 => observation.job_empty = false,
+                4 => observation.candidate_scan_complete = false,
+                5 => observation.candidates[0].architecture = ApplicationArchitecture::Arm64,
+                _ => observation.installer_image_path = r"C:\tmp\msiexec.exe".into(),
+            }
+            assert!(
+                wrong.validate_for_request(&request).is_err(),
+                "change {change}"
+            );
+        }
+        let mut wrong = result.clone();
+        wrong
+            .install_discovery
+            .as_mut()
+            .unwrap()
+            .candidate_scan_complete = true;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut wrong = result.clone();
+        wrong.machine_x86_capture = None;
+        assert!(wrong.validate_for_request(&request).is_err());
+        let mut log = aiw_evidence::EvidenceLog::new();
+        log.append(aiw_evidence::EvidenceEvent {
+            observed_utc: "2026-12-31T00:00:00Z".into(),
+            kind: "importedMsiScenario".into(),
+            source: "aiw-guest-agent".into(),
+            payload: serde_json::to_value(&result).unwrap(),
+        })
+        .unwrap();
+        let mut bytes = Vec::new();
+        for record in log.records() {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        let root = log.manifest().unwrap().root_hash;
+        crate::verify_msi_install_discovery(&bytes, &root, &request, &result).unwrap();
     }
 
     #[test]

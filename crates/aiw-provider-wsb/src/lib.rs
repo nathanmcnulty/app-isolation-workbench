@@ -49,6 +49,11 @@ pub use current_user_msi_operator::{
 };
 mod failure_snapshots;
 mod imported_msi;
+mod machine_x86_msi_capture;
+pub use machine_x86_msi_capture::{
+    MachineX86MsiCaptureContract, MachineX86MsiCaptureObservation,
+    validate_machine_x86_msi_template,
+};
 pub mod msi_diagnostics;
 mod product_registration;
 mod registry_observations;
@@ -109,6 +114,7 @@ pub use imported_msi::{
     IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, INSTALLED_CAPTURE_ARCHIVE_LEAF,
     ImportedMsiDocumentTransferResult, ImportedMsiGuestRequest, ImportedMsiRequestError,
     ImportedMsiScenarioResult, ImportedMsiScenarioStatus, InstalledCapturedPayload,
+    MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION, MACHINE_X86_MSI_CAPTURE_RESULT_VERSION,
     MAX_INSTALLED_CAPTURE_ARCHIVE_BYTES, MAX_INSTALLED_CAPTURE_BYTES,
     MAX_INSTALLED_CAPTURE_ENTRIES, MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES,
     MAX_INSTALLED_CAPTURE_RESULT_BYTES, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
@@ -146,17 +152,17 @@ pub use scenario::{
     FixedDocumentExercise, GENERIC_MSI_INSTALL_PROFILE, GENERIC_MSI_LOCAL_LOG,
     GENERIC_MSI_LOCAL_PACKAGE, GENERIC_MSI_LOCAL_ROOT, INTERACTIVE_DOCUMENT_INPUT_PATH,
     INTERACTIVE_DOCUMENT_OUTPUT_PATH, INTERACTIVE_MSI_INSTALL_LOG_PATH,
-    InteractiveDocumentTransfer, MAX_GENERIC_MSI_BYTES, MAX_INTERACTIVE_DOCUMENT_BYTES,
-    MsiStagedAuxiliaryInput, NOTEPAD_PLUS_PLUS_INTERACTIVE_DOCUMENT_PROFILE,
-    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_ARGUMENT, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_DIRECTORY,
-    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE, NOTEPAD_PLUS_PLUS_MSI_PROFILE,
-    OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE, OPERATOR_ARTIFACT_INPUT_PATH,
-    OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError, capture_entry_relative,
-    compile_current_user_msi_capture, compile_current_user_msi_install,
+    InteractiveDocumentTransfer, MACHINE_X86_MSI_CAPTURE_SCENARIO_VERSION, MAX_GENERIC_MSI_BYTES,
+    MAX_INTERACTIVE_DOCUMENT_BYTES, MsiStagedAuxiliaryInput,
+    NOTEPAD_PLUS_PLUS_INTERACTIVE_DOCUMENT_PROFILE, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_ARGUMENT,
+    NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_DIRECTORY, NOTEPAD_PLUS_PLUS_LOCAL_SETTINGS_PROFILE,
+    NOTEPAD_PLUS_PLUS_MSI_PROFILE, OPERATOR_ARTIFACT_GUEST_ROOT, OPERATOR_ARTIFACT_INPUT_FILE,
+    OPERATOR_ARTIFACT_INPUT_PATH, OPERATOR_ARTIFACT_OUTPUT_FILE, ScenarioCompileError,
+    capture_entry_relative, compile_current_user_msi_capture, compile_current_user_msi_install,
     compile_current_user_msi_installed_operator, compile_generic_msi_install,
-    compile_imported_msi_scenario, compile_notepad_plus_plus_msi_scenario,
-    compile_notepad_plus_plus_msi_scenario_with_document, compile_reviewed_msi_capture,
-    compile_reviewed_msi_launch,
+    compile_imported_msi_scenario, compile_machine_x86_msi_capture,
+    compile_notepad_plus_plus_msi_scenario, compile_notepad_plus_plus_msi_scenario_with_document,
+    compile_reviewed_msi_capture, compile_reviewed_msi_launch,
 };
 pub use stage_progress::{
     IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA, IMPORTED_MSI_FAILED_ATTEMPT_SCHEMA_VERSION,

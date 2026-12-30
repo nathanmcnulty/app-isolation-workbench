@@ -487,6 +487,7 @@ mod tests {
             let mut report = crate::WsbMsiUnsuccessfulReport {
                 current_user_installed_operator_contract: None,
                 current_user_capture_root_relative_path: None,
+                machine_x86_capture_contract: None,
                 approved_document_transfer: None,
                 interactive_session_seconds: None,
                 schema_version: "legacy".into(),
