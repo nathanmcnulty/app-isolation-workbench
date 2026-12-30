@@ -573,8 +573,8 @@ pub fn execute_exe_install_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::OpenOptions;
     use aiw_schema::ApplicationArchitecture;
+    use std::fs::OpenOptions;
     #[test]
     fn only_measured_x64_executable_headers_are_candidates() {
         let root = std::env::temp_dir().join(format!(
