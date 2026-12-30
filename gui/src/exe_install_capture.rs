@@ -119,10 +119,11 @@ pub fn run_installed_operator(
             operator: &inputs.operator,
         })?
     };
+    let scope = prepared.scope;
     run_prepared(
         prepared,
         new_pin.as_deref().unwrap_or(&pin),
-        ExeInstallCaptureScope::MachineProgramFiles,
+        scope,
         true,
         gate,
     )
@@ -173,7 +174,9 @@ fn run_prepared(
         bail!("The generated installer test project changed before approval.");
     }
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress(if installed_operator {
+        gate.progress(if installed_operator && scope.is_current_user() {
+            "Reinstall the reviewed current-user EXE as a fresh ordinary user in the offline Sandbox. Close the installer normally, then use the verified installed app in the same ordinary-user logon and close the app normally. Do not elevate."
+        } else if installed_operator {
             "Reinstall the reviewed machine EXE in the fresh offline Sandbox. Close the installer normally; AIW then opens the verified installed executable as a fresh ordinary user. Perform the requested task and close the app normally."
         } else if scope.is_current_user() {
             "Install the reviewed EXE as the fresh ordinary user in the disposable Sandbox. Use its UI if needed; do not elevate or open the installed app. Close normally before the deadline."
@@ -276,6 +279,7 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
         "Not verified"
     };
     if let Some(requested) = &report.requested_operator {
+        let current_user = report.requested_scope.is_current_user();
         let fact = |value: Option<bool>| match value {
             Some(true) => "verified",
             Some(false) => "not verified",
@@ -309,16 +313,73 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
                 } else {
                     lines.push("Application root token not observed.".into());
                 }
-                lines.push(format!("Temporary ordinary user cleanup: environment destroyed {}; profile unloaded {}; account deleted {}.",
-                    fact(app.account_cleanup.environment_destroyed),fact(app.account_cleanup.profile_unloaded),fact(app.account_cleanup.account_deleted)));
-                if !app.account_cleanup.errors.is_empty() {
+                let account = if current_user {
+                    let same_user = report.evidence_status == "receiptBound"
+                        && observed.standard_context.as_ref().is_some_and(|context| {
+                            observed
+                                .process
+                                .as_ref()
+                                .zip(app.process.as_ref())
+                                .is_some_and(|(installer, launched)| {
+                                    installer.token.user_sid == context.user_sid
+                                        && launched.token.user_sid == context.user_sid
+                                        && context.validate_token(&installer.token).is_ok()
+                                        && context.validate_token(&launched.token).is_ok()
+                                        && installer.process_session_id != 0
+                                        && installer.process_session_id
+                                            == installer.token_session_id
+                                        && installer.process_session_id
+                                            == installer.agent_session_id
+                                        && installer.process_session_id
+                                            == launched.process_session_id
+                                        && launched.process_session_id == launched.token_session_id
+                                        && observed
+                                            .installer_authentication_id
+                                            .as_ref()
+                                            .is_some_and(|id| {
+                                                id.len() == 16
+                                                    && id != "0000000000000000"
+                                                    && id.bytes().all(|b| {
+                                                        b.is_ascii_digit()
+                                                            || (b'a'..=b'f').contains(&b)
+                                                    })
+                                                    && app.authentication_id.as_ref() == Some(id)
+                                            })
+                                })
+                        });
                     lines.push(format!(
-                        "Account cleanup diagnostics: {}",
-                        app.account_cleanup.errors.join("; ")
+                        "Same measured ordinary account, interactive session and logon: {}.",
+                        if same_user {
+                            "verified"
+                        } else {
+                            "unverified or not observed"
+                        }
                     ));
+                    observed.account_cleanup.as_ref()
+                } else {
+                    Some(&app.account_cleanup)
+                };
+                if let Some(account) = account {
+                    lines.push(format!("Temporary ordinary user cleanup: environment destroyed {}; profile unloaded {}; account deleted {}.",
+                        fact(account.environment_destroyed),fact(account.profile_unloaded),fact(account.account_deleted)));
+                    if !account.errors.is_empty() {
+                        lines.push(format!(
+                            "Account cleanup diagnostics: {}",
+                            account.errors.join("; ")
+                        ));
+                    }
+                } else {
+                    lines.push("Temporary ordinary account cleanup not observed.".into());
                 }
             } else {
                 lines.push("No accepted installed application observation.".into());
+                if current_user {
+                    if let Some(account) = &observed.account_cleanup {
+                        lines.push(format!("Temporary ordinary user cleanup: environment destroyed {}; profile unloaded {}; account deleted {}.", fact(account.environment_destroyed),fact(account.profile_unloaded),fact(account.account_deleted)));
+                    } else {
+                        lines.push("Temporary ordinary account cleanup not observed.".into());
+                    }
+                }
             }
             if let Some(error) = &observed.error {
                 lines.push(format!("Recorded diagnostic: {error}"));
