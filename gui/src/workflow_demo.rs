@@ -157,6 +157,7 @@ fn demonstrate_paired_workflow() {
             live_generic_assessment: false,
             msi_discovery: None,
             msi_capture: None,
+            exe_install_capture: None,
             assessment_report_run: None,
             outcome: ResultOutcome::Incomplete,
             run_id: run.run_id.clone(),

@@ -57,6 +57,13 @@ pub enum AssessmentIntakeReceipt {
 }
 
 impl AssessmentIntakeReceipt {
+    /// Historical protected import pin is the exact serialized receipt bytes,
+    /// not canonical JSON (which changes the ordered struct wire representation).
+    pub(super) fn wire_sha256(&self) -> Result<String, serde_json::Error> {
+        let bytes = serde_json::to_vec(self)?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+
     pub(super) fn mapped_directory(&self) -> &WindowsFileIdentity {
         match self {
             Self::Portable(receipt) => &receipt.payload_directory,
@@ -75,8 +82,32 @@ pub(super) fn validate_intake(
     entries: &[aiw_probe::PortableContentEntry],
     total_size_bytes: u64,
 ) -> Result<(), WsbPreparationError> {
+    validate_intake_with_download_policy(
+        intake_receipt,
+        intake_receipt_sha256,
+        workspace,
+        standalone_exe,
+        manifest_sha256,
+        entries,
+        total_size_bytes,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn validate_intake_with_download_policy(
+    intake_receipt: &AssessmentIntakeReceipt,
+    intake_receipt_sha256: &str,
+    workspace: &WorkspaceBindingEvidence,
+    standalone_exe: bool,
+    manifest_sha256: &str,
+    entries: &[aiw_probe::PortableContentEntry],
+    total_size_bytes: u64,
+    archive_download_metadata: bool,
+) -> Result<(), WsbPreparationError> {
     require_hash(intake_receipt_sha256)?;
-    let intake_bytes = serde_json::to_vec(intake_receipt)
+    let observed_intake_sha256 = intake_receipt
+        .wire_sha256()
         .map_err(|error| WsbPreparationError::Contract(error.to_string()))?;
     let root = normalized_windows_path(&workspace.root.final_path);
     let intake_root = format!(r"{root}\{APPLICATION_INTAKE_LEAF}");
@@ -103,15 +134,40 @@ pub(super) fn validate_intake(
         }
         AssessmentIntakeReceipt::Exe(intake) => {
             let manifest = assessment_exe_manifest(&intake.sha256, intake.size_bytes);
+            // Existing standalone workflows map the intake's file directly and
+            // therefore retain the strict unnamed-stream-only policy. Explicit
+            // installer capture stages a separate ordinary file and may retain
+            // supported download streams in the host-only protected import.
+            let source_policy = match &intake.download_metadata_archive {
+                None => {
+                    intake.schema_version == aiw_probe::APPLICATION_FILE_IMPORT_RECEIPT_SCHEMA
+                        && intake.source.schema_version
+                            == aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA
+                        && intake.source.only_unnamed_data_stream
+                        && intake.source.download_metadata.is_empty()
+                }
+                Some(archive) => {
+                    archive_download_metadata
+                        && intake.schema_version
+                            == aiw_probe::APPLICATION_DOWNLOAD_IMPORT_RECEIPT_SCHEMA
+                        && intake.source.schema_version
+                            == aiw_probe::APPLICATION_DOWNLOAD_AUTHORITY_SCHEMA
+                        && !intake.source.only_unnamed_data_stream
+                        && archive.policy == aiw_probe::DownloadMetadataPolicy::ArchiveForSandbox
+                        && (1..=2).contains(&archive.entries.len())
+                        && archive.entries.len() == intake.source.download_metadata.len()
+                        && archive
+                            .entries
+                            .iter()
+                            .zip(&intake.source.download_metadata)
+                            .all(|(entry, source)| &entry.source == source)
+                }
+            };
             standalone_exe
-                && intake.schema_version == aiw_probe::APPLICATION_FILE_IMPORT_RECEIPT_SCHEMA
+                && source_policy
                 && intake.intake_id == APPLICATION_INTAKE_LEAF
                 && intake.source_kind == ApplicationInspectionKind::Exe
-                && intake.download_metadata_archive.is_none()
-                && intake.source.schema_version == aiw_probe::APPLICATION_FILE_AUTHORITY_SCHEMA
-                && intake.source.only_unnamed_data_stream
                 && intake.source.link_count == 1
-                && intake.source.download_metadata.is_empty()
                 && intake.source.sha256 == intake.sha256
                 && intake.source.size_bytes == intake.size_bytes
                 && intake.payload_relative_path
@@ -144,7 +200,7 @@ pub(super) fn validate_intake(
                 && manifest.entries == entries
         }
     };
-    if !intake_valid || hex::encode(Sha256::digest(intake_bytes)) != intake_receipt_sha256 {
+    if !intake_valid || observed_intake_sha256 != intake_receipt_sha256 {
         return Err(WsbPreparationError::Contract(
             "protected application intake differs from reviewed plan".into(),
         ));
@@ -570,9 +626,7 @@ pub(super) fn prepare_assessment_with_inspector(
             .collect();
         drop(directories);
         let assessment = WsbApplicationAssessment {
-            intake_receipt_sha256: hex::encode(Sha256::digest(
-                serde_json::to_vec(&intake_receipt).map_err(native_error)?,
-            )),
+            intake_receipt_sha256: intake_receipt.wire_sha256().map_err(native_error)?,
             intake_receipt,
             compiled,
             fixtures_directory,

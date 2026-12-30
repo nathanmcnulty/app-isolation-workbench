@@ -21,7 +21,14 @@ pub use portable_operator_report::{
     report_windows_sandbox_portable_operator_session,
     with_verified_portable_operator_package_source, with_verified_portable_operator_repeat,
 };
-pub use preparation::WsbPortableOperatorSession;
+pub use preparation::{
+    WsbExeCaptureStagedPayload, WsbExeInstallCapture, WsbPortableOperatorSession,
+};
+#[cfg(windows)]
+pub use preparation::{
+    WsbExeInstallCapturePreparationInput, hold_exe_install_capture_source,
+    prepare_windows_sandbox_exe_install_capture,
+};
 #[cfg(windows)]
 pub use preparation::{
     WsbPortableOperatorPreparationInput, prepare_windows_sandbox_portable_operator_session,
@@ -120,9 +127,19 @@ pub use discard::{
     WsbDiscardPreparationError, WsbPreparedDiscardRequest, WsbPreparedDiscardResult,
     discard_prepared_windows_sandbox,
 };
+mod exe_install_capture_report;
+mod installed_payload;
+pub use exe_install_capture_report::WsbExeInstallCaptureReport;
+#[cfg(windows)]
+pub use exe_install_capture_report::{
+    export_verified_exe_captured_payload, report_windows_sandbox_exe_install_capture,
+};
+pub use installed_payload::WsbInstalledPayloadSource;
 mod msi_capture;
 mod msi_document;
 mod operator_artifact;
+#[cfg(windows)]
+mod retained_interactive;
 pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
 #[cfg(windows)]
 pub use msi_capture::{export_verified_msi_captured_payload, report_windows_sandbox_msi_capture};
@@ -246,11 +263,16 @@ pub struct WsbGoldenProbeStart {
     pub application_assessment: Option<WsbApplicationAssessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable_operator_session: Option<WsbPortableOperatorSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_install_capture: Option<WsbExeInstallCapture>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WsbGoldenProbeExecution {
+    #[serde(skip)]
+    exe_install_capture_observation:
+        Option<Box<aiw_provider_wsb::exe_install_capture::ExeInstallCaptureObservation>>,
     #[serde(skip)]
     operator_observation:
         Option<Box<aiw_provider_wsb::operator_execution::OperatorSessionObservation>>,
@@ -325,6 +347,7 @@ pub struct WsbImportedMsiExecution {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WsbApprovedExecution {
+    ExeInstallCapture(Box<WsbExeInstallCaptureExecution>),
     PortableOperatorSession(Box<WsbPortableOperatorSessionExecution>),
     ApplicationAssessment(Box<WsbApplicationAssessmentExecution>),
     SevenZip(Box<WsbSevenZipExecution>),
@@ -332,6 +355,13 @@ pub enum WsbApprovedExecution {
     PairedControls(Box<WsbPairedControlExecution>),
     ImportedMsi(WsbImportedMsiExecution),
     ImportedBambu(Box<WsbBambuExecution>),
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsbExeInstallCaptureExecution {
+    pub lifecycle: WsbGoldenProbeExecution,
+    pub observation: aiw_provider_wsb::exe_install_capture::ExeInstallCaptureObservation,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -974,6 +1004,15 @@ fn execute_wsb_golden_probe_with_channel(
     } else {
         None
     };
+    #[cfg(windows)]
+    let exe_capture_output_custody =
+        if let ExecutionGuestRequest::ExeInstallCapture(expected) = &context.guest_request {
+            Some(finish_cleaned_attempt(layout, || {
+                exe_install_capture_report::hold_output(&context.output_root, expected)
+            })?)
+        } else {
+            None
+        };
     let authenticated_verification = {
         #[cfg(windows)]
         {
@@ -989,6 +1028,13 @@ fn execute_wsb_golden_probe_with_channel(
     let verification = match authenticated_verification.or(bambu_verified) {
         Some(verified) => Ok(verified),
         None => match &context.guest_request {
+            ExecutionGuestRequest::ExeInstallCapture(expected) => {
+                exe_install_capture_report::verify_completion(
+                    &context.output_root,
+                    &context.completion,
+                    expected,
+                )
+            }
             ExecutionGuestRequest::ImportedMsi(expected) => verify_msi_completion(
                 &context.output_root,
                 &context.completion,
@@ -1012,6 +1058,7 @@ fn execute_wsb_golden_probe_with_channel(
                 || matches!(
                     context.guest_request,
                     ExecutionGuestRequest::SevenZip(_)
+                        | ExecutionGuestRequest::ExeInstallCapture(_)
                         | ExecutionGuestRequest::ApplicationAssessment(_)
                         | ExecutionGuestRequest::PortableOperatorSession(_)
                 ) =>
@@ -1060,6 +1107,18 @@ fn execute_wsb_golden_probe_with_channel(
         if let ExecutionGuestRequest::PortableOperatorSession(expected) = &context.guest_request {
             Some(finish_cleaned_attempt(layout, || {
                 portable_operator_report::verify_operator_output(
+                    &context.output_root,
+                    expected,
+                    &verification,
+                )
+            })?)
+        } else {
+            None
+        };
+    let exe_install_capture_observation =
+        if let ExecutionGuestRequest::ExeInstallCapture(expected) = &context.guest_request {
+            Some(finish_cleaned_attempt(layout, || {
+                exe_install_capture_report::verify_output(
                     &context.output_root,
                     expected,
                     &verification,
@@ -1235,6 +1294,7 @@ fn execute_wsb_golden_probe_with_channel(
                 )
             }
             ExecutionGuestRequest::ApplicationAssessment(_)
+            | ExecutionGuestRequest::ExeInstallCapture(_)
             | ExecutionGuestRequest::PortableOperatorSession(_)
             | ExecutionGuestRequest::Golden(_)
             | ExecutionGuestRequest::ImportedBambu(_)
@@ -1289,13 +1349,30 @@ fn execute_wsb_golden_probe_with_channel(
             Ok(())
         })?;
     }
+    #[cfg(windows)]
+    if let Some(files) = &exe_capture_output_custody {
+        finish_cleaned_attempt(layout, || {
+            for file in files {
+                file.revalidate().map_err(|_| RunnerError::Drift)?;
+            }
+            Ok(())
+        })?;
+    }
     let result = RunResult::new(
         context.plan.run_id.clone(),
-        if operator_observation.as_ref().is_some_and(|v|!v.passed()) { RunOutcome::Failed } else { RunOutcome::InsufficientEvidence },
+        if operator_observation.as_ref().is_some_and(|v|!v.passed())
+            || exe_install_capture_observation.as_ref().is_some_and(|v| !v.passed())
+        { RunOutcome::Failed } else { RunOutcome::InsufficientEvidence },
         "provider-time-not-trusted",
         Some(verification.evidence_root_hash.clone()),
         true,
-        if let Some(observation)=&operator_observation {
+        if let Some(observation)=&exe_install_capture_observation {
+            if observation.passed() {
+                "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
+            } else {
+                "EXE installer capture ended with failed or incomplete observations; exact receipt-bound details are retained, with no exportable payload."
+            }
+        } else if let Some(observation)=&operator_observation {
             if observation.passed() {
                 "Portable operator session observed the reviewed ordinary-user application window, natural exit and cleanup; operator task success and isolation were not independently measured."
             } else {
@@ -1324,6 +1401,7 @@ fn execute_wsb_golden_probe_with_channel(
         seven_zip_observation,
         application_observation,
         operator_observation,
+        exe_install_capture_observation,
         scenario,
         application_token,
         behavior,
@@ -1356,6 +1434,7 @@ pub fn start_approved_windows_sandbox_golden_probe(
     )? {
         WsbApprovedExecution::GoldenProbe(result) => Ok(result),
         WsbApprovedExecution::ApplicationAssessment(_)
+        | WsbApprovedExecution::ExeInstallCapture(_)
         | WsbApprovedExecution::PortableOperatorSession(_)
         | WsbApprovedExecution::ImportedMsi(_)
         | WsbApprovedExecution::ImportedBambu(_)
@@ -1483,7 +1562,8 @@ fn start_approved_windows_sandbox_inner(
         || artifacts.receipt.paired_controls.is_some()
         || artifacts.receipt.seven_zip.is_some()
         || artifacts.receipt.application_assessment.is_some()
-        || artifacts.receipt.portable_operator_session.is_some())
+        || artifacts.receipt.portable_operator_session.is_some()
+        || artifacts.receipt.exe_install_capture.is_some())
         && !allow_msi
     {
         return Err(RunnerError::ApprovalBinding);
@@ -1498,7 +1578,9 @@ fn start_approved_windows_sandbox_inner(
     }
 
     let request = WsbGoldenProbeStart {
-        schema_version: if artifacts.receipt.portable_operator_session.is_some() {
+        schema_version: if artifacts.receipt.exe_install_capture.is_some() {
+            "aiw.dev/wsb-exe-install-capture-start/v1"
+        } else if artifacts.receipt.portable_operator_session.is_some() {
             "aiw.dev/wsb-portable-operator-session-start/v1"
         } else if artifacts.receipt.application_assessment.is_some() {
             "aiw.dev/wsb-application-assessment-start/v0alpha2"
@@ -1528,6 +1610,7 @@ fn start_approved_windows_sandbox_inner(
         seven_zip: artifacts.receipt.seven_zip.clone(),
         application_assessment: artifacts.receipt.application_assessment.clone(),
         portable_operator_session: artifacts.receipt.portable_operator_session.clone(),
+        exe_install_capture: artifacts.receipt.exe_install_capture.clone(),
     };
     let approval = layout.read_approval().map_err(journal_error)?;
     if !matches!(
@@ -1602,6 +1685,18 @@ fn start_approved_windows_sandbox_inner(
             .as_mut()
             .map(|channel| channel as &mut dyn AuthenticatedAssessmentChannel),
     )?;
+    if request.exe_install_capture.is_some() {
+        let observation = *result
+            .exe_install_capture_observation
+            .take()
+            .ok_or(RunnerError::Drift)?;
+        return Ok(WsbApprovedExecution::ExeInstallCapture(Box::new(
+            WsbExeInstallCaptureExecution {
+                lifecycle: result,
+                observation,
+            },
+        )));
+    }
     if request.portable_operator_session.is_some() {
         let observation = *result
             .operator_observation
@@ -1972,6 +2067,7 @@ fn require_generic_recovery_approval(
             action,
             PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
                 | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+                | PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
         )
     }) {
         retained.plan.ensure_current().map_err(journal_error)?;
@@ -2308,7 +2404,22 @@ fn build_execution_context(
         return Err(RunnerError::Drift);
     }
     let mut descriptor_sha256 = None;
-    let guest_request = if let Some(operator) = &request.portable_operator_session {
+    let guest_request = if let Some(capture) = &request.exe_install_capture {
+        capture
+            .validate(&request.workspace)
+            .map_err(|e| RunnerError::Preparation(e.to_string()))?;
+        ExecutionGuestRequest::ExeInstallCapture(Box::new(
+            aiw_provider_wsb::exe_install_capture::ExeInstallCaptureGuestRequest::new(
+                &plan.run_id,
+                &session_id,
+                &rendered.sha256,
+                &request.guest_agent.sha256,
+                &plan.project_revision_hash,
+                capture.compiled.clone(),
+            )
+            .map_err(RunnerError::Preparation)?,
+        ))
+    } else if let Some(operator) = &request.portable_operator_session {
         operator
             .validate(&request.workspace)
             .map_err(|e| RunnerError::Preparation(e.to_string()))?;
@@ -2457,6 +2568,9 @@ fn build_execution_context(
     }
     if request.portable_operator_session.is_some() {
         portable_operator_report::configure_completion(&mut completion);
+    }
+    if request.exe_install_capture.is_some() {
+        exe_install_capture_report::configure_completion(&mut completion);
     }
     if request.application_assessment.is_some() {
         completion.artifacts[0].path = "assessment-result.json".into();
@@ -3088,11 +3202,24 @@ fn operator_request_path(path: &Path, pending: bool) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case(name))
 }
 fn request_artifact_limit(path: &Path, pending: bool) -> u64 {
-    if application_request_path(path, pending) || operator_request_path(path, pending) {
+    if exe_capture_request_path(path, pending) {
+        aiw_provider_wsb::exe_install_capture::MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES
+    } else if application_request_path(path, pending) || operator_request_path(path, pending) {
         aiw_provider_wsb::assessment_request::APPLICATION_ASSESSMENT_REQUEST_MAX_BYTES
     } else {
         64 * 1024
     }
+}
+
+fn exe_capture_request_path(path: &Path, pending: bool) -> bool {
+    let name = if pending {
+        "exe-install-capture-request.json.pending"
+    } else {
+        "exe-install-capture-request.json"
+    };
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case(name))
 }
 
 fn validate_request_family(
@@ -3103,6 +3230,8 @@ fn validate_request_family(
         != matches!(request, ExecutionGuestRequest::ApplicationAssessment(_))
         || operator_request_path(path, false)
             != matches!(request, ExecutionGuestRequest::PortableOperatorSession(_))
+        || exe_capture_request_path(path, false)
+            != matches!(request, ExecutionGuestRequest::ExeInstallCapture(_))
     {
         return Err(RunnerError::Drift);
     }
@@ -3230,6 +3359,7 @@ struct GuestRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 enum ExecutionGuestRequest {
+    ExeInstallCapture(Box<aiw_provider_wsb::exe_install_capture::ExeInstallCaptureGuestRequest>),
     PortableOperatorSession(Box<aiw_provider_wsb::operator_execution::OperatorSessionGuestRequest>),
     ApplicationAssessment(
         Box<aiw_provider_wsb::assessment_request::ApplicationAssessmentGuestRequest>,
@@ -3244,6 +3374,7 @@ enum ExecutionGuestRequest {
 impl ExecutionGuestRequest {
     fn digest(&self) -> &str {
         match self {
+            Self::ExeInstallCapture(v) => &v.request_sha256,
             Self::PortableOperatorSession(v) => &v.request_sha256,
             Self::ApplicationAssessment(v) => &v.request_sha256,
             Self::SevenZip(v) => &v.request_sha256,
@@ -3255,6 +3386,7 @@ impl ExecutionGuestRequest {
     }
     fn binding(&self) -> (&str, &str, &str) {
         match self {
+            Self::ExeInstallCapture(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::PortableOperatorSession(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::ApplicationAssessment(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
             Self::SevenZip(v) => (&v.run_id, &v.sandbox_id, &v.config_sha256),
@@ -3266,6 +3398,7 @@ impl ExecutionGuestRequest {
     }
     fn validate(&self) -> Result<(), RunnerError> {
         match self {
+            Self::ExeInstallCapture(v) => v.validate().map_err(RunnerError::Preparation),
             Self::PortableOperatorSession(v) => v.validate().map_err(RunnerError::Preparation),
             Self::ApplicationAssessment(v) => v.validate().map_err(RunnerError::Preparation),
             Self::SevenZip(v) => v.validate().map_err(|_| RunnerError::Drift),
@@ -3343,6 +3476,7 @@ fn ensure_approval(
             PlannedAction::ExecuteWindowsSandboxGoldenProbe { .. }
                 | PlannedAction::ExecuteWindowsSandboxApplicationAssessment { .. }
                 | PlannedAction::ExecuteWindowsSandboxPortableOperatorSession { .. }
+                | PlannedAction::ExecuteWindowsSandboxExeInstallCapture { .. }
                 | PlannedAction::ExecuteWindowsSandboxImportedMsiScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxImportedBambuScenario { .. }
                 | PlannedAction::ExecuteWindowsSandboxPairedControls { .. }
@@ -3359,6 +3493,7 @@ fn ensure_approval(
         request.seven_zip.is_some(),
         request.application_assessment.is_some(),
         request.portable_operator_session.is_some(),
+        request.exe_install_capture.is_some(),
     ]
     .iter()
     .filter(|v| **v)
@@ -3367,7 +3502,39 @@ fn ensure_approval(
     {
         return Err(RunnerError::ApprovalBinding);
     }
-    if let Some(operator) = &request.portable_operator_session {
+    if let Some(capture) = &request.exe_install_capture {
+        plan.ensure_current().map_err(journal_error)?;
+        let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            intake_receipt_sha256,
+            capture_sha256,
+            ..
+        } = &plan.actions[2]
+        else {
+            return Err(RunnerError::ApprovalBinding);
+        };
+        capture
+            .validate(&request.workspace)
+            .map_err(|_| RunnerError::ApprovalBinding)?;
+        if intake_receipt_sha256 != &capture.intake_receipt_sha256
+            || capture_sha256
+                != &capture
+                    .capture_sha256()
+                    .map_err(|_| RunnerError::ApprovalBinding)?
+            || plan
+                .trust_deltas
+                .iter()
+                .filter(|v| v.as_str() == aiw_orchestrator::EXE_INSTALL_CAPTURE_TRUST_DELTA)
+                .count()
+                != 1
+            || request.wsb_plan
+                != preparation::exe_install_capture::fixed_exe_install_capture_wsb_plan(
+                    &request.workspace,
+                    capture,
+                )
+        {
+            return Err(RunnerError::ApprovalBinding);
+        }
+    } else if let Some(operator) = &request.portable_operator_session {
         plan.ensure_current().map_err(journal_error)?;
         let PlannedAction::ExecuteWindowsSandboxPortableOperatorSession {
             classic_app_container,
@@ -3551,7 +3718,9 @@ fn validate_start(
     {
         return Err(RunnerError::Drift);
     }
-    let schema = if request.portable_operator_session.is_some() {
+    let schema = if request.exe_install_capture.is_some() {
+        "aiw.dev/wsb-exe-install-capture-start/v1"
+    } else if request.portable_operator_session.is_some() {
         "aiw.dev/wsb-portable-operator-session-start/v1"
     } else if request.application_assessment.is_some() {
         "aiw.dev/wsb-application-assessment-start/v0alpha2"
@@ -4445,6 +4614,7 @@ mod tests {
             seven_zip: None,
             application_assessment: None,
             portable_operator_session: None,
+            exe_install_capture: None,
         };
         let mut plan = RunPlan::new(
             "w1-run",
@@ -6018,6 +6188,7 @@ mod tests {
             seven_zip: None,
             application_assessment: None,
             portable_operator_session: None,
+            exe_install_capture: None,
         };
         let native = NativeWsbProcess {
             state: Mutex::new(NativeWsbState {

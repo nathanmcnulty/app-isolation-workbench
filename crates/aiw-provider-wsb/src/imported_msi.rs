@@ -578,6 +578,14 @@ pub const MAX_MSI_CAPTURE_EVIDENCE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_MSI_CAPTURE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_MSI_CAPTURE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Source-neutral names for the exact existing captured-payload wire contract.
+pub type InstalledCapturedPayload = MsiCapturedPayload;
+pub const INSTALLED_CAPTURE_ARCHIVE_LEAF: &str = MSI_CAPTURE_ARCHIVE_LEAF;
+pub const MAX_INSTALLED_CAPTURE_ENTRIES: usize = MAX_MSI_CAPTURE_ENTRIES;
+pub const MAX_INSTALLED_CAPTURE_RESULT_BYTES: u64 = MAX_MSI_CAPTURE_RESULT_BYTES;
+pub const MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES: u64 = MAX_MSI_CAPTURE_EVIDENCE_BYTES;
+pub const MAX_INSTALLED_CAPTURE_BYTES: u64 = MAX_MSI_CAPTURE_BYTES;
+pub const MAX_INSTALLED_CAPTURE_ARCHIVE_BYTES: u64 = MAX_MSI_CAPTURE_ARCHIVE_BYTES;
 /// A metadata commitment to one separately retained archive. The actual ZIP
 /// roster and bytes require independent guest/host validation.
 #[derive(Debug, Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

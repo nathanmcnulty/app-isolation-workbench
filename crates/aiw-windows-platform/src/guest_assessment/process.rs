@@ -288,7 +288,7 @@ fn pe_fields(header: &[u8], file_size: u64) -> Result<(u16, u16, u16)> {
     let magic = u16::from_le_bytes([header[fixed_end], header[fixed_end + 1]]);
     Ok((machine, magic, characteristics))
 }
-fn pe_machine(header: &[u8], file_size: u64) -> Result<String> {
+pub(crate) fn pe_machine(header: &[u8], file_size: u64) -> Result<String> {
     let (machine, magic, characteristics) = pe_fields(header, file_size)?;
     if machine != 0x8664
         || magic != 0x20b

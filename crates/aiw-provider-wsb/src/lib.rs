@@ -6,7 +6,9 @@ pub mod assessment;
 pub mod assessment_channel;
 pub mod assessment_evidence;
 pub mod assessment_observation;
+pub mod exe_install_capture;
 pub mod operator_execution;
+pub use exe_install_capture::*;
 pub mod operator_session;
 
 pub mod sevenzip;
@@ -75,7 +77,8 @@ pub use completion::{
     WINDOWS_SANDBOX_COMPLETION_VERIFICATION_SCHEMA_VERSION, WindowsSandboxCompletionError,
     WindowsSandboxCompletionExpectation, WindowsSandboxCompletionReceipt,
     WindowsSandboxCompletionVerification, verify_assessment_channel_completion,
-    verify_completion_receipt, verify_reviewed_msi_capture_completion,
+    verify_completion_receipt, verify_exe_install_capture_completion,
+    verify_reviewed_msi_capture_completion,
 };
 pub use failure_snapshots::{
     FailedSnapshotPhase, IMPORTED_MSI_FAILED_SNAPSHOTS_EVENT,
@@ -85,9 +88,12 @@ pub use failure_snapshots::{
 pub use imported_msi::{
     GENERIC_INSTALL_REQUEST_VERSION, IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION,
     IMPORTED_MSI_GUEST_REQUEST_SCHEMA_VERSION, IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION,
-    IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, ImportedMsiDocumentTransferResult,
-    ImportedMsiGuestRequest, ImportedMsiRequestError, ImportedMsiScenarioResult,
-    ImportedMsiScenarioStatus, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
+    IMPORTED_MSI_SCENARIO_RESULT_SCHEMA_VERSION, INSTALLED_CAPTURE_ARCHIVE_LEAF,
+    ImportedMsiDocumentTransferResult, ImportedMsiGuestRequest, ImportedMsiRequestError,
+    ImportedMsiScenarioResult, ImportedMsiScenarioStatus, InstalledCapturedPayload,
+    MAX_INSTALLED_CAPTURE_ARCHIVE_BYTES, MAX_INSTALLED_CAPTURE_BYTES,
+    MAX_INSTALLED_CAPTURE_ENTRIES, MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES,
+    MAX_INSTALLED_CAPTURE_RESULT_BYTES, MAX_MSI_CANDIDATE_BYTES, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
     MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES, MAX_MSI_CAPTURE_EVIDENCE_BYTES,
     MAX_MSI_CAPTURE_RESULT_BYTES, MAX_MSI_LAUNCH_CANDIDATES, MSI_CAPTURE_ARCHIVE_LEAF,
     MSI_ENTRY_POINT_SELECTION_VERSION, MsiCapturedPayload, MsiCurrentUserRegistration,

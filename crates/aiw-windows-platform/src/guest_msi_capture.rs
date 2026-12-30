@@ -5,7 +5,7 @@ use crate::{
     HeldApplicationFile, HeldPortableDirectory, guest_assessment::Directories,
     guest_msi::GuestMsiExecutionError,
 };
-use aiw_probe::PortableContentEntryKind;
+use aiw_probe::{PortableContentEntryKind, PortableContentManifest};
 use aiw_provider_wsb::{
     CompiledMsiScenario, GENERIC_MSI_LOCAL_ROOT, MAX_MSI_CAPTURE_ARCHIVE_BYTES,
     MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES, MSI_CAPTURE_ARCHIVE_LEAF, MsiCapturedPayload,
@@ -35,6 +35,15 @@ pub(crate) fn require_absent_capture_root(
         .capture_root_relative_path
         .as_deref()
         .ok_or_else(|| failure("missing reviewed capture root"))?;
+    require_absent_installed_root(relative)
+}
+
+/// Both installer profiles bind one non-root, ordinary Program Files subtree.
+/// Native callers must have validated their own exact reviewed contract first.
+pub(crate) fn require_absent_installed_root(relative: &str) -> Result<(), GuestMsiExecutionError> {
+    if relative.contains('/') || !safe_assessment_relative_path(&relative.replace('\\', "/")) {
+        return Err(failure("invalid Program Files-relative capture root"));
+    }
     Directories::require_absent_descendant(Path::new(r"C:\Program Files"), relative)
         .map_err(failure)
 }
@@ -99,6 +108,80 @@ fn write_held_archive(
     drop(finished);
     Ok(())
 }
+
+/// One capture engine for verified MSI and explicit EXE installers. Keep the
+/// ordinary subtree and all children held through manifest validation and ZIP
+/// writing; callers can verify their own profile-specific evidence before ZIP.
+pub(crate) fn hold_installed_payload(
+    root: &str,
+) -> Result<(HeldPortableDirectory, PortableContentManifest), GuestMsiExecutionError> {
+    if root.contains('/') || !safe_assessment_relative_path(&root.replace('\\', "/")) {
+        return Err(failure("invalid Program Files-relative capture root"));
+    }
+    let held_root = Path::new(r"C:\Program Files").join(root);
+    let held = HeldPortableDirectory::open_installed_payload(&held_root).map_err(failure)?;
+    let mut manifest = held.manifest().clone();
+    manifest.root_path.clear();
+    if manifest.entries.len() > MAX_MSI_CAPTURE_ENTRIES
+        || manifest.total_size_bytes > MAX_MSI_CAPTURE_BYTES
+        || manifest
+            .entries
+            .iter()
+            .any(|entry| !safe_assessment_relative_path(&entry.relative_path))
+    {
+        return Err(failure("captured content exceeds reviewed bounds"));
+    }
+    Ok((held, manifest))
+}
+
+pub(crate) fn finish_installed_capture(
+    held: &HeldPortableDirectory,
+    manifest: PortableContentManifest,
+    root: &str,
+    staging: &Path,
+) -> Result<(MsiCapturedPayload, HeldApplicationFile), GuestMsiExecutionError> {
+    let mut measured = held.manifest().clone();
+    measured.root_path.clear();
+    if measured != manifest {
+        return Err(failure("capture manifest differs from held source"));
+    }
+    // Fixed create-new local archive; only the held source roster is streamed.
+    let staging_hold = Directories::hold(staging).map_err(failure)?;
+    let file = staging_hold
+        .create_measured_file(MSI_CAPTURE_ARCHIVE_LEAF)
+        .map_err(failure)?;
+    let created_identity = crate::workspace::file_identity(&file).map_err(failure)?;
+    write_held_archive(held, file)?;
+    held.revalidate().map_err(failure)?;
+    staging_hold.revalidate().map_err(failure)?;
+    let archive_path = staging.join(MSI_CAPTURE_ARCHIVE_LEAF);
+    let archive = HeldApplicationFile::open_bounded(&archive_path, MAX_MSI_CAPTURE_ARCHIVE_BYTES)
+        .map_err(failure)?;
+    let observed = archive.observation();
+    let path = observed
+        .canonical_path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&observed.canonical_path);
+    if observed.size_bytes == 0
+        || observed.link_count != 1
+        || observed.identity != created_identity
+        || !archive_path
+            .to_str()
+            .is_some_and(|expected| expected.eq_ignore_ascii_case(path))
+    {
+        return Err(failure("local capture archive identity differs"));
+    }
+    let payload = MsiCapturedPayload {
+        root_relative_path: root.to_owned(),
+        manifest,
+        archive_sha256: observed.sha256.clone(),
+        archive_size_bytes: observed.size_bytes,
+    };
+    archive.revalidate().map_err(failure)?;
+    held.revalidate().map_err(failure)?;
+    staging_hold.revalidate().map_err(failure)?;
+    Ok((payload, archive))
+}
 pub struct ReviewedMsiCaptureOutcome {
     pub discovery: MsiInstallDiscovery,
     pub captured_payload: MsiCapturedPayload,
@@ -131,65 +214,21 @@ pub fn execute_reviewed_msi_capture(
         .ok_or_else(|| failure("fresh registration/executable differs from reviewed selection"))?;
     let entry = aiw_provider_wsb::capture_entry_relative(root, &selected.relative_path)
         .ok_or_else(|| failure("reviewed executable is outside selected root"))?;
-    let held_root = Path::new(r"C:\Program Files").join(root);
-    let held = HeldPortableDirectory::open_installed_payload(&held_root).map_err(failure)?;
-    let mut manifest = held.manifest().clone();
-    manifest.root_path.clear();
-    if manifest.entries.len() > MAX_MSI_CAPTURE_ENTRIES
-        || manifest.total_size_bytes > MAX_MSI_CAPTURE_BYTES
-        || manifest
-            .entries
-            .iter()
-            .any(|entry| !safe_assessment_relative_path(&entry.relative_path))
-        || !manifest.entries.iter().any(|value| {
-            value.kind == PortableContentEntryKind::File
-                && value.relative_path == entry
-                && value.size_bytes == selected.size_bytes
-                && value.sha256.as_deref() == Some(selected.sha256.as_str())
-        })
-    {
+    let (held, manifest) = hold_installed_payload(root)?;
+    if !manifest.entries.iter().any(|value| {
+        value.kind == PortableContentEntryKind::File
+            && value.relative_path == entry
+            && value.size_bytes == selected.size_bytes
+            && value.sha256.as_deref() == Some(selected.sha256.as_str())
+    }) {
         return Err(failure(
             "captured content or selected executable differs from reviewed bounds",
         ));
     }
 
-    // Store each held file directly, without an unbounded memory buffer or
-    // reopening child paths. A fixed create-new local archive can never adopt
-    // a preexisting MSI-created file. The writer bounds even ZIP overhead.
-    let staging = Path::new(GENERIC_MSI_LOCAL_ROOT);
-    let staging_hold = Directories::hold(staging).map_err(failure)?;
-    let file = staging_hold
-        .create_new_file(MSI_CAPTURE_ARCHIVE_LEAF)
-        .map_err(failure)?;
-    write_held_archive(&held, file)?;
-    held.revalidate().map_err(failure)?;
-    staging_hold.revalidate().map_err(failure)?;
-    let archive_path = staging.join(MSI_CAPTURE_ARCHIVE_LEAF);
-    let archive = HeldApplicationFile::open_bounded(&archive_path, MAX_MSI_CAPTURE_ARCHIVE_BYTES)
-        .map_err(failure)?;
-    let observed = archive.observation();
-    let path = observed
-        .canonical_path
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&observed.canonical_path);
-    if observed.size_bytes == 0
-        || observed.link_count != 1
-        || !archive_path
-            .to_str()
-            .is_some_and(|expected| expected.eq_ignore_ascii_case(path))
-    {
-        return Err(failure("local capture archive identity differs"));
-    }
-    let payload = MsiCapturedPayload {
-        root_relative_path: root.to_owned(),
-        manifest,
-        archive_sha256: observed.sha256.clone(),
-        archive_size_bytes: observed.size_bytes,
-    };
+    let (payload, archive) =
+        finish_installed_capture(&held, manifest, root, Path::new(GENERIC_MSI_LOCAL_ROOT))?;
     payload.validate_for_scenario(operation).map_err(failure)?;
-    archive.revalidate().map_err(failure)?;
-    held.revalidate().map_err(failure)?;
-    staging_hold.revalidate().map_err(failure)?;
     Ok(ReviewedMsiCaptureOutcome {
         discovery,
         captured_payload: payload,
@@ -247,10 +286,13 @@ mod tests {
         fs::write(source.join("selected.exe"), b"synthetic selected bytes").unwrap();
         fs::write(source.join("resources").join("data.bin"), b"payload data").unwrap();
         let held = HeldPortableDirectory::open_installed_payload(&source).unwrap();
-        let archive_path = scratch.0.join("captured-payload.zip");
-        write_held_archive(&held, File::create_new(&archive_path).unwrap()).unwrap();
+        let mut manifest = held.manifest().clone();
+        manifest.root_path.clear();
+        let (payload, archive) =
+            finish_installed_capture(&held, manifest, "Vendor", &scratch.0).unwrap();
+        assert_eq!(archive.observation().sha256, payload.archive_sha256);
         held.revalidate().unwrap();
-        let mut zip = zip::ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(archive.duplicate_readonly_handle().unwrap()).unwrap();
         assert_eq!(zip.len(), 4);
         assert!(zip.by_name("empty/").unwrap().is_dir());
         let mut bytes = Vec::new();

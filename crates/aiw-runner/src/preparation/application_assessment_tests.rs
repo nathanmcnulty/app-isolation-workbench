@@ -406,6 +406,7 @@ fn application_assessment_requires_matching_trust_delta_at_preparation_and_appro
             seven_zip: None,
             application_assessment: receipt.application_assessment.clone(),
             portable_operator_session: None,
+            exe_install_capture: None,
         };
         let approval = ApprovalRecord::for_plan(&artifacts.run_plan, "operator", "now").unwrap();
         ensure_approval(&artifacts.run_plan, &approval, &start).unwrap();
@@ -901,6 +902,100 @@ fn generic_request_cannot_expand_legacy_names_or_pending_file_limits() {
     std::fs::remove_file(&legacy).unwrap();
     std::fs::remove_file(&pending).unwrap();
     std::fs::remove_dir(&directory).unwrap();
+}
+
+#[test]
+fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
+    use super::exe_install_capture::*;
+    use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture;
+    let mut artifacts = exe_artifacts();
+    let intake = artifacts.receipt.application_assessment.take().unwrap();
+    let AssessmentIntakeReceipt::Exe(receipt) = &intake.intake_receipt else {
+        panic!("expected EXE intake fixture");
+    };
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "schemaVersion":aiw_schema::PROJECT_SCHEMA_VERSION,"kind":aiw_schema::PROJECT_KIND,
+        "metadata":{"name":"exe-capture","displayName":"Reviewed installer capture","owner":"test"},
+        "application":{"type":"exe","path":"payload.exe","sha256":receipt.sha256,"architecture":"x64","silentArguments":["/literal","argument with spaces"]},
+        "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","requireDescendantCoverage":false},
+        "executionProviders":[{"type":"windowsSandbox","id":"sandbox","version":artifacts.receipt.provider_protocol.cli_version,"executableSha256":artifacts.receipt.provider.sha256}],
+        "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
+        "scenarios":[{"id":"capture","description":"Reviewed install only","required":true,"steps":[{"type":"install"}]}]
+    })).unwrap();
+    let size = receipt.size_bytes;
+    let compiled =
+        compile_exe_install_capture(&project, "capture", size, r"Vendor\Product", 300).unwrap();
+    let manifest = assessment_exe_manifest(&receipt.sha256, size);
+    assert!(
+        aiw_provider_wsb::operator_session::compile_operator_session(
+            &project, "capture", &manifest
+        )
+        .is_err()
+    );
+    let root = &artifacts.receipt.workspace.root.final_path;
+    let staged = super::exe_capture_intake::WsbExeCaptureStagedPayload {
+        directory: super::tests::identity(&format!(r"{root}\installer-app"), 'd'),
+        file: super::tests::identity(&format!(r"{root}\installer-app\payload.exe"), 'e'),
+    };
+    let capture = WsbExeInstallCapture {
+        scenario_id: "capture".into(),
+        compiled,
+        intake_receipt: intake.intake_receipt,
+        intake_receipt_sha256: intake.intake_receipt_sha256,
+        staged,
+    };
+    artifacts.receipt.schema_version = EXE_INSTALL_CAPTURE_PREPARATION_SCHEMA.into();
+    artifacts.receipt.project_id = project.metadata.name.clone();
+    artifacts.receipt.project_revision_sha256 = project_revision_hash(&project).unwrap();
+    artifacts.wsb_plan = fixed_exe_install_capture_wsb_plan(&artifacts.receipt.workspace, &capture);
+    artifacts.receipt.wsb_plan_sha256 = canonical_hash(&artifacts.wsb_plan).unwrap();
+    artifacts.receipt.exe_install_capture = Some(capture.clone());
+    artifacts.run_plan = expected_exe_install_capture_run_plan(&artifacts.receipt).unwrap();
+    artifacts.receipt.run_plan_sha256 = artifacts.run_plan.hash().unwrap();
+    artifacts.validate().unwrap();
+    capture.validate_project(&project).unwrap();
+    assert_eq!(
+        artifacts.run_plan.schema,
+        aiw_orchestrator::EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
+    );
+    for (root, timeout) in [(r"Vendor\Other", 300), (r"Vendor\Product", 301)] {
+        let mut drift = artifacts.clone();
+        drift.receipt.exe_install_capture.as_mut().unwrap().compiled =
+            compile_exe_install_capture(&project, "capture", size, root, timeout).unwrap();
+        assert!(drift.validate().is_err());
+    }
+    let mut changed = serde_json::to_value(&project).unwrap();
+    changed["application"]["silentArguments"] = serde_json::json!(["/other"]);
+    assert!(
+        capture
+            .validate_project(&serde_json::from_value(changed).unwrap())
+            .is_err()
+    );
+    let mut wrong_mapped = artifacts.clone();
+    wrong_mapped.wsb_plan.mappings[1].host_folder =
+        provider_path(&capture.intake_receipt.mapped_directory().final_path);
+    assert!(wrong_mapped.validate().is_err());
+    let mut staged_drift = artifacts.clone();
+    staged_drift
+        .receipt
+        .exe_install_capture
+        .as_mut()
+        .unwrap()
+        .staged
+        .file
+        .file_id = "f".repeat(32);
+    assert!(staged_drift.validate().is_err());
+    let mut wrong_source = artifacts.clone();
+    let changed = wrong_source.receipt.exe_install_capture.as_mut().unwrap();
+    let AssessmentIntakeReceipt::Exe(receipt) = &mut changed.intake_receipt else {
+        unreachable!()
+    };
+    receipt.sha256 = "f".repeat(64);
+    receipt.source.sha256 = receipt.sha256.clone();
+    changed.intake_receipt_sha256 = hex::encode(Sha256::digest(
+        serde_json::to_vec(&changed.intake_receipt).unwrap(),
+    ));
+    assert!(wrong_source.validate().is_err());
 }
 
 #[test]
