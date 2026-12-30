@@ -1484,7 +1484,8 @@ fn read_request(path: &Path) -> Result<GuestRequest> {
             | aiw_provider_wsb::IMPORTED_MSI_OBSERVATION_REQUEST_SCHEMA_VERSION
             | aiw_provider_wsb::GENERIC_INSTALL_REQUEST_VERSION
             | aiw_provider_wsb::REVIEWED_MSI_LAUNCH_REQUEST_VERSION
-            | aiw_provider_wsb::REVIEWED_MSI_CAPTURE_REQUEST_VERSION,
+            | aiw_provider_wsb::REVIEWED_MSI_CAPTURE_REQUEST_VERSION
+            | aiw_provider_wsb::CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION,
         ) => serde_json::from_value(value)
             .map(Box::new)
             .map(GuestRequest::ImportedMsi)
@@ -2285,6 +2286,66 @@ mod tests {
             read_request(&request_path).unwrap(),
             GuestRequest::ImportedMsi(request) if request.validate().is_ok()
         ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn current_user_msi_capture_request_dispatches_only_exact_supported_schema() {
+        use aiw_provider_wsb::{
+            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION, compile_current_user_msi_capture,
+            compile_current_user_msi_install,
+        };
+        let root = test_root("current-user-msi-capture-request");
+        let path = root.join("request.json");
+        let project = serde_json::from_value(serde_json::json!({
+            "schemaVersion":"aiw.dev/v0alpha2", "kind":"AppIsolationProject",
+            "metadata":{"name":"aiw-current-user-control","displayName":"Current-user capture control","owner":"test"},
+            "application":{"type":"msi","path":"inputs/control.msi","sha256":"a".repeat(64),"silentArguments":[],"entryPoints":[],"architecture":"x64","mayReboot":false},
+            "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,"allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
+            "candidates":[{"id":"baseline","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+            "scenarios":[{"id":"first-run","description":"Install once in the ordinary user's Programs directory.","required":true,"steps":[{"type":"installMsiForCurrentUser","timeoutSeconds":300}]}],
+            "assertions":{"requireEffectiveBackendMatch":false,"requireTargetTokenEvidence":false,"requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":false}
+        })).unwrap();
+        let bind = |scenario| {
+            ImportedMsiGuestRequest::new(
+                "run-1",
+                "11111111-1111-1111-1111-111111111111",
+                "b".repeat(64),
+                "c".repeat(64),
+                scenario,
+                "a".repeat(64),
+                1024,
+                "d".repeat(64),
+            )
+            .unwrap()
+        };
+        let install_only = bind(compile_current_user_msi_install(&project, "first-run").unwrap());
+        let capture = bind(
+            compile_current_user_msi_capture(&project, "first-run", "AIW-PerUserMsiCapture")
+                .unwrap(),
+        );
+        assert_eq!(
+            capture.schema_version,
+            CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
+        );
+        assert!(capture.scenario.is_current_user_capture());
+        assert!(!install_only.scenario.is_capture());
+        for request in [&install_only, &capture] {
+            fs::write(&path, serde_json::to_vec(request).unwrap()).unwrap();
+            assert!(
+                matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_ok() && *decoded == *request)
+            );
+        }
+        let mut wrong = serde_json::to_value(&capture).unwrap();
+        wrong["schemaVersion"] = serde_json::json!(install_only.schema_version);
+        fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(
+            matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_err())
+        );
+        wrong["schemaVersion"] =
+            serde_json::json!("aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha99");
+        fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(read_request(&path).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
