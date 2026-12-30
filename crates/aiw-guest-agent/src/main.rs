@@ -591,6 +591,21 @@ fn execute_imported_msi_request(request: &ImportedMsiGuestRequest) -> Result<()>
                 )?,
                 outcome.archive,
             )
+        } else if request.scenario.is_current_user_x86_capture() {
+            let outcome = aiw_windows_platform::execute_current_user_x86_msi_capture(
+                &request.scenario,
+                request.installer_size_bytes,
+            )?;
+            installer.revalidate()?;
+            (
+                ImportedMsiScenarioResult::current_user_x86_captured(
+                    request,
+                    outcome.discovery,
+                    outcome.captured_payload,
+                    outcome.observation,
+                )?,
+                outcome.archive,
+            )
         } else if request.scenario.is_current_user_capture() {
             let outcome = aiw_windows_platform::execute_current_user_msi_capture(
                 &request.scenario,
@@ -1195,7 +1210,7 @@ fn publish_msi_capture_result(
     // Direct capture rosters can contain many measured PE candidates.
     // Refuse oversized evidence before copying even an otherwise valid ZIP;
     // no failed direct capture attempt should publish a partial capture.
-    if request.scenario.is_current_user_capture() || request.scenario.is_machine_x86_capture() {
+    if request.scenario.is_current_user_capture() || request.scenario.is_intel_capture() {
         if serde_json::to_vec(result)?.len() as u64
             >= aiw_provider_wsb::MAX_MSI_CAPTURE_RESULT_BYTES
         {
@@ -2550,6 +2565,7 @@ mod tests {
                 capture_root_relative_path: None,
                 current_user_installed_operator: None,
                 machine_x86_capture: None,
+                current_user_x86_capture: None,
             },
             "a".repeat(64),
             1024,
@@ -2607,7 +2623,7 @@ mod tests {
             InstalledExeOperatorContract, MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION,
             MachineX86MsiCaptureContract, compile_current_user_msi_capture,
             compile_current_user_msi_install, compile_current_user_msi_installed_operator,
-            compile_machine_x86_msi_capture,
+            compile_current_user_x86_msi_capture, compile_machine_x86_msi_capture,
         };
         let root = test_root("current-user-msi-capture-request");
         let path = root.join("request.json");
@@ -2668,6 +2684,34 @@ mod tests {
         );
         assert!(machine_capture.scenario.is_machine_x86_capture());
         assert!(!machine_capture.scenario.is_reviewed_launch());
+        let mut user_intel_project = project_json.clone();
+        user_intel_project["application"]["architecture"] = serde_json::json!("x86");
+        let user_intel_project = serde_json::from_value(user_intel_project).unwrap();
+        let user_intel_capture = bind(
+            compile_current_user_x86_msi_capture(
+                &user_intel_project,
+                "first-run",
+                &MachineX86MsiCaptureContract {
+                    root_relative_path: "AIW-X86UserMsiCapture".into(),
+                    installer_architecture: serde_json::from_value(serde_json::json!("x86"))
+                        .unwrap(),
+                    package_template: "Intel;1033".into(),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            user_intel_capture.schema_version,
+            MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION
+        );
+        assert!(user_intel_capture.scenario.is_current_user_x86_capture());
+        assert!(!user_intel_capture.scenario.is_current_user_capture());
+        assert!(!user_intel_capture.scenario.is_machine_x86_capture());
+        assert!(
+            !user_intel_capture
+                .scenario
+                .is_current_user_installed_operator()
+        );
         let contract = CurrentUserMsiInstalledOperatorContract {
             root_relative_path: "AIW-PerUserMsiCapture".into(),
             source_product_code: "{12345678-1234-1234-1234-123456789ABC}".into(),
@@ -2707,12 +2751,31 @@ mod tests {
         );
         assert!(installed.scenario.is_current_user_installed_operator());
         assert!(!installed.scenario.is_capture());
-        for request in [&install_only, &capture, &installed, &machine_capture] {
+        for request in [
+            &install_only,
+            &capture,
+            &installed,
+            &machine_capture,
+            &user_intel_capture,
+        ] {
             fs::write(&path, serde_json::to_vec(request).unwrap()).unwrap();
             assert!(
                 matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_ok() && *decoded == *request)
             );
         }
+        let mut wrong_user_intel = serde_json::to_value(&user_intel_capture).unwrap();
+        wrong_user_intel["schemaVersion"] = serde_json::json!(capture.schema_version);
+        fs::write(&path, serde_json::to_vec(&wrong_user_intel).unwrap()).unwrap();
+        assert!(
+            matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_err())
+        );
+        let mut wrong_user_intel = serde_json::to_value(&user_intel_capture).unwrap();
+        wrong_user_intel["scenario"]["machineX86Capture"] =
+            wrong_user_intel["scenario"]["currentUserX86Capture"].clone();
+        fs::write(&path, serde_json::to_vec(&wrong_user_intel).unwrap()).unwrap();
+        assert!(
+            matches!(read_request(&path).unwrap(), GuestRequest::ImportedMsi(decoded) if decoded.validate().is_err())
+        );
         let mut wrong_machine = serde_json::to_value(&machine_capture).unwrap();
         wrong_machine["schemaVersion"] = serde_json::json!(capture.schema_version);
         fs::write(&path, serde_json::to_vec(&wrong_machine).unwrap()).unwrap();
