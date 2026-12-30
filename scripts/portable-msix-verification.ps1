@@ -76,17 +76,19 @@ function Assert-AiwMsixX64([string]$Path) {
         if (-not ($flags -band 2) -or ($flags -band 0x2000) -or $r.ReadUInt16() -ne 0x20b) { throw 'Selected file is not a PE32+ executable image.' }
     } finally { $r.Dispose() }
 }
-function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable) {
+function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true) {
     # Caller validates names before interpolation. No signing OID, extensions, services or implicit network grants.
     $target=[Security.SecurityElement]::Escape('App\'+$Executable.Replace('/','\'))
+    $entry=if ($FullTrust) { 'Windows.FullTrustApplication' } else { 'windows.partialTrustApplication' }
+    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } else { '' }
     $pub=[Security.SecurityElement]::Escape($Publisher)
     "<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:uap='http://schemas.microsoft.com/appx/manifest/uap/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' IgnorableNamespaces='uap rescap'>
 <Identity Name='$Name' Publisher='$pub' Version='$Version' ProcessorArchitecture='x64'/>
 <Properties><DisplayName>$Name</DisplayName><PublisherDisplayName>$pub</PublisherDisplayName><Logo>Logo.png</Logo></Properties>
 <Dependencies><TargetDeviceFamily Name='Windows.Desktop' MinVersion='10.0.19041.0' MaxVersionTested='10.0.26100.0'/></Dependencies>
 <Resources><Resource Language='en-us'/></Resources>
-<Applications><Application Id='App' Executable='$target' EntryPoint='Windows.FullTrustApplication'><uap:VisualElements DisplayName='$Name' Description='$Name' Square150x150Logo='Logo.png' Square44x44Logo='Logo.png' BackgroundColor='transparent'/></Application></Applications>
-<Capabilities><rescap:Capability Name='runFullTrust'/></Capabilities></Package>"
+<Applications><Application Id='App' Executable='$target' EntryPoint='$entry'><uap:VisualElements DisplayName='$Name' Description='$Name' Square150x150Logo='Logo.png' Square44x44Logo='Logo.png' BackgroundColor='transparent'/></Application></Applications>
+<Capabilities>$cap</Capabilities></Package>"
 }
 function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
     $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -117,10 +119,18 @@ function Test-AiwPortableMsixArchive([IO.Stream]$Stream,$Plan) {
                     $id=$xml.SelectSingleNode('/m:Package/m:Identity',$ns)
                     $apps=@($xml.SelectNodes('/m:Package/m:Applications/m:Application',$ns))
                     $caps=@($xml.SelectNodes('/m:Package/m:Capabilities/*',$ns))
+                    $modeOk=$Plan.fullTrust -is [bool] -and $apps.Count -eq 1 -and $apps[0].Id -ceq 'App' -and
+                        $apps[0].Attributes.Count -eq 3 -and !$xml.SelectSingleNode('//m:Extensions',$ns) -and $xml.SelectNodes('/m:Package/m:Capabilities',$ns).Count -eq 1
+                    if ($modeOk -and $Plan.fullTrust) {
+                        $modeOk=$apps[0].EntryPoint -ceq 'Windows.FullTrustApplication' -and $caps.Count -eq 1 -and
+                            $caps[0].NamespaceURI -ceq 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' -and
+                            $caps[0].LocalName -ceq 'Capability' -and $caps[0].Name -ceq 'runFullTrust'
+                    } elseif ($modeOk) {
+                        $modeOk=$apps[0].EntryPoint -ceq 'windows.partialTrustApplication' -and $caps.Count -eq 0
+                    }
                     if ($id.Name -cne $Plan.name -or $id.Publisher -cne $Plan.publisher -or $id.Version -cne $Plan.version -or
                         $id.ProcessorArchitecture -cne 'x64' -or $apps.Count -ne 1 -or
-                        $apps[0].Executable -cne ('App\'+$Plan.executable.Replace('/','\')) -or $apps[0].EntryPoint -cne 'Windows.FullTrustApplication' -or
-                        $caps.Count -ne 1 -or $caps[0].Name -cne 'runFullTrust') { throw 'Manifest differs from administrator intent.' }
+                        $apps[0].Executable -cne ('App\'+$Plan.executable.Replace('/','\')) -or -not $modeOk) { throw 'Manifest differs from administrator intent.' }
                 } finally { $stream.Dispose() }
             }
         }
