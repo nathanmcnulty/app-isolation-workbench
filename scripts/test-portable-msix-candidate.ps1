@@ -14,6 +14,14 @@ function Expect-Refusal([scriptblock]$Action,[string]$Reason) {
     throw "Expected refusal: $Reason"
 }
 try {
+    . (Join-Path $PSScriptRoot 'local-directory.ps1')
+    . (Join-Path $PSScriptRoot 'portable-msix-verification.ps1')
+    $wrongSdk=Join-Path $root 'sdk-fixture'
+    Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'Pinned MakeAppx is missing'
+    $wrongTool=Join-Path $wrongSdk 'bin\10.0.28000.0\x64\makeappx.exe'
+    $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($wrongTool))
+    [IO.File]::WriteAllText($wrongTool,'not a Microsoft SDK tool')
+    Expect-Refusal { Get-AiwPortableMsixTool $wrongSdk } 'not the reviewed x64 10.0.28000.3231 binary'
     $null=Copy-Item -LiteralPath $ControlExe -Destination (Join-Path $src 'control.exe')
     [IO.File]::WriteAllText((Join-Path $src 'data.txt'),'project-owned control')
     $ms=[IO.MemoryStream]::new()

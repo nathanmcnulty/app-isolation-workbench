@@ -1,6 +1,34 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 # Internal helpers for New-AiwPortableMsix.ps1; no app or installer execution.
+# Only the machine SDK registration (or its standard installed path) can select
+# the tool for production. The root parameter below is for isolated tests.
+function Get-AiwPortableMsixSdkRoot {
+    $root = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $root = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10'
+    }
+    $root
+}
+function Get-AiwPortableMsixTool([string]$SdkRoot = (Get-AiwPortableMsixSdkRoot)) {
+    Assert-AiwBuildLocalDirectory $SdkRoot
+    $path = Join-Path $SdkRoot 'bin\10.0.28000.0\x64\makeappx.exe'
+    $pin = '82ab8af0d40180615ec443ad7fa0b04845135e1cf326b26441803bc60686db37'
+    if (-not [IO.File]::Exists($path)) {
+        throw "Pinned MakeAppx is missing at '$path'. Install the x64 Windows SDK 10.0.28000.3231 packaging tools; see https://learn.microsoft.com/windows/apps/windows-sdk/downloads."
+    }
+    Assert-AiwBuildLocalDirectory ([IO.Path]::GetDirectoryName($path))
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'MakeAppx cannot be a redirect.'
+    }
+    $held = [IO.File]::OpenRead($path)
+    try {
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($held)) -ine $pin) {
+            throw "MakeAppx at '$path' is not the reviewed x64 10.0.28000.3231 binary; no plan issued. Install the matching SDK packaging tools."
+        }
+    } finally { $held.Dispose() }
+    [pscustomobject]@{path=$path;sha256=$pin}
+}
 function Get-AiwMsixDigest([byte[]]$Bytes) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
 }

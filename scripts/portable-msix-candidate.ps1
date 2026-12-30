@@ -30,17 +30,12 @@ function Invoke-AiwPortableMsixCandidate {
         throw 'Choose a new .msix file outside the replay package in an existing local directory.'
     }
     Assert-AiwBuildLocalDirectory $parent
-    $kit = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
-    $kitPin = '00fff202b71c1266b8c3899701e42b5468ea153b2b33a0a47215fe27695f16d0'
-    if (-not [IO.File]::Exists($kit)) {
-        throw "Pinned MakeAppx is missing. Install the x64 Windows SDK 10.0.26100 tools matching MakeAppx 10.0.26100.7705 at '$kit'; do not substitute a tool from the package."
+    $tool = Get-AiwPortableMsixTool
+    $kit = $tool.path
+    $kitPin = $tool.sha256
+    if ($kit.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Never use SDK tools from inside the replay package.'
     }
-    $kitProbe = [IO.File]::OpenRead($kit)
-    try {
-        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($kitProbe)) -ine $kitPin) {
-            throw "MakeAppx at '$kit' is not the reviewed x64 10.0.26100.7705 binary; no plan issued."
-        }
-    } finally { $kitProbe.Dispose() }
     if ($source.project.application.architecture -cne 'x64') { throw 'Only reviewed x64 portable sources are supported.' }
     $files = @($source.compiled.portableEntries | Where-Object kind -ceq file | ForEach-Object {
         $rel = [string]$_.relativePath
