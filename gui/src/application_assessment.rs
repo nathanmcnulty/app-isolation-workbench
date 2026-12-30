@@ -2630,8 +2630,7 @@ mod tests {
                     &fixture.evidence_parent,
                     "x86-not-exported",
                 )
-                .err()
-                .expect("x86 packaging must remain unsupported");
+                .expect_err("x86 packaging must remain unsupported");
                 assert!(error.to_string().contains("x86"));
                 assert!(!fixture.evidence_parent.join("x86-not-exported").exists());
             }
