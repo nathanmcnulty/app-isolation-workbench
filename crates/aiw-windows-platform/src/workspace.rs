@@ -1872,7 +1872,7 @@ impl HeldFixedOutputParent {
     }
 }
 
-pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldOutputParent, WorkspaceError> {
+pub fn hold_fixed_output_parent(output: &Path) -> Result<HeldFixedOutputParent, WorkspaceError> {
     let mut parts = FixedLocalPath::parse(output)?;
     let leaf = parts.components.pop().ok_or(WorkspaceError::InvalidLeaf)?;
     let location = HeldLocalLocation::open(parts, LocalLocationPurpose::OutputParent)?;
