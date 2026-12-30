@@ -654,9 +654,10 @@ impl InstalledExeOperatorObservation {
                 || process.image_size_bytes != contract.selected.size_bytes
                 || process.image_sha256 != contract.selected.sha256
                 || process.administrator_group_present.is_some()
+                || process.wow64_architecture.is_some()
             {
                 return Err(
-                    "installed ordinary root process, image, token or session differs".into(),
+                    "installed ordinary root process, image, architecture, token or session differs".into(),
                 );
             }
         }
@@ -1084,7 +1085,7 @@ pub(crate) mod tests {
         assert!(result.passed());
         result.validate_for(&request).unwrap();
         assert!(result.captured_payload.is_none() && result.candidates.is_empty());
-        for variant in 0..6 {
+        for variant in 0..7 {
             let mut wrong = result.clone();
             let app = wrong.operator.as_mut().unwrap();
             match variant {
@@ -1093,6 +1094,13 @@ pub(crate) mod tests {
                 2 => app.process.as_mut().unwrap().token_session_id = 2,
                 3 => app.account_cleanup.account_deleted = None,
                 4 => app.job_empty = Some(false),
+                5 => {
+                    app.process.as_mut().unwrap().wow64_architecture =
+                        Some(crate::operator_execution::Wow64ArchitectureObservation {
+                            process_machine: 0x014c,
+                            native_machine: 0x8664,
+                        });
+                }
                 _ => app.window_observed = false,
             }
             assert!(wrong.validate_for(&request).is_err(), "variant {variant}");
