@@ -556,17 +556,16 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
     // Before execution or publication exceptions, retire only the exact
     // create-new candidate/output identity. Never delete a replacement.
     let mut cleanup_errors = Vec::new();
-    if let Some(candidate) = candidate {
-        if let Err(error) = candidate.remove(&request_location) {
-            cleanup_errors.push(format!("candidate cleanup unverified: {error}"));
-        }
+    if let Some(candidate) = candidate
+        && let Err(error) = candidate.remove(&request_location)
+    {
+        cleanup_errors.push(format!("candidate cleanup unverified: {error}"));
     }
-    if operation.is_err() {
-        if let Some(output) = published {
-            if let Err(error) = output.remove(&request_location) {
-                cleanup_errors.push(format!("output cleanup unverified: {error}"));
-            }
-        }
+    if operation.is_err()
+        && let Some(output) = published
+        && let Err(error) = output.remove(&request_location)
+    {
+        cleanup_errors.push(format!("output cleanup unverified: {error}"));
     }
     if cleanup_errors.is_empty() {
         operation
