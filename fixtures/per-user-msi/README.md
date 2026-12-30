@@ -29,3 +29,26 @@ disposable session.
 AIW's existing machine-scoped request is **not** the ordinary-user install
 control. An HKCU key path provides no executable path; the fixture must not be
 used to treat an unverified filesystem hit as a reviewed launch candidate.
+
+## Direct capture control (separate fixture)
+
+`PerUserMsiCapture.wxs` has its own UpgradeCode and installs the first-party
+`control.exe` plus `companion.txt` under the fresh user's
+`LocalAppData\Programs\AIW-PerUserMsiCapture`. Its component key path is still
+HKCU; it has no custom actions, machine scope, elevation, or executable launch.
+Build separately with WiX and the first-party x64 control executable:
+
+```powershell
+$companion = (Resolve-Path fixtures/per-user-msi/capture-companion.txt).Path
+wix build -arch x64 -d "ControlExecutable=$controlExe" -d "CompanionFile=$companion" -o $outputMsi fixtures/per-user-msi/PerUserMsiCapture.wxs
+Get-FileHash $outputMsi, $controlExe, $companion -Algorithm SHA256
+```
+
+Only run the MSI in an approved disposable Windows Sandbox. Choose current-user
+MSI capture with the relative directory `AIW-PerUserMsiCapture`, approve the exact
+review and Start. After successful same-user registration, capture and teardown,
+choose the independently measured `control.exe` from the capture roster, not
+from a Windows Installer executable component key path. Retain and independently
+verify the exact archive/file hashes. Do not run this MSI or publish the fixture
+from the host. The existing `PerUserMsi.wxs` remains unchanged for registration-only
+controls.

@@ -202,6 +202,19 @@ pub fn verify_reviewed_msi_capture_completion(
     verify_installed_capture_completion(output_root.as_ref(), expectation, false)
 }
 
+/// Current-user and machine MSI captures share the same closed successful
+/// result/evidence/archive roster. Failed attempts remain in the existing
+/// stage-diagnostic path and cannot carry captured payloads.
+pub fn verify_msi_capture_completion(
+    output_root: impl AsRef<Path>,
+    expectation: &WindowsSandboxCompletionExpectation,
+    scenario: &crate::CompiledMsiScenario,
+) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
+    if !scenario.is_capture() || scenario.validate().is_err() {
+        return Err(WindowsSandboxCompletionError::InvalidReviewedMsiCapturePolicy);
+    }
+    verify_installed_capture_completion(output_root.as_ref(), expectation, false)
+}
 /// EXE installer capture can produce a closed two-artifact failed attempt or
 /// the same closed successful three-artifact payload roster as machine MSI.
 /// The runner independently verifies the typed observation and ZIP contents.
@@ -1170,6 +1183,24 @@ mod tests {
                 .sum::<u64>()
         );
         assert_eq!(verified.evidence_root_hash, receipt.evidence_root_hash);
+        // The direct ordinary-user capture uses the same typed private ZIP
+        // success roster, but not the historical machine-only verifier.
+        let mut user_project = project.clone();
+        user_project.scenarios[0].steps =
+            vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
+                timeout_seconds: 300,
+            }];
+        let user_capture =
+            crate::compile_current_user_msi_capture(&user_project, "capture", "Vendor").unwrap();
+        let user_verified =
+            verify_msi_capture_completion(&root.0, &expectation, &user_capture).unwrap();
+        assert_eq!(user_verified, verified);
+        assert!(
+            verify_reviewed_msi_capture_completion(&root.0, &expectation, &user_capture).is_err()
+        );
+        let user_install =
+            crate::compile_current_user_msi_install(&user_project, "capture").unwrap();
+        assert!(verify_msi_capture_completion(&root.0, &expectation, &user_install).is_err());
         for invalid in [
             {
                 let mut e = expectation.clone();

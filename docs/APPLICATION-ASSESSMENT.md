@@ -12,7 +12,7 @@ Payloads and generated packages remain outside the repository and AIW distributi
 
 ## Start with an MSI in Workbench
 
-Select **Assess a Windows installer**, choose a known x64 MSI (architecture is declared, not detected) and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Current-user scope tests registration only. Machine scope can also report eligible executable key paths. Neither launches the installed app. After a verified install-only run, select **View install results** to reopen that run's evidence without re-entering its location. This checks the evidence again; it does not repeat the installation. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
+Select **Assess a Windows installer**, choose a known x64 MSI (architecture is declared, not detected) and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Registration-only is the default for current-user scope; choose **Capture installed files** for a reviewed current-user subtree. Machine scope can also report eligible executable key paths. Neither launches the installed app. After a verified install-only run, select **View install results** to reopen that run's evidence without re-entering its location. This checks the evidence again; it does not repeat the installation. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
 
 From the verified machine install Results, select **Test installed application** and choose one measured executable. Choose **Open and close (basic check)** or **Use it myself** (30–600 seconds), including a short description of the task you intend to try. Preparation reopens the original verified install result, checks the measured executable and original staged MSI and guest agent, and creates a fresh Sandbox launch plan. The original Sandbox is not reused. An older run without its original staged inputs must be replaced by a fresh install assessment. Review the actual plan and approve it; only separate **Start** installs and launches the application. In manual-use mode, perform your intended task in the Sandbox and close the application normally before the displayed limit. The result distinguishes observed window/exit and verified cleanup from the requested task, which is an operator instruction, not an independently measured result. General compatibility and effective isolation are not established. Keep the generated `launch.jsn`, workspace and agent pin to reopen application-test evidence. Advanced replay export remains available for a separately authored project.
 
@@ -226,6 +226,29 @@ transition from not registered to installed. The retained result labels this
 under `installDiscovery.currentUser`. Machine registration is checked
 separately. It does not verify LocalAppData file placement or expose an eligible
 executable, and cannot be used to prepare a reviewed launch or replay package.
+
+### Capture installed files from a current-user MSI
+
+In **Assess a Windows installer**, choose the MSI, **Current user (no elevation)**,
+then **Capture installed files for packaging**. Enter one known new installer-created
+directory relative to the fresh ordinary user's `LocalAppData\Programs`, such as
+`Vendor\Application`. Registration-only assessment remains the default.
+
+Review the exact MSI, fresh relative root, timeout, offline scope and capture
+limits before Approval and Start. This is one fresh installation, not a prior
+machine discovery and reinstall. AIW requires the same ordinary user's unmanaged
+MSI registration, a previously absent root, bounded complete file capture,
+measured x64 executable candidates, and verified account/profile/environment
+teardown. AIW does not independently launch an installed application; installer service
+and custom-action behavior beyond the owned client job remains unmeasured. Windows Installer
+component registry key paths are not treated as executable paths.
+
+Open **View capture results** or reopen the retained MSI capture in Results.
+Choose one measured executable and export the verified files to a fresh portable
+candidate. Continue with the existing portable assessment/replay and optional
+unsigned MSIX build. This does not carry prior approval or prove compatibility,
+effective isolation, installer conversion, or dependencies outside the selected
+tree (including registry, services and drivers).
 
 ### Launch a reviewed MSI entry point
 

@@ -3,34 +3,25 @@
 //! files are a bounded portable assessment input, not a product or isolation
 //! verdict; no captured executable is automatically launched.
 use crate::{
-    GuestMsiExecutionError, HeldApplicationFile, HeldPortableDirectory,
-    guest_assessment::{self, Directories},
+    GuestMsiExecutionError, HeldApplicationFile,
+    guest_assessment::{self, CaptureInstallerStage, Directories},
     guest_msi::GuestProcess,
     guest_msi_capture::{
         InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
+        measured_candidates,
     },
     guest_standard_user::StandardUserSession,
 };
-use aiw_probe::{PortableContentEntryKind, PortableContentManifest};
 use aiw_provider_wsb::exe_install_capture::{
     ExeInstallCaptureGuestRequest, ExeInstallCaptureObservation, ExeInstallerProcessObservation,
-    InstalledExeCandidate,
 };
-use aiw_schema::ApplicationArchitecture;
 use aiw_token::{IntegrityLevel, TokenEvidence, TokenType};
 use std::{
-    fs::{self, File, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    },
-    System::Threading::{GetCurrentProcess, GetCurrentProcessId},
-};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 
 pub(crate) const STAGING: &str = r"C:\AIW\ExeInstallCapture";
 pub(crate) const INSTALLER: &str = aiw_provider_wsb::EXE_INSTALL_CAPTURE_LOCAL_INSTALLER_PATH;
@@ -56,90 +47,6 @@ fn observed_job_empty(
     } else {
         child.active_processes().ok().map(|count| count == 0)
     }
-}
-
-/// Read and identify the same staged image and verify the measured fresh user
-/// cannot create sibling files/directories. No write or create is attempted.
-fn verify_standard_user_stage(
-    user: &StandardUserSession,
-    installer: &HeldApplicationFile,
-) -> Result<(), String> {
-    user.impersonate(|| {
-        let image = File::open(INSTALLER).map_err(process_error)?;
-        if crate::workspace::file_identity(&image).map_err(process_error)?
-            != installer.observation().identity
-        {
-            return Err(process_error("ordinary installer image identity differs"));
-        }
-        for access in [FILE_ADD_FILE.0, FILE_ADD_SUBDIRECTORY.0] {
-            match OpenOptions::new()
-                .access_mode(access)
-                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-                .open(STAGING)
-            {
-                Err(error) if error.raw_os_error() == Some(5) => (),
-                Err(error) => {
-                    return Err(process_error(format!(
-                        "ordinary stage access denial unmeasured: {error}"
-                    )));
-                }
-                Ok(_) => {
-                    return Err(process_error(
-                        "ordinary installer has unexpected staging-directory create access",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    })
-    .map_err(|error| error.to_string())?;
-    guest_assessment::guard_no_impersonation()
-}
-
-/// Classify every captured .exe using the same bounded AMD64 PE parser used by
-/// the existing portable executor. File suffix alone never admits a candidate.
-fn measured_candidates(
-    held: &HeldPortableDirectory,
-    manifest: &PortableContentManifest,
-) -> Result<Vec<InstalledExeCandidate>, String> {
-    held.revalidate().map_err(|e| e.to_string())?;
-    let mut candidates = Vec::new();
-    for object in held.copy_plan() {
-        if object.kind() != PortableContentEntryKind::File
-            || !Path::new(object.relative_path())
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            continue;
-        }
-        let header = object.read_execution_header().map_err(|e| e.to_string())?;
-        if guest_assessment::pe_machine(&header, object.size_bytes()).is_err() {
-            continue;
-        }
-        let entry = manifest
-            .entries
-            .iter()
-            .find(|e| {
-                e.relative_path == object.relative_path()
-                    && e.kind == PortableContentEntryKind::File
-                    && e.size_bytes == object.size_bytes()
-            })
-            .ok_or("measured executable absent from captured manifest")?;
-        candidates.push(InstalledExeCandidate {
-            relative_path: entry.relative_path.clone(),
-            sha256: entry
-                .sha256
-                .clone()
-                .ok_or("measured executable hash absent")?,
-            size_bytes: entry.size_bytes,
-            architecture: ApplicationArchitecture::X64,
-        });
-    }
-    held.revalidate().map_err(|e| e.to_string())?;
-    candidates.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    Ok(candidates)
 }
 
 /// Return an exact measured prefix even when installation/capture fails. A
@@ -225,8 +132,11 @@ pub fn execute_exe_install_capture(
                         "fresh ordinary account SID matches the elevated guest agent".into(),
                     );
                 }
-                guest_assessment::grant_exe_capture_installer_resources(user.context())?;
-                verify_standard_user_stage(user, &installer)?;
+                guest_assessment::protect_current_user_installer_stage(
+                    CaptureInstallerStage::Exe,
+                    user,
+                    &installer,
+                )?;
                 staging.revalidate()?;
                 installer.revalidate().map_err(|e| e.to_string())?;
                 // Retain the measured existing profile ancestry with no delete
@@ -448,6 +358,8 @@ pub fn execute_exe_install_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HeldPortableDirectory;
+    use aiw_schema::ApplicationArchitecture;
     #[test]
     fn only_measured_x64_executable_headers_are_candidates() {
         let root = std::env::temp_dir().join(format!(

@@ -609,7 +609,16 @@ mod desktop {
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
         operator: String,
+        capture_root_relative_path: Option<String>,
     ) -> std::result::Result<(), String> {
+        if capture_root_relative_path.is_some()
+            && !matches!(
+                scope,
+                service::msi_replay_package::InstallScope::CurrentUser
+            )
+        {
+            return Err("Direct installed-file capture requires current-user scope.".into());
+        }
         let c = c.inner().clone();
         let id = c.begin()?;
         let gate = GuiGate {
@@ -618,6 +627,17 @@ mod desktop {
             workflow_name: "MSI install assessment".into(),
         };
         spawn_work(app, c, id, move || {
+            if let Some(root) = capture_root_relative_path {
+                return aiw_desktop::msi_capture::run_new_current_user(
+                    &source,
+                    &root,
+                    &guest_agent,
+                    &guest_agent_sha256,
+                    &evidence_parent,
+                    &operator,
+                    &gate,
+                );
+            }
             aiw_desktop::application_assessment::run_new_msi(
                 &source,
                 scope,
