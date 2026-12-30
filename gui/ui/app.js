@@ -589,6 +589,7 @@
       show("msiTestInteractive", interactive);
       const capture = testMode.value === "capture";
       show("msiTestCapture", capture); if (capture) captureRoots();
+      text("prepareMsiTest", capture ? "Prepare capture for review" : "Prepare test for review");
       const locked = !invoke || busy || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const field of [testMode, testMinutes, testTask, testOperator, captureRoot]) field.disabled = !!locked || !source;
@@ -613,7 +614,7 @@
     }
     function reset() {
       show("msiDiscoveryResult", false);
-      show("msiCaptureResult", false); captureSource = captureParent = null; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
+      show("msiCaptureResult", false); show("msiCaptureExportPanel", false); captureSource = captureParent = null; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
       captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
       show("msiDiscoveryTable", false);
       show("msiDiscoveryCurrentUserFact", false);
@@ -842,15 +843,27 @@
       return verifyDiscovery({ workflowId: state.current.workflowId, workspace: result.workspace, locator });
     });
     const verifyCapture = openReport(captureOpen, "load_msi_capture", "Verifying the retained capture.", result => {
+      if (result.reportKind === "unsuccessfulAttempt") {
+        const outcome = result.outcomeRecorded === "cancelled" ? "Cancelled attempt" : "Failed attempt";
+        const cleanup = result.recordedCleanupVerified === true ? "Historical cleanup verified." : "Historical cleanup unverified.";
+        const diagnostic = result.diagnostic?.summary
+          ? (result.diagnostic.receiptBound === true ? " Receipt-bound diagnostic: " : " Unverified guest diagnostic: ") + result.diagnostic.summary
+          : " No accepted guest diagnostic.";
+        text("msiCaptureSummary", outcome + ". " + cleanup + diagnostic + " No exportable capture accepted.");
+        show("msiCaptureResult", true);
+        text(status, "Retained unsuccessful capture attempt verified.");
+        return;
+      }
+      if (result.reportKind !== "completedCapture") throw new Error("Unrecognized capture report kind.");
       const payload = result.capturedPayload;
-      if (!payload || result.recordedCleanupVerified !== true ||
+      if (!payload || !Array.isArray(payload.manifest?.entries) || !Number.isSafeInteger(payload.manifest.totalSizeBytes) || payload.manifest.totalSizeBytes < 0 || result.recordedCleanupVerified !== true ||
           ![result.receiptSha256, result.evidenceRootHash,payload.archiveSha256].every(v => /^[a-f0-9]{64}$/.test(v)))
         throw new Error("The returned capture or cleanup is incomplete.");
       captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
         guestAgentSha256:hash.value.trim(),receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
       text("msiCaptureSummary", "Program Files\\"+payload.rootRelativePath+"; entry point: "+result.entrypointRelativePath+
-        "; "+payload.manifest.entries.length+" entries. Archive SHA-256: "+payload.archiveSha256+". Cleanup verified.");
-      show("msiCaptureResult",true); text(status,"Retained installed-file capture verified.");
+        "; "+payload.manifest.entries.length+" entries, "+payload.manifest.totalSizeBytes.toLocaleString()+" bytes. Archive SHA-256: "+payload.archiveSha256+". Cleanup verified.");
+      show("msiCaptureResult",true); show("msiCaptureExportPanel",true); text(status,"Retained installed-file capture verified.");
     }, "msiCapture");
     $("viewCaptureResults").addEventListener("click", () => {
       const result = completedMsiResult(state.current,"msiCapture");

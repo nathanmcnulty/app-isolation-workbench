@@ -50,7 +50,7 @@ pub(crate) fn with_reviewed_install<T>(
     evidence_root_hash: &str,
     use_inputs: impl FnOnce(
         &Path,
-        &aiw_schema::Project,
+        &aiw_admin_workflow::msi_replay_package::MsiProject,
         &aiw_runner::VerifiedWsbMsiEntryPoint,
         &Path,
         &Path,
@@ -102,7 +102,7 @@ pub(crate) fn with_reviewed_install<T>(
     )
 }
 pub fn run(inputs: MsiLaunchInputs, gate: &dyn ApprovalGate) -> Result<(Phase, ResultView)> {
-    use LocalLocationKind::{Directory, File};
+    use LocalLocationKind::File;
     if inputs.operator.trim().is_empty() {
         bail!("Enter the operator identity.");
     }

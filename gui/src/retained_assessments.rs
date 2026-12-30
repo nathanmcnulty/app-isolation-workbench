@@ -62,11 +62,26 @@ struct ObservedDocumentEdit {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReviewedMsiDiagnostic {
-    receipt_bound: bool,
-    summary: String,
+pub(crate) struct ReviewedMsiDiagnostic {
+    pub(crate) receipt_bound: bool,
+    pub(crate) summary: String,
 }
 
+pub(crate) fn reviewed_msi_diagnostic(
+    report: &aiw_runner::WsbMsiUnsuccessfulReport,
+) -> Option<ReviewedMsiDiagnostic> {
+    match (&report.failure_progress, &report.guest_diagnostic) {
+        (FailureProgressEvidence::Verified(verified), _) => Some(ReviewedMsiDiagnostic {
+            receipt_bound: true,
+            summary: verified.attempt.diagnostic.clone(),
+        }),
+        (_, UnverifiedGuestDiagnostic::Available { summary }) => Some(ReviewedMsiDiagnostic {
+            receipt_bound: false,
+            summary: summary.clone(),
+        }),
+        _ => None,
+    }
+}
 fn hold_msi_inputs(
     workspace: &Path,
     run_id: &str,
@@ -244,19 +259,7 @@ pub fn load_reviewed_msi_session(
             },
         }),
         WsbMsiRunReport::UnsuccessfulAttempt(report) => {
-            let diagnostic = match (report.failure_progress, report.guest_diagnostic) {
-                (FailureProgressEvidence::Verified(verified), _) => Some(ReviewedMsiDiagnostic {
-                    receipt_bound: true,
-                    summary: verified.attempt.diagnostic,
-                }),
-                (_, UnverifiedGuestDiagnostic::Available { summary }) => {
-                    Some(ReviewedMsiDiagnostic {
-                        receipt_bound: false,
-                        summary,
-                    })
-                }
-                _ => None,
-            };
+            let diagnostic = reviewed_msi_diagnostic(&report);
             Ok(ReviewedMsiSession {
                 run_id: report.run_id,
                 cleanup_verified: report.recorded_cleanup_verified,

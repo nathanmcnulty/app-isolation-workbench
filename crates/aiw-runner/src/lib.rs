@@ -115,7 +115,7 @@ pub use discard::{
 };
 mod msi_capture;
 mod msi_document;
-pub use msi_capture::{WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
+pub use msi_capture::{WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbMsiCapturedSource};
 #[cfg(windows)]
 pub use msi_capture::{export_verified_msi_captured_payload, report_windows_sandbox_msi_capture};
 #[cfg(windows)]

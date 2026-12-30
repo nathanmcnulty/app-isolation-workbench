@@ -1367,7 +1367,7 @@ mod tests {
         let installer =
             aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
                 &fixture.installer,
-                aiw_provider_wsb::MAX_GENERIC_MSI_BYTES,
+                aiw_admin_workflow::msi_replay_package::MAX_GENERIC_MSI_BYTES,
             )
             .unwrap();
         assert_eq!(installer.observation().sha256, fixture.installer_sha256);
@@ -1456,9 +1456,9 @@ mod tests {
         let entries = archive_manifest["entries"].as_array().unwrap();
         assert!(!fixture.expected_companions.is_empty());
         for companion in &fixture.expected_companions {
-            assert!(aiw_provider_wsb::assessment::safe_assessment_relative_path(
-                companion
-            ));
+            assert!(
+                aiw_admin_workflow::guided_assessment::safe_assessment_relative_path(companion)
+            );
             assert_ne!(companion, entry);
             assert!(
                 entries

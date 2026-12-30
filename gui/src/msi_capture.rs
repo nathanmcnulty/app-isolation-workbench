@@ -9,6 +9,7 @@ use aiw_admin_workflow::{
     ApprovalGate, ApprovalReview, application_assessment,
     msi_replay_package::prepare_reviewed_capture,
 };
+use aiw_runner::WsbMsiCaptureRunReport;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,7 +56,20 @@ pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result
         &project,
         &pin.to_ascii_lowercase(),
     )?;
-    Ok(serde_json::to_value(report)?)
+    match report {
+        WsbMsiCaptureRunReport::CompletedCapture(report) => {
+            let mut value = serde_json::to_value(report)?;
+            value["reportKind"] = json!("completedCapture");
+            Ok(value)
+        }
+        WsbMsiCaptureRunReport::UnsuccessfulAttempt(report) => Ok(json!({
+            "reportKind": "unsuccessfulAttempt",
+            "runId": report.run_id,
+            "outcomeRecorded": report.outcome,
+            "recordedCleanupVerified": report.recorded_cleanup_verified,
+            "diagnostic": crate::retained_assessments::reviewed_msi_diagnostic(&report),
+        })),
+    }
 }
 
 pub fn export(inputs: MsiCaptureExportInputs) -> Result<Value> {
@@ -141,8 +155,8 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
         "guestAgentSha256":pin,
         "mappings":prepared.wsb_plan.mappings,
         "installTimeoutSeconds":scenario.install_timeout_seconds,
-        "maxEntries":aiw_provider_wsb::MAX_MSI_CAPTURE_ENTRIES,
-        "maxBytes":aiw_provider_wsb::MAX_MSI_CAPTURE_BYTES,
+        "maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,
+        "maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES,
     });
     let workspace = PathBuf::from(&prepared.receipt.workspace.root.final_path);
     let review = ApprovalReview {
@@ -197,12 +211,25 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
                 &pin,
             );
             match (start,report) {
-                (Ok(()),Ok(report)) if report.recorded_cleanup_verified=>{
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCapture(report))) if report.recorded_cleanup_verified=>{
                     let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.clone(),
                         receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
                     (Phase::Completed,ResultOutcome::Verified,"Installed files captured and cleanup verified. No application launched.".into(),
                     format!("Captured directory: {}. Selected executable: {}. Verified archive SHA-256: {}.\n\n{}",
                         report.captured_payload.root_relative_path,report.entrypoint_relative_path,report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
+                }
+                (start, Ok(WsbMsiCaptureRunReport::UnsuccessfulAttempt(report))) => {
+                    let diagnostic = crate::retained_assessments::reviewed_msi_diagnostic(&report)
+                        .map(|value| format!("{}: {}", if value.receipt_bound { "Receipt-bound diagnostic" } else { "Unverified guest diagnostic" }, value.summary))
+                        .unwrap_or_else(|| "No accepted guest diagnostic.".into());
+                    let phase = if report.outcome == aiw_orchestrator::RunOutcome::Cancelled {
+                        Phase::Cancelled
+                    } else { Phase::Failed };
+                    let start_error = start.err().map(|error| format!("\n\nStart detail: {error:#}")).unwrap_or_default();
+                    (phase, ResultOutcome::Incomplete,
+                      "The capture attempt did not complete successfully. No exportable captured files were accepted.".into(),
+                      format!("Recorded outcome: {:?}. Historical cleanup verified: {}.\n\n{diagnostic}{start_error}", report.outcome, report.recorded_cleanup_verified),
+                      None)
                 }
                 (start,report)=>(Phase::Failed,ResultOutcome::Incomplete,"No completed capture with verified cleanup was accepted. Inspect the retained run.".into(),
                     format!("Start detail: {}\n\nReport detail: {}",start.err().map(|e|format!("{e:#}")).unwrap_or_else(||"No start error.".into()),
@@ -211,7 +238,7 @@ pub fn run(inputs: MsiCaptureInputs, gate: &dyn ApprovalGate) -> Result<(Phase, 
         }
     };
     let report_markdown = format!(
-        "# Reviewed MSI installed-file capture\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. Export the verified directory as a portable candidate; registry, services and external dependencies were not measured.",
+        "# Reviewed MSI installed-file capture\n\n{summary}\n\n{observed}\n\nRetained project: {}. Guest-agent SHA-256: {pin}. Only a verified completed capture can be exported as a portable candidate; registry, services and external dependencies were not measured.",
         held_project.resolved_path().display()
     );
     Ok((

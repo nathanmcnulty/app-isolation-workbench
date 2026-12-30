@@ -92,22 +92,22 @@ fn msi_trust_delta(msi: &WsbMsiApplication) -> String {
     }
 }
 fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
-    if msi.scenario.is_reviewed_capture() {
-        if let Some((selection, root)) = msi
+    if msi.scenario.is_reviewed_capture()
+        && let Some((selection, root)) = msi
             .scenario
             .reviewed_entry_point
             .as_ref()
             .zip(msi.scenario.capture_root_relative_path.as_deref())
-        {
-            return format!(
-                "installs the exact approved MSI elevated in one fresh offline disposable Windows Sandbox; rechecks fresh machine registration and exact reviewed executable from run {} ({}; SHA-256 {}); captures only the reviewed Program Files subtree {} into a bounded ZIP; no launch, host installation or automatic export; files outside the subtree, dependencies and compatibility are unmeasured",
-                selection.source_run_id,
-                selection.candidate.relative_path,
-                selection.candidate.sha256,
-                root
-            );
-        }
+    {
+        return format!(
+            "installs the exact approved MSI elevated in one fresh offline disposable Windows Sandbox; rechecks fresh machine registration and exact reviewed executable from run {} ({}; SHA-256 {}); captures only the reviewed Program Files subtree {} into a bounded ZIP; no launch, host installation or automatic export; files outside the subtree, dependencies and compatibility are unmeasured",
+            selection.source_run_id,
+            selection.candidate.relative_path,
+            selection.candidate.sha256,
+            root
+        );
     }
+
     if let Some(selection) = &msi.scenario.reviewed_entry_point {
         if msi.scenario.is_reviewed_document_edit()
             && let (Some(document), Some(seconds)) = (

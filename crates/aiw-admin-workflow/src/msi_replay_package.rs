@@ -2,8 +2,8 @@
 use super::*;
 use aiw_probe::PortableContentEntryKind;
 use aiw_provider_wsb::{
-    MAX_GENERIC_MSI_BYTES, MsiReviewedEntryPoint, compile_generic_msi_install,
-    compile_reviewed_msi_capture, compile_reviewed_msi_launch,
+    MsiReviewedEntryPoint, compile_generic_msi_install, compile_reviewed_msi_capture,
+    compile_reviewed_msi_launch,
 };
 use aiw_windows_platform::{
     CreatedWorkspaceDirectory, HeldApplicationFile, HeldPortableDirectory, WorkspaceError,
@@ -630,7 +630,11 @@ pub struct OperatorArtifactSelection {
     pub output_leaf: String,
 }
 
-pub use aiw_provider_wsb::OPERATOR_ARTIFACT_GUEST_ROOT;
+pub use aiw_provider_wsb::{
+    MAX_GENERIC_MSI_BYTES, MAX_MSI_CAPTURE_BYTES, MAX_MSI_CAPTURE_ENTRIES,
+    OPERATOR_ARTIFACT_GUEST_ROOT,
+};
+pub use aiw_schema::Project as MsiProject;
 pub use aiw_schema::{MAX_OPERATOR_ARTIFACT_BYTES, OperatorArtifactContract};
 
 fn measure_operator_file(path: &Path, leaf: String) -> Result<aiw_schema::OperatorArtifactFile> {

@@ -15,6 +15,52 @@ fn rejected(detail: impl std::fmt::Display) -> RunnerError {
     RunnerError::Receipt(format!("captured payload: {detail}"))
 }
 
+/// The guest writes a bounded, single-disk ZIP32 without an archive comment.
+/// Check its fixed EOF record before asking the library to allocate an index.
+/// Require its first central header at the exact declared start and the
+/// directory to abut the footer, preventing fallback to another EOCD.
+fn check_zip32_footer<R: Read + Seek>(
+    reader: &mut R,
+    len: u64,
+    expected_count: usize,
+) -> Result<(), RunnerError> {
+    const FOOTER_LEN: u64 = 22;
+    let footer_start = len
+        .checked_sub(FOOTER_LEN)
+        .ok_or_else(|| rejected("archive ZIP32 footer is missing"))?;
+    reader
+        .seek(SeekFrom::Start(footer_start))
+        .map_err(rejected)?;
+    let mut footer = [0_u8; FOOTER_LEN as usize];
+    reader.read_exact(&mut footer).map_err(rejected)?;
+    let count = usize::from(u16::from_le_bytes([footer[10], footer[11]]));
+    let directory_size = u64::from(u32::from_le_bytes(footer[12..16].try_into().unwrap()));
+    let directory_start = u64::from(u32::from_le_bytes(footer[16..20].try_into().unwrap()));
+    if footer[..4] != *b"PK\x05\x06"
+        || footer[4..8] != [0; 4]
+        || footer[8..10] != footer[10..12]
+        || footer[20..22] != [0; 2]
+        || count == 0
+        || count != expected_count
+        || count > MAX_MSI_CAPTURE_ENTRIES
+        || directory_size < 46 * count as u64
+        || directory_start.checked_add(directory_size) != Some(footer_start)
+    {
+        return Err(rejected("archive ZIP32 footer count or extent differs"));
+    }
+    reader
+        .seek(SeekFrom::Start(directory_start))
+        .map_err(rejected)?;
+    let mut first_header = [0_u8; 4];
+    reader.read_exact(&mut first_header).map_err(rejected)?;
+    if first_header != *b"PK\x01\x02" {
+        return Err(rejected(
+            "archive ZIP32 central directory is absent at the declared offset",
+        ));
+    }
+    Ok(())
+}
+
 fn inspect_archive<R: Read + Seek>(
     mut reader: R,
     payload: &MsiCapturedPayload,
@@ -44,8 +90,12 @@ fn inspect_archive<R: Read + Seek>(
     if total != len || hex::encode(digest.finalize()) != payload.archive_sha256 {
         return Err(rejected("archive digest differs"));
     }
+    check_zip32_footer(&mut reader, len, payload.manifest.entries.len())?;
     reader.seek(SeekFrom::Start(0)).map_err(rejected)?;
-    let mut archive = zip::ZipArchive::new(reader).map_err(rejected)?;
+    let config = zip::read::Config {
+        archive_offset: zip::read::ArchiveOffset::Known(0),
+    };
+    let mut archive = zip::ZipArchive::with_config(config, reader).map_err(rejected)?;
     if archive.len() != payload.manifest.entries.len()
         || archive.len() > MAX_MSI_CAPTURE_ENTRIES
         || archive.has_duplicate_names()
@@ -190,6 +240,15 @@ pub(crate) fn hold_capture_output(
     .collect()
 }
 
+/// The same bound terminal report is available on failure. Only a completed
+/// capture carries the receipt/evidence locator of an exportable archive.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "reportKind", content = "report", rename_all = "camelCase")]
+pub enum WsbMsiCaptureRunReport {
+    CompletedCapture(Box<WsbMsiCapturedPayloadReport>),
+    UnsuccessfulAttempt(Box<WsbMsiUnsuccessfulReport>),
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WsbMsiCapturedPayloadReport {
@@ -224,19 +283,21 @@ pub fn report_windows_sandbox_msi_capture(
     run_id: &str,
     project: &Project,
     expected_agent: &str,
-) -> Result<WsbMsiCapturedPayloadReport, RunnerError> {
-    let WsbMsiRunReport::CompletedAssessment(report) =
-        assessment_report::report_windows_sandbox_msi_run_bound(
-            root,
-            run_id,
-            project,
-            expected_agent,
-            assessment_report::MsiRunReportScope::ReviewedCapture,
-        )?
-    else {
-        return Err(rejected(
-            "run has no verified capture; review unsuccessful attempt separately",
-        ));
+) -> Result<WsbMsiCaptureRunReport, RunnerError> {
+    let report = match assessment_report::report_windows_sandbox_msi_run_bound(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        assessment_report::MsiRunReportScope::ReviewedCapture,
+    )? {
+        WsbMsiRunReport::CompletedAssessment(report) => report,
+        WsbMsiRunReport::UnsuccessfulAttempt(report) => {
+            return Ok(WsbMsiCaptureRunReport::UnsuccessfulAttempt(report));
+        }
+        WsbMsiRunReport::InteractiveSession(_) => {
+            return Err(rejected("reviewed capture returned an interactive session"));
+        }
     };
     let captured_payload = report
         .scenario
@@ -257,14 +318,14 @@ pub fn report_windows_sandbox_msi_capture(
         .install_discovery
         .clone()
         .ok_or_else(|| rejected("fresh registration absent"))?;
-    Ok(WsbMsiCapturedPayloadReport{
+    Ok(WsbMsiCaptureRunReport::CompletedCapture(Box::new(WsbMsiCapturedPayloadReport{
         run_id:report.run_id,installer_sha256:report.scenario.installer_sha256,
         project_revision_sha256:report.project_revision_sha256,receipt_sha256:report.receipt_sha256,
         evidence_root_hash:report.evidence_root_hash,recorded_cleanup_verified:report.recorded_cleanup_verified,
         captured_payload,reviewed_entry_point,entrypoint_relative_path,discovery,
         limitations:vec!["Only the reviewed Program Files subtree was captured; registry, services, drivers, shared files, profile data and external dependencies are unmeasured.".into(),
             "The captured files were not launched. Reassess the folder as a portable candidate; no conversion or isolation claim.".into()],
-    })
+    })))
 }
 
 #[cfg(windows)]
@@ -293,7 +354,11 @@ pub fn export_verified_msi_captured_payload(
         return Err(RunnerError::Drift);
     }
     let custody = hold_capture_output(&held.output_path())?;
-    let report = report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)?;
+    let WsbMsiCaptureRunReport::CompletedCapture(report) =
+        report_windows_sandbox_msi_capture(root, run_id, project, expected_agent)?
+    else {
+        return Err(rejected("unsuccessful capture cannot be exported"));
+    };
     if !report.recorded_cleanup_verified
         || report.receipt_sha256 != expected_receipt_sha256
         || report.evidence_root_hash != expected_evidence_root_hash
@@ -508,6 +573,54 @@ mod tests {
         assert!(verify_archive(Cursor::new(&bytes), &wrong).is_err());
     }
     #[test]
+    fn capture_zip_refuses_oversized_count_and_malformed_footer_before_indexing() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for i in 0..=MAX_MSI_CAPTURE_ENTRIES {
+            writer.start_file(format!("entry-{i}.exe"), opts).unwrap();
+            writer.write_all(b"x").unwrap();
+        }
+        let oversized = writer.finish().unwrap().into_inner();
+        let expected = vec![file("entry-0.exe", b"x")];
+        let error =
+            verify_archive(Cursor::new(&oversized), &payload(&oversized, expected)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("archive ZIP32 footer count or extent differs")
+        );
+
+        let bytes = archive(&[("tool.exe", b"abc")], false);
+        let footer = bytes.len() - 22;
+        let central_start =
+            u32::from_le_bytes(bytes[footer + 16..footer + 20].try_into().unwrap()) as usize;
+        let expected = vec![file("tool.exe", b"abc")];
+        for (offset, replacement) in [
+            (footer + 4, 1),     // multi-disk
+            (footer + 8, 0),     // mismatched disk count
+            (footer + 10, 0xff), // wrong count
+            (footer + 12, 0),    // central extent differs
+            (footer + 20, 1),    // comment declared at exact EOF
+            (central_start, 0),  // forbid fallback when first central header missing
+        ] {
+            let mut malformed = bytes.clone();
+            assert_ne!(malformed[offset], replacement);
+            malformed[offset] = replacement;
+            let error = verify_archive(
+                Cursor::new(&malformed),
+                &payload(&malformed, expected.clone()),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("archive ZIP32"), "{error}");
+        }
+        let mut trailing = bytes;
+        trailing.extend_from_slice(b"not a footer");
+        let error =
+            verify_archive(Cursor::new(&trailing), &payload(&trailing, expected)).unwrap_err();
+        assert!(error.to_string().contains("archive ZIP32"));
+    }
+
+    #[test]
     fn capture_zip_refuses_duplicate_central_entries_and_links_before_materialization() {
         let mut duplicate = archive(&[("bin/tool.exe", b"abc"), ("bin/evil.exe", b"abc")], true);
         let original = b"bin/evil.exe";
@@ -554,10 +667,12 @@ mod native_materialization_tests {
     impl Drop for OwnedTestRoot {
         fn drop(&mut self) {
             // Unique directory created by this test below the test-binary parent.
-            if let Ok(actual) = self.0.canonicalize() {
-                if same_windows_path(actual, &self.0) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
+            if self
+                .0
+                .canonicalize()
+                .is_ok_and(|actual| same_windows_path(actual, &self.0))
+            {
+                let _ = fs::remove_dir_all(&self.0);
             }
         }
     }
