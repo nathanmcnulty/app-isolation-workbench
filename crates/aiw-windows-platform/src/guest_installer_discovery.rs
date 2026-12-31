@@ -4,7 +4,7 @@
 //! for the existing closed held installed-payload/PE measurement.
 use crate::{
     exact_dispose::{
-        DirectoryEntry, StableFileId, filesystem_capture_directory_entries,
+        DirectoryEntry, StableFileId, portable_input_directory_entries,
         reject_case_sensitive_directory, stable_id,
     },
     guest_assessment::Directories,
@@ -96,13 +96,62 @@ struct Listing {
     // Include all observed long names (also files) so replacement of an
     // existing file or case-variant is never classified as a new directory.
     entries: BTreeMap<String, DirectoryEntry>,
+    // Aliases are occupied names only. Never use an alias as the spelling
+    // for a relative open or as a directory to traverse.
+    occupied_names: BTreeSet<String>,
+}
+
+impl Listing {
+    fn absent_name(&self, folded: &str) -> bool {
+        !self.occupied_names.contains(folded)
+    }
+}
+
+fn folded_name(name: &str) -> Result<String, String> {
+    // Any unsupported comparison spelling makes this one parent listing
+    // insufficient to prove absence. Do not pretend ASCII folding handles
+    // native Unicode aliases.
+    if !name.is_ascii() || name.ends_with([' ', '.']) || name.starts_with(' ') {
+        return Err("unsupported sibling spelling in directory metadata".into());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+fn index_listing(id: StableFileId, entries: Vec<DirectoryEntry>) -> Result<Listing, String> {
+    let mut indexed = BTreeMap::new();
+    let mut occupied_names = BTreeSet::new();
+    for entry in entries {
+        let key = folded_name(&entry.name)?;
+        let alias = entry
+            .portable_alias
+            .as_ref()
+            .ok_or("missing paired long/short-name directory metadata")?
+            .short_name
+            .as_deref()
+            .map(folded_name)
+            .transpose()?;
+        if !occupied_names.insert(key.clone()) || indexed.insert(key.clone(), entry).is_some() {
+            return Err("directory long/short-name views contain a collision".into());
+        }
+        if let Some(alias) = alias
+            && alias != key
+            && !occupied_names.insert(alias)
+        {
+            return Err("directory long/short-name views contain a collision".into());
+        }
+    }
+    Ok(Listing {
+        id,
+        entries: indexed,
+        occupied_names,
+    })
 }
 
 fn listing(file: &File, budget: &mut Budget) -> Result<Listing, String> {
     budget.begin_listing().map_err(str::to_owned)?;
     reject_case_sensitive_directory(file).map_err(|e| e.to_string())?;
     let id = stable_id(file).map_err(|e| e.to_string())?;
-    let entries = filesystem_capture_directory_entries(file).map_err(|e| e.to_string())?;
+    let entries = portable_input_directory_entries(file).map_err(|e| e.to_string())?;
     budget.entries = budget
         .entries
         .checked_add(entries.len())
@@ -110,27 +159,7 @@ fn listing(file: &File, budget: &mut Budget) -> Result<Listing, String> {
     if budget.entries > MAX_LOCATION_DISCOVERY_METADATA_ENTRIES || !budget.time_available() {
         return Err("directory metadata inventory reached its observation budget".into());
     }
-    let mut indexed = BTreeMap::new();
-    for entry in entries {
-        // The reviewed capture grammar is ASCII. An unsupported sibling
-        // spelling could have an NTFS comparison not expressible by our ASCII
-        // fold; such a listing cannot prove another name absent.
-        if !entry.name.is_ascii()
-            || entry.name.ends_with([' ', '.'])
-            || entry.name.starts_with(' ')
-            || indexed
-                .insert(entry.name.to_ascii_lowercase(), entry)
-                .is_some()
-        {
-            return Err(
-                "unsupported sibling spelling or case collision in directory metadata".into(),
-            );
-        }
-    }
-    Ok(Listing {
-        id,
-        entries: indexed,
-    })
+    index_listing(id, entries)
 }
 
 fn open_measured_directory(
@@ -505,6 +534,13 @@ impl PostScan<'_> {
                 }
                 continue;
             }
+            if !prior.absent_name(key) {
+                note(
+                    &mut self.diagnostic,
+                    "a prior short-name alias occupied this name; absence was not established",
+                );
+                continue;
+            }
             if self.previous_directory_ids.contains(&child.file_id) {
                 note(
                     &mut self.diagnostic,
@@ -607,6 +643,54 @@ fn measure_location(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn discovery_counts_prior_short_names_as_occupied_without_traversing_them() {
+        use crate::exact_dispose::PortableAliasObservation;
+        fn metadata(long: &str, short: &str, value: u8) -> DirectoryEntry {
+            DirectoryEntry {
+                name: long.into(),
+                file_id: [value; 16],
+                attributes: FILE_ATTRIBUTE_DIRECTORY.0,
+                ea_size: 0,
+                reparse_tag: 0,
+                portable_alias: Some(PortableAliasObservation {
+                    file_id: u64::from(value),
+                    short_name: Some(short.into()),
+                }),
+            }
+        }
+        let id = StableFileId {
+            volume_serial_number: 1,
+            file_id: [9; 16],
+        };
+        let baseline = index_listing(
+            id.clone(),
+            vec![
+                metadata("Program Directory", "PROGRA~1", 1),
+                metadata("Vendor Product Directory", "VENDOR", 2),
+            ],
+        )
+        .unwrap();
+        // Either exact later literal name could previously resolve to a
+        // different ordinary location. Neither is an absent-before name.
+        assert!(!baseline.absent_name("progra~1"));
+        assert!(!baseline.absent_name("vendor"));
+        assert!(baseline.absent_name("newproduct"));
+        assert!(!baseline.entries.contains_key("progra~1"));
+        assert!(!baseline.entries.contains_key("vendor"));
+        assert!(baseline.entries.contains_key("vendor product directory"));
+        assert!(
+            index_listing(
+                id,
+                vec![
+                    metadata("First Directory", "COLLIDE", 1),
+                    metadata("COLLIDE", "COLLIDE", 2),
+                ]
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn bounded_discovery_metadata_proves_only_complete_same_parent_long_name_absence() {

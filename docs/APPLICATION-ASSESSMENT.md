@@ -162,7 +162,7 @@ before and after the installation under Program Files and Program Files (x86).
 It scans up to eight relative levels, 4,096 directory listings and 32,768
 directory entries per root and snapshot, with a 30-second metadata observation budget per anchor. A separate 30-second per-anchor budget controls measurement of discovered subtrees; budgets are checked between bounded operations.
 It reports up to 64 newly observed absent-before locations and 128 measured PE candidates,
-subject to the existing bounded file scan. Previously observed, moved,
+subject to the existing bounded file scan. Prior long and short-name aliases count as occupied; AIW never traverses aliases. Previously observed, moved,
 replaced or reparse-point directories are not treated as newly created.
 Inaccessible or incomplete branches remain explicit; no existing file content
 is read for the directory inventory.
