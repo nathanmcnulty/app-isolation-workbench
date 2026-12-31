@@ -2907,8 +2907,8 @@ mod tests {
                 assert!(observed["process"]["wow64Architecture"].is_null());
             }
             assert!(
-                fixture.installed_operator.is_none(),
-                "new capture-only scope must not test installed context"
+                !fixture.scope.is_current_user_mixed_pe() || fixture.installed_operator.is_none(),
+                "current-user mixed-PE scope must not test installed context"
             );
         }
         assert_eq!(observed["rootAbsentBefore"], true);
@@ -3027,6 +3027,55 @@ mod tests {
             assert_eq!(app["process"]["token"]["integrity"]["rid"], 8192);
             assert_eq!(app["process"]["token"]["isElevated"], false);
             assert_eq!(app["process"]["token"]["isAppContainer"], false);
+            if fixture.scope.is_machine_x86() {
+                assert_eq!(
+                    reopened["schemaVersion"],
+                    "aiw.dev/wsb-exe-install-capture-report/v7"
+                );
+                assert_eq!(reopened["requestedScope"], "machineProgramFilesX86");
+                assert_eq!(
+                    reopened["requestedRootRelativePath"],
+                    fixture.root_relative_path
+                );
+                assert_eq!(reopened["requestedArguments"], json!(fixture.arguments));
+                assert_eq!(reopened["requestedTimeoutSeconds"], fixture.timeout_seconds);
+                assert_eq!(
+                    reopened["requestedInstallerArchitecture"],
+                    json!(installer_architecture)
+                );
+                assert_eq!(result["scope"], "machineProgramFilesX86");
+                assert_eq!(result["rootAbsentBefore"], true);
+                let pair = json!({"processMachine":332,"nativeMachine":34404});
+                assert_eq!(
+                    result["process"]["wow64Architecture"],
+                    if installer_architecture == ApplicationArchitecture::X86 {
+                        pair.clone()
+                    } else {
+                        Value::Null
+                    }
+                );
+                assert_eq!(
+                    app["process"]["wow64Architecture"],
+                    if candidate_architecture == ApplicationArchitecture::X86 {
+                        pair.clone()
+                    } else {
+                        Value::Null
+                    }
+                );
+                assert_eq!(
+                    app["windowWow64Architecture"],
+                    if candidate_architecture == ApplicationArchitecture::X86 {
+                        pair
+                    } else {
+                        Value::Null
+                    }
+                );
+                assert_eq!(
+                    app["process"]["processSessionId"],
+                    result["process"]["agentSessionId"]
+                );
+                assert_eq!(result["locationDiscovery"], Value::Null);
+            }
             let cleanup = if fixture.scope.is_current_user() {
                 assert_eq!(
                     reopened["requestedScope"],
