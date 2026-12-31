@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 #Requires -PSEdition Core
 # Read-only preflight for normal Windows builds. Callers set/restore the returned
-# CARGO_TARGET_DIR themselves. This policy never creates, cleans or deletes.
+# CARGO_TARGET_DIR themselves. Pruning is a separate explicitly invoked action.
 . (Join-Path $PSScriptRoot 'local-directory.ps1')
 
 function Test-AiwBuildPathWithin([string]$Path, [string]$Root) {
@@ -110,7 +110,7 @@ function Get-AiwBuildCacheBytes([string]$Target) {
             if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Build cache contains a redirect' }
             if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) { $queue.Enqueue($path) }
             else { $total += [IO.FileInfo]::new($path).Length }
-            if ($total -gt 8GB) { throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup' }
+            if ($total -gt 8GB) { throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run.' }
         }
     }
     return $total
@@ -172,7 +172,114 @@ function Assert-AiwBuildStoragePolicy {
     if ($available -lt 10GB) { throw 'Build not started: 10 GiB free required; no cleanup or retry is performed' }
     $cacheBytes = Get-AiwBuildCacheBytes $target
     if ($cacheBytes -lt 0 -or $cacheBytes -gt 8GB) {
-        throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup'
+        throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run.'
     }
     [pscustomobject]@{targetDirectory=$target;cacheBytes=$cacheBytes;availableBytes=$available;maximumCacheBytes=8GB;minimumFreeBytes=10GB;configFiles=$configFiles}
+}
+
+# Explicit maintainer-only cleanup. Never called by preflight or normal builds.
+function Assert-AiwBuildIdle {
+    # Conservative across the machine: we cannot infer which target a process
+    # uses from its name or safely stop someone else's build.
+    if (@(Get-Process | Where-Object ProcessName -Match '^(cargo(?:-.+)?|rustc|rustdoc|clippy-driver|rust-analyzer|cl|link|msbuild)$').Count) {
+        throw 'Build cache cleanup refused while a compiler or build process is active'
+    }
+}
+
+function Get-AiwLocalLibraryInventory([string]$Deps) {
+    Assert-AiwBuildLocalDirectory $Deps -Existing
+    # Exact local crate allowlist, not arbitrary libaiw_* or third-party files.
+    $pattern = '^lib(aiw_(?:admin_workflow|cli|control_appcontainer|control_fixture|core|desktop|evidence|golden_probe|guest_agent|msix_worker|orchestrator|probe|provider_mxc|provider_wsb|runner|schema|token|windows_command_line|windows_platform))-[0-9a-f]{16}\.(rlib|rmeta)$'
+    foreach ($entry in [IO.DirectoryInfo]::new($Deps).EnumerateFileSystemInfos()) {
+        if ($entry.Name -cnotmatch $pattern) { continue }
+        $match = [regex]::Match($entry.Name,$pattern)
+        if (($entry.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0) {
+            throw 'A matching generated library is a redirect or not an ordinary file; cleanup refused'
+        }
+        [pscustomobject]@{
+            name=$entry.Name
+            group=($match.Groups[1].Value + '.' + $match.Groups[2].Value)
+            bytes=$entry.Length
+            ticks=$entry.LastWriteTimeUtc.Ticks
+        }
+    }
+}
+
+function Assert-AiwLocalLibraryUnchanged([string]$Deps, $Entry) {
+    Assert-AiwBuildLocalDirectory $Deps -Existing
+    $path = [IO.Path]::Combine($Deps,$Entry.name)
+    if ([IO.Path]::GetDirectoryName($path) -cne $Deps) { throw 'Generated library escaped the exact deps directory' }
+    $file = [IO.FileInfo]::new($path)
+    if (-not $file.Exists -or ($file.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0 -or
+        $file.Length -ne $Entry.bytes -or $file.LastWriteTimeUtc.Ticks -ne $Entry.ticks) {
+        throw 'A selected generated library changed after inspection; cleanup stopped'
+    }
+    return $path
+}
+
+function Invoke-AiwBuildLibraryPrune {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$RepositoryRoot, [switch]$Apply)
+    $repo = [IO.Path]::GetFullPath($RepositoryRoot)
+    Assert-AiwBuildLocalDirectory $repo -Existing
+    if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        throw 'Explicitly select the dedicated reusable CARGO_TARGET_DIR before cleanup'
+    }
+    $target = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR,$repo).TrimEnd('\')
+    Assert-AiwBuildLocalDirectory $target -Existing
+    if (Test-AiwBuildPathWithin $repo $target) { throw 'Build cache cannot be a repository ancestor or the repository itself' }
+    $debug = Join-Path $target 'debug'
+    $deps = Join-Path $debug 'deps'
+    Assert-AiwBuildLocalDirectory $deps -Existing
+    Assert-AiwBuildIdle
+    # The real Cargo debug lock must already exist. Never create a marker in
+    # an arbitrary directory. Holding it exclusively avoids concurrent Cargo
+    # output writers while we inspect and remove the stale entries.
+    $lockPath = Join-Path $debug '.cargo-lock'
+    $attributes = [IO.File]::GetAttributes($lockPath)
+    if (($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0) {
+        throw 'Expected an ordinary existing Cargo debug lock; cleanup refused'
+    }
+    $lock = [IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    try {
+        Assert-AiwBuildIdle
+        $before = @(Get-AiwLocalLibraryInventory $deps)
+        $keepNewest = 3
+        $planned = @(
+            foreach ($group in ($before | Group-Object group | Sort-Object Name)) {
+                $group.Group | Sort-Object @{Expression='ticks';Descending=$true}, @{Expression='name';Descending=$true} | Select-Object -Skip $keepNewest
+            }
+        )
+        $beforeBytes = 0L; foreach ($entry in $before) { $beforeBytes += $entry.bytes }
+        $plannedBytes = 0L; foreach ($entry in $planned) { $plannedBytes += $entry.bytes }
+        $removedCount = 0; $removedBytes = 0L
+        if ($Apply) {
+            # Check the entire selected roster before touching any file; audit
+            # the exact directory and each file again immediately before delete.
+            foreach ($entry in $planned) { $null = Assert-AiwLocalLibraryUnchanged $deps $entry }
+            try {
+                foreach ($group in ($planned | Group-Object group)) {
+                    Assert-AiwBuildIdle
+                    foreach ($entry in $group.Group) {
+                        $path = Assert-AiwLocalLibraryUnchanged $deps $entry
+                        [IO.File]::Delete($path)
+                        if ([IO.File]::Exists($path)) { throw 'Generated file deletion could not be verified' }
+                        $removedCount++; $removedBytes += $entry.bytes
+                    }
+                }
+            } catch {
+                throw "Cleanup stopped after $removedCount generated files ($removedBytes logical bytes): $($_.Exception.Message)"
+            }
+        }
+        $after = @(Get-AiwLocalLibraryInventory $deps)
+        $afterBytes = 0L; foreach ($entry in $after) { $afterBytes += $entry.bytes }
+        [pscustomobject]@{
+            targetDirectory=$target; depsDirectory=$deps; applied=[bool]$Apply; keepNewestPerCrateExtension=$keepNewest
+            eligibleBeforeCount=$before.Count; eligibleBeforeBytes=$beforeBytes
+            plannedCount=$planned.Count; plannedBytes=$plannedBytes
+            removedCount=$removedCount; removedBytes=$removedBytes
+            eligibleAfterCount=$after.Count; eligibleAfterBytes=$afterBytes
+            candidates=@($planned | Select-Object name,bytes)
+        }
+    } finally { $lock.Dispose() }
 }
