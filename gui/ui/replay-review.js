@@ -52,6 +52,25 @@
   const receiptSchema = "aiw.dev/portable-msix-receipts/v1";
   const packagingOnly = () => reviewedCandidate?.packagingOnly === true;
   const x86Receipt = () => receiptPair?.review?.plan?.architecture === "x86";
+  const packageModes = ["FullTrust", "AppContainer", "AppContainerInternetClient"];
+  const explicitInternetClient = mode => mode === "AppContainerInternetClient";
+  const internetPolicy = value => value?.internetClient === true;
+  // V1 plans and earlier worker requests omit the policy. V2/V4 carry the
+  // one explicit opt-in. Never infer a grant from restricted mode alone.
+  const validInternetPolicy = value => !!value && (value.internetClient === undefined || (value.internetClient === true && value.fullTrust === false));
+  const sameInternetPolicy = (value, expected) => expected ? value?.internetClient === true : value?.internetClient === undefined;
+  const policyText = value => value.fullTrust ? "Full-trust MSIX" : internetPolicy(value) ? "AppContainer; Internet client (outbound) declared" : "AppContainer; no declared capabilities";
+  const supportedPlanPolicy = plan => validInternetPolicy(plan) && (internetPolicy(plan) ? plan.schema === "aiw.dev/portable-msix-candidate/v2" : plan.schema !== "aiw.dev/portable-msix-candidate/v2");
+  function internetCapabilityMeasured(evidence, token) {
+    return evidence?.rosterObserved === true && evidence.expectedInternetClientCapabilitySid === "S-1-15-3-1" &&
+      evidence.internetClientCapabilityCount === 1 && evidence.additionalCapabilityCount === 0 && evidence.matches === true &&
+      (evidence.intrinsicPackageCapabilityCount === 0 || evidence.intrinsicPackageCapabilityCount === 1) &&
+      evidence.rawCapabilityCount === 1 + evidence.intrinsicPackageCapabilityCount && Array.isArray(token?.Capabilities) &&
+      token.Capabilities.length === evidence.rawCapabilityCount && token.Capabilities.every(capability => capability?.Attributes === 4 &&
+        (capability.Sid === evidence.expectedInternetClientCapabilitySid || capability.Sid === evidence.expectedPackageCapabilitySid)) &&
+      token.Capabilities.filter(capability => capability.Sid === evidence.expectedInternetClientCapabilitySid).length === 1 &&
+      token.Capabilities.filter(capability => capability.Sid === evidence.expectedPackageCapabilitySid && capability.Sid !== evidence.expectedInternetClientCapabilitySid).length === evidence.intrinsicPackageCapabilityCount;
+  }
   const originalUnsigned = $("originalUnsignedMsix");
   const signedCopy = $("signedMsixCopy");
   const signedStatus = $("signedMsixStatus");
@@ -101,7 +120,7 @@
     receiptPair = pair;
     clearSignedProof();
     $("signedMsixInputs").classList.toggle("hidden", !pair);
-    $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + (x86Receipt()?" · x86":"") + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
+    $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + (internetPolicy(pair.review.plan)?" · Internet client (outbound) declared":"") + (x86Receipt()?" · x86":"") + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
     $("signedMsixPairDetails").textContent = pair ? clean(JSON.stringify(pair, null, 2)) : "";
     $("savedMsixReceiptsPath").textContent = source ? clean("Receipts: " + source) : "";
     originalUnsigned.value = pair?.buildReceipt.path || "";
@@ -322,11 +341,12 @@
         $("msixStatus").textContent = "Verifying the replay and package tools…";
         const review = await invoke("review_portable_msix", {request});
         if (review.status !== "review" || !/^[a-f0-9]{64}$/.test(review.planSha256) || !review.plan) throw new Error("No valid review was returned.");
-        if (!["FullTrust", "AppContainer"].includes(request.packageMode) || review.plan.fullTrust !== (request.packageMode === "FullTrust")) throw new Error("Returned package mode does not match your selection.");
+        if (!packageModes.includes(request.packageMode) || review.plan.fullTrust !== (request.packageMode === "FullTrust")) throw new Error("Returned package mode does not match your selection.");
+        if (!supportedPlanPolicy(review.plan) || !sameInternetPolicy(review.plan, explicitInternetClient(request.packageMode))) throw new Error("Returned Internet client policy does not match your selection.");
         if ((review.plan.architecture??"x64") !== (msixReview.architecture??"x64")) throw new Error("Returned package architecture does not match the verified source.");
         msixPlan = {request, approval: review.planSha256, review};
         const p = review.plan;
-        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + (msixReview.packagingOnly?" · "+(p.architecture??"x64")+" packaging only":"") + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + (msixReview.packagingOnly?" · "+(p.architecture??"x64")+" packaging only":"") + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : internetPolicy(p) ? " · AppContainer requested; Internet client (outbound) declared; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
         $("msixPlanField").classList.toggle("hidden", false);
         $("msixStatus").textContent = "Review ready. No package written.";
@@ -348,12 +368,12 @@
         $("msixStatus").textContent = "Building and verifying unsigned candidate…";
         const receipt = await invoke("build_portable_msix", {request: approved.request, approval: approved.approval});
         if (receipt.status !== "pre-sign candidate" || receipt.planSha256 !== approved.approval || receipt.signed !== false ||
-            receipt.path !== approved.review.plan.output || !/^[a-f0-9]{64}$/.test(receipt.sha256) || !/^[a-f0-9]{64}$/.test(receipt.contentSha256)) throw new Error("No matching unsigned package receipt was returned. Inspect the output.");
+            receipt.path !== approved.review.plan.output || !sameInternetPolicy(receipt,internetPolicy(approved.review.plan)) || !/^[a-f0-9]{64}$/.test(receipt.sha256) || !/^[a-f0-9]{64}$/.test(receipt.contentSha256)) throw new Error("No matching unsigned package receipt was returned. Inspect the output.");
         setReceiptPair({schema: receiptSchema, review: approved.review, buildReceipt: receipt});
         $("msixReceipt").textContent = clean(JSON.stringify(receipt, null, 2));
         $("msixReceipt").classList.toggle("hidden", false);
         $("saveBuiltMsixReceipts").classList.toggle("hidden", false);
-        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file." + (approved.review.plan.architecture==="x86"?" x86 unsigned candidate; signature, installation and runtime are not yet verified.":" Installation and isolation are not tested.");
+        $("msixStatus").textContent = (approved.review.plan.fullTrust ? "Unsigned full-trust candidate created." : internetPolicy(approved.review.plan) ? "Unsigned AppContainer candidate created (Internet client declared, outbound only)." : "Unsigned AppContainer candidate created (no capabilities requested).") + " Save both receipts and keep the original unsigned file." + (approved.review.plan.architecture==="x86"?" x86 unsigned candidate; signature, installation and runtime are not yet verified.":" Installation and isolation are not tested.");
       } catch (error) { $("msixStatus").textContent = clean(error?.message || error); }
     });
   });
@@ -395,11 +415,11 @@
         signedStatus.textContent = "Verifying the original and signed copy on this machine…";
         const proof = await invoke("verify_signed_portable_msix", {request});
         if (proof.status !== "verified signed candidate" || proof.verified !== true || proof.planSha256 !== receiptPair.buildReceipt.planSha256 ||
-            proof.unsignedSha256 !== receiptPair.buildReceipt.sha256 || proof.contentSha256 !== receiptPair.buildReceipt.contentSha256 || !/^[a-f0-9]{64}$/.test(proof.signedSha256)) {
+            proof.unsignedSha256 !== receiptPair.buildReceipt.sha256 || proof.contentSha256 !== receiptPair.buildReceipt.contentSha256 || !sameInternetPolicy(proof,internetPolicy(receiptPair.review.plan)) || !/^[a-f0-9]{64}$/.test(proof.signedSha256)) {
           throw new Error("No matching signed package proof was returned.");
         }
         signedProof = proof;
-        $("signedMsixProofSummary").textContent = clean(proof.packageName + " · " + proof.version + " · Publisher: " + proof.publisher + (x86Receipt()?" · Reviewed architecture: x86":"") + " · Requested: " + (receiptPair.review.plan.fullTrust ? "Full-trust MSIX" : "AppContainer") + " · Signed SHA-256 " + proof.signedSha256);
+        $("signedMsixProofSummary").textContent = clean(proof.packageName + " · " + proof.version + " · Publisher: " + proof.publisher + (x86Receipt()?" · Reviewed architecture: x86":"") + " · Requested: " + policyText(receiptPair.review.plan) + " · Signed SHA-256 " + proof.signedSha256);
         $("signedMsixProofDetails").textContent = clean(JSON.stringify(proof, null, 2));
         $("signedMsixProof").classList.toggle("hidden", false);
         signedStatus.textContent = "Signed candidate verified on this machine. Approved content unchanged; signature and timestamp validated. Installation and isolation are not tested.";
@@ -435,10 +455,10 @@
               checkedFile?.output?.leaf !== artifact.outputLeaf || !!checkedFile.input !== !!artifact.input ||
               handoff.operatorArtifactDataSubpath !== "LocalState\\AIW\\Scenario") ||
             handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
-            handoff.fullTrust !== request.receipts.review.plan.fullTrust || (handoff.architecture??"x64") !== (request.receipts.review.plan.architecture??"x64") || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
+            handoff.fullTrust !== request.receipts.review.plan.fullTrust || !sameInternetPolicy(handoff,internetPolicy(request.receipts.review.plan)) || (handoff.architecture??"x64") !== (request.receipts.review.plan.architecture??"x64") || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
           throw new Error("No matching test package receipt returned. Inspect the selected output.");
         }
-        $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + (handoff.fullTrust ? "Full-trust MSIX" : "AppContainer") + (handoff.architecture==="x86"?" · Requested architecture: x86":"") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
+        $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + policyText(handoff) + (handoff.architecture==="x86"?" · Requested architecture: x86":"") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
         $("msixTestPackageTask").textContent = operatorUse ? clean("Use it myself: " + operatorUse.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + operatorUse.task + ". Close normally.") : "Basic open and close.";
         if (checkedFile) {
           const input = checkedFile.input ? "Open " + checkedFile.input.leaf + ". " : "";
@@ -493,11 +513,24 @@
         const architectureText=architecture==="x86"?
           " · Requested architecture: x86 · Observed root architecture: "+wow64Text(wow64)+(request.operatorUse?" · At visible window: "+wow64Text(windowWow64):""):"";
         const status = {passed:"Passed",failed:"Failed",inconclusive:"Inconclusive",incomplete:"Incomplete"}[result.status];
-        const intended = request.fullTrust ? "Full-trust MSIX" : "AppContainer";
+        if (!validInternetPolicy(request) || (internetPolicy(request) &&
+            (request.schema !== "aiw.dev/signed-msix-lifecycle/v4" || result.schema !== "aiw.dev/signed-msix-lifecycle-result/v4" || !sameInternetPolicy(result,true))))
+          throw new Error("Retained package Internet client policy differs from its reviewed request.");
+        if (!internetPolicy(request) && (result.internetClient !== undefined || request.schema === "aiw.dev/signed-msix-lifecycle/v4" || result.schema === "aiw.dev/signed-msix-lifecycle-result/v4"))
+          throw new Error("Retained no-added-capabilities package carries an unexpected Internet client profile.");
+        const rootInternetMeasured = internetCapabilityMeasured(result.activation?.restrictedCapabilityEvidence,result.activation?.observation?.token);
+        const windowInternetMeasured = internetCapabilityMeasured(result.activation?.windowRestrictedCapabilityEvidence,result.activation?.windowToken);
+        if (internetPolicy(request) && result.status === "passed" && (!rootInternetMeasured || (request.operatorUse && !windowInternetMeasured)))
+          throw new Error("Passed Internet client report lacks matching measured token capability evidence.");
+        const intended = policyText(request);
+        const internetText = internetPolicy(request) ?
+          " · Internet client capability at activation: " + (rootInternetMeasured ? "observed (exact approved roster)" : "unverified or unobserved") +
+          (request.operatorUse ? " · At visible window: " + (windowInternetMeasured ? "observed (exact approved roster)" : "unverified or unobserved") : "") +
+          " · Network reachability not tested." : "";
         const observed = report.legacyRootModeFromToken ? "Non-AppContainer (recorded legacy token)" :
           {appContainer:"AppContainer",nonAppContainer:"Non-AppContainer"}[result.activation?.observedRootTokenMode] || "Unobserved";
         $("msixTestResultSummary").textContent = clean(request.packageName + " · Recorded test: " + status);
-        $("msixTestResultMode").textContent = clean("Requested: " + intended + architectureText + " · Root token: " + observed + " · Test PC: " +
+        $("msixTestResultMode").textContent = clean("Requested: " + intended + architectureText + internetText + " · Root token: " + observed + " · Test PC: " +
           (result.observedWorkerUuid || (report.legacyWorkerIdUnobserved ? "Legacy fixed worker; not separately observed" : "Not separately observed")));
         $("msixTestResultExit").textContent = clean("Installation: " + (result.installation?.status || "Unobserved") + " · Activation: " + (result.activation?.status || "Unobserved") + " · Exit: " +
           (result.activation?.exitCode ?? "Unobserved") + " · " + (result.activation?.deadlineExceeded === true ? "Timed out" : result.activation?.deadlineExceeded === false ? "Within recorded deadline" : "Deadline unobserved"));

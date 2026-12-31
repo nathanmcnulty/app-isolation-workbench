@@ -69,6 +69,7 @@ test("MSIX handoff keeps paths literal and will not select an argument-only or u
   assert.deepEqual(msix.choices(review.steps), ["bin/a.exe"]);
   assert.equal(requestData(msix.command(review, input)).parameters.Package, review.path);
   assert.equal(requestData(msix.command(review, {...input, packageMode:"AppContainer"})).parameters.PackageMode, "AppContainer");
+  assert.equal(requestData(msix.command(review, {...input, packageMode:"AppContainerInternetClient"})).parameters.PackageMode, "AppContainerInternetClient");
   for (const overrides of [{packageMode:"Other"},{executable:"arg.exe"}, {checkout:review.path}, {checkout:review.path + "\\nested"},
     {cli:review.path + "\\aiw.exe"}, {output:review.path + "\\output.msix"}, {checkout:"..\\checkout"},
     {cli:"C:\\evil\r\n'@\\aiw.exe"}, {publisher:"CN=Good\n"}, {version:"1.2.3.65536"}]) {
@@ -770,4 +771,84 @@ test("x86 packaging-only source builds unsigned, then uses separate signed-copy 
   await context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin});
   assert.equal(element("prepareReplayPanel").hidden,false);
   assert.equal(element("preparePortableReplay").disabled,false);
+});
+
+test("explicit restricted Internet client policy stays bound from Review to signed Test with actual token evidence",async()=>{
+  const elements=new Map();
+  const element=id=>{
+    if(!elements.has(id))elements.set(id,{value:"",textContent:"",hidden:false,disabled:false,open:false,handlers:{},
+      addEventListener(name,handler){this.handlers[name]=handler;},classList:{toggle(name,on){if(name==="hidden")element(id).hidden=on;}},
+      replaceChildren(...children){this.children=children;this.value=children[0]?.value||"";},click(){},focus(){}});
+    return elements.get(id);
+  };
+  const click=id=>element(id).handlers.click();
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  const pin="a".repeat(64),planPin="b".repeat(64),unsignedPin="c".repeat(64),contentPin="d".repeat(64),signedPin="e".repeat(64),requestPin="f".repeat(64);
+  const source="C:\packages\restricted",output="C:\out\candidate.msix",signed="C:\out\signed.msix",folder="C:\out\test",reportPath="C:\out\result.json",worker="12345678-1234-4321-8765-012345abcdef";
+  const internetSid="S-1-15-3-1",intrinsicSid="S-1-15-3-1-2-3-4-5-6-7",internet={Sid:internetSid,Attributes:4},intrinsic={Sid:intrinsicSid,Attributes:4};
+  const evidence=(intrinsicCount=1)=>({rosterObserved:true,expectedPackageCapabilitySid:intrinsicSid,expectedInternetClientCapabilitySid:internetSid,rawCapabilityCount:1+intrinsicCount,
+    intrinsicPackageCapabilityCount:intrinsicCount,internetClientCapabilityCount:1,additionalCapabilityCount:0,matches:true});
+  const calls=[];let selected=output,wrong=null,pair=null,operatorUse=null;
+  const context={document:{getElementById:element,createElement:tag=>({tag})},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,AiwReplayHandoff:handoff,AiwPortableMsix:msix,
+    __TAURI__:{core:{invoke:async(name,args)=>{
+      calls.push({name,args});
+      if(name==="choose_input")return selected;
+      if(name==="review_replay_packages")return {packageManifestSha256:pin,scenarioId:"packaging",mode:"classicAppContainer",architecture:"x64",packagingOnly:true,steps:[{type:"launch",relativePath:"control.exe",argumentCount:0}]};
+      if(name==="review_portable_msix"){
+        assert.equal(args.request.internetClient,undefined,"policy uses the existing explicit mode");
+        const opted=args.request.packageMode==="AppContainerInternetClient", grant=wrong==="planMissing"?false:wrong==="planUnexpected"?true:opted;
+        return {status:"review",planSha256:planPin,makeAppxVersion:"10.0.28000.3231",plan:{...args.request,schema:grant&&wrong!=="planSchema"?"aiw.dev/portable-msix-candidate/v2":"aiw.dev/portable-msix-candidate/v1",
+          architecture:"x64",payload:[{}],fullTrust:args.request.packageMode==="FullTrust",...(grant?{internetClient:true}:{})}};
+      }
+      if(name==="build_portable_msix"){
+        assert.equal(args.request.packageMode,"AppContainerInternetClient");assert.equal(args.approval,planPin);
+        return {status:"pre-sign candidate",planSha256:planPin,signed:false,path:output,sha256:unsignedPin,contentSha256:contentPin,...(wrong==="build"?{}:{internetClient:true})};
+      }
+      if(name==="save_portable_msix_receipts"){pair=JSON.parse(JSON.stringify(args.receipts));return "C:\trusted\receipts.json";}
+      if(name==="load_portable_msix_receipts")return pair;
+      if(name==="verify_signed_portable_msix"){
+        assert.equal(args.request.receipts.review.plan.internetClient,true);assert.equal(args.request.receipts.buildReceipt.internetClient,true);
+        return {status:"verified signed candidate",verified:true,planSha256:planPin,unsignedSha256:unsignedPin,contentSha256:contentPin,signedSha256:signedPin,
+          packageName:"Example.Control",publisher:"CN=Lab Admin",version:"1.0.0.0",...(wrong==="proof"?{}:{internetClient:true})};
+      }
+      if(name==="export_signed_msix_test"){
+        assert.equal(args.request.receipts.review.plan.internetClient,true);operatorUse=args.operatorUse;
+        return {folder,requestSha256:requestPin,signedSha256:signedPin,workerId:worker,packageName:"Example.Control",fullTrust:false,operatorUse,...(wrong==="handoff"?{}:{internetClient:true})};
+      }
+      if(name==="open_signed_msix_test_report"){
+        const rootToken={Capabilities:wrong==="rootRaw"?[intrinsic]:wrong==="attributes"?[{...internet,Attributes:0},intrinsic]:wrong==="extra"?[internet,intrinsic,{Sid:"S-1-15-3-2",Attributes:4}]:[internet,intrinsic]};
+        return {requestSha256:requestPin,request:{schema:"aiw.dev/signed-msix-lifecycle/v4",planSha256:planPin,signedSha256:signedPin,packageName:"Example.Control",fullTrust:false,internetClient:true,operatorUse},
+          result:{schema:wrong==="resultSchema"?"aiw.dev/signed-msix-lifecycle-result/v3":"aiw.dev/signed-msix-lifecycle-result/v4",
+            ...(wrong==="resultPolicy"?{}:{internetClient:true}),requestSha256:requestPin,planSha256:planPin,signedSha256:signedPin,status:wrong==="failed"?"failed":"passed",observedWorkerUuid:worker,
+            activation:{status:"runtimeObserved",observedRootTokenMode:"appContainer",observation:{token:rootToken},restrictedCapabilityEvidence:wrong==="rootEvidence"||wrong==="failed"?null:evidence(),
+              ...(operatorUse?{operatorWindowObserved:true,windowToken:{Capabilities:wrong==="windowRaw"?[]:[internet]},windowRestrictedCapabilityEvidence:wrong==="windowEvidence"?null:evidence(0)}:{}),
+              processExitObserved:true,closeRequested:false,forcedTermination:false,deadlineExceeded:false},cleanup:{registrationAbsent:true}}};
+      }
+      throw new Error("Unexpected "+name);
+    }}}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/replay-review.js"),"utf8"),context);
+  const open=()=>context.window.AiwOpenExportedPackage({type:"portable",path:source,manifestSha256:pin,openMsix:true});
+  await open();assert.equal(element("msixPackageMode").value,"AppContainer");
+  set("msixName","Example.Control");set("msixPublisher","CN=Lab Admin");await click("chooseMsixOutput");
+  wrong="planUnexpected";await click("reviewMsix");assert.match(element("msixStatus").textContent,/Internet client policy does not match/);assert.equal(element("buildMsix").disabled,true);
+  wrong=null;await click("reviewMsix");assert.match(element("msixPlanSummary").textContent,/no capabilities/);
+  set("msixPackageMode","AppContainerInternetClient","change");assert.equal(element("buildMsix").disabled,true);
+  for(const invalid of ["planMissing","planSchema"]){wrong=invalid;await click("reviewMsix");assert.match(element("msixStatus").textContent,/Internet client policy does not match/);assert.equal(element("buildMsix").disabled,true);}
+  wrong=null;await click("reviewMsix");assert.match(element("msixPlanSummary").textContent,/AppContainer requested; Internet client \(outbound\) declared/);assert.equal(element("buildMsix").disabled,false);
+  wrong="build";await click("buildMsix");assert.match(element("msixStatus").textContent,/No matching unsigned package receipt/);
+  wrong=null;await click("reviewMsix");await click("buildMsix");assert.match(element("msixStatus").textContent,/Internet client declared/);
+  await click("saveBuiltMsixReceipts");assert.equal(pair.review.plan.internetClient,true);assert.equal(pair.buildReceipt.internetClient,true);
+  selected=signed;await click("chooseSignedMsixCopy");wrong="proof";await click("verifySignedMsix");assert.match(element("signedMsixStatus").textContent,/No matching signed package proof/);
+  wrong=null;await click("verifySignedMsix");assert.match(element("signedMsixProofSummary").textContent,/Internet client \(outbound\) declared/);
+  set("msixTestWorkerId",worker);wrong="handoff";await click("prepareMsixTestPackage");assert.match(element("msixTestPackageStatus").textContent,/No matching test package receipt/);
+  wrong=null;await click("prepareMsixTestPackage");assert.match(element("msixTestPackageSummary").textContent,/Internet client \(outbound\) declared/);
+  selected=reportPath;await click("chooseMsixTestResult");await click("openMsixTestResult");
+  assert.match(element("msixTestResultMode").textContent,/Internet client capability at activation: observed.*Network reachability not tested/);
+  for(const invalid of ["resultSchema","resultPolicy","rootEvidence","rootRaw","attributes","extra"]){wrong=invalid;await click("openMsixTestResult");assert.match(element("msixTestResultStatus").textContent,/Internet client/);assert.equal(element("msixTestResultMode").textContent,"");}
+  wrong="failed";await click("openMsixTestResult");assert.match(element("msixTestResultMode").textContent,/Internet client capability at activation: unverified or unobserved/);
+  wrong=null;set("msixTestMode","operator","change");set("msixTestOperatorSeconds","120");set("msixTestOperatorTask","Use the app");await click("prepareMsixTestPackage");
+  selected=reportPath;await click("chooseMsixTestResult");await click("openMsixTestResult");assert.match(element("msixTestResultMode").textContent,/At visible window: observed/);
+  for(const invalid of ["windowRaw","windowEvidence"]){wrong=invalid;await click("openMsixTestResult");assert.match(element("msixTestResultStatus").textContent,/Internet client/);}
+  wrong=null;await open();assert.equal(element("msixPackageMode").value,"AppContainer");assert.equal(element("buildMsix").disabled,true);
+  assert.ok(!calls.some(c=>["prepare_portable_replay","submit_approval","start_approved_workflow"].includes(c.name)));
 });

@@ -30,7 +30,7 @@
       throw new Error("Enter a package name, publisher beginning CN=, and four-part numeric version.");
     }
     const PackageMode = input.packageMode ?? "FullTrust";
-    if (!["FullTrust", "AppContainer"].includes(PackageMode)) throw new Error("Choose a supported execution mode.");
+    if (!["FullTrust", "AppContainer", "AppContainerInternetClient"].includes(PackageMode)) throw new Error("Choose a supported execution mode.");
     const parameters = { PackageMode, Aiw, Package, PackageSha256: review.manifestSha256, Executable: input.executable,
       Name: input.name, Publisher: input.publisher, Version: input.version, Output };
     // Paths and identity fields are data, never interpolated PowerShell syntax.

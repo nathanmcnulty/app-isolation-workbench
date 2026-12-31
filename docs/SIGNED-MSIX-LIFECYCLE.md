@@ -11,6 +11,17 @@ does not install or run the package on the controller, enroll a user, reset
 a VM, install certificates, invoke a signer or publish an application. The
 generic worker does not use the old fixed application recipes.
 
+An explicitly reviewed restricted package may declare only the standard
+`internetClient` capability. Its V4 worker request and result bind that policy
+independently of Basic open and close, Use it myself, or a saved-file check.
+The worker measures the expected enabled Internet client SID
+(`S-1-15-3-1`) on the actual AppContainer root token; for interactive use it
+remeasures it at the visible window. Only that exact additional capability
+and the optional intrinsic package capability are accepted. A missing,
+unexpected or incomplete roster cannot pass. Workbench shows the declared
+policy separately from actual recorded token evidence. This does not test
+network reachability, inbound/private-network access, or filesystem grants.
+
 ## Prepare and run
 
 1. Copy the matching trusted AIW worker executable from your AIW distribution
