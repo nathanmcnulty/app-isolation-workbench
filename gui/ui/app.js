@@ -659,6 +659,20 @@
       try {return JSON.parse(result?.reportMarkdown??"{}").requestedArchitecture==="x86";}
       catch(_) {return false;}
     };
+    // The current re-opened typed report supplies display-only task facts.
+    // The signed test backend accepts only the exact prior locator and
+    // independently re-opens it before authorizing any file transport.
+    function retainedSavedTask(run) {
+      if(run?.outcome!=="verified" || run.runId!==renderedAssessment.runId) return null;
+      let report;
+      try { report=JSON.parse(renderedAssessment.report); } catch (_) { return null; }
+      if(!report || ![3,4,5,6,7].some(version=>report.schemaVersion==="aiw.dev/wsb-portable-operator-session-report/v"+version) || report.runId!==run.runId || report.evidenceStatus!=="receiptBound" ||
+        report.recordedCleanupVerified!==true || report.recordedOutcome!=="insufficientEvidence" ||
+        !report.requestedArtifact ||
+        ![report.receiptSha256,report.evidenceRootHash,report.sourceManifestSha256].every(pin=>typeof pin==="string"&&/^[a-f0-9]{64}$/.test(pin))) return null;
+      return {locator:{workspace:run.workspace,runId:run.runId,receiptSha256:report.receiptSha256,evidenceRootHash:report.evidenceRootHash},
+        operatorUse:{task:report.requestedTask,timeoutSeconds:report.requestedUseSeconds},artifact:report.requestedArtifact,sourceManifestSha256:report.sourceManifestSha256,priorWindowWaitSeconds:report.requestedWindowWaitSeconds};
+    }
     const ready = () => inputs.every(([role, , , runId]) => workspaces[role] && value(runId));
     const updateControls = () => {
       const reusable = reusableRun();
@@ -666,7 +680,7 @@
       show("assessmentCompareHandoff", !!reusable);
       show("portableOperatorRepeat", !!mode);
       const packagingAvailable=!!mode;
-      text("portableOperatorPackagingHint",x86Run(reusable)?"Copy the exact reviewed application inventory for unsigned x86 MSIX packaging only. The source cannot replay; signing verification and packaged runtime testing are separate operations.":"Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Separately staged task files, results and approvals stay in the assessment. A package still needs its own review and testing.");
+      text("portableOperatorPackagingHint",x86Run(reusable)?"Copy the exact reviewed application inventory for unsigned x86 MSIX packaging only. The source cannot replay; signing verification and packaged runtime testing are separate operations. A verified saved-file task can be explicitly reused later in signed Test Package.":"Copy the exact reviewed application inventory into a new packaging source and open unsigned MSIX review. Task files, results and approvals stay in the assessment. A verified saved-file task may be explicitly reused later in signed Test Package; no task file is included in the package. A package still needs its own review and testing.");
       show("portableOperatorPackaging", packagingAvailable);
       $("repeatPortableOperator").disabled = !mode || !value("repeatPortableOperatorIdentity");
       $("portableOperatorPackageId").disabled = !packagingAvailable;
@@ -771,8 +785,11 @@
             throw new Error("The export did not return a usable package identity.");
           }
           text("portableOperatorPackageStatus", `Saved source: ${result.package} · Manifest SHA-256: ${result.packageManifestSha256}. Nothing has been built or started.`);
-          if (sameRun()) await window.AiwOpenExportedPackage?.({type:"portable",path:result.package,
-            manifestSha256:result.packageManifestSha256,openMsix:true});
+          if (sameRun()) {
+            const task=retainedSavedTask(run);
+            await window.AiwOpenExportedPackage?.({type:"portable",path:result.package,
+              manifestSha256:result.packageManifestSha256,openMsix:true,...(task?{retainedTask:task}:{})});
+          }
         } catch (error) { text("portableOperatorPackageStatus", errorText(error)); }
       });
     });

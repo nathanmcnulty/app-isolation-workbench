@@ -94,6 +94,41 @@
   const msixTestMode = $("msixTestMode");
   const msixTestOperatorSeconds = $("msixTestOperatorSeconds");
   const msixTestOperatorTask = $("msixTestOperatorTask");
+  const reuseRetainedTask = $("msixReuseRetainedTask");
+  let retainedTaskSource = null;
+  const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const validArtifactFile = file => typeof file?.leaf === "string" && !!file.leaf && digest(file.sha256) &&
+    Number.isSafeInteger(file.sizeBytes) && file.sizeBytes >= 0 && file.sizeBytes <= 16*1024*1024-1;
+  const sameArtifactFile = (left,right) => left == null ? right == null :
+    validArtifactFile(left) && validArtifactFile(right) && left.leaf===right.leaf && left.sha256===right.sha256 && left.sizeBytes===right.sizeBytes;
+  function retainedTaskPreview(preview) {
+    const loc = preview?.locator, use = preview?.operatorUse, artifact = preview?.artifact;
+    if (!loc || typeof loc.workspace !== "string" || !loc.workspace || typeof loc.runId !== "string" || !loc.runId ||
+        ![loc.receiptSha256,loc.evidenceRootHash,preview.sourceManifestSha256].every(digest) ||
+        !Number.isSafeInteger(preview.priorWindowWaitSeconds) || preview.priorWindowWaitSeconds < 1 || preview.priorWindowWaitSeconds > 60 ||
+        !Number.isSafeInteger(use?.timeoutSeconds) || use.timeoutSeconds < 30 || use.timeoutSeconds > 600 ||
+        typeof use?.task !== "string" || !use.task || use.task.trim()!==use.task || [...use.task].length>256 || /[\u0000-\u001f\u007f-\u009f]/u.test(use.task) ||
+        !validArtifactFile(artifact?.output) || (artifact.input!=null && !validArtifactFile(artifact.input))) return null;
+    // These are display-only facts, not caller-selected file paths or hashes.
+    return {locator:{workspace:loc.workspace,runId:loc.runId,receiptSha256:loc.receiptSha256,evidenceRootHash:loc.evidenceRootHash},
+      operatorUse:{task:use.task,timeoutSeconds:use.timeoutSeconds},artifact:{input:artifact.input??null,output:artifact.output},
+      sourceManifestSha256:preview.sourceManifestSha256,priorWindowWaitSeconds:preview.priorWindowWaitSeconds};
+  }
+  function clearRetainedTaskSource() {
+    retainedTaskSource = null;
+    reuseRetainedTask.checked = false;
+  }
+  function availableRetainedTask() {
+    return signedProof && retainedTaskSource && digest(retainedTaskSource.receiptPlanSha256) &&
+      signedProof.planSha256===retainedTaskSource.receiptPlanSha256 && receiptPair?.review?.plan?.sourcePackageSha256===retainedTaskSource.packagingPin ? retainedTaskSource.preview : null;
+  }
+  function retainedTaskText(task) {
+    const file = (label,value) => label+" "+value.leaf+" ("+value.sizeBytes+" bytes, SHA-256 "+value.sha256+")";
+    return "Prior run: "+task.locator.runId+". Task (not independently measured): "+task.operatorUse.task+". Use time: "+task.operatorUse.timeoutSeconds+
+      " seconds. Prior window wait: "+task.priorWindowWaitSeconds+"s; signed worker window wait: 30s. "+
+      (task.artifact.input?file("Reviewed input:",task.artifact.input)+". ":"No input file. ")+file("Expected output:",task.artifact.output)+
+      ". Same task only; the selected signed package's source lineage is independently rechecked during preparation.";
+  }
   const artifactForm = window.AiwOperatorArtifactForm("msixTestArtifact", {
     get:$, clean,
     pick:(_button, apply) => withBusy(async () => {
@@ -126,6 +161,7 @@
   }
   function clearSignedProof() {
     signedProof = null;
+    reuseRetainedTask.checked = false;
     artifactForm.reset();
     clearTestHandoff();
     $("signedMsixProof").classList.toggle("hidden", true);
@@ -134,6 +170,8 @@
   }
   function setReceiptPair(pair, source = "") {
     receiptPair = pair;
+    if (!pair || !retainedTaskSource || pair.review?.plan?.sourcePackageSha256!==retainedTaskSource.packagingPin) clearRetainedTaskSource();
+    else retainedTaskSource.receiptPlanSha256=pair.buildReceipt.planSha256;
     clearSignedProof();
     $("signedMsixInputs").classList.toggle("hidden", !pair);
     $("signedMsixPairSummary").textContent = pair ? clean(pair.review.plan.name + " · " + pair.review.plan.version + " · " + pair.review.plan.publisher + (internetPolicy(pair.review.plan)?" · Internet client (outbound) declared":"") + (x86Receipt()?" · x86":"") + " · Original SHA-256 " + pair.buildReceipt.sha256) : "";
@@ -242,14 +280,21 @@
     for (const id of ["saveBuiltMsixReceipts", "saveRetainedMsixReceipts"]) $(id).disabled = !receiptPair || busy || !invoke;
     for (const id of ["chooseOriginalUnsignedMsix", "chooseSignedMsixCopy"]) $(id).disabled = !receiptPair || busy || !invoke;
     $("verifySignedMsix").disabled = !receiptPair || busy || !invoke || !originalUnsigned.value || !signedCopy.value;
-    workerId.disabled = msixTestMode.disabled = !signedProof || busy || !invoke;
-    const operatorMode = msixTestMode.value === "operator";
+    workerId.disabled = !signedProof || busy || !invoke;
+    const retained=availableRetainedTask();
+    if (!retained) reuseRetainedTask.checked=false;
+    const reuse=!!retained && reuseRetainedTask.checked;
+    $("msixRetainedTaskPanel").classList.toggle("hidden", !retained);
+    $("msixRetainedTaskPreview").textContent = retained ? clean(retainedTaskText(retained)) : "";
+    reuseRetainedTask.disabled = workerId.disabled || !retained;
+    msixTestMode.disabled = workerId.disabled || reuse;
+    const operatorMode = !reuse && msixTestMode.value === "operator";
     $("msixTestOperatorFields").classList.toggle("hidden", !operatorMode);
     msixTestOperatorSeconds.disabled = msixTestOperatorTask.disabled = workerId.disabled || !operatorMode;
-    artifactForm.update(operatorMode, workerId.disabled);
+    artifactForm.update(operatorMode, workerId.disabled || reuse);
     $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim()) ||
-      requestedMsixOperatorUse() === undefined || !artifactForm.ready();
+      (!reuse && (requestedMsixOperatorUse() === undefined || !artifactForm.ready()));
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
     $("openMsixTestResult").disabled = busy || !invoke || !testFolder.value || !testResult.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
@@ -277,6 +322,7 @@
   }
 
   function clearReview(message) {
+    clearRetainedTaskSource();
     setMsixReview(null);
     reviewedCandidate = null;
     clearCommand();
@@ -333,7 +379,7 @@
     selectionChanged();
     $("workflowView").click();
     reviewButton.focus();
-    return verifySelection(locator.type === "portable" && locator.openMsix === true, locator.expectedPackagingOnly??null);
+    return verifySelection(locator.type === "portable" && locator.openMsix === true, locator.expectedPackagingOnly??null,locator.type==="portable"?retainedTaskPreview(locator.retainedTask):null);
   };
 
   chooseCandidate.addEventListener("click", () => choose(candidate, "workspace", () => {
@@ -447,6 +493,7 @@
   });
   const testSelectionChanged = () => { clearTestHandoff(); updateControls(); };
   workerId.addEventListener("input", testSelectionChanged);
+  reuseRetainedTask.addEventListener("input", testSelectionChanged);
   msixTestMode.addEventListener("change", testSelectionChanged);
   msixTestOperatorSeconds.addEventListener("input", testSelectionChanged);
   msixTestOperatorTask.addEventListener("input", testSelectionChanged);
@@ -455,27 +502,43 @@
     const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
     const target = workerId.value.trim().toLowerCase();
     const expectedSignedSha256 = signedProof.signedSha256;
-    const operatorUse = requestedMsixOperatorUse();
+    const retained = reuseRetainedTask.checked ? availableRetainedTask() : null;
+    if (reuseRetainedTask.checked && !retained) {
+      reuseRetainedTask.checked=false;
+      clearTestHandoff();
+      $("msixTestPackageStatus").textContent="The retained task no longer matches the selected signed package. Review it again or explicitly choose a manual test.";
+      updateControls();return;
+    }
+    const operatorUse = retained ? null : requestedMsixOperatorUse();
     if (operatorUse === undefined) return;
-    const artifact = artifactForm.selection();
+    const artifact = retained ? null : artifactForm.selection();
     return withBusy(async () => {
       try {
-        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse, ...(artifact ? {artifact} : {})});
+        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse, ...(artifact ? {artifact} : {}), ...(retained ? {retainedTask:retained.locator} : {})});
         if (!handoff) return; // A cancelled output picker changes nothing.
         clearTestHandoff();
         const actualOperator = handoff.operatorUse ?? null;
         const checkedFile = handoff.operatorArtifact ?? null;
-        if ((operatorUse === null ? actualOperator !== null :
-            actualOperator?.timeoutSeconds !== operatorUse.timeoutSeconds || actualOperator?.task !== operatorUse.task) ||
-            (artifact === null ? checkedFile !== null :
-              checkedFile?.output?.leaf !== artifact.outputLeaf || !!checkedFile.input !== !!artifact.input ||
-              handoff.operatorArtifactDataSubpath !== "LocalState\\AIW\\Scenario") ||
+        const expectedOperator=retained?retained.operatorUse:operatorUse;
+        const sourceTask=handoff.retainedTask??null;
+        const matchingTask=retained ? sourceTask?.runId===retained.locator.runId &&
+          sourceTask.receiptSha256===retained.locator.receiptSha256 && sourceTask.evidenceRootHash===retained.locator.evidenceRootHash &&
+          sourceTask.sourceManifestSha256===retained.sourceManifestSha256 && sourceTask.priorWindowWaitSeconds===retained.priorWindowWaitSeconds &&
+          sameArtifactFile(retained.artifact.input,checkedFile?.input) && sameArtifactFile(retained.artifact.output,checkedFile?.output) &&
+          handoff.operatorArtifactDataSubpath==="LocalState\\AIW\\Scenario" : sourceTask===null;
+        const matchingManualArtifact = retained || (artifact === null ? checkedFile === null :
+          checkedFile?.output?.leaf === artifact.outputLeaf && !!checkedFile.input === !!artifact.input &&
+          handoff.operatorArtifactDataSubpath === "LocalState\\AIW\\Scenario");
+        if ((expectedOperator === null ? actualOperator !== null :
+            actualOperator?.timeoutSeconds !== expectedOperator.timeoutSeconds || actualOperator?.task !== expectedOperator.task) ||
+            !matchingTask || !matchingManualArtifact ||
             handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
             handoff.fullTrust !== request.receipts.review.plan.fullTrust || !sameInternetPolicy(handoff,internetPolicy(request.receipts.review.plan)) || (handoff.architecture??"x64") !== (request.receipts.review.plan.architecture??"x64") || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
           throw new Error("No matching test package receipt returned. Inspect the selected output.");
         }
         $("msixTestPackageSummary").textContent = clean(handoff.packageName + " · " + policyText(handoff) + (handoff.architecture==="x86"?" · Requested architecture: x86":"") + " · Test PC: " + handoff.workerId + " · " + handoff.folder + " · Request SHA-256 " + handoff.requestSha256);
-        $("msixTestPackageTask").textContent = operatorUse ? clean("Use it myself: " + operatorUse.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + operatorUse.task + ". Close normally.") : "Basic open and close.";
+        $("msixTestPackageTask").textContent = actualOperator ? clean("Use it myself: " + actualOperator.timeoutSeconds + " seconds from observed window. Requested task (not independently measured): " + actualOperator.task + ". Close normally.") : "Basic open and close.";
+        if (retained) $("msixTestPackageTask").textContent += clean(" Reused exact reviewed saved-file task from run " + sourceTask.runId + "; verified matching application source lineage. Prior window wait: " + sourceTask.priorWindowWaitSeconds + "s; signed worker: 30s. Different execution context; no compatibility or isolation equivalence is inferred.");
         if (checkedFile) {
           const input = checkedFile.input ? "Open " + checkedFile.input.leaf + ". " : "";
           $("msixTestPackageTask").textContent += clean(" In the app's own %LOCALAPPDATA%\\Packages\\ folder (package family starting with " + handoff.packageName + "_), open LocalState\\AIW\\Scenario: " + input +
@@ -640,7 +703,7 @@
     }
   });
 
-  function verifySelection(openMsix = false, expectedPackagingOnly=null) {
+  function verifySelection(openMsix = false, expectedPackagingOnly=null, retainedTask=null) {
     if (reviewButton.disabled) return;
     return withBusy(async () => {
       clearReview("Verifying the selected packages…");
@@ -680,6 +743,7 @@
         throw new Error("The verified replay has no supported packaging mode.");
       }
       setMsixReview({ ...reviewedCandidate, steps: review.steps, mode: review.mode }, openMsix);
+      if(retainedTask) retainedTaskSource={preview:retainedTask,packagingPin:review.packageManifestSha256,receiptPlanSha256:null};
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;
       $("replayReviewMode").textContent = clean(packagingOnly()?"Measured "+architecture+" · Unsigned MSIX packaging only · Requested package mode: "+mode:"Requested mode: " + mode + " · Scenario: " + review.scenarioId);
       if (response.changes) {
