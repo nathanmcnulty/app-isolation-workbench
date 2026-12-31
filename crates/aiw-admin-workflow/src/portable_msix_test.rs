@@ -321,6 +321,59 @@ mod tests {
         activation["windowRestrictedCapabilityEvidence"] =
             activation["restrictedCapabilityEvidence"].clone();
         validate_report(&internet_operator, &operator_pin, &operator_report).unwrap();
+        // An actual failed V4 worker may measure the required enabled SID
+        // and additional unexplained capabilities before refusing the root.
+        // Reopen those facts without promoting a matching-capability claim.
+        let mut mismatch = operator_report.clone();
+        let raw = mismatch["activation"]["observation"]["token"]["Capabilities"]
+            .as_array_mut()
+            .unwrap();
+        raw.extend([
+            json!({"Sid":"S-1-15-3-1024-1-2-3-4-5-6-7-8","Attributes":4}),
+            json!({"Sid":"S-1-15-3-1024-8-7-6-5-4-3-2-1","Attributes":4}),
+        ]);
+        let evidence = &mut mismatch["activation"]["restrictedCapabilityEvidence"];
+        evidence["rawCapabilityCount"] = json!(4);
+        evidence["additionalCapabilityCount"] = json!(2);
+        evidence["matches"] = json!(false);
+        // Even with all other positive operator facts, the unexpected
+        // capabilities are not an approved roster and cannot pass.
+        assert!(validate_report(&internet_operator, &operator_pin, &mismatch).is_err());
+        mismatch["status"] = json!("failed");
+        let activation = &mut mismatch["activation"];
+        activation["status"] = json!("runtimeMismatch");
+        activation["error"] = json!("Actual root capability roster differs");
+        activation["operatorWindowObserved"] = json!(false);
+        activation["processExitObserved"] = json!(false);
+        for field in [
+            "windowToken",
+            "windowRestrictedCapabilityEvidence",
+            "windowCreationFileTime",
+            "windowOwnerProcessId",
+            "windowWaitElapsedMilliseconds",
+            "operatorSessionElapsedMilliseconds",
+            "exitCode",
+            "ownedProcessStopped",
+        ] {
+            activation[field] = Value::Null;
+        }
+        validate_report(&internet_operator, &operator_pin, &mismatch).unwrap();
+        assert_eq!(
+            mismatch["activation"]["restrictedCapabilityEvidence"]["internetClientCapabilityCount"],
+            1
+        );
+        assert_eq!(
+            mismatch["activation"]["restrictedCapabilityEvidence"]["additionalCapabilityCount"],
+            2
+        );
+        assert_eq!(
+            mismatch["activation"]["observation"]["token"]["Capabilities"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(mismatch["activation"]["windowToken"].is_null());
         for field in [
             "windowCreationFileTime",
             "windowToken",
