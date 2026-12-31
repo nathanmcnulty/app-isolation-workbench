@@ -135,6 +135,8 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   assert.deepEqual(fields("newMsiAgent","newMsiPin","newMsiEvidence","newMsiOperator"),Object.values(common));
   assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","assessmentEvidence","assessmentOperator"),[agentA,pinA,evidence,"Local operator"]);
   assert.deepEqual(fields("replayHandoffGuestAgent","replayHandoffAgentSha256","replayHandoffEvidence","replayHandoffOperator"),Object.values(common));
+  assert.deepEqual(fields("repeatPortableOperatorIdentity","msiTestOperator","exeInstalledOperator"),["Shared Admin","Shared Admin","Shared Admin"]);
+  set("msiTestOperator","Distinct MSI operator");
   assert.equal(element("reviewedMsiGuestHash").value,localPin);
   assert.ok(calls.every(c=>["choose_input","get_state"].includes(c.name)));
   await click("pickNewMsi");set("newMsiScope","machine","change");await click("prepareNewMsi");
@@ -153,7 +155,8 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   chosenAgent=agentB;await click("chooseSessionGuestAgent");assert.equal(element("sessionGuestAgentSha256").value,"");assert.equal(element("applyAssessmentSessionSetup").disabled,true);
   assert.deepEqual(fields("newMsiAgent","newMsiPin","replayHandoffGuestAgent","replayHandoffAgentSha256"),["","","",""]);
   assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256"),[agentLocal,""]);
-  set("sessionGuestAgentSha256",pinB);await click("applyAssessmentSessionSetup");
+  set("sessionGuestAgentSha256",pinB);set("sessionOperator","New shared Admin");await click("applyAssessmentSessionSetup");
+  assert.deepEqual(fields("repeatPortableOperatorIdentity","msiTestOperator","exeInstalledOperator"),["New shared Admin","Distinct MSI operator","New shared Admin"]);
   assert.deepEqual(fields("newMsiAgent","newMsiPin","replayHandoffGuestAgent","replayHandoffAgentSha256"),[agentB,pinB,agentB,pinB]);
   assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","replayHandoffEvidence"),[agentLocal,"",evidenceLocal]);
   set("assessmentAgentSha256",localPin);set("replayHandoffGuestAgent",agentLocal);assert.equal(element("replayHandoffAgentSha256").value,"");set("replayHandoffAgentSha256",localPin);
@@ -161,6 +164,7 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   assert.deepEqual(fields("newMsiAgent","newMsiPin","newMsiEvidence","newMsiOperator"),["","","",""]);
   assert.deepEqual(fields("assessmentAgent","assessmentAgentSha256","assessmentEvidence","assessmentOperator"),[agentLocal,localPin,"","Local operator"]);
   assert.deepEqual(fields("replayHandoffGuestAgent","replayHandoffAgentSha256","replayHandoffEvidence","replayHandoffOperator"),[agentLocal,localPin,evidenceLocal,""]);
+  assert.deepEqual(fields("repeatPortableOperatorIdentity","msiTestOperator","exeInstalledOperator"),["","Distinct MSI operator",""]);
   assert.equal(element("reviewedMsiGuestHash").value,localPin);
   await poll();assert.equal(element("newMsiAgent").value,"");assert.equal(element("applyAssessmentSessionSetup").disabled,true);
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
@@ -1562,6 +1566,33 @@ test("View install results rechecks only the completed MSI selection and refuses
   assert.equal(calls.filter(c => c.name === "load_msi_install_discovery").length, 3);
   assert.ok(calls.every(c => ["get_state", "load_msi_install_discovery"].includes(c.name)));
 });
+test("basic portable check uses the explicit session evidence parent and keeps a deliberate replacement",async()=>{
+  const sha="a".repeat(64),agent="C:\\agent.exe",folder="C:\\Portable",shared="C:\\Evidence",local="D:\\LocalEvidence";
+  let selectedFolder=shared;
+  const {element,calls}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return {phase:"idle"};
+    if(name==="choose_input")return args.kind==="assessment-agent"?agent:selectedFolder;
+    if(name==="inspect_portable_executables")return {manifestSha256:sha,executables:["control.exe"],architectures:{"control.exe":"x64"}};
+    if(name==="save_basic_portable_check")return {project:args.destination+"\\draft\\project.json",settings:args.destination+"\\draft\\settings.json"};
+    if(name==="preview_application_assessment")return {applicationDisplayName:"Portable check",compiled:{steps:[],settings:{},inputs:[],assertions:[],mode:"ordinary",semanticSha256:sha},blockers:[]};
+    if(name==="prepare_application_assessment")return null;
+    throw new Error("Unexpected "+name);
+  });
+  const click=id=>element(id).handlers.click(),set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");set("sessionGuestAgentSha256",sha);set("sessionOperator","Admin");await click("applyAssessmentSessionSetup");
+  selectedFolder=folder;set("assessmentIntakeMode","portable","change");await click("chooseAssessmentFolder");await click("inspectPortable");set("portableEntry","control.exe","change");set("portableCheckKind","basic","change");set("portableMode","ordinary","change");
+  assert.equal(element("assessmentEvidenceField").hidden,false);
+  assert.equal(element("assessmentEvidence").value,shared);assert.match(element("savePortableCheck").textContent,/^Save check/);
+  const pickCount=()=>calls.filter(c=>c.name==="choose_input").length;
+  let before=pickCount();await click("savePortableCheck");assert.equal(pickCount(),before);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="save_basic_portable_check").args)),{source:folder,kind:"folder",manifestSha256:sha,entry:"control.exe",mode:"ordinary",destination:shared});
+  await click("prepareAssessment");
+  const prepared=calls.find(c=>c.name==="prepare_application_assessment").args;assert.equal(prepared.evidenceParent,shared);assert.equal(prepared.operator,"Admin");assert.equal(prepared.guestAgentSha256,sha);
+  selectedFolder=local;await click("chooseAssessmentEvidence");before=pickCount();await click("savePortableCheck");assert.equal(pickCount(),before);
+  assert.equal(calls.filter(c=>c.name==="save_basic_portable_check").at(-1).args.destination,local);
+  await click("clearAssessmentSessionSetup");assert.equal(element("assessmentEvidence").value,local);assert.equal(element("assessmentAgentSha256").value,"");
+  assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
+});
 test("guided portable intake binds a deliberate entry to inspected bytes and reuses normal preview", async () => {
   const sha = "a".repeat(64), folder="C:\\Portable", destination="C:\\Evidence";
   let modified = false;
@@ -1726,6 +1757,7 @@ test("portable operator repeat carries only verified locator into fresh preparat
   let snapshot={phase:"idle"}, comparable=true, measuredFileCheck=false;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
+    if(name==="choose_input")return args.kind==="assessment-agent"?"C:\\agent.exe":"C:\\evidence";
     if(name==="repeat_portable_operator"){
       assert.deepEqual({...args},{workspace:baseline.workspace,runId:baseline.runId,operator:"Lab Admin"});
       snapshot={phase:"preparing",workflowId:"fresh"};return null;
@@ -1734,11 +1766,14 @@ test("portable operator repeat carries only verified locator into fresh preparat
     assert.deepEqual({...args},{baselineWorkspace:baseline.workspace,baselineRunId:baseline.runId,candidateWorkspace:candidate.workspace,candidateRunId:candidate.runId});
     return {comparable,comparisonKind:"portableOperator",measuredFileCheck,baseline,candidate,gaps:[comparable?"Operator task not independently measured.":"Ordinary baseline incomplete."]};
   });
+  await element("chooseSessionGuestAgent").handlers.click();await element("chooseSessionEvidenceParent").handlers.click();
+  element("sessionGuestAgentSha256").value="a".repeat(64);element("sessionGuestAgentSha256").handlers.input();
+  element("sessionOperator").value="Lab Admin";element("sessionOperator").handlers.input();await element("applyAssessmentSessionSetup").handlers.click();
   snapshot=result(baseline);await poll();
   assert.equal(element("portableOperatorRepeat").hidden,false);
   assert.equal(element("useAssessmentAsBaseline").disabled,false);
   assert.equal(element("useAssessmentAsCandidate").disabled,true);
-  element("repeatPortableOperatorIdentity").value="Lab Admin";element("repeatPortableOperatorIdentity").handlers.input();
+  assert.equal(element("repeatPortableOperatorIdentity").value,"Lab Admin");
   assert.equal(element("repeatPortableOperator").disabled,false);
   await element("repeatPortableOperator").handlers.click();
   assert.equal(calls.filter(c=>c.name==="repeat_portable_operator").length,1);
@@ -2020,6 +2055,9 @@ test("sampled operator Results and paired comparison show separate latest proces
     return {comparable:true,comparisonKind:"portableOperator",measuredFileCheck:false,baseline,candidate,gaps:[]};
   });
   const words=node=>[node.textContent??"",...(node.children??[]).map(words)].join(" ");
+  await element("chooseSessionGuestAgent").handlers.click();await element("chooseSessionEvidenceParent").handlers.click();
+  element("sessionGuestAgentSha256").value="a".repeat(64);element("sessionGuestAgentSha256").handlers.input();
+  element("sessionOperator").value="Lab Admin";element("sessionOperator").handlers.input();await element("applyAssessmentSessionSetup").handlers.click();
   snapshot=result(baseline);await poll();
   assert.equal(element("portableOperatorJobSamples").hidden,false);
   assert.match(words(element("portableOperatorJobSampleContent")),/1 of 2 sampling ticks.*helper<literal>.exe\\u202e.*Non-AppContainer.*Medium integrity.*Same measured root account/);
@@ -2197,7 +2235,7 @@ test("current-user MSI capture selects a separate installed-context test, binds 
   let mismatch=false,failed=false;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
-    if(name==="choose_input")return "C:\\fresh-agent.exe";
+    if(name==="choose_input")return args.kind==="assessment-agent"?"C:\\fresh-agent.exe":"C:\\evidence";
     if(name==="load_msi_capture")return {runId:"capt",reportKind:"completedCurrentUserCapture",recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
       discovery:{currentUser:user},currentUserCapture:{rootAbsentBefore:true,jobEmpty:true,processSessionId:2,tokenSessionId:2,agentSessionId:2,candidateScanComplete:true,candidates:[selected],accountCleanup:cleanup},capturedPayload:{rootRelativePath:"Vendor",archiveSha256:pin,manifest:{entries:[{}],totalSizeBytes:3}}};
     if(name==="prepare_installed_current_user_msi_operator")return null;
@@ -2208,10 +2246,11 @@ test("current-user MSI capture selects a separate installed-context test, binds 
     throw new Error("Unexpected "+name);
   });
   const click=id=>element(id).handlers.click();const set=(id,v)=>{element(id).value=v;element(id).handlers.input();};
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");set("sessionGuestAgentSha256",fresh);set("sessionOperator","operator");await click("applyAssessmentSessionSetup");
   await poll();await click("viewCaptureResults");
   assert.equal(element("exeInstalledOperatorPanel").hidden,false);
   assert.equal(element("msiCaptureExportPanel").hidden,false);
-  set("exeInstalledTask","Open the app");set("exeInstalledArgs",'["literal"]');set("exeInstalledOperator","operator");
+  set("exeInstalledTask","Open the app");set("exeInstalledArgs",'["literal"]');assert.equal(element("exeInstalledOperator").value,"operator");
   await click("chooseExeInstalledNewAgent");assert.equal(element("prepareInstalledExeOperator").disabled,true);set("exeInstalledNewAgentPin",fresh);await click("prepareInstalledExeOperator");
   const sent=calls.find(c=>c.name==="prepare_installed_current_user_msi_operator").args.inputs;
   assert.deepEqual(JSON.parse(JSON.stringify(sent)),{workspace:"C:\\capture",runId:"capt",project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,entryPoint:"control.exe",task:"Open the app",arguments:["literal"],windowWaitSeconds:30,operatorSessionSeconds:120,operator:"operator",currentGuestAgent:"C:\\fresh-agent.exe",currentGuestAgentSha256:fresh});

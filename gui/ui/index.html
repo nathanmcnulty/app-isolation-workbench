@@ -372,8 +372,9 @@
             <p>Open the optional input and save the output under the reviewed temporary Work folder shown in Review. AIW measures the reference on this computer and does not send it separately. The selected application source and optional input remain available in the Sandbox. Only an exact matching output is retained; the rest of the task is not independently measured.</p>
           </div>
         </div>
-        <button id="savePortableCheck" type="button" disabled>Choose evidence folder, save check and preview…</button>
       </div>
+      <div id="assessmentEvidenceField" class="field hidden"><label for="assessmentEvidence">Evidence parent</label><div class="input-action"><input id="assessmentEvidence" type="text" readonly><button id="chooseAssessmentEvidence" class="secondary" type="button">Choose folder</button></div></div>
+      <button id="savePortableCheck" type="button" class="hidden" disabled>Choose evidence folder, save check and preview…</button>
       <button id="previewAssessment" class="primary" type="button" disabled>Preview assessment</button>
       <p id="assessmentPreviewStatus" role="status">Choose the project, settings, and application source.</p>
       <div id="assessmentPreviewResult" class="hidden">
@@ -389,7 +390,6 @@
         <div class="field-grid">
           <div class="field"><label for="assessmentAgent">Enrolled guest agent</label><div class="input-action"><input id="assessmentAgent" type="text" readonly><button id="chooseAssessmentAgent" class="secondary" type="button">Choose EXE</button></div></div>
           <label class="field">Independently recorded guest agent SHA-256<input id="assessmentAgentSha256" class="mono" type="text" spellcheck="false" maxlength="64"></label>
-          <div class="field"><label for="assessmentEvidence">Evidence parent</label><div class="input-action"><input id="assessmentEvidence" type="text" readonly><button id="chooseAssessmentEvidence" class="secondary" type="button">Choose folder</button></div></div>
           <label class="field">Operator identity<input id="assessmentOperator" type="text"></label>
         </div>
         <details id="assessmentReplayExport" class="advanced hidden">

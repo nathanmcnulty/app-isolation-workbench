@@ -45,10 +45,11 @@
       $("applyAssessmentSessionSetup").disabled=disabled||!draft.guestAgent||!/^(?!0{64}$)[a-f0-9]{64}$/i.test(value("sessionGuestAgentSha256"))||!draft.evidenceParent||!value("sessionOperator");
       $("clearAssessmentSessionSetup").disabled=disabled||!(Object.values(draft).some(Boolean)||value("sessionGuestAgentSha256")||value("sessionOperator")||Object.values(active).some(Boolean));
     }
-    function distribute(next, selected=Object.keys(groups), fillBlanks=true) {
-      for (const adapter of adapters) {
+    function distribute(next, selected=Object.keys(groups), fillBlanks=true, targets=adapters) {
+      for (const adapter of targets) {
         const current=adapter.read(), result={...current};
         for(const group of selected){
+          if(!adapter.groups.has(group))continue;
           const keys=groups[group];
           const inherited=adapter.inherited.has(group)&&same(current,active,keys);
           if(!inherited)adapter.inherited.delete(group);
@@ -103,15 +104,18 @@
       text("assessmentSessionSetupStatus","Session setup cleared. Independent per-workflow choices and retained results are unchanged.");
       update();
     });
-    function register(read, write, editable=()=>true) {
-      const adapter={read,write,editable,inherited:new Set()};adapters.push(adapter);
+    function register(read, write, editable=()=>true, selected=Object.keys(groups)) {
+      const adapter={read,write,editable,groups:new Set(selected),inherited:new Set()};adapters.push(adapter);
       // Registering the replay module after app.js should use the same setup
       // if one was already explicitly selected, without touching local fields.
-      if(Object.values(active).some(Boolean))distribute(active);
+      if(Object.values(active).some(Boolean))distribute(active,selected,true,[adapter]);
       update();
       return { edited: group => {adapter.inherited.delete(group);update();}, update };
     }
-    update();return {register,update};
+    function registerOperator(input, refresh, editable) {
+      return register(()=>({operator:input.value.trim()}),next=>{input.value=next.operator;refresh();},editable,["operator"]);
+    }
+    update();return {register,registerOperator,update};
   }
   const assessmentSession=setupAssessmentSession();
   window.AiwAssessmentSessionSetup=assessmentSession;
@@ -255,8 +259,10 @@
       artifactForm.update(operatorMode(), disabled);
       show("portableStateFields",stateEnabled());show("portableStateFilePathField",stateEnabled()&&!!value("portableStateFileRoot"));
       for(const id of stateFields) $(id).disabled=disabled;
-      show("savePortableCheck", !operatorMode());
+      show("savePortableCheck", guided() && !operatorMode());
       show("assessmentPreparation", previewReady || operatorSelected());
+      show("assessmentEvidenceField",previewReady||operatorSelected()||(guided()&&!operatorMode()&&selectedArchitecture()==="x64"));
+      text("savePortableCheck",preparation.evidenceParent?"Save check and preview":"Choose evidence folder, save check and preview.");
       for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
       for (const fixture of fixtures) fixture.button.disabled = disabled;
       $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
@@ -448,13 +454,18 @@
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
       if (!guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;
-      const destination = await call("choose_input", { kind: "evidence" });
-      if (!destination) return;
+      const destination = preparation.evidenceParent || await call("choose_input", { kind: "evidence" });
+      if (!destination || locked() || state.stateReadError) return;
+      if (!preparation.evidenceParent) {
+        // The fallback picker is an explicit local selection, not inherited
+        // setup. Keep it for subsequent drafts even if this save fails.
+        sessionFields?.edited("evidence");
+        preparation.evidenceParent=destination; $("assessmentEvidence").value=clean(destination);
+      }
       forgetDraft();
       const draft = await call("save_basic_portable_check", { source: paths.source, kind: portableSource ? "folder" : "exe",
         manifestSha256: observed.manifestSha256, entry, mode: value("portableMode"), destination });
       paths.project = draft.project; paths.settings = draft.settings;
-      preparation.evidenceParent = destination; $("assessmentEvidence").value = clean(destination);
       await previewCurrent();
       if (previewReady) text("assessmentPreviewStatus", "Saved the reusable check at " + clean(draft.project) + ". Preview ready; nothing has run.");
     }));
@@ -602,7 +613,7 @@
       ["baseline", "chooseComparisonBaseline", "comparisonBaselineWorkspace", "comparisonBaselineRunId", "useAssessmentAsBaseline"],
       ["candidate", "chooseComparisonCandidate", "comparisonCandidateWorkspace", "comparisonCandidateRunId", "useAssessmentAsCandidate"],
     ];
-    let busy = false;
+    let busy = false, sessionOperator;
     const reusableRun = () => {
       const result = state.current?.result;
       if (busy || !invoke || state.busy || state.stateReadError || !result?.workspace || !result.runId) return null;
@@ -633,6 +644,7 @@
         $(useButton).disabled = !reusable || (!!mode && mode !== (role === "baseline" ? "ordinary" : "classicAppContainer"));
       }
       $("compareAssessments").disabled = busy || !invoke || !ready();
+      sessionOperator?.update();
     };
     const reset = () => {
       show("assessmentComparisonResult", false);
@@ -700,7 +712,7 @@
         $("assessment-comparison-title").focus();
       });
     }
-    $("repeatPortableOperatorIdentity").addEventListener("input", updateControls);
+    $("repeatPortableOperatorIdentity").addEventListener("input",()=>{sessionOperator?.edited("operator");updateControls();});
     $("portableOperatorPackageId").addEventListener("input", () => {
       text("portableOperatorPackageStatus", "");
       updateControls();
@@ -771,6 +783,7 @@
       show("assessmentComparisonResult", true);
       text("assessmentComparisonStatus", comparison.comparable === true ? (comparison.comparisonKind === "portableOperator" ? comparison.measuredFileCheck ? "Comparable for the same reviewed saved-file check. Other task details are not independently measured." : "Comparable for the same reviewed portable task. Manual task completion is not independently measured." : "Comparable for the recorded workflow and root-token observations.") : "Inconclusive. Review the comparison gaps below.");
     }));
+    sessionOperator=assessmentSession.registerOperator($("repeatPortableOperatorIdentity"),updateControls,()=>!busy);
     if (!invoke) text("assessmentComparisonStatus", "Open the desktop application to compare retained runs.");
     updateControls();
     return updateControls;
@@ -809,7 +822,7 @@
     const exeCaptureEntry=$("exeCaptureEntry");
     const installedFields=["exeInstalledTask","exeInstalledArgs","exeInstalledWait","exeInstalledSeconds","exeInstalledOperator"];
     const installedButton=$("prepareInstalledExeOperator");
-    let installedEligible=false, replacementAgent=null;
+    let installedEligible=false, replacementAgent=null, msiOperatorSession, installedOperatorSession;
     const installedArguments=()=>{
       try{
         const args=JSON.parse($("exeInstalledArgs").value||"[]");
@@ -893,6 +906,7 @@
       installedButton.disabled=!!locked||!installedEligible||!captureSource||!exeCaptureEntry.value||!replacementReady||
         !task||task.length>512||/[\x00-\x1f\x7f-\x9f]/u.test(task)||!value("exeInstalledOperator")||
         !Number.isSafeInteger(wait)||wait<1||wait>60||!Number.isSafeInteger(installedSeconds)||installedSeconds<30||installedSeconds>600||installedArguments()===null;
+      msiOperatorSession?.update(); installedOperatorSession?.update();
     }
     function reset() {
       show("msiDiscoveryResult", false);
@@ -965,7 +979,7 @@
       field.addEventListener("input", () => { clearExport(); controls(); });
     }
     for (const field of [entry, testMode, testMinutes, testTask, testOperator, captureRoot]) {
-      field.addEventListener("input", () => { text("msiTestStatus", ""); controls(); });
+      field.addEventListener("input", () => { if(field===testOperator)msiOperatorSession?.edited("operator");text("msiTestStatus", ""); controls(); });
     }
     testButton.addEventListener("click", () => withControls(testButton, async () => {
       if (testMode.value === "capture") {
@@ -1091,7 +1105,6 @@
           return option;
         }));
         if (count > 1) entry.selectedIndex = -1;
-        if (!testOperator.value.trim()) testOperator.value = value("newMsiOperator") || value("replayHandoffOperator") || value("assessmentOperator");
         show("msiExportPanel", true);
       }
       show("msiDiscoveryResult", true);
@@ -1157,7 +1170,6 @@
         installedEligible=true;
         text("exeInstalledScopeHint","Reinstall the exact reviewed current-user MSI in a fresh offline Sandbox, then use the measured installed executable as the same ordinary user and logon. AIW does not elevate its MSI client or independently verify installer service/custom-action behavior. Separate Review, approval and Start. No new portable export or isolation test.");
         show("exeInstalledOperatorPanel",true);
-        if(!value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
       }
       if(intelCapture){
         captureCandidateArchitectures=new Map(x86.candidates.map(candidate=>[candidate.relativePath,candidate.architecture]));
@@ -1264,7 +1276,7 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
-      installedEligible=!mixedPe; text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible); if(installedEligible && !value("exeInstalledOperator")) $("exeInstalledOperator").value=value("newMsiOperator")||value("assessmentOperator");
+      installedEligible=!mixedPe; text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible);
       text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
         (mixedPe?observed.candidates.filter(candidate=>candidate.architecture==="x86").length+" measured x86, "+observed.candidates.filter(candidate=>candidate.architecture==="x64").length+" measured x64 executable candidate(s)":observed.candidates.length+" measured x64 executable candidate(s)")+". Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
@@ -1330,7 +1342,7 @@
       if(selected && selected!==replacementAgent){replacementAgent=selected;$("exeInstalledNewAgent").value=clean(selected);$("exeInstalledNewAgentPin").value="";}
     }));
     $("clearExeInstalledNewAgent").addEventListener("click",()=>{if($("clearExeInstalledNewAgent").disabled)return;replacementAgent=null;$("exeInstalledNewAgent").value="";$("exeInstalledNewAgentPin").value="";controls();});
-    $("exeInstalledNewAgentPin").addEventListener("input",controls);    for(const id of installedFields)$(id).addEventListener("input",controls);
+    $("exeInstalledNewAgentPin").addEventListener("input",controls);    for(const id of installedFields)$(id).addEventListener("input",()=>{if(id==="exeInstalledOperator")installedOperatorSession?.edited("operator");controls();});
     installedButton.addEventListener("click",()=>withControls(installedButton,async()=>{
       if(!installedEligible||!captureSource||!exeCaptureEntry.value)return;
       text("exeInstalledStatus","Preparing a fresh installed application test for review. Nothing has started.");
@@ -1392,6 +1404,9 @@
       text(status, "Retained session verified.");
     });
     if (!invoke) text(status, "Open the desktop application to verify retained MSI reports.");
+    controls();
+    msiOperatorSession=assessmentSession.registerOperator(testOperator,controls,()=>!busy);
+    installedOperatorSession=assessmentSession.registerOperator($("exeInstalledOperator"),controls,()=>!busy);
     controls();
     return controls;
   }
