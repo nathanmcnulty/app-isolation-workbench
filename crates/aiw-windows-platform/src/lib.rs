@@ -250,6 +250,8 @@ mod guest_exe_install_capture;
 #[cfg(windows)]
 mod guest_installed_operator;
 #[cfg(windows)]
+mod guest_installer_discovery;
+#[cfg(windows)]
 mod guest_msi_capture;
 #[cfg(windows)]
 pub use guest_exe_install_capture::execute_exe_install_capture;

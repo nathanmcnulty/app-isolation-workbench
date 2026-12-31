@@ -230,7 +230,7 @@ pub fn verify_exe_install_capture_completion(
         output_root.as_ref(),
         expectation,
         true,
-        capture.is_installed_operator(),
+        capture.is_installed_operator() || capture.scope.is_location_discovery(),
     )
 }
 
@@ -238,7 +238,7 @@ fn verify_installed_capture_completion(
     output_root: &Path,
     expectation: &WindowsSandboxCompletionExpectation,
     allow_failure: bool,
-    installed_operator: bool,
+    archive_forbidden: bool,
 ) -> Result<WindowsSandboxCompletionVerification, WindowsSandboxCompletionError> {
     let policy_error = || {
         if allow_failure {
@@ -272,7 +272,7 @@ fn verify_installed_capture_completion(
     if expectation.receipt_path != "completion.json"
         || expectation.evidence_log_path != "evidence.jsonl"
         || (!allow_failure && !success_roster)
-        || (installed_operator && success_roster)
+        || (archive_forbidden && success_roster)
         || expectation.artifacts.len() != count
         || !roster[..count].iter().all(|(path, role, media, maximum)| {
             expectation.artifacts.iter().any(|artifact| {
@@ -291,7 +291,7 @@ fn verify_installed_capture_completion(
         .iter()
         .find(|artifact| artifact.path == crate::INSTALLED_CAPTURE_ARCHIVE_LEAF);
     let result = verify_completion_receipt_inner(output_root, expectation, archive)?;
-    if !installed_operator && result.successful != success_roster {
+    if !archive_forbidden && result.successful != success_roster {
         return Err(policy_error());
     }
     Ok(result)
@@ -1015,6 +1015,14 @@ mod tests {
         let (root, mut expectation, mut receipt) = fixture();
         let capture = crate::exe_install_capture::tests::fixture_capture();
         let installed_operator = crate::exe_install_capture::tests::fixture_installed_operator();
+        let location_discovery =
+            crate::exe_install_capture::compile_exe_install_location_discovery(
+                &crate::exe_install_capture::tests::fixture_project(),
+                "capture",
+                1024,
+                300,
+            )
+            .unwrap();
         expectation.artifacts[0].maximum_bytes = crate::MAX_INSTALLED_CAPTURE_EVIDENCE_BYTES;
         let result = b"{\"synthetic\":true}";
         fs::write(root.0.join("scenario-result.json"), result).unwrap();
@@ -1055,6 +1063,11 @@ mod tests {
                 .unwrap()
                 .successful
         );
+        assert!(
+            verify_exe_install_capture_completion(&root.0, &expectation, &location_discovery)
+                .unwrap()
+                .successful
+        );
         let archive = b"opaque synthetic archive bytes";
         fs::write(root.0.join(crate::INSTALLED_CAPTURE_ARCHIVE_LEAF), archive).unwrap();
         expectation.artifacts.push(CompletionArtifactExpectation {
@@ -1083,6 +1096,10 @@ mod tests {
         );
         assert!(
             verify_exe_install_capture_completion(&root.0, &expectation, &installed_operator)
+                .is_err()
+        );
+        assert!(
+            verify_exe_install_capture_completion(&root.0, &expectation, &location_discovery)
                 .is_err()
         );
         assert!(verify_completion_receipt(&root.0, &expectation).is_err());

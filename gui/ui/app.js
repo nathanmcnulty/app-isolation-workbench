@@ -568,6 +568,7 @@
       ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
     const extra = ["exeInstallerScope","exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout","msiCurrentUserTask","msiCurrentUserRoot","msiMachineX86Root"];
     const scope = () => value("exeInstallerScope") || "machineProgramFiles";
+    const discoverExe=()=>exeMode()&&scope()==="machineProgramFilesDiscovery";
     const msiUserX86Capture = () => !exeMode() && value("newMsiScope")==="currentUserX86Capture";
     const msiUserCapture = () => msiUserX86Capture() || (!exeMode() && value("newMsiScope")==="currentUser" && value("msiCurrentUserTask")==="capture");
     const msiMachineX86Capture = () => !exeMode() && value("newMsiScope")==="machineX86Capture";
@@ -580,23 +581,24 @@
       if (previousMode !== null && mode!==previousMode) { paths.source=""; $("newMsiFile").value=""; }
       previousMode=mode;
       const exe=exeMode();
-      show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);
+      show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);show("exeInstallerRootField",!discoverExe());show("exeInstallerRootHint",!discoverExe());
       show("msiCurrentUserCaptureFields",!exe && value("newMsiScope")==="currentUser");show("msiCurrentUserRootField",msiUserCapture());show("msiMachineX86RootField",msiMachineX86Capture());
       text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()), x86Root=scope()==="machineProgramFilesX86";
       text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":x86Root?"New directory relative to C:\\Program Files (x86)":"New directory relative to C:\\Program Files");
       text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
-      text("newMsiDescription",exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":msiUserX86Capture()?"Choose an x86 per-user MSI and one new folder under the fresh ordinary user's LocalAppData Programs. AIW reads the declared Intel platform from the held MSI before Review, uses the fixed native MSI client without AIW elevation or machine fallback, and measures the captured executable architectures separately. Capture only.":msiMachineX86Capture()?"Choose an x86 MSI. AIW reads its declared Intel package platform from the protected selected bytes before Review, installs using the fixed machine Windows Installer client, then captures the new Program Files (x86) folder. It does not launch an installed app.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
-      text("prepareNewMsi",exe||msiUserCapture()||msiMachineX86Capture()?"Prepare installer capture for review":"Prepare install assessment for review");
+      text("newMsiDescription",discoverExe()?"Choose an unknown machine EXE installer. AIW measures its x86 or x64 architecture and compares bounded directory metadata in both Program Files roots before and after one offline Sandbox installation. No guessed root, capture archive, or installed-app test.":exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":msiUserX86Capture()?"Choose an x86 per-user MSI and one new folder under the fresh ordinary user's LocalAppData Programs. AIW reads the declared Intel platform from the held MSI before Review, uses the fixed native MSI client without AIW elevation or machine fallback, and measures the captured executable architectures separately. Capture only.":msiMachineX86Capture()?"Choose an x86 MSI. AIW reads its declared Intel package platform from the protected selected bytes before Review, installs using the fixed machine Windows Installer client, then captures the new Program Files (x86) folder. It does not launch an installed app.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      text("prepareNewMsi",discoverExe()?"Prepare location discovery for review":exe||msiUserCapture()||msiMachineX86Capture()?"Prepare installer capture for review":"Prepare install assessment for review");
       const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const [button] of fields) $(button).disabled = !!busy;
       for (const id of ["newMsiScope","newMsiPin","newMsiOperator",...extra]) $(id).disabled = !!busy;
+      if(discoverExe())$("exeInstallerRoot").disabled=true;
       const seconds=Number(value("exeInstallerTimeout"));
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
         (msiUserCapture() && !value("msiCurrentUserRoot")) || (msiMachineX86Capture() && !value("msiMachineX86Root")) ||
-        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()) || !value("exeInstallerRoot") || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
+        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe","machineProgramFilesDiscovery"].includes(scope()) || (!discoverExe()&&!value("exeInstallerRoot")) || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
       sessionFields?.update();
     }
     for (const [button, field, kind, key] of fields) {
@@ -624,7 +626,7 @@
       text("newMsiStatus", "Preparing protected installer inputs for review.");
       const common={...paths,guestAgentSha256:value("newMsiPin").toLowerCase(),operator:value("newMsiOperator")};
       if(exeMode()){
-        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope()}},"newMsiStatus");
+        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:discoverExe()?"":$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope()}},"newMsiStatus");
       }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope"), ...(msiMachineX86Capture()?{captureRootRelativePath:value("msiMachineX86Root")}:msiUserCapture()?{captureRootRelativePath:value("msiCurrentUserRoot")}: {}) }, "newMsiStatus");
     });
     sessionFields=assessmentSession.register(
@@ -823,7 +825,7 @@
 
   function completedMsiResult(snapshot, locatorKey = "msiDiscovery") {
     const result = snapshot?.result, locator = result?.[locatorKey];
-    const eligible=locatorKey==="exeInstalledOperator"?["completed","failed","cancelled"].includes(snapshot?.phase):snapshot?.phase==="completed" && result?.outcome==="verified";
+    const eligible=["exeInstalledOperator","exeInstallCapture"].includes(locatorKey)?["completed","failed","cancelled"].includes(snapshot?.phase):snapshot?.phase==="completed" && result?.outcome==="verified";
     return eligible && snapshot.workflowId &&
       result?.workspace && result.runId && locator?.project &&
       [locator.guestAgentSha256, locator.receiptSha256, locator.evidenceRootHash].every(v => typeof v === "string" && /^[a-f0-9]{64}$/i.test(v)) ? result : null;
@@ -855,6 +857,9 @@
     const installedFields=["exeInstalledTask","exeInstalledArgs","exeInstalledWait","exeInstalledSeconds","exeInstalledOperator"];
     const installedButton=$("prepareInstalledExeOperator");
     let installedEligible=false, replacementAgent=null, msiOperatorSession, installedOperatorSession;
+    let discoverySource=null, discoveryChoices=new Map();
+    const discoveryChoice=$("exeLocationChoice"), discoveryButton=$("prepareDiscoveredExeCapture");
+    const discoveryPathKnown=path=>typeof path==="string"&&path.length>0&&path.length<=240&&path.split("\\").length<=8&&path.split("\\").every(part=>part&&part!=="."&&part!==".."&&!/[<>:"/|?*\x00-\x1f\x7f]/.test(part)&&!/[. ]$/.test(part));
     const installedArguments=()=>{
       try{
         const args=JSON.parse($("exeInstalledArgs").value||"[]");
@@ -930,6 +935,11 @@
       captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim() || (["exe","msiUser","msiMachineX86","msiUserX86"].includes(captureKind) && !exeCaptureEntry.value);
       captureAssess.disabled = !!locked || !captureExported;
       for(const id of installedFields)$(id).disabled=!!locked||!installedEligible;
+      const discoveryEligible=!!discoverySource&&discoveryChoices.size>0;
+      show("exeResultOperatorField",installedEligible||discoveryEligible);
+      $("exeInstalledOperator").disabled=!!locked||(!installedEligible&&!discoveryEligible);
+      discoveryChoice.disabled=!!locked||!discoveryEligible;
+      discoveryButton.disabled=!!locked||!discoveryEligible||!discoveryChoices.has(discoveryChoice.value)||!value("exeInstalledOperator");
       $("chooseExeInstalledNewAgent").disabled=!!locked||!installedEligible;
       $("clearExeInstalledNewAgent").disabled=!!locked||!installedEligible||!replacementAgent;
       $("exeInstalledNewAgentPin").disabled=!!locked||!installedEligible||!replacementAgent;
@@ -941,6 +951,9 @@
       msiOperatorSession?.update(); installedOperatorSession?.update();
     }
     function reset() {
+      show("exeLocationDiscoveryPanel",false);
+      discoverySource=null;discoveryChoices.clear();discoveryChoice.replaceChildren();discoveryChoice.value="";
+      $("exeLocationDiscoveryRows").replaceChildren();text("exeLocationDiscoveryStatus","");
       show("msiDiscoveryResult", false);
       show("msiCaptureResult", false); show("msiCaptureExportPanel", false); installedEligible=false; replacementAgent=null; $("exeInstalledNewAgent").value=""; $("exeInstalledNewAgentPin").value=""; show("exeInstalledOperatorPanel",false); $("exeInstalledTask").value="Use the installed app and close it normally."; $("exeInstalledArgs").value="[]"; $("exeInstalledWait").value="30"; $("exeInstalledSeconds").value="120"; text("exeInstalledStatus",""); text("msiCaptureTitle","Installed-file capture"); captureSource = captureParent = captureKind = null; captureCandidateArchitectures.clear(); show("exeCaptureEntryField",false); exeCaptureEntry.value=""; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
       captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
@@ -1228,6 +1241,41 @@
     });
     const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE installer result.",result=>{
       const observed=result.observation,payload=observed?.capturedPayload;
+      if(result.requestedScope==="machineProgramFilesDiscovery"){
+        const discovery=observed?.locationDiscovery, roots=discovery?.roots??[];
+        const architecture=result.requestedInstallerArchitecture, pair=observed?.process?.wow64Architecture;
+        const archMatches=architecture==="x86"?pair?.processMachine===332&&pair.nativeMachine===34404:architecture==="x64"&&pair==null;
+        const process=observed?.process, session=process?.processSessionId;
+        const receiptReady=result.evidenceStatus==="receiptBound"&&result.recordedCleanupVerified===true&&result.recordedOutcome==="insufficientEvidence"&&observed?.scope==="machineProgramFilesDiscovery"&&!payload&&!result.requestedOperator&&observed?.sourceStaged===true&&observed?.error==null&&observed?.exitCode===0&&observed?.jobEmpty===true&&process?.token?.isElevated===true&&process?.token?.isAppContainer===false&&Number.isSafeInteger(session)&&session>0&&process?.tokenSessionId===session&&process?.agentSessionId===session&&archMatches&&Array.isArray(roots)&&roots.length===2&&new Set(roots.map(r=>r.anchor)).size===2&&roots.every(r=>["programFiles","programFilesX86"].includes(r.anchor)&&Array.isArray(r.locations))&&[result.receiptSha256,result.evidenceRootHash].every(v=>/^[a-f0-9]{64}$/.test(v));
+        const complete=receiptReady&&discovery?.locationsComplete===true&&roots.every(r=>r.preScanComplete===true&&r.postScanComplete===true);
+        text("msiCaptureTitle","Installer location discovery");
+        text("msiCaptureSummary",(complete?"Receipt-bound location scan completed.":receiptReady?"Receipt-bound location discovery is partial; some roots or candidates were unmeasured.":"Location discovery incomplete or unverified.")+" Installer architecture: "+(architecture??"not recorded")+". Historical cleanup: "+(result.recordedCleanupVerified===true?"verified":"unverified")+". "+(observed?.error??"")+" No archive/export or installed-app test.");
+        const rows=[], choices=[], seen=new Set();let ambiguous=false;
+        const row=message=>{const p=document.createElement("p");p.textContent=clean(message);rows.push(p);};
+        for(const root of Array.isArray(roots)?roots:[]){
+          const anchor=root.anchor==="programFiles"?"Program Files":root.anchor==="programFilesX86"?"Program Files (x86)":"Unknown root";
+          row(anchor+": before "+(root.preScanComplete===true?"complete":"incomplete")+", after "+(root.postScanComplete===true?"complete":"incomplete")+(root.diagnostic?" — "+root.diagnostic:""));
+          for(const location of Array.isArray(root.locations)?root.locations:[]){
+            const candidates=Array.isArray(location.candidates)?location.candidates:[];
+            const key=anchor+"\\"+location.rootRelativePath;
+            const duplicate=seen.has(key.toLowerCase());seen.add(key.toLowerCase());ambiguous ||= duplicate;
+            const architectureIsCompatible=root.anchor==="programFilesX86"||architecture==="x64"&&candidates.some(c=>c.architecture==="x64");
+            const candidateValid=candidates.length>0&&candidates.every(c=>typeof c.relativePath==="string"&&c.relativePath&&["x86","x64"].includes(c.architecture)&&/^[a-f0-9]{64}$/.test(c.sha256)&&Number.isSafeInteger(c.sizeBytes)&&c.sizeBytes>0);
+            row(key+": "+(location.absenceConfirmed===true?"initial absence verified; ":"initial absence unverified; ")+(location.candidateScanComplete===true?"candidate scan complete":"candidate scan incomplete")+(location.diagnostic?" — "+location.diagnostic:"")+(candidates.length?" | "+candidates.map(c=>c.relativePath+" ("+c.architecture+")").join(", "):" | No measured executable candidates")+(architectureIsCompatible?"":" | Current capture scope does not support this measured architecture combination."));
+            if(receiptReady&&!duplicate&&architectureIsCompatible&&discoveryPathKnown(location.rootRelativePath)&&location.absenceConfirmed===true&&location.candidateScanComplete===true&&candidateValid){
+              choices.push({label:key,anchor:root.anchor,rootRelativePath:location.rootRelativePath});
+            }
+          }
+        }
+        if(ambiguous)row("Ambiguous duplicate locations; prepare a new discovery before capture.");
+        $("exeLocationDiscoveryRows").replaceChildren(...rows);
+        const placeholder=document.createElement("option");placeholder.value="";placeholder.textContent="Select a new directory";
+        discoveryChoice.replaceChildren(placeholder,...(ambiguous?[]:choices.map((choice,index)=>{const id=String(index+1),option=document.createElement("option");option.value=id;option.textContent=clean(choice.label);discoveryChoices.set(id,choice);return option;})));
+        discoveryChoice.value="";
+        if(receiptReady&&!ambiguous&&discoveryChoices.size)discoverySource={workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,guestAgentSha256:hash.value.trim(),receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
+        text("exeLocationDiscoveryStatus",discoverySource?"Select one location with independently verified absence and complete candidate scan. The exact retained installer, arguments and agent are reused for a separate fresh capture Review; nothing has started.":"No eligible complete measured location is available for follow-up capture.");
+        show("exeLocationDiscoveryPanel",true);show("msiCaptureResult",true);text(status,"Retained installer location discovery read.");return;
+      }
       if(result.requestedOperator){
         const requested=result.requestedOperator, app=observed?.operator, token=app?.process?.token;
         const requestedScope=result.requestedScope??"machineProgramFiles";
@@ -1382,6 +1430,13 @@
         arguments:installedArguments(),windowWaitSeconds:Number(value("exeInstalledWait")),operatorSessionSeconds:Number(value("exeInstalledSeconds")),operator:value("exeInstalledOperator"),...(replacementAgent?{currentGuestAgent:replacementAgent,currentGuestAgentSha256:value("exeInstalledNewAgentPin").toLowerCase()}: {})}},"exeInstalledStatus");
     }));
     exeCaptureEntry.addEventListener("input",()=>{clearCaptureExport();controls();});
+    discoveryChoice.addEventListener("change",controls);
+    discoveryButton.addEventListener("click",()=>withControls(discoveryButton,async()=>{
+      const selection=discoveryChoices.get(discoveryChoice.value);
+      if(!discoverySource||!selection||!value("exeInstalledOperator"))return;
+      text("exeLocationDiscoveryStatus","Rechecking the retained discovery and preparing a fresh capture for review. Nothing has started.");
+      await action("prepare_discovered_exe_capture",{inputs:{...discoverySource,anchor:selection.anchor,rootRelativePath:selection.rootRelativePath,operator:value("exeInstalledOperator")}},"exeLocationDiscoveryStatus");
+    }));
     $("chooseMsiCaptureParent").addEventListener("click",() => withControls($("chooseMsiCaptureParent"),async()=>{
       const selected=await call("choose_input",{kind:"package-output"});
       if (selected) { captureParent=selected; $("msiCaptureParent").value=clean(selected); clearCaptureExport(); }
@@ -1711,8 +1766,17 @@
         "Installer and application observations are distinct. Owned-job completion and temporary ordinary-user account/profile/environment cleanup are required; activity outside the observed jobs remains unmeasured.",
         recipe.downloadMetadataArchived===true?"Original allowlisted download metadata remains archived on this computer, not mapped into the guest.":"Only the separately staged exact ordinary installer bytes are mapped into the guest."
       ].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. This is an installed-context ordinary application test, not installer conversion, portable packaging, functionality verification or an isolation verdict."};
-    }    if(recipe?.schemaVersion==="aiw.dev/exe-install-capture-review/v0alpha1"){
-      const {capture,maxEntries,maxBytes}=recipe;
+    }
+    if(recipe?.schemaVersion==="aiw.dev/exe-installer-location-discovery-review/v0alpha1"){
+      const {capture,maxDepth,maxDirectories,maxMetadataEntries,phaseSeconds,maxLocations,maxCandidates}=recipe;
+      if(![maxDepth,maxDirectories,maxMetadataEntries,phaseSeconds,maxLocations,maxCandidates].every(v=>Number.isSafeInteger(v)&&v>0)||!approval.trustDeltas.length||capture?.scope!=="machineProgramFilesDiscovery"||capture.rootRelativePath!==""||!["x86","x64"].includes(capture.installerArchitecture)||!Array.isArray(capture.arguments)||!capture.arguments.every(a=>typeof a==="string")||![/^[a-f0-9]{64}$/.test(capture.installerSha256),/^[a-f0-9]{64}$/.test(recipe.guestAgentSha256)].every(Boolean)||!Number.isSafeInteger(capture.timeoutSeconds))return null;
+      return {execution:["Run the exact measured "+capture.installerArchitecture+" machine EXE installer once as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
+        "Installer SHA-256: "+capture.installerSha256+". Exact arguments: "+JSON.stringify(capture.arguments)+". Installer timeout: "+capture.timeoutSeconds+" seconds.",
+        "Compare bounded before/after inventories in Program Files and Program Files (x86): maximum "+maxDepth+" levels, "+maxDirectories+" directory listings and "+maxMetadataEntries+" directory entries (paired long/short names) per anchor and snapshot, "+maxLocations+" newly observed locations and "+maxCandidates+" measured candidate entries. Separate "+phaseSeconds+"-second per-anchor metadata and new-subtree PE observation budgets are checked between operations. Show incomplete scan diagnostics; require natural installer exit, signaled held root and empty owned job.",
+        "No selected root, file archive, portable export or installed application launch. Select a complete measured location after cleanup for a separate review and new capture."].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. Other locations, application compatibility, installer activity beyond the owned job, service/registry changes and dependencies remain unmeasured."};
+    }
+    if(recipe?.schemaVersion==="aiw.dev/exe-install-capture-review/v0alpha1"){
+      const {capture,maxEntries,maxBytes,sourceDiscovery}=recipe;
       if(!approval.trustDeltas.length || !capture || !Array.isArray(capture.arguments) || !capture.arguments.every(a=>typeof a==="string") ||
         !capture.rootRelativePath || !/^[a-f0-9]{64}$/.test(capture.installerSha256) || !Number.isSafeInteger(capture.timeoutSeconds) ||
         !Number.isSafeInteger(capture.installerSizeBytes)||!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxEntries))return null;
@@ -1720,8 +1784,10 @@
       if(!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope))return null;
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope), x86Root=scope==="machineProgramFilesX86", mixedPe=x86Root||scope==="currentUserLocalAppDataProgramsMixedPe";
       if(mixedPe&&!["x86","x64"].includes(capture.installerArchitecture))return null;
+      if(sourceDiscovery && (!sourceDiscovery.runId||![/^[a-f0-9]{64}$/.test(sourceDiscovery.receiptSha256),/^[a-f0-9]{64}$/.test(sourceDiscovery.evidenceRootHash),/^[a-f0-9]{64}$/.test(recipe.guestAgentSha256)].every(Boolean)||currentUser||sourceDiscovery.anchor!==(x86Root?"programFilesX86":"programFiles")||sourceDiscovery.rootRelativePath!==capture.rootRelativePath))return null;
       return {execution:[currentUser?"Run the exact measured EXE installer as a fresh ordinary user (no elevation) in an offline disposable Sandbox. Use its installer UI if needed.":"Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
         "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
+        ...(sourceDiscovery?["Fresh capture derived from verified prior discovery "+sourceDiscovery.runId+"; receipt SHA-256 "+sourceDiscovery.receiptSha256+". The same retained installer, exact arguments, timeout and enrolled agent are reused; this is a new Review and Start."]:[]),
         ...(mixedPe?["Measured installer architecture: "+capture.installerArchitecture+". "+(capture.installerArchitecture==="x86"?"Require actual I386-on-AMD64 WOW64 from the held installer root.":"Candidates are independently measured; installer architecture does not select their architecture.")]:[]),
         "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new "+(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
         ...(currentUser?["The selected root must be below the measured fresh user’s LocalAppData; no elevation fallback. Temporary user environment destruction, profile unload and account deletion must be verified."]:[]),

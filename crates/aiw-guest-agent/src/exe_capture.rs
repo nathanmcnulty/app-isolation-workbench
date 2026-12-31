@@ -122,7 +122,12 @@ fn execute_owned(request: &ExeInstallCaptureGuestRequest) -> Result<()> {
             Some(artifact)
         }
         (None, None, false) => None,
-        (None, None, true) if request.capture.is_installed_operator() => None,
+        (None, None, true)
+            if request.capture.is_installed_operator()
+                || request.capture.scope.is_location_discovery() =>
+        {
+            None
+        }
         _ => bail!("EXE capture result/archive status differs"),
     };
     let result_path = root.join("scenario-result.json");

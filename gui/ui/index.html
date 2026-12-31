@@ -43,7 +43,7 @@
         <button id="viewInstallResults" class="secondary hidden" type="button">View install results</button>
         <button id="viewCaptureResults" class="secondary hidden" type="button">View capture</button>
         <button id="viewMsiInstalledOperatorResults" class="secondary hidden" type="button">View installed MSI app test</button>
-        <button id="viewExeCaptureResults" class="secondary hidden" type="button">View EXE capture</button>
+        <button id="viewExeCaptureResults" class="secondary hidden" type="button">View EXE installer results</button>
         <button id="viewExeInstalledOperatorResults" class="secondary hidden" type="button">View installed app test</button>
         <div class="boundary-callout"><strong>Function results and isolation evidence are separate.</strong><span>Only the application functions named in the verified report were tested. Recorded cleanup is separate from broader isolation, which remains unmeasured.</span></div>
         <section id="retainedAssessmentOverview" class="hidden" aria-labelledby="retainedAssessmentTitle">
@@ -105,7 +105,7 @@
         <button id="openReviewedMsiSession" class="secondary" type="button" disabled>Open application test</button>
         <button id="openMsiCapture" class="secondary" type="button" disabled>Open MSI capture</button>
         <button id="openMsiInstalledOperator" class="secondary" type="button" disabled>Open installed MSI app test</button>
-        <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE capture or installed app test</button>
+        <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE installer results</button>
         <p id="reviewedMsiStatus" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
@@ -170,6 +170,14 @@
           <h4 id="msiCaptureTitle">Installed-file capture</h4>
           <p id="msiCaptureSummary"></p>
           <label id="exeCaptureEntryField" class="field hidden">Measured executable<select id="exeCaptureEntry"></select></label>
+          <label id="exeResultOperatorField" class="field hidden">Operator identity<input id="exeInstalledOperator" autocomplete="off"></label>
+          <div id="exeLocationDiscoveryPanel" class="hidden">
+            <p class="helper">Only newly created subtrees in the two reviewed Program Files folders were inspected. Candidate architecture is measured from the actual executable bytes; no archive was created, and AIW did not independently launch an installed app.</p>
+            <div id="exeLocationDiscoveryRows"></div>
+            <label class="field">New directory to capture<select id="exeLocationChoice"></select></label>
+            <button id="prepareDiscoveredExeCapture" class="primary" type="button" disabled>Prepare selected capture for review</button>
+            <p id="exeLocationDiscoveryStatus" role="status"></p>
+          </div>
           <details id="exeInstalledOperatorPanel" class="advanced hidden">
             <summary>Test installed app</summary>
             <p id="exeInstalledScopeHint">Reinstall the exact reviewed installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.</p>
@@ -177,7 +185,7 @@
             <label class="field">Launch arguments (JSON list, optional)<textarea id="exeInstalledArgs" rows="2" spellcheck="false">[]</textarea></label>
             <label class="field">Wait for window (seconds)<input id="exeInstalledWait" type="number" min="1" max="60" step="1" value="30"></label>
             <label class="field">Time to use app (seconds)<input id="exeInstalledSeconds" type="number" min="30" max="600" step="1" value="120"></label>
-            <label class="field">Operator identity<input id="exeInstalledOperator" autocomplete="off"></label>
+
             <details class="advanced">
               <summary>Use a newer enrolled guest agent (optional)</summary>
               <p>Keep the original capture and its guest-agent pin unchanged. If that agent does not support installed-context testing, choose your current independently enrolled agent for this fresh test only.</p>
@@ -320,8 +328,8 @@
           <p class="helper">Select one new relative folder the x86 MSI creates. AIW reads its declared package platform from the held file before Review and measures installed executable architectures separately. No installed-app test, registry/services capture, or executable replay is implied.</p>
         </div>
         <div id="exeInstallerCaptureFields" class="hidden">
-          <label class="field">Install scope<select id="exeInstallerScope"><option value="machineProgramFiles">For everyone (Program Files)</option><option value="machineProgramFilesX86">For everyone (Program Files (x86))</option><option value="currentUserLocalAppDataPrograms">For this user (LocalAppData\Programs)</option><option value="currentUserLocalAppDataProgramsMixedPe">For this user (LocalAppData\Programs, x86/x64 capture)</option></select></label>
-          <label class="field"><span id="exeInstallerRootLabel">New directory relative to C:\Program Files</span><input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+          <label class="field">Install scope<select id="exeInstallerScope"><option value="machineProgramFiles">For everyone (Program Files)</option><option value="machineProgramFilesX86">For everyone (Program Files (x86))</option><option value="machineProgramFilesDiscovery">Discover installed files (machine, both Program Files folders)</option><option value="currentUserLocalAppDataPrograms">For this user (LocalAppData\Programs)</option><option value="currentUserLocalAppDataProgramsMixedPe">For this user (LocalAppData\Programs, x86/x64 capture)</option></select></label>
+          <label id="exeInstallerRootField" class="field"><span id="exeInstallerRootLabel">New directory relative to C:\Program Files</span><input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
           <p class="helper" id="exeInstallerRootHint">Enter only the new relative folder, such as Vendor\Application, not an absolute path.</p>
           <label class="field">Installer arguments (JSON list)<textarea id="exeInstallerArguments" rows="2" spellcheck="false">[]</textarea></label>
           <p class="helper">Enter exact arguments only if you know the installer requires them. [] runs with no arguments; AIW does not guess silent switches.</p>

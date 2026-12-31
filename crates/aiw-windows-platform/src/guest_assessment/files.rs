@@ -402,6 +402,9 @@ impl Directories {
         crate::workspace::create_measured_file_relative(self.last()?, leaf)
             .map_err(|error| error.to_string())
     }
+    pub(crate) fn duplicate_leaf(&self) -> Result<File> {
+        self.last()?.try_clone().map_err(|error| error.to_string())
+    }
     fn last(&self) -> Result<&File> {
         self.0.last().ok_or("directory chain empty".into())
     }

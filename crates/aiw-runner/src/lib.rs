@@ -132,8 +132,9 @@ mod installed_payload;
 pub use exe_install_capture_report::WsbExeInstallCaptureReport;
 #[cfg(windows)]
 pub use exe_install_capture_report::{
-    WsbInstalledExeOperatorPrepareInput, export_verified_exe_captured_payload,
-    installed_exe_operator_project, installed_exe_operator_project_with_scope,
+    WsbDiscoveredExeLocationPrepareInput, WsbInstalledExeOperatorPrepareInput,
+    export_verified_exe_captured_payload, installed_exe_operator_project,
+    installed_exe_operator_project_with_scope, prepare_verified_exe_discovered_location_capture,
     prepare_verified_installed_exe_operator, report_windows_sandbox_exe_install_capture,
 };
 pub use installed_payload::WsbInstalledPayloadSource;
@@ -632,6 +633,42 @@ pub fn observe_wsb_session_status(layout: &RunLayout) -> Result<WsbSessionStatus
 // Killing the CLI does not cancel an asynchronous start in the Sandbox service.
 // An empty list is conclusive only after start acknowledgement or an observed
 // exact-session stop. Otherwise a session can appear minutes after timeout.
+fn installer_location_discovery_summary(
+    passed: bool,
+    discovery: Option<&aiw_provider_wsb::exe_install_capture::InstallerLocationDiscovery>,
+) -> &'static str {
+    let Some(discovery) = discovery.filter(|_| passed) else {
+        return "Installer location discovery ended with failed or incomplete installer observations; exact receipt-bound details are retained. No payload was captured or exported.";
+    };
+    let found = discovery
+        .roots
+        .iter()
+        .flat_map(|root| &root.locations)
+        .any(|location| location.absence_confirmed);
+    let partial = !discovery.locations_complete
+        || discovery.roots.iter().any(|root| {
+            !root.pre_scan_complete
+                || !root.post_scan_complete
+                || root.locations.iter().any(|location| {
+                    !location.absence_confirmed || !location.candidate_scan_complete
+                })
+        });
+    match (found, partial) {
+        (true, true) => {
+            "Reviewed installer exited normally and its owned job was empty. Discovery reported independently confirmed new installation locations, with partial search or candidate observations. No payload was captured or exported; application compatibility and isolation were not tested."
+        }
+        (true, false) => {
+            "Reviewed installer exited normally and its owned job was empty. Discovery reported independently confirmed new installation locations within the bounded search. No payload was captured or exported; application compatibility and isolation were not tested."
+        }
+        (false, true) => {
+            "Reviewed installer exited normally and its owned job was empty. No independently confirmed new location was reported in the partial search. No payload was captured or exported; application compatibility and isolation were not tested."
+        }
+        (false, false) => {
+            "Reviewed installer exited normally and its owned job was empty. No independently confirmed new location was found within the bounded search. No payload was captured or exported; application compatibility and isolation were not tested."
+        }
+    }
+}
+
 fn start_settled(transaction: &session::SessionTransaction) -> bool {
     (channel_start_not_attempted(transaction)
         && transaction.current_state() == SessionTransactionState::CleanupVerified)
@@ -1394,7 +1431,9 @@ fn execute_wsb_golden_probe_with_channel(
         Some(verification.evidence_root_hash.clone()),
         true,
         if let Some(observation)=&exe_install_capture_observation {
-            if observation.passed() && observation.scope.is_current_user() {
+            if observation.scope.is_location_discovery() {
+                installer_location_discovery_summary(observation.passed(), observation.location_discovery.as_ref())
+            } else if observation.passed() && observation.scope.is_current_user() {
                 "Offline current-user EXE installer observed the reviewed ordinary user and natural root exit, empty owned job, fresh selected LocalAppData Programs subtree and verified account/profile cleanup; captured application compatibility and isolation were not tested."
             } else if observation.passed() {
                 "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
@@ -3564,6 +3603,7 @@ fn ensure_approval(
             installed_operator,
             machine_x86,
             current_user_mixed_pe,
+            location_discovery,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3578,6 +3618,7 @@ fn ensure_approval(
             || *installed_operator != capture.compiled.is_installed_operator()
             || *machine_x86 != capture.compiled.scope.is_machine_x86()
             || *current_user_mixed_pe != capture.compiled.scope.is_current_user_mixed_pe()
+            || *location_discovery != capture.compiled.scope.is_location_discovery()
             || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
@@ -3593,6 +3634,7 @@ fn ensure_approval(
                             *installed_operator,
                             *machine_x86,
                             *current_user_mixed_pe,
+                            *location_discovery,
                         )
                 })
                 .count()
@@ -4363,6 +4405,69 @@ fn journal_error(error: aiw_orchestrator::AiwError) -> RunnerError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovery_result_summary_never_claims_a_capture_or_complete_partial_search() {
+        use aiw_provider_wsb::exe_install_capture::{
+            DiscoveredInstallLocation, InstalledLocationAnchor, InstalledLocationRootObservation,
+            InstallerLocationDiscovery,
+        };
+        let mut discovery = InstallerLocationDiscovery {
+            roots: vec![
+                InstalledLocationRootObservation {
+                    anchor: InstalledLocationAnchor::ProgramFiles,
+                    pre_scan_complete: true,
+                    post_scan_complete: true,
+                    locations: Vec::new(),
+                    diagnostic: None,
+                },
+                InstalledLocationRootObservation {
+                    anchor: InstalledLocationAnchor::ProgramFilesX86,
+                    pre_scan_complete: true,
+                    post_scan_complete: true,
+                    locations: Vec::new(),
+                    diagnostic: None,
+                },
+            ],
+            locations_complete: true,
+        };
+        let complete_empty = super::installer_location_discovery_summary(true, Some(&discovery));
+        assert!(complete_empty.contains(
+            "No independently confirmed new location was found within the bounded search."
+        ));
+        assert!(complete_empty.contains("No payload was captured or exported"));
+        discovery.roots[1]
+            .locations
+            .push(DiscoveredInstallLocation {
+                root_relative_path: "Vendor".into(),
+                absence_confirmed: true,
+                candidate_scan_complete: true,
+                candidates: Vec::new(),
+                diagnostic: None,
+            });
+        let complete = super::installer_location_discovery_summary(true, Some(&discovery));
+        assert!(complete.contains(
+            "independently confirmed new installation locations within the bounded search"
+        ));
+        discovery.roots[1].locations[0].candidate_scan_complete = false;
+        discovery.roots[1].locations[0].diagnostic = Some("candidate budget".into());
+        let partial = super::installer_location_discovery_summary(true, Some(&discovery));
+        assert!(partial.contains("partial search or candidate observations"));
+        discovery.roots[1].locations.clear();
+        discovery.locations_complete = false;
+        discovery.roots[0].pre_scan_complete = false;
+        discovery.roots[0].diagnostic = Some("unavailable branch".into());
+        let partial_empty = super::installer_location_discovery_summary(true, Some(&discovery));
+        assert!(partial_empty.contains(
+            "No independently confirmed new location was reported in the partial search."
+        ));
+        let failed = super::installer_location_discovery_summary(false, Some(&discovery));
+        assert!(failed.contains("failed or incomplete installer observations"));
+        for summary in [complete_empty, complete, partial, partial_empty, failed] {
+            assert!(summary.contains("No payload was captured or exported"));
+            assert!(!summary.contains("fresh selected installed subtree"));
+            assert!(!summary.contains("captured application compatibility"));
+        }
+    }
     #[cfg(windows)]
     mod interactive_transfer;
     use super::*;

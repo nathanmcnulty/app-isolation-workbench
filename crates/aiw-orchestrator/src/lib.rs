@@ -56,6 +56,11 @@ pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V3: &str =
     "aiw.dev/run-plan/application-assessment/v3";
 pub const HISTORICAL_APPLICATION_ASSESSMENT_PLAN_V2: &str =
     "aiw.dev/run-plan/application-assessment/v2";
+pub const EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA: &str =
+    "aiw.dev/run-plan/exe-install-capture/v6";
+pub const WSB_EXE_INSTALL_LOCATION_DISCOVERY_IMPORT_SCHEMA: &str =
+    "aiw.dev/wsb-planning-import/exe-install-capture/v6";
+pub const EXE_INSTALL_LOCATION_DISCOVERY_TRUST_DELTA: &str = "runs the exact measured x86 or x64 reviewed EXE installer and explicit arguments elevated in a fresh offline disposable Windows Sandbox, maps only separately staged ordinary bytes and archives download metadata on the host; measures held installer identity and I386-on-AMD64 for an x86 root, natural exit and empty owned job; compares bounded directory observations under both fixed Program Files roots to discover newly observed absent-before subtree paths and measured executable metadata, with partial observations explicit; no archive, export, separate app launch, host install, reboot, automatic follow-up capture or compatibility/isolation claim; behavior outside the owned job is unmeasured";
 pub const MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA: &str =
     "aiw.dev/run-plan/exe-install-capture/v5";
 pub const WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA: &str =
@@ -85,8 +90,11 @@ pub fn exe_install_capture_operation_trust_delta(
     installed_operator: bool,
     machine_x86: bool,
     current_user_mixed_pe: bool,
+    location_discovery: bool,
 ) -> &'static str {
-    if current_user_mixed_pe {
+    if location_discovery {
+        EXE_INSTALL_LOCATION_DISCOVERY_TRUST_DELTA
+    } else if current_user_mixed_pe {
         CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA
     } else if machine_x86 {
         MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA
@@ -212,6 +220,8 @@ pub enum PlannedAction {
         machine_x86: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         current_user_mixed_pe: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        location_discovery: bool,
         provider_protocol: aiw_probe::WindowsSandboxCliProtocol,
         sandbox_plan_sha256: String,
         provider_sha256: String,
@@ -494,6 +504,16 @@ impl RunPlan {
                 matches!(
                     action,
                     PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                        location_discovery: true,
+                        ..
+                    }
+                )
+            }) {
+                EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA.into()
+            } else if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
                         machine_x86: true,
                         ..
                     } | PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
@@ -712,6 +732,7 @@ impl RunPlan {
                 | Some(CURRENT_USER_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
                 | Some(INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
                 | Some(MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA)
+                | Some(EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA)
                 | Some(CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA)
                 | Some(SEVENZIP_RUN_PLAN_SCHEMA)
                 | Some(PAIRED_CONTROL_PLAN_SCHEMA)
@@ -4425,7 +4446,18 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
             }
         )
     });
-    let expected_schema = if has_mixed_pe_exe_capture {
+    let has_location_discovery = plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+                location_discovery: true,
+                ..
+            }
+        )
+    });
+    let expected_schema = if has_location_discovery {
+        EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA
+    } else if has_mixed_pe_exe_capture {
         MACHINE_X86_EXE_INSTALL_CAPTURE_RUN_PLAN_SCHEMA
     } else if has_installed_exe_operator && has_current_user_exe_capture {
         CURRENT_USER_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
@@ -4600,6 +4632,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                 installed_operator,
                 machine_x86,
                 current_user_mixed_pe,
+                location_discovery,
                 provider_protocol,
                 sandbox_plan_sha256,
                 provider_sha256,
@@ -4632,6 +4665,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                     *installed_operator,
                                     *machine_x86,
                                     *current_user_mixed_pe,
+                                    *location_discovery,
                                 )
                         })
                         .count()
@@ -4643,6 +4677,7 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                             INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                             MACHINE_X86_EXE_INSTALL_CAPTURE_TRUST_DELTA,
                             CURRENT_USER_MIXED_PE_EXE_INSTALL_CAPTURE_TRUST_DELTA,
+                            EXE_INSTALL_LOCATION_DISCOVERY_TRUST_DELTA,
                             CURRENT_USER_INSTALLED_EXE_OPERATOR_TRUST_DELTA,
                         ]
                         .contains(&v.as_str())
@@ -4651,11 +4686,17 @@ fn validate_plan_for_read(plan: &RunPlan, historical: bool) -> Result<(), AiwErr
                                 *installed_operator,
                                 *machine_x86,
                                 *current_user_mixed_pe,
+                                *location_discovery,
                             )
                     })
                     || (*machine_x86
                         && (*current_user || *installed_operator || *current_user_mixed_pe))
                     || (*current_user_mixed_pe && (!*current_user || *installed_operator))
+                    || (*location_discovery
+                        && (*current_user
+                            || *installed_operator
+                            || *machine_x86
+                            || *current_user_mixed_pe))
                 {
                     return Err(run_error(
                         "AIW_EXE_INSTALL_CAPTURE_BINDING_INVALID",
@@ -5029,6 +5070,7 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             installed_operator,
             machine_x86,
             current_user_mixed_pe,
+            location_discovery,
             sandbox_plan_sha256,
             provider_sha256,
             guest_agent_sha256,
@@ -5036,7 +5078,9 @@ fn validate_wsb_import(receipt: &WsbPlanningImportReceipt, plan: &RunPlan) -> Re
             workspace_identity_sha256,
             ..
         } => (
-            if *machine_x86 || *current_user_mixed_pe {
+            if *location_discovery {
+                WSB_EXE_INSTALL_LOCATION_DISCOVERY_IMPORT_SCHEMA
+            } else if *machine_x86 || *current_user_mixed_pe {
                 WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
             } else if *installed_operator && *current_user {
                 WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
@@ -7301,6 +7345,7 @@ mod tests {
             installed_operator: false,
             machine_x86: false,
             current_user_mixed_pe: false,
+            location_discovery: false,
             provider_protocol: aiw_probe::WindowsSandboxCliAdapter::V0_8_107_0.protocol(),
             sandbox_plan_sha256: "a".repeat(64),
             provider_sha256: "b".repeat(64),
@@ -7347,6 +7392,53 @@ mod tests {
             legacy_pin
         );
 
+        assert!(
+            machine_wire["actions"][0]
+                .get("locationDiscovery")
+                .is_none()
+        );
+        let mut discovery = action.clone();
+        let PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            location_discovery, ..
+        } = &mut discovery
+        else {
+            unreachable!()
+        };
+        *location_discovery = true;
+        let discovery_trust = vec![EXE_INSTALL_LOCATION_DISCOVERY_TRUST_DELTA.into()];
+        let discovery_plan = make(
+            RunLifecycleKind::Assessment,
+            vec![discovery.clone()],
+            discovery_trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            discovery_plan.schema,
+            EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA
+        );
+        assert_ne!(discovery_plan.hash().unwrap(), legacy_pin);
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![discovery.clone()],
+                trust.clone()
+            )
+            .is_err()
+        );
+        let PlannedAction::ExecuteWindowsSandboxExeInstallCapture { current_user, .. } =
+            &mut discovery
+        else {
+            unreachable!()
+        };
+        *current_user = true;
+        assert!(
+            make(
+                RunLifecycleKind::Assessment,
+                vec![discovery],
+                discovery_trust
+            )
+            .is_err()
+        );
         let mut user_action = action.clone();
         let PlannedAction::ExecuteWindowsSandboxExeInstallCapture { current_user, .. } =
             &mut user_action
@@ -7727,6 +7819,7 @@ mod tests {
                 installed_operator,
                 machine_x86,
                 current_user_mixed_pe,
+                location_discovery,
                 sandbox_plan_sha256,
                 provider_sha256,
                 guest_agent_sha256,
@@ -7734,7 +7827,9 @@ mod tests {
                 workspace_identity_sha256,
                 ..
             } => (
-                if *machine_x86 || *current_user_mixed_pe {
+                if *location_discovery {
+                    WSB_EXE_INSTALL_LOCATION_DISCOVERY_IMPORT_SCHEMA
+                } else if *machine_x86 || *current_user_mixed_pe {
                     WSB_MACHINE_X86_EXE_INSTALL_CAPTURE_IMPORT_SCHEMA
                 } else if *installed_operator && *current_user {
                     WSB_CURRENT_USER_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA

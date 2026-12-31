@@ -1562,7 +1562,8 @@ fn read_request_with_exe_reader(
             | aiw_provider_wsb::exe_install_capture::CURRENT_USER_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
-            | aiw_provider_wsb::exe_install_capture::MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+            | aiw_provider_wsb::exe_install_capture::MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+            | aiw_provider_wsb::exe_install_capture::EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA,
         ) => {
             bail!("EXE installer capture requires its exact fixed request path")
         }
@@ -1876,20 +1877,24 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn mixed_pe_exe_capture_v5_dispatches_only_at_fixed_request_path() {
+    fn mixed_pe_and_location_discovery_exe_dispatch_only_at_fixed_request_path() {
         use aiw_provider_wsb::exe_install_capture::{
+            COMPILED_EXE_INSTALL_LOCATION_DISCOVERY_SCHEMA,
             COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA, EXE_INSTALL_CAPTURE_REQUEST_PATH,
-            ExeInstallCaptureGuestRequest, MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+            EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA, ExeInstallCaptureGuestRequest,
+            MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
         };
         // Synthetic reviewed input only, no installer/provider execution or guest path writes.
-        for (scope, architecture) in [
-            ("machineProgramFilesX86", "x86"),
-            ("machineProgramFilesX86", "x64"),
-            ("currentUserLocalAppDataProgramsMixedPe", "x86"),
-            ("currentUserLocalAppDataProgramsMixedPe", "x64"),
+        for (scope, architecture, discovery) in [
+            ("machineProgramFilesX86", "x86", false),
+            ("machineProgramFilesX86", "x64", false),
+            ("currentUserLocalAppDataProgramsMixedPe", "x86", false),
+            ("currentUserLocalAppDataProgramsMixedPe", "x64", false),
+            ("machineProgramFilesDiscovery", "x86", true),
+            ("machineProgramFilesDiscovery", "x64", true),
         ] {
             let mut capture = serde_json::json!({
-                "schemaVersion": COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA,
+                "schemaVersion": if discovery { COMPILED_EXE_INSTALL_LOCATION_DISCOVERY_SCHEMA } else { COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA },
                 "scope": scope,
                 "installerArchitecture": architecture,
                 "semanticSha256": "",
@@ -1897,7 +1902,7 @@ mod tests {
                 "installerSha256": "a".repeat(64),
                 "installerSizeBytes": 1024,
                 "arguments": [],
-                "rootRelativePath": "Vendor",
+                "rootRelativePath": if discovery { "" } else { "Vendor" },
                 "timeoutSeconds": 300
             });
             let semantic = hex::encode(Sha256::digest(canonical_json_bytes(&capture).unwrap()));
@@ -1913,7 +1918,11 @@ mod tests {
             .unwrap();
             assert_eq!(
                 request.schema_version,
-                MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+                if discovery {
+                    EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA
+                } else {
+                    MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
+                }
             );
             let bytes = serde_json::to_vec(&request).unwrap();
             let fixed = Path::new(EXE_INSTALL_CAPTURE_REQUEST_PATH);

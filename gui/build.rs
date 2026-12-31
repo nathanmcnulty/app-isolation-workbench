@@ -21,6 +21,7 @@ fn main() {
             "prepare_new_msi",
             "prepare_reviewed_msi_launch",
             "prepare_exe_install_capture",
+            "prepare_discovered_exe_capture",
             "prepare_installed_exe_operator",
             "load_exe_install_capture",
             "export_exe_install_capture",

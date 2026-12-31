@@ -10,6 +10,7 @@ use crate::{
         InstalledOperatorContext, execute_installed_operator,
         execute_installed_operator_in_session, hold_reviewed_installed_entry,
     },
+    guest_installer_discovery::DiscoveryBaseline,
     guest_msi::GuestProcess,
     guest_msi_capture::{
         InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
@@ -171,10 +172,14 @@ pub fn execute_exe_install_capture(
             } else {
                 (InstalledCaptureAnchor::MachineProgramFiles, None)
             };
-            anchor
-                .require_absent(&capture.root_relative_path)
-                .map_err(|e| e.to_string())?;
-            report.root_absent_before = true;
+            let mut discovery_baseline = None;
+            let mut discovery_deadline = None;
+            if !capture.scope.is_location_discovery() {
+                anchor
+                    .require_absent(&capture.root_relative_path)
+                    .map_err(|e| e.to_string())?;
+                report.root_absent_before = true;
+            }
 
             let timeout = Duration::from_secs(capture.timeout_seconds.into());
             let deadline = Instant::now()
@@ -241,9 +246,21 @@ pub fn execute_exe_install_capture(
                 if let Some(hold) = &anchor_hold {
                     hold.revalidate().map_err(process_error)?;
                 }
-                anchor.require_absent(&capture.root_relative_path)?;
-                report.root_absent_before = true;
-                if Instant::now() >= deadline {
+                if capture.scope.is_location_discovery() {
+                    // Capture only fixed-anchor metadata while the reviewed
+                    // exact installer remains suspended; never guess a root.
+                    discovery_baseline = Some(DiscoveryBaseline::take());
+                    // The separately bounded metadata observation must not
+                    // consume the administrator-reviewed installer runtime.
+                    discovery_deadline =
+                        Some(Instant::now().checked_add(timeout).ok_or_else(|| {
+                            process_error("installer deadline overflow after discovery baseline")
+                        })?);
+                } else {
+                    anchor.require_absent(&capture.root_relative_path)?;
+                    report.root_absent_before = true;
+                }
+                if Instant::now() >= discovery_deadline.unwrap_or(deadline) {
                     return Err(process_error(
                         "installer launch deadline elapsed before resume",
                     ));
@@ -288,11 +305,13 @@ pub fn execute_exe_install_capture(
                     None,
                 )
             };
+            let deadline = discovery_deadline.unwrap_or(deadline);
             // The direct ordinary installer uses a fresh user profile. Job
             // accounting alone cannot authorize teardown after forced/error
             // cleanup. The same-account broker separately settles every held
             // root (and any unknown child) at its outer settlement boundary.
-            let require_held_root_signal = user.is_some() && broker.is_none();
+            let require_held_root_signal =
+                (user.is_some() && broker.is_none()) || capture.scope.is_location_discovery();
             let mut settle = |cleanup: Result<(), GuestMsiExecutionError>| {
                 report.job_empty = observed_job_empty(&child, &cleanup);
                 let settled = child.settle_cleanup(cleanup, require_held_root_signal);
@@ -337,6 +356,19 @@ pub fn execute_exe_install_capture(
             staging.revalidate()?;
             if let Some(hold) = &anchor_hold {
                 hold.revalidate()?;
+            }
+            if capture.scope.is_location_discovery() {
+                let discovery = discovery_baseline
+                    .take()
+                    .ok_or("missing exact pre-resume discovery baseline")?
+                    .finish();
+                discovery.validate()?;
+                installer.revalidate().map_err(|e| e.to_string())?;
+                source.verify()?;
+                agent_hold.revalidate()?;
+                staging.revalidate()?;
+                report.location_discovery = Some(discovery);
+                return Ok(());
             }
             let (held, manifest) = hold_installed_payload_at(anchor, &capture.root_relative_path)
                 .map_err(|e| e.to_string())?;
