@@ -1561,6 +1561,22 @@ fn retain_interactive_install_log() -> Result<(), String> {
     output.sync_all().map_err(|error| error.to_string())
 }
 
+/// Ordinary-account cleanup must settle both
+/// the owned job and the exact held root. Job accounting may reach
+/// zero before the root object is signaled. This also applies to forced/error
+/// exits and does not turn a cleanup into natural completion.
+fn settle_owned_root_cleanup(
+    cleanup: Result<(), GuestMsiExecutionError>,
+    require_held_root_signal: bool,
+    verify_held_root_signal: impl FnOnce() -> Result<(), GuestMsiExecutionError>,
+) -> Result<(), GuestMsiExecutionError> {
+    cleanup?;
+    if require_held_root_signal {
+        verify_held_root_signal()?;
+    }
+    Ok(())
+}
+
 impl GuestProcess {
     pub(crate) fn start_msix_worker_child(
         user: &crate::primary_interactive_user::PrimaryInteractiveUser,
@@ -2553,6 +2569,18 @@ impl GuestProcess {
         verify_suspended_process_exit(&self.process)
     }
 
+    /// Confirm cleanup of the held root separately from observed job emptiness.
+    /// This must not produce a natural exit observation.
+    pub(crate) fn settle_cleanup(
+        &self,
+        cleanup: Result<(), GuestMsiExecutionError>,
+        require_held_root_signal: bool,
+    ) -> Result<(), GuestMsiExecutionError> {
+        settle_owned_root_cleanup(cleanup, require_held_root_signal, || {
+            self.verify_held_root_signaled()
+        })
+    }
+
     pub(crate) fn verify_empty_after_success(&self) -> Result<(), GuestMsiExecutionError> {
         let deadline = Instant::now().checked_add(CLEANUP_TIMEOUT).ok_or_else(|| {
             GuestMsiExecutionError::Process("cleanup timeout overflowed monotonic clock".to_owned())
@@ -2875,6 +2903,47 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_cleanup_requires_exact_held_root_signal() {
+        use std::cell::Cell;
+        let probed = Cell::new(false);
+        let probe_failure = || {
+            probed.set(true);
+            Err(GuestMsiExecutionError::Process(
+                "held root not signaled".into(),
+            ))
+        };
+        // A zero/settled job count alone is insufficient; the caller keeps
+        // account teardown unsettled for a natural, forced or error exit.
+        assert!(settle_owned_root_cleanup(Ok(()), true, probe_failure).is_err());
+        assert!(probed.get());
+        probed.set(false);
+        assert!(
+            settle_owned_root_cleanup(
+                Err(GuestMsiExecutionError::Process(
+                    "owned job not settled".into()
+                )),
+                true,
+                probe_failure,
+            )
+            .is_err()
+        );
+        assert!(!probed.get());
+        assert!(settle_owned_root_cleanup(Ok(()), false, probe_failure).is_ok());
+        assert!(
+            !probed.get(),
+            "legacy profile must not acquire a new cleanup gate"
+        );
+        assert!(
+            settle_owned_root_cleanup(Ok(()), true, || {
+                probed.set(true);
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(probed.get());
+    }
+
+    #[test]
     fn checked_installer_refusal_stops_the_held_suspended_root() {
         let arguments = PRIMARY_CONTROL_ARGUMENTS.map(str::to_owned);
         let mut held = None;
@@ -2904,43 +2973,76 @@ mod tests {
         );
     }
 
+    fn suspended_control() -> OperatorSuspendedChild {
+        let application = wide(PRIMARY_CONTROL_IMAGE).unwrap();
+        let mut command = wide(&aiw_windows_command_line::join_arguments(
+            std::iter::once(PRIMARY_CONTROL_IMAGE).chain(["/d", "/c", "exit 0"]),
+        ))
+        .unwrap();
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut info = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessW(
+                PCWSTR(application.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_SUSPENDED,
+                None,
+                PCWSTR::null(),
+                &startup,
+                &mut info,
+            )
+        }
+        .unwrap();
+        OperatorSuspendedChild {
+            process: unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) },
+            thread: unsafe { OwnedHandle::from_raw_handle(info.hThread.0) },
+            pid: info.dwProcessId,
+            tid: info.dwThreadId,
+        }
+    }
+
+    #[test]
+    fn forced_installer_timeout_cleanup_settles_exact_held_root() {
+        let job = ScenarioJob::create().unwrap();
+        let root = suspended_control();
+        if let Err(error) =
+            unsafe { AssignProcessToJobObject(job.raw(), raw_handle(&root.process)) }
+        {
+            terminate_unassigned_process(&root.process).unwrap();
+            panic!("assign inert installer root: {error}");
+        }
+        let child = GuestProcess {
+            job,
+            process: root.process,
+            process_id: root.pid,
+            initial_thread_id: root.tid,
+            initial_thread: root.thread,
+        };
+        assert!(matches!(
+            child.wait_for_exit(Duration::ZERO),
+            Err(GuestMsiExecutionError::ProcessTimeout { .. })
+        ));
+        let cleanup = child.cleanup();
+        assert!(cleanup.is_ok());
+        assert_eq!(child.active_processes().unwrap(), 0);
+        // Termination of the exact owned root is only a cleanup observation.
+        child.settle_cleanup(cleanup, true).unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw_handle(child.held_process()), 0) },
+            WAIT_OBJECT_0
+        );
+    }
+
     #[test]
     fn installed_broker_nested_child_requires_outer_membership_and_settles_exact_root() {
         // Only the fixed inert native exit-0 control is used here. Hold both
         // roots suspended so job membership is tested independently of timing.
-        fn suspended_control() -> OperatorSuspendedChild {
-            let application = wide(PRIMARY_CONTROL_IMAGE).unwrap();
-            let mut command = wide(&aiw_windows_command_line::join_arguments(
-                std::iter::once(PRIMARY_CONTROL_IMAGE).chain(["/d", "/c", "exit 0"]),
-            ))
-            .unwrap();
-            let startup = STARTUPINFOW {
-                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-                ..Default::default()
-            };
-            let mut info = PROCESS_INFORMATION::default();
-            unsafe {
-                CreateProcessW(
-                    PCWSTR(application.as_ptr()),
-                    Some(PWSTR(command.as_mut_ptr())),
-                    None,
-                    None,
-                    false,
-                    CREATE_SUSPENDED,
-                    None,
-                    PCWSTR::null(),
-                    &startup,
-                    &mut info,
-                )
-            }
-            .unwrap();
-            OperatorSuspendedChild {
-                process: unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) },
-                thread: unsafe { OwnedHandle::from_raw_handle(info.hThread.0) },
-                pid: info.dwProcessId,
-                tid: info.dwThreadId,
-            }
-        }
         let outer_job = ScenarioJob::create().unwrap();
         let outer = suspended_control();
         if let Err(error) =
