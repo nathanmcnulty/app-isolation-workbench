@@ -669,6 +669,31 @@ fn installer_location_discovery_summary(
     }
 }
 
+fn exe_install_capture_result_summary(
+    schema_version: &str,
+    scope: aiw_provider_wsb::exe_install_capture::ExeInstallCaptureScope,
+    passed: bool,
+    discovery: Option<&aiw_provider_wsb::exe_install_capture::InstallerLocationDiscovery>,
+) -> &'static str {
+    use aiw_provider_wsb::exe_install_capture::MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA;
+
+    if schema_version == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA {
+        if passed {
+            "Fresh machine EXE installed-context test observed the reviewed installer and exact remeasured ordinary-user application in the selected Program Files (x86) subtree, their natural root exits and empty owned jobs, the application window and verified account/profile cleanup. No new payload was captured or exported; task success, behavior outside the owned jobs, general compatibility and isolation were not established."
+        } else {
+            "Machine EXE installed-context test ended with failed or incomplete installer or application observations; exact receipt-bound details are retained. No new payload was captured or exported; successful task completion, compatibility and isolation were not established."
+        }
+    } else if scope.is_location_discovery() {
+        installer_location_discovery_summary(passed, discovery)
+    } else if passed && scope.is_current_user() {
+        "Offline current-user EXE installer observed the reviewed ordinary user and natural root exit, empty owned job, fresh selected LocalAppData Programs subtree and verified account/profile cleanup; captured application compatibility and isolation were not tested."
+    } else if passed {
+        "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
+    } else {
+        "EXE installer capture ended with failed or incomplete observations; exact receipt-bound details are retained, with no exportable payload."
+    }
+}
+
 fn start_settled(transaction: &session::SessionTransaction) -> bool {
     (channel_start_not_attempted(transaction)
         && transaction.current_state() == SessionTransactionState::CleanupVerified)
@@ -1431,15 +1456,12 @@ fn execute_wsb_golden_probe_with_channel(
         Some(verification.evidence_root_hash.clone()),
         true,
         if let Some(observation)=&exe_install_capture_observation {
-            if observation.scope.is_location_discovery() {
-                installer_location_discovery_summary(observation.passed(), observation.location_discovery.as_ref())
-            } else if observation.passed() && observation.scope.is_current_user() {
-                "Offline current-user EXE installer observed the reviewed ordinary user and natural root exit, empty owned job, fresh selected LocalAppData Programs subtree and verified account/profile cleanup; captured application compatibility and isolation were not tested."
-            } else if observation.passed() {
-                "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
-            } else {
-                "EXE installer capture ended with failed or incomplete observations; exact receipt-bound details are retained, with no exportable payload."
-            }
+            exe_install_capture_result_summary(
+                &observation.schema_version,
+                observation.scope,
+                observation.passed(),
+                observation.location_discovery.as_ref(),
+            )
         } else if let Some(observation)=&operator_observation {
             if observation.passed() {
                 "Portable operator session observed the reviewed ordinary-user application window, natural exit and cleanup; operator task success and isolation were not independently measured."
@@ -4468,6 +4490,53 @@ mod tests {
             assert!(!summary.contains("captured application compatibility"));
         }
     }
+    #[test]
+    fn mixed_installed_operator_summary_distinguishes_use_from_capture() {
+        use aiw_provider_wsb::exe_install_capture::{
+            ExeInstallCaptureScope, MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA,
+            MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+        };
+        let scope = ExeInstallCaptureScope::MachineProgramFilesX86;
+        let summary = super::exe_install_capture_result_summary(
+            MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA,
+            scope,
+            true,
+            None,
+        );
+        assert!(summary.contains("exact remeasured ordinary-user application"));
+        assert!(summary.contains("application window and verified account/profile cleanup"));
+        assert!(summary.contains("natural root exits and empty owned jobs"));
+        assert!(summary.contains("No new payload was captured or exported"));
+        assert!(summary.contains("task success, behavior outside the owned jobs, general compatibility and isolation were not established"));
+        let failed = super::exe_install_capture_result_summary(
+            MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA,
+            scope,
+            false,
+            None,
+        );
+        assert!(failed.contains("failed or incomplete installer or application observations"));
+        assert!(failed.contains("No new payload was captured or exported"));
+        assert!(!failed.contains("application window and verified account/profile cleanup"));
+        assert_eq!(
+            super::exe_install_capture_result_summary(
+                MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+                scope,
+                true,
+                None,
+            ),
+            "Offline EXE installer observed natural root exit, empty owned job and fresh selected installed subtree; captured application compatibility and isolation were not tested."
+        );
+        assert_eq!(
+            super::exe_install_capture_result_summary(
+                MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+                scope,
+                false,
+                None,
+            ),
+            "EXE installer capture ended with failed or incomplete observations; exact receipt-bound details are retained, with no exportable payload."
+        );
+    }
+
     #[cfg(windows)]
     mod interactive_transfer;
     use super::*;

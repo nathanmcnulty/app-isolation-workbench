@@ -11,6 +11,7 @@ use crate::{
 use aiw_provider_wsb::exe_install_capture::{
     InstalledExeCandidate, InstalledExeOperatorContract, InstalledExeOperatorObservation,
 };
+use aiw_schema::ApplicationArchitecture;
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -29,9 +30,33 @@ pub(crate) fn hold_reviewed_installed_entry(
     root: &Path,
     selected: &InstalledExeCandidate,
 ) -> Result<(Directories, HeldApplicationFile), String> {
-    if !candidates.contains(selected) {
+    hold_reviewed_installed_entry_for_architecture(
+        held,
+        candidates,
+        root,
+        selected,
+        ApplicationArchitecture::X64,
+    )
+}
+
+/// Only the new explicit reviewed machine-mixed profile calls this with a
+/// measured x86 selection; historical installed callers remain x64-only.
+pub(crate) fn hold_reviewed_installed_entry_for_architecture(
+    held: &HeldPortableDirectory,
+    candidates: &[InstalledExeCandidate],
+    root: &Path,
+    selected: &InstalledExeCandidate,
+    architecture: ApplicationArchitecture,
+) -> Result<(Directories, HeldApplicationFile), String> {
+    if !candidates.contains(selected)
+        || selected.architecture != architecture
+        || !matches!(
+            architecture,
+            ApplicationArchitecture::X64 | ApplicationArchitecture::X86
+        )
+    {
         return Err(
-            "selected retained x64 candidate is absent or has changed after fresh install".into(),
+            "selected retained candidate is absent or has changed after fresh install".into(),
         );
     }
     held.revalidate().map_err(|error| error.to_string())?;
@@ -58,7 +83,9 @@ pub(crate) fn hold_reviewed_installed_entry(
     let header = image
         .read_execution_header()
         .map_err(|error| error.to_string())?;
-    guest_assessment::pe_machine(&header, fact.size_bytes)?;
+    if guest_assessment::execution_architecture(&header, fact.size_bytes)? != architecture {
+        return Err("fresh selected installed image architecture differs from review".into());
+    }
     parent.revalidate()?;
     held.revalidate().map_err(|error| error.to_string())?;
     image.revalidate().map_err(|error| error.to_string())?;
@@ -73,6 +100,7 @@ pub(crate) fn execute_installed_operator(
     observation: &mut InstalledExeOperatorObservation,
     parent: &Directories,
     image: &HeldApplicationFile,
+    machine_mixed: bool,
     agent_session_id: u32,
     agent_user_sid: &str,
 ) -> Result<(), String> {
@@ -94,16 +122,18 @@ pub(crate) fn execute_installed_operator(
             user: &user,
             broker: None,
             installer_authentication_id: None,
+            machine_mixed,
             agent_session_id,
             agent_user_sid,
         },
         &mut child_unsettled,
     );
-    observation.account_cleanup = if !child_unsettled || observation.job_empty == Some(true) {
-        user.cleanup_assessment()
-    } else {
-        user.defer_assessment_cleanup()
-    };
+    observation.account_cleanup =
+        if !child_unsettled || (!machine_mixed && observation.job_empty == Some(true)) {
+            user.cleanup_assessment()
+        } else {
+            user.defer_assessment_cleanup()
+        };
     let cleanup = &observation.account_cleanup;
     if operation.is_ok()
         && (cleanup.environment_destroyed != Some(true)
@@ -120,6 +150,7 @@ pub(crate) struct InstalledOperatorContext<'a> {
     pub(crate) user: &'a StandardUserSession,
     pub(crate) broker: Option<(&'a mut InstalledBroker, &'a GuestProcess)>,
     pub(crate) installer_authentication_id: Option<&'a str>,
+    pub(crate) machine_mixed: bool,
     pub(crate) agent_session_id: u32,
     pub(crate) agent_user_sid: &'a str,
 }
@@ -139,6 +170,7 @@ pub(crate) fn execute_installed_operator_in_session(
         user,
         broker,
         installer_authentication_id,
+        machine_mixed,
         agent_session_id,
         agent_user_sid,
     } = context;
@@ -164,6 +196,22 @@ pub(crate) fn execute_installed_operator_in_session(
         let mut initial = None;
         let mut authentication_id = None;
         let same_user = broker.is_some();
+        let architecture = if machine_mixed {
+            contract.selected.architecture
+        } else {
+            ApplicationArchitecture::X64
+        };
+        if (machine_mixed && same_user)
+            || contract.selected.architecture != architecture
+            || !matches!(
+                architecture,
+                ApplicationArchitecture::X64 | ApplicationArchitecture::X86
+            )
+        {
+            return Err(
+                "installed app architecture or ordinary session profile differs from review".into(),
+            );
+        }
         let mut check = |handle: &std::os::windows::io::OwnedHandle, auth_id: Option<&str>| {
             if Instant::now() >= deadline {
                 return Err(process_error(
@@ -172,9 +220,14 @@ pub(crate) fn execute_installed_operator_in_session(
             }
             guest_assessment::guard_no_impersonation().map_err(process_error)?;
             parent.revalidate().map_err(process_error)?;
-            let observed =
-                guest_assessment::observe_held_process(handle, image, agent_session_id, false)
-                    .map_err(process_error)?;
+            let observed = guest_assessment::observe_operator_process(
+                handle,
+                image,
+                agent_session_id,
+                false,
+                architecture,
+            )
+            .map_err(process_error)?;
             user.context()
                 .validate_token(&observed.token)
                 .map_err(process_error)?;
@@ -217,6 +270,7 @@ pub(crate) fn execute_installed_operator_in_session(
             )
             .map_err(|error| error.to_string())?,
         };
+        let mut window_wow64_architecture = None;
         let measured = guest_assessment::observe_visible_operator(
             &application,
             initial,
@@ -230,11 +284,12 @@ pub(crate) fn execute_installed_operator_in_session(
             },
             |application, initial| {
                 parent.revalidate()?;
-                let at_window = guest_assessment::observe_held_process(
+                let at_window = guest_assessment::observe_operator_process(
                     application.held_process(),
                     image,
                     agent_session_id,
                     false,
+                    architecture,
                 )?;
                 user.context().validate_token(&at_window.token)?;
                 if same_user {
@@ -254,6 +309,7 @@ pub(crate) fn execute_installed_operator_in_session(
                 if at_window != *initial {
                     return Err("installed root process identity or ordinary token changed at its visible window".into());
                 }
+                window_wow64_architecture = at_window.wow64_architecture;
                 Ok(())
             },
         );
@@ -264,12 +320,17 @@ pub(crate) fn execute_installed_operator_in_session(
         };
         observation.process = measured.process;
         observation.window_observed = measured.window_observed;
+        observation.window_wow64_architecture = if measured.window_observed {
+            window_wow64_architecture
+        } else {
+            None
+        };
         observation.exit_code = measured.exit_code;
         observation.job_empty = measured.job_empty;
-        if same_user && observation.job_empty == Some(true) {
+        if (same_user || machine_mixed) && observation.job_empty == Some(true) {
             // A natural exit already proves the held process object signaled.
             // On an error/forced cleanup, independently confirm the exact
-            // held root stopped before unloading the shared user profile;
+            // held root stopped before unloading the ordinary user profile;
             // don't invent a natural exit code from forced termination.
             if observation.exit_code.is_none()
                 && let Err(error) = application.verify_held_root_signaled()

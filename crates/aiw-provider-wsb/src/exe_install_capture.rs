@@ -33,6 +33,12 @@ pub const INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
     "aiw.dev/exe-install-capture-request/v0alpha3";
 pub const INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
     "aiw.dev/exe-install-capture-observation/v0alpha3";
+pub const COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha7";
+pub const MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-request/v0alpha7";
+pub const MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha7";
 pub const COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA: &str =
     "aiw.dev/compiled-exe-install-capture/v0alpha5";
 pub const MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA: &str =
@@ -94,6 +100,14 @@ impl ExeInstallCaptureScope {
     }
     pub fn allows_mixed_pe(self) -> bool {
         self.is_machine_x86() || self.is_current_user_mixed_pe() || self.is_location_discovery()
+    }
+    pub fn supports_installed_operator(self) -> bool {
+        matches!(
+            self,
+            Self::MachineProgramFiles
+                | Self::MachineProgramFilesX86
+                | Self::CurrentUserLocalAppDataPrograms
+        )
     }
     pub fn is_location_discovery(self) -> bool {
         self == Self::MachineProgramFilesDiscovery
@@ -225,8 +239,13 @@ impl CompiledExeInstallCapture {
         self.is_installed_operator()
             && self.scope == ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms
     }
+    pub fn is_machine_mixed_installed_operator(&self) -> bool {
+        self.is_installed_operator() && self.scope.is_machine_x86()
+    }
     pub fn compiled_schema(&self) -> &'static str {
-        if self.is_current_user_installed_operator() {
+        if self.is_machine_mixed_installed_operator() {
+            COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if self.is_current_user_installed_operator() {
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
         } else if self.is_installed_operator() {
             COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA
@@ -235,7 +254,9 @@ impl CompiledExeInstallCapture {
         }
     }
     fn request_schema(&self) -> &'static str {
-        if self.is_current_user_installed_operator() {
+        if self.is_machine_mixed_installed_operator() {
+            MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        } else if self.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
         } else if self.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
@@ -244,7 +265,9 @@ impl CompiledExeInstallCapture {
         }
     }
     fn observation_schema(&self) -> &'static str {
-        if self.is_current_user_installed_operator() {
+        if self.is_machine_mixed_installed_operator() {
+            MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+        } else if self.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
         } else if self.is_installed_operator() {
             INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
@@ -261,7 +284,7 @@ impl CompiledExeInstallCapture {
                 !matches!(
                     self.installer_architecture,
                     Some(ApplicationArchitecture::X86 | ApplicationArchitecture::X64)
-                ) || self.operator.is_some()
+                ) || (self.operator.is_some() && !self.scope.supports_installed_operator())
             } else {
                 self.installer_architecture.is_some()
             })
@@ -387,7 +410,7 @@ pub fn compile_exe_install_capture_operation(
             !matches!(
                 source.architecture,
                 ApplicationArchitecture::X86 | ApplicationArchitecture::X64
-            ) || operator.is_some()
+            ) || (operator.is_some() && !scope.supports_installed_operator())
         } else {
             source.architecture != ApplicationArchitecture::X64
         })
@@ -418,7 +441,9 @@ pub fn compile_exe_install_capture_operation(
         return Err("EXE installer preparation requires one reviewed offline Sandbox installation, explicit arguments and only the requested installed-operator checkpoint, with no reboot, installer entry point or extra authority.".into());
     }
     let mut result = CompiledExeInstallCapture {
-        schema_version: if operator.is_some() && scope.is_current_user() {
+        schema_version: if operator.is_some() && scope.is_machine_x86() {
+            COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if operator.is_some() && scope.is_current_user() {
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
         } else if operator.is_some() {
             COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA
@@ -851,7 +876,7 @@ impl InstalledExeOperatorContract {
     }
     pub fn valid_for_scope(&self, root_relative_path: &str, scope: ExeInstallCaptureScope) -> bool {
         let selected = &self.selected;
-        if scope.allows_mixed_pe()
+        if !scope.supports_installed_operator()
             || !root_ok(root_relative_path)
             || !id_ok(&self.source_run_id)
             || !hash_ok(&self.source_receipt_sha256)
@@ -865,7 +890,9 @@ impl InstalledExeOperatorContract {
             || !hash_ok(&selected.sha256)
             || selected.size_bytes == 0
             || selected.size_bytes > crate::MAX_INSTALLED_CAPTURE_BYTES
-            || selected.architecture != ApplicationArchitecture::X64
+            || !(selected.architecture == ApplicationArchitecture::X64
+                || (scope.is_machine_x86()
+                    && selected.architecture == ApplicationArchitecture::X86))
             || self.task.trim().is_empty()
             || self.task.trim() != self.task
             || self.task.len() > 512
@@ -902,6 +929,8 @@ pub struct InstalledExeOperatorObservation {
     pub standard_context: Option<StandardUserRuntimeContext>,
     pub process: Option<crate::operator_execution::OperatorProcessObservation>,
     pub window_observed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_wow64_architecture: Option<crate::operator_execution::Wow64ArchitectureObservation>,
     pub exit_code: Option<i32>,
     pub job_empty: Option<bool>,
     pub account_cleanup: AssessmentAccountCleanup,
@@ -920,6 +949,15 @@ impl InstalledExeOperatorObservation {
         self.selected.is_some()
             && self.process.is_some()
             && self.window_observed
+            && self.selected.as_ref().is_some_and(|selected| {
+                if selected.architecture == ApplicationArchitecture::X86 {
+                    self.process.as_ref().and_then(|process| process.wow64_architecture.as_ref())
+                        .is_some_and(crate::operator_execution::Wow64ArchitectureObservation::is_i386_on_amd64)
+                        && self.window_wow64_architecture.as_ref().is_some_and(crate::operator_execution::Wow64ArchitectureObservation::is_i386_on_amd64)
+                } else {
+                    selected.architecture == ApplicationArchitecture::X64 && self.window_wow64_architecture.is_none()
+                }
+            })
             && self.exit_code == Some(0)
             && self.job_empty == Some(true)
     }
@@ -939,6 +977,23 @@ impl InstalledExeOperatorObservation {
             || (self.exit_code.is_some() && !self.window_observed)
         {
             return Err("installed operator stage or selected executable differs from fresh verified installation".into());
+        }
+        let measured_x86 = install.schema_version
+            == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+            && install.scope.is_machine_x86()
+            && contract.selected.architecture == ApplicationArchitecture::X86;
+        if (measured_x86
+            && self.window_observed
+            && !self.window_wow64_architecture.as_ref().is_some_and(
+                crate::operator_execution::Wow64ArchitectureObservation::is_i386_on_amd64,
+            ))
+            || ((!measured_x86 || !self.window_observed)
+                && self.window_wow64_architecture.is_some())
+        {
+            return Err(
+                "Installed application window architecture differs from the reviewed profile."
+                    .into(),
+            );
         }
         let shared_user = install.scope.is_current_user();
         if shared_user {
@@ -998,7 +1053,13 @@ impl InstalledExeOperatorObservation {
                 || process.image_size_bytes != contract.selected.size_bytes
                 || process.image_sha256 != contract.selected.sha256
                 || process.administrator_group_present.is_some()
-                || process.wow64_architecture.is_some()
+                || (if measured_x86 {
+                    !process.wow64_architecture.as_ref().is_some_and(
+                        crate::operator_execution::Wow64ArchitectureObservation::is_i386_on_amd64,
+                    )
+                } else {
+                    process.wow64_architecture.is_some()
+                })
             {
                 return Err(
                     "installed ordinary root process, image, architecture, token or session differs".into(),
@@ -1131,8 +1192,11 @@ impl ExeInstallCaptureObservation {
                         && operator.account_cleanup == AssessmentAccountCleanup::default()
                         && operator.complete_app()
                 } else {
-                    self.scope == ExeInstallCaptureScope::MachineProgramFiles
-                        && self.schema_version == INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+                    ((self.scope == ExeInstallCaptureScope::MachineProgramFiles
+                        && self.schema_version == INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA)
+                        || (self.scope.is_machine_x86()
+                            && self.schema_version
+                                == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA))
                         && operator.passed()
                 })
                 && self.captured_payload.is_none()
@@ -1369,18 +1433,42 @@ pub(crate) mod tests {
             current_user.schema_version,
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
         );
-        assert!(
-            compile_exe_install_capture_operation(
-                &project,
-                "capture",
-                1024,
-                r"Vendor\Product",
-                300,
-                ExeInstallCaptureScope::MachineProgramFilesX86,
-                Some(contract.clone())
-            )
-            .is_err()
+        let mixed = compile_exe_install_capture_operation(
+            &project,
+            "capture",
+            1024,
+            r"Vendor\Product",
+            300,
+            ExeInstallCaptureScope::MachineProgramFilesX86,
+            Some(contract.clone()),
+        )
+        .unwrap();
+        assert!(mixed.is_machine_mixed_installed_operator());
+        assert_eq!(
+            mixed.schema_version,
+            COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
         );
+        let mut mislabeled = mixed.clone();
+        mislabeled.schema_version = COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA.into();
+        mislabeled.semantic_sha256 = canonical_hash(&mislabeled, "semanticSha256").unwrap();
+        assert!(mislabeled.validate().is_err());
+        for scope in [
+            ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+            ExeInstallCaptureScope::MachineProgramFilesDiscovery,
+        ] {
+            assert!(
+                compile_exe_install_capture_operation(
+                    &project,
+                    "capture",
+                    1024,
+                    r"Vendor\Product",
+                    300,
+                    scope,
+                    Some(contract.clone())
+                )
+                .is_err()
+            );
+        }
         assert_ne!(current_user.semantic_sha256, capture.semantic_sha256);
         let mut wrong = current_user.clone();
         wrong.schema_version = COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA.into();
@@ -1539,6 +1627,7 @@ pub(crate) mod tests {
                 administrator_group_present: None,
             }),
             window_observed: true,
+            window_wow64_architecture: None,
             exit_code: Some(0),
             job_empty: Some(true),
             account_cleanup: AssessmentAccountCleanup {
@@ -1551,6 +1640,101 @@ pub(crate) mod tests {
         assert!(result.passed());
         result.validate_for(&request).unwrap();
         assert!(result.captured_payload.is_none() && result.candidates.is_empty());
+        // Each measured installer PE and selected application PE is independent.
+        use crate::operator_execution::Wow64ArchitectureObservation;
+        let wow64 = Wow64ArchitectureObservation {
+            process_machine: 0x014c,
+            native_machine: 0x8664,
+        };
+        assert!(
+            serde_json::to_value(result.operator.as_ref().unwrap())
+                .unwrap()
+                .get("windowWow64Architecture")
+                .is_none()
+        );
+        for installer_arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+            for selected_arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+                let mut project = fixture_project();
+                let ApplicationSource::Exe(source) = &mut project.application else {
+                    unreachable!()
+                };
+                source.architecture = installer_arch;
+                let mut contract = request.capture.operator.as_ref().unwrap().clone();
+                contract.selected.architecture = selected_arch;
+                project.scenarios[0]
+                    .steps
+                    .push(ScenarioStep::OperatorCheckpoint {
+                        prompt: contract.task.clone(),
+                    });
+                let compiled = compile_exe_install_capture_operation(
+                    &project,
+                    "capture",
+                    1024,
+                    r"Vendor\Product",
+                    300,
+                    ExeInstallCaptureScope::MachineProgramFilesX86,
+                    Some(contract.clone()),
+                )
+                .unwrap();
+                let mixed_request = ExeInstallCaptureGuestRequest::new(
+                    "mixed-installed",
+                    &request.sandbox_id,
+                    &request.config_sha256,
+                    &request.agent_sha256,
+                    &request.project_revision_sha256,
+                    compiled,
+                )
+                .unwrap();
+                assert_eq!(
+                    mixed_request.schema_version,
+                    MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+                );
+                let mut mixed = result.clone();
+                mixed.scope = mixed_request.capture.scope;
+                mixed.schema_version =
+                    MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA.into();
+                mixed.request_sha256 = mixed_request.request_sha256.clone();
+                mixed.semantic_sha256 = mixed_request.capture.semantic_sha256.clone();
+                mixed.process.as_mut().unwrap().wow64_architecture =
+                    (installer_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                let app = mixed.operator.as_mut().unwrap();
+                app.selected = Some(contract.selected);
+                app.process.as_mut().unwrap().wow64_architecture =
+                    (selected_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                app.window_wow64_architecture =
+                    (selected_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                assert!(mixed.passed() && !mixed.has_captured_archive());
+                mixed.validate_for(&mixed_request).unwrap();
+                assert!(mixed.validate_for(&request).is_err());
+                let mut wrong = mixed.clone();
+                wrong.operator.as_mut().unwrap().window_wow64_architecture =
+                    (selected_arch != ApplicationArchitecture::X86).then_some(wow64.clone());
+                assert!(!wrong.passed() && wrong.validate_for(&mixed_request).is_err());
+                let mut wrong = mixed.clone();
+                wrong
+                    .operator
+                    .as_mut()
+                    .unwrap()
+                    .process
+                    .as_mut()
+                    .unwrap()
+                    .wow64_architecture =
+                    (selected_arch != ApplicationArchitecture::X86).then_some(wow64.clone());
+                assert!(wrong.validate_for(&mixed_request).is_err());
+                let mut wrong = mixed.clone();
+                wrong.process.as_mut().unwrap().wow64_architecture =
+                    (installer_arch != ApplicationArchitecture::X86).then_some(wow64.clone());
+                assert!(wrong.validate_for(&mixed_request).is_err());
+                let mut wrong = mixed.clone();
+                wrong
+                    .operator
+                    .as_mut()
+                    .unwrap()
+                    .account_cleanup
+                    .account_deleted = Some(false);
+                assert!(!wrong.passed() && wrong.validate_for(&mixed_request).is_err());
+            }
+        }
         for variant in 0..7 {
             let mut wrong = result.clone();
             let app = wrong.operator.as_mut().unwrap();

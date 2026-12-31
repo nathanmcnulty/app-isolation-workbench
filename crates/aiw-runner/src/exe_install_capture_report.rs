@@ -200,6 +200,8 @@ fn with_bound_report<T>(
     let mut report = WsbExeInstallCaptureReport {
         schema_version: if request.capture.scope.is_location_discovery() {
             "aiw.dev/wsb-exe-install-capture-report/v6"
+        } else if request.capture.is_machine_mixed_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-report/v7"
         } else if request.capture.scope.allows_mixed_pe() {
             "aiw.dev/wsb-exe-install-capture-report/v5"
         } else if request.capture.is_current_user_installed_operator() {
@@ -242,6 +244,8 @@ fn with_bound_report<T>(
                 "Requested machine installer location discovery under both fixed Program Files anchors. Bounded before/after directory metadata and independently measured new-subtree executable candidates only; partial search coverage is explicit. No payload archive, app launch, or compatibility verdict.".into()
             } else if request.capture.is_current_user_installed_operator() {
                 "Requested fresh ordinary current-user installation and subsequent use of the exact previously measured selected image in the reviewed LocalAppData Programs subtree, under the same actual fresh account and logon. Only accepted observations establish which stages occurred; one final account cleanup follows both phases. No captured ZIP is used or published by this workflow.".into()
+            } else if request.capture.is_machine_mixed_installed_operator() {
+                "Requested fresh machine installation in the exact approved Program Files (x86) subtree using the prior verified x86/x64 installer bytes, then ordinary interactive use of the exact freshly remeasured selected x86/x64 installed executable. Its architecture is independent of the installer; x86 root and window observations require actual I386-on-AMD64. No archive or compatibility/isolation claim.".into()
             } else if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.scope.is_current_user_mixed_pe() {
@@ -419,9 +423,9 @@ pub fn installed_exe_operator_project_with_scope(
     task: &str,
     scope: ExeInstallCaptureScope,
 ) -> Result<Project, RunnerError> {
-    if scope.allows_mixed_pe() {
+    if !scope.supports_installed_operator() {
         return Err(RunnerError::Preparation(
-            "Mixed-PE capture currently supports export and portable assessment, not installed-context testing.".into(),
+            "This capture scope does not support installed-context testing.".into(),
         ));
     }
     if task.trim().is_empty()
@@ -494,7 +498,7 @@ pub fn prepare_verified_installed_exe_operator(
         input.project,
         input.expected_agent,
         |report, _, _, capture, agent| {
-            if capture.compiled.scope.allows_mixed_pe()
+            if !capture.compiled.scope.supports_installed_operator()
                 || capture.compiled.is_installed_operator()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
@@ -512,7 +516,7 @@ pub fn prepare_verified_installed_exe_operator(
             let observed = report
                 .observation
                 .as_ref()
-                .filter(|o| o.passed())
+                .filter(|o| o.has_captured_archive())
                 .ok_or(RunnerError::ApprovalBinding)?;
             let selected = observed
                 .candidates
