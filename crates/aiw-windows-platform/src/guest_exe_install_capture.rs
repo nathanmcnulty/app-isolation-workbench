@@ -173,6 +173,7 @@ pub fn execute_exe_install_capture(
                 (InstalledCaptureAnchor::MachineProgramFiles, None)
             };
             let mut discovery_baseline = None;
+            let mut discovery_deadline = None;
             if !capture.scope.is_location_discovery() {
                 anchor
                     .require_absent(&capture.root_relative_path)
@@ -249,11 +250,17 @@ pub fn execute_exe_install_capture(
                     // Capture only fixed-anchor metadata while the reviewed
                     // exact installer remains suspended; never guess a root.
                     discovery_baseline = Some(DiscoveryBaseline::take());
+                    // The separately bounded metadata observation must not
+                    // consume the administrator-reviewed installer runtime.
+                    discovery_deadline =
+                        Some(Instant::now().checked_add(timeout).ok_or_else(|| {
+                            process_error("installer deadline overflow after discovery baseline")
+                        })?);
                 } else {
                     anchor.require_absent(&capture.root_relative_path)?;
                     report.root_absent_before = true;
                 }
-                if Instant::now() >= deadline {
+                if Instant::now() >= discovery_deadline.unwrap_or(deadline) {
                     return Err(process_error(
                         "installer launch deadline elapsed before resume",
                     ));
@@ -298,6 +305,7 @@ pub fn execute_exe_install_capture(
                     None,
                 )
             };
+            let deadline = discovery_deadline.unwrap_or(deadline);
             // The direct ordinary installer uses a fresh user profile. Job
             // accounting alone cannot authorize teardown after forced/error
             // cleanup. The same-account broker separately settles every held
