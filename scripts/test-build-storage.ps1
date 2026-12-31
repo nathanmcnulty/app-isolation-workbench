@@ -21,7 +21,7 @@ function Refuses([scriptblock]$Operation) {
         if ($_.Exception.Message.Contains('DO_NOT_LOG')) { throw 'Policy exposed override contents' }
         $script:passed++; return
     }
-    throw 'Policy unexpectedly accepted an unsafe case'
+    throw ('Policy unexpectedly accepted an unsafe case at line '+$Operation.Ast.Extent.StartLineNumber)
 }
 try {
     foreach ($item in Get-ChildItem Env: | Where-Object Name -Match $pattern) { Remove-Item -LiteralPath ('Env:'+$item.Name) }
@@ -101,6 +101,87 @@ try {
     Assert-Case (Test-Path -LiteralPath $repo)
     Remove-Item -LiteralPath $ownedRedirect -Force
     Remove-AiwOwnedTestDirectory -Path $owned -Parent $root
+    # Synthetic local generated-library pruning only; never point the helper
+    # at the computer's real active build cache. Mock active compiler detection
+    # because another independent local build may legitimately be running.
+    $env:CARGO_TARGET_DIR=$policy.targetDirectory
+    $debug=Join-Path $policy.targetDirectory 'debug'; $deps=Join-Path $debug 'deps'
+    $release=Join-Path $policy.targetDirectory 'release'; $nested=Join-Path $deps 'nested'
+    [void][IO.Directory]::CreateDirectory($deps); [void][IO.Directory]::CreateDirectory($nested)
+    [void][IO.Directory]::CreateDirectory($release)
+    $lockPath=Join-Path $debug '.cargo-lock'
+    $originalIdle = ${function:Assert-AiwBuildIdle}
+    $script:compilerActive=$false
+    function Assert-AiwBuildIdle { if($script:compilerActive){throw 'Synthetic compiler active'} }
+    try {
+        Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo }
+        [IO.File]::WriteAllText($lockPath,'')
+        $base=[datetime]::UtcNow.AddDays(-1)
+        foreach($group in @(@('core','rlib',5),@('core','rmeta',4),@('runner','rlib',3))) {
+            for($i=1;$i -le $group[2];$i++) {
+                $name='libaiw_'+$group[0]+'-'+$i.ToString('x16')+'.'+$group[1]
+                $path=Join-Path $deps $name
+                [IO.File]::WriteAllBytes($path,[byte[]]::new($i))
+                [IO.File]::SetLastWriteTimeUtc($path,$base.AddSeconds($i))
+            }
+        }
+        $preserve=@(
+            (Join-Path $deps 'libother-0000000000000001.rlib'),
+            (Join-Path $deps 'libaiw_unknown-0000000000000001.rlib'),
+            (Join-Path $deps 'libaiw_core-0000000000000001.pdb'),
+            (Join-Path $deps 'aiw-cli.exe'),
+            (Join-Path $deps 'libaiw_core-abc.rlib'),
+            (Join-Path $nested 'libaiw_core-0000000000000001.rlib'),
+            (Join-Path $release 'libaiw_core-0000000000000001.rlib')
+        )
+        foreach($path in $preserve){[IO.File]::WriteAllBytes($path,[byte[]]@(7,8,9))}
+        $dry=Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo
+        Assert-Case (-not $dry.applied -and $dry.eligibleBeforeCount -eq 12 -and $dry.eligibleBeforeBytes -eq 31)
+        Assert-Case ($dry.plannedCount -eq 3 -and $dry.plannedBytes -eq 4 -and $dry.removedCount -eq 0 -and $dry.eligibleAfterBytes -eq 31)
+        Assert-Case (($dry.candidates.name | Sort-Object) -join ',' -ceq 'libaiw_core-0000000000000001.rlib,libaiw_core-0000000000000001.rmeta,libaiw_core-0000000000000002.rlib')
+        # The no-delete directory handle prevents a rename-and-junction swap.
+        $depsHold=[AiwBuildPruneNative]::HoldDirectory($deps)
+        $swap=Join-Path $debug 'deps-swapped'
+        try { Refuses { [IO.Directory]::Move($deps,$swap) } } finally { $depsHold.Dispose() }
+        Assert-Case ((Test-Path -LiteralPath $deps) -and -not (Test-Path -LiteralPath $swap))
+        # A same-size/same-time replacement must not be removed through the
+        # stale plan: stable file identity, not path metadata, controls deletion.
+        $leaf=Join-Path $deps 'libaiw_core-0000000000000001.rlib'
+        $old=Join-Path $deps 'synthetic-retained-original.bin'
+        $expected=[AiwBuildPruneNative]::InspectLibrary($leaf)
+        [IO.File]::Move($leaf,$old)
+        [IO.File]::WriteAllBytes($leaf,[byte[]]@(0))
+        [IO.File]::SetLastWriteTimeUtc($leaf,[datetime]::new($expected.Ticks,[DateTimeKind]::Utc))
+        try {
+            $replacement=[AiwBuildPruneNative]::InspectLibrary($leaf)
+            Assert-Case ($replacement.Bytes-eq $expected.Bytes -and $replacement.Ticks-eq $expected.Ticks -and $replacement.Identity-cne $expected.Identity)
+            Refuses { [AiwBuildPruneNative]::DeleteMatchingLibrary($leaf,$expected.Identity,$expected.Bytes,$expected.Ticks) }
+            Assert-Case ((Test-Path -LiteralPath $leaf) -and (Test-Path -LiteralPath $old))
+        } finally {
+            [IO.File]::Delete($leaf)
+            [IO.File]::Move($old,$leaf)
+        }
+        $script:compilerActive=$true
+        Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply }
+        $script:compilerActive=$false
+        $held=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+        try { Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply } } finally { $held.Dispose() }
+        $redirect=Join-Path $deps 'libaiw_core-00000000000000ff.rlib'
+        New-Item -ItemType Junction -Path $redirect -Target $release | Out-Null
+        try { Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply } } finally { Remove-Item -LiteralPath $redirect -Force }
+        Assert-Case (Test-Path -LiteralPath $release)
+        $dryAgain=Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo
+        Assert-Case ($dryAgain.eligibleBeforeCount -eq 12 -and $dryAgain.eligibleBeforeBytes -eq 31)
+        $applied=Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply
+        Assert-Case ($applied.applied -and $applied.removedCount -eq 3 -and $applied.removedBytes -eq 4 -and $applied.eligibleAfterCount -eq 9 -and $applied.eligibleAfterBytes -eq 27)
+        foreach($path in $preserve){Assert-Case (([IO.File]::ReadAllBytes($path) -join ',') -ceq '7,8,9')}
+        Assert-Case ((Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo).plannedCount -eq 0)
+        $env:CARGO_TARGET_DIR=$repo
+        Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply }
+        $env:CARGO_TARGET_DIR=$policy.targetDirectory
+    } finally {
+        Set-Item Function:Assert-AiwBuildIdle $originalIdle
+    }
     $outside=Join-Path $root 'owned-link-target'; [void][IO.Directory]::CreateDirectory($outside)
     $link=Join-Path $policy.targetDirectory 'redirect'
     New-Item -ItemType Junction -Path $link -Target $outside | Out-Null
