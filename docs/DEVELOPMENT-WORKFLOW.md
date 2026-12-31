@@ -64,8 +64,15 @@ symbols even with debug information disabled; their measured bytes count toward
 the cache budget and their existence alone is not a debug-profile verdict.
 
 Hosted Windows CI runs that same measured builder after verification, dependency
-audit and governance. It retains only the CLI, guest agent, first-party control
-and measurement receipt for one day, with a run/attempt-specific artifact name.
+audit and governance when native-tool qualification is required. Only exact
+automatic PR merge or single-commit main push comparisons with exclusively
+ordinary tracked frontend/test/Markdown modifications omit this additional build
+and artifact; every normal CI check still runs. New files, moves, other paths
+or unproved ancestry/change sets require the measured build. Manual CI
+(workflow_dispatch) always measures, so request it for the exact revision if a
+frontend/docs-only revision needs fresh native tools for live qualification.
+When measured, CI retains only the CLI, guest agent, first-party control and
+measurement receipt for one day, with a run/attempt-specific artifact name.
 These unsigned qualification tools contain no application payload. Check the
 receipt's actual checkout revision (the merge revision for a pull request),
 source tree and all three file sizes/hashes before using them. CI success and
