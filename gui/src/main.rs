@@ -715,6 +715,22 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn load_generic_installer_report(
+        workspace: PathBuf,
+        run_id: String,
+    ) -> std::result::Result<
+        Option<aiw_desktop::retained_assessments::GenericInstallerReport>,
+        String,
+    > {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::retained_assessments::load_generic_installer_report(&workspace, &run_id)
+                .map_err(|error| format!("{error:#}"))
+        })
+        .await
+        .map_err(|_| "The desktop could not verify the retained installer report.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn load_msi_capture(
         workspace: PathBuf,
         run_id: String,
@@ -1604,6 +1620,7 @@ mod desktop {
                 load_exe_install_capture,
                 export_exe_install_capture,
                 prepare_reviewed_msi_capture,
+                load_generic_installer_report,
                 load_msi_capture,
                 export_msi_capture,
                 review_replay_packages,

@@ -18,6 +18,156 @@ pub fn load_report(
     Ok((run, report))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum InstallerReportKind {
+    InstallDiscovery,
+    ReviewedMsiSession,
+    MsiCapture,
+    CurrentUserMsiInstalledOperator,
+    ExeInstaller,
+}
+
+/// A desktop UI projection of an existing independently verified report.
+/// This locator is not a new receipt or an execution authority.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenericInstallerReport {
+    kind: InstallerReportKind,
+    workspace: std::path::PathBuf,
+    run_id: String,
+    project: std::path::PathBuf,
+    guest_agent_sha256: String,
+    report: Value,
+}
+
+fn msi_report_kind(
+    receipt: &aiw_runner::WsbPreparationReceipt,
+) -> anyhow::Result<InstallerReportKind> {
+    let scenario = &receipt
+        .msi
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Missing MSI preparation profile."))?
+        .scenario;
+    if scenario.is_generic_install_only() {
+        Ok(InstallerReportKind::InstallDiscovery)
+    } else if scenario.is_reviewed_launch() {
+        Ok(InstallerReportKind::ReviewedMsiSession)
+    } else if scenario.is_capture() {
+        Ok(InstallerReportKind::MsiCapture)
+    } else if scenario.is_current_user_installed_operator() {
+        Ok(InstallerReportKind::CurrentUserMsiInstalledOperator)
+    } else {
+        anyhow::bail!(
+            "This retained MSI uses a historical profile. Use its historical reader or advanced installer report inputs."
+        )
+    }
+}
+
+/// Resolve the exact recorded installer action and its typed preparation
+/// profile, then invoke only its existing independent report verifier.
+/// None is reserved for a verified plan that contains no installer action.
+pub fn load_generic_installer_report(
+    workspace: &Path,
+    run_id: &str,
+) -> anyhow::Result<Option<GenericInstallerReport>> {
+    use aiw_orchestrator::{PlannedAction, RunLayout};
+    let root = hold_location(
+        "retained workspace",
+        workspace,
+        LocalLocationKind::Directory,
+    )?;
+    let layout = RunLayout::new(root.resolved_path(), run_id)?;
+    let _plan = hold_location(
+        "retained plan",
+        &layout.plan_path(),
+        LocalLocationKind::File,
+    )?;
+    let plan = layout.read_plan()?;
+    let mut installer_actions = plan.actions.iter().filter_map(|action| match action {
+        PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
+            guest_agent_sha256, ..
+        } => Some((false, guest_agent_sha256)),
+        PlannedAction::ExecuteWindowsSandboxExeInstallCapture {
+            guest_agent_sha256, ..
+        } => Some((true, guest_agent_sha256)),
+        _ => None,
+    });
+    let Some((exe, agent)) = installer_actions.next() else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        installer_actions.next().is_none(),
+        "Retained plan has multiple installer actions."
+    );
+    let _receipt_location = hold_location(
+        "retained preparation receipt",
+        &root.resolved_path().join("preparation.json"),
+        LocalLocationKind::File,
+    )?;
+    let (_receipt_file, receipt) = aiw_runner::open_preparation_receipt(root.resolved_path())?;
+    anyhow::ensure!(
+        receipt.run_id == run_id && receipt.guest_agent.sha256 == *agent,
+        "Retained preparation does not match the recorded run and guest-agent pin."
+    );
+    anyhow::ensure!(
+        receipt.msi.is_some() != exe && receipt.exe_install_capture.is_some() == exe,
+        "Retained preparation profile does not match the recorded installer action."
+    );
+    let kind = if exe {
+        InstallerReportKind::ExeInstaller
+    } else {
+        msi_report_kind(&receipt)?
+    };
+    let parent = root
+        .resolved_path()
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Retained workspace parent missing."))?;
+    let project_path = match receipt.msi.as_ref() {
+        Some(msi) => aiw_admin_workflow::msi_replay_package::retained_desktop_msi_project_path(
+            root.resolved_path(),
+            run_id,
+            &msi.scenario,
+        )?,
+        None => parent.join("project.json"),
+    };
+    let project = hold_location(
+        "generated installer project (advanced installer inputs are available for externally authored workspaces)",
+        &project_path,
+        LocalLocationKind::File,
+    )?;
+    let root_path = root.resolved_path();
+    let project_path = project.resolved_path();
+    let report = match kind {
+        InstallerReportKind::InstallDiscovery => serde_json::to_value(
+            load_msi_install_discovery(root_path, run_id, project_path, agent)
+                .map_err(anyhow::Error::msg)?,
+        )?,
+        InstallerReportKind::ReviewedMsiSession => serde_json::to_value(
+            load_reviewed_msi_session(root_path, run_id, project_path, agent)
+                .map_err(anyhow::Error::msg)?,
+        )?,
+        InstallerReportKind::MsiCapture => {
+            crate::msi_capture::load(root_path, run_id, project_path, agent)?
+        }
+        InstallerReportKind::CurrentUserMsiInstalledOperator => {
+            crate::msi_capture::load_installed_operator(root_path, run_id, project_path, agent)?
+        }
+        InstallerReportKind::ExeInstaller => {
+            crate::exe_install_capture::load(root_path, run_id, project_path, agent)?
+        }
+    };
+    anyhow::ensure!(report["runId"] == run_id, "Retained report run ID differs.");
+    Ok(Some(GenericInstallerReport {
+        kind,
+        workspace: root_path.to_owned(),
+        run_id: run_id.to_owned(),
+        project: project_path.to_owned(),
+        guest_agent_sha256: agent.clone(),
+        report,
+    }))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedMsiSession {
@@ -586,6 +736,125 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
         assert_eq!(fs::read(&project).unwrap(), b"not a project");
+    }
+
+    /// Reopen existing retained desktop runs only. No provider or execution
+    /// is invoked; each fixture is an already settled local workspace.
+    #[test]
+    #[ignore = "requires retained desktop installer workspaces supplied by AIW_DESKTOP_RETAINED_INSTALLER_FIXTURES"]
+    fn generic_installer_router_matches_existing_report_readers() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fixture {
+            workspace: PathBuf,
+            run_id: String,
+            project: PathBuf,
+            guest_agent_sha256: String,
+            kind: String,
+        }
+        let fixture_path = std::env::var("AIW_DESKTOP_RETAINED_INSTALLER_FIXTURES").unwrap();
+        let fixtures: Vec<Fixture> =
+            serde_json::from_slice(&fs::read(fixture_path).unwrap()).unwrap();
+        assert!(!fixtures.is_empty());
+        for fixture in fixtures {
+            let selected = load_generic_installer_report(&fixture.workspace, &fixture.run_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::to_value(selected.kind).unwrap(), fixture.kind);
+            assert_eq!(selected.guest_agent_sha256, fixture.guest_agent_sha256);
+            assert_eq!(
+                selected.project,
+                hold_location("fixture project", &fixture.project, LocalLocationKind::File)
+                    .unwrap()
+                    .resolved_path()
+            );
+            let direct = match selected.kind {
+                InstallerReportKind::InstallDiscovery => serde_json::to_value(
+                    load_msi_install_discovery(
+                        &fixture.workspace,
+                        &fixture.run_id,
+                        &fixture.project,
+                        &fixture.guest_agent_sha256,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                InstallerReportKind::ReviewedMsiSession => serde_json::to_value(
+                    load_reviewed_msi_session(
+                        &fixture.workspace,
+                        &fixture.run_id,
+                        &fixture.project,
+                        &fixture.guest_agent_sha256,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                InstallerReportKind::MsiCapture => crate::msi_capture::load(
+                    &fixture.workspace,
+                    &fixture.run_id,
+                    &fixture.project,
+                    &fixture.guest_agent_sha256,
+                )
+                .unwrap(),
+                InstallerReportKind::CurrentUserMsiInstalledOperator => {
+                    crate::msi_capture::load_installed_operator(
+                        &fixture.workspace,
+                        &fixture.run_id,
+                        &fixture.project,
+                        &fixture.guest_agent_sha256,
+                    )
+                    .unwrap()
+                }
+                InstallerReportKind::ExeInstaller => crate::exe_install_capture::load(
+                    &fixture.workspace,
+                    &fixture.run_id,
+                    &fixture.project,
+                    &fixture.guest_agent_sha256,
+                )
+                .unwrap(),
+            };
+            assert_eq!(selected.report, direct);
+        }
+    }
+
+    #[test]
+    fn generic_installer_router_only_falls_back_for_a_retained_noninstaller_plan() {
+        use aiw_orchestrator::{PlannedAction, RunLayout, RunLifecycleKind, RunPlan};
+        let root =
+            std::env::temp_dir().join(format!("aiw-installer-router-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let fixture = OwnedFixture(root);
+        let workspace = fixture.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        assert!(load_generic_installer_report(&workspace, "absent").is_err());
+        assert!(load_generic_installer_report(&workspace, "../wrong").is_err());
+        let plan = RunPlan::new(
+            "retained",
+            "project",
+            "a".repeat(64),
+            RunLifecycleKind::Assessment,
+            "now",
+            vec![PlannedAction::AssessHost],
+            vec![],
+        )
+        .unwrap();
+        let layout = RunLayout::new(&workspace, "retained").unwrap();
+        layout.create(&plan).unwrap();
+        assert!(
+            load_generic_installer_report(&workspace, "retained")
+                .unwrap()
+                .is_none()
+        );
+        let before = fs::read(layout.plan_path()).unwrap();
+        fs::write(layout.plan_path(), b"{}").unwrap();
+        assert!(load_generic_installer_report(&workspace, "retained").is_err());
+        fs::write(layout.plan_path(), &before).unwrap();
+        assert!(
+            load_generic_installer_report(&workspace, "retained")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(layout.plan_path()).unwrap(), before);
     }
 
     #[test]

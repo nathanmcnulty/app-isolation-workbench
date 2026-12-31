@@ -5,7 +5,7 @@
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
   const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, stateReadError: null, retainedSelection: null };
   let renderedAssessment = { report: null, runId: null, visible: false };
-  let pickedRetainedWorkspace = null;
+  let pickedRetainedWorkspace = null, autoInstallerSelection = null;
   let exportingAssessmentReport = false;
   const clean = window.AiwDisplay.clean;
   const text = (id, value) => { $(id).textContent = clean(value); };
@@ -948,7 +948,7 @@
     const ready = () => locations.every(location => location.selected) && run.value.trim() &&
       /^[a-f0-9]{64}$/i.test(hash.value.trim());
     function controls() {
-      for (const { button } of locations) button.disabled = !invoke || busy;
+      for (const { button } of locations) button.disabled = !invoke || busy || state.busy;
       for (const [button] of pickers) $(button).disabled = !source || busy;
       const custom = mode.value === "custom";
       const basic = mode.value === "openAndClose";
@@ -977,8 +977,8 @@
         (interactive && (!Number.isSafeInteger(seconds) || seconds < 30 || seconds > 600 ||
           !testTask.value.trim() || Array.from(testTask.value.trim()).length > 256)) ||
         !artifactForm.ready();
-      run.disabled = hash.disabled = !invoke || busy;
-      discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = msiInstalledOpen.disabled = !invoke || busy || !ready();
+      run.disabled = hash.disabled = !invoke || busy || state.busy;
+      discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = msiInstalledOpen.disabled = !invoke || busy || state.busy || !ready();
       $("chooseMsiCaptureParent").disabled = !captureSource || busy;
       captureName.disabled = !captureSource || busy;
       exeCaptureEntry.disabled = !captureSource || busy || !["exe","msiUser","msiMachineX86","msiUserX86"].includes(captureKind);
@@ -1041,7 +1041,7 @@
       controls();
     }
     async function withControls(button, work) {
-      if (button.disabled || busy) return;
+      if (button.disabled || busy || state.busy) return;
       busy = true;
       controls();
       try { await work(); }
@@ -1118,7 +1118,9 @@
     });
     run.addEventListener("input", reset);
     hash.addEventListener("input", reset);
+    const installerRenderers = new Map();
     function openReport(button, command, pending, render, locatorKey = "msiDiscovery") {
+      installerRenderers.set(command, render);
       const verify = (handoff = null) => withControls(button, async () => {
         if (!ready()) return;
         reset();
@@ -1562,6 +1564,43 @@
     msiOperatorSession=assessmentSession.registerOperator(testOperator,controls,()=>!busy);
     installedOperatorSession=assessmentSession.registerOperator($("exeInstalledOperator"),controls,()=>!busy);
     controls();
+    const automaticCommands = {
+      installDiscovery:"load_msi_install_discovery",
+      reviewedMsiSession:"load_reviewed_msi_session",
+      msiCapture:"load_msi_capture",
+      currentUserMsiInstalledOperator:"load_installed_current_user_msi_operator",
+      exeInstaller:"load_exe_install_capture",
+    };
+    controls.isBusy = () => busy;
+    controls.openGeneric = (result, selection) => {
+      if (busy || !result || result.runId !== selection.runId ||
+          result.report?.runId !== selection.runId ||
+          typeof result.workspace !== "string" || !result.workspace ||
+          typeof result.project !== "string" || !result.project ||
+          !/^[a-f0-9]{64}$/.test(result.guestAgentSha256) ||
+          !Object.prototype.hasOwnProperty.call(automaticCommands, result.kind)) {
+        throw new Error("The verified installer report did not match the selected run.");
+      }
+      const renderer = installerRenderers.get(automaticCommands[result.kind]);
+      if (!renderer) throw new Error("The verified installer report kind is unavailable.");
+      for (const [i,path] of [result.workspace,result.project].entries()) {
+        locations[i].selected=path; locations[i].input.value=clean(path);
+      }
+      run.value=result.runId; hash.value=result.guestAgentSha256;
+      reset();
+      try { renderer(result.report); }
+      catch (error) { reset(); throw error; }
+      autoInstallerSelection=selection;
+      show("resultCard",false);
+      $("reviewedMsiStatus").scrollIntoView?.({block:"start"});
+      $("reviewedMsiStatus").focus?.({preventScroll:true});
+      controls();
+    };
+    controls.clearGeneric = (clearAll = false) => {
+      if (!autoInstallerSelection && (!clearAll || !locations.some(location => location.selected))) return;
+      autoInstallerSelection=null;
+      reset();
+    };
     return controls;
   }
 
@@ -1860,6 +1899,7 @@
   }
 
   function clearRetainedSelection() {
+    updateRetainedMsiControls.clearGeneric?.();
     state.retainedSelection = null;
     renderRetainedAssessment(state.current?.result, state.current?.workflowId);
     updateAssessmentComparisonControls();
@@ -1952,7 +1992,10 @@
   }
 
   function renderResult(result, workflowId) {
-    show("resultCard", !!result);
+    if (autoInstallerSelection && autoInstallerSelection.previousWorkflowId !== workflowId) {
+      updateRetainedMsiControls.clearGeneric?.();
+    }
+    show("resultCard", !!result && !autoInstallerSelection);
     show("viewInstallResults", !!completedMsiResult(state.current));
     show("viewCaptureResults", !!completedMsiResult(state.current,"msiCapture"));
     show("viewMsiInstalledOperatorResults", !!completedMsiResult(state.current,"msiInstalledOperator"));
@@ -2050,10 +2093,12 @@
   async function action(name, args, errorStatus) {
     if (state.busy) return false;
     const loadsRetained = name === "load_retained_report";
+    if (loadsRetained && updateRetainedMsiControls.isBusy?.()) return false;
     const retainedSelection = loadsRetained && args.kind === "genericAssessment"
       ? { workspace: args.workspace, runId: args.runId, previousWorkflowId: state.current?.workflowId, acknowledged: false }
       : null;
     if (loadsRetained) {
+      updateRetainedMsiControls.clearGeneric?.(!!retainedSelection);
       state.retainedSelection = retainedSelection;
       if (!state.current?.result?.liveGenericAssessment) renderRetainedAssessment(null);
     }
@@ -2061,7 +2106,21 @@
     state.localError = null; state.busy = true; setBusy(true);
     updateAssessmentControls();
     updateAssessmentComparisonControls();
+    updateRetainedMsiControls();
+    let routingInstaller = !!retainedSelection;
     try {
+      if (retainedSelection) {
+        const result = await call("load_generic_installer_report", {workspace:args.workspace,runId:args.runId});
+        if (state.retainedSelection !== retainedSelection) return false;
+        if (result !== null) {
+          if (state.stateReadError || state.current?.workflowId !== retainedSelection.previousWorkflowId)
+            throw new Error("The current workflow changed. Open the retained report again.");
+          updateRetainedMsiControls.openGeneric(result,retainedSelection);
+          state.retainedSelection = null;
+          return true;
+        }
+        routingInstaller = false;
+      }
       await call(name, args);
       if (state.polling) await state.pollPromise;
       if (retainedSelection && state.retainedSelection === retainedSelection) retainedSelection.acknowledged = true;
@@ -2069,8 +2128,10 @@
       return true;
     }
     catch (error) {
-      if (loadsRetained && state.retainedSelection === retainedSelection) state.retainedSelection = null;
+      const selectionUnchanged = state.retainedSelection === retainedSelection;
+      if (loadsRetained && selectionUnchanged) state.retainedSelection = null;
       if (errorStatus) text(errorStatus, errorText(error));
+      else if (routingInstaller) { if (selectionUnchanged) text("reviewedMsiStatus", errorText(error)); }
       else displayLocalError(error);
       return false;
     }

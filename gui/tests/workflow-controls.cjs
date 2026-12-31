@@ -47,6 +47,7 @@ test("generic retained results use only the read-only load action", async () => 
       AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display,
       __TAURI__: { core: { invoke: async (name, args) => {
         calls.push({ name, args });
+        if (name === "load_generic_installer_report") return null;
         return snapshot;
       } } },
     },
@@ -60,8 +61,9 @@ test("generic retained results use only the read-only load action", async () => 
   calls.length = 0;
   await element("loadRetained").handlers.click();
 
-  assert.deepEqual(calls.map(call => call.name), ["load_retained_report", "get_state"]);
-  const { args } = calls[0];
+  assert.deepEqual(calls.map(call => call.name), ["load_generic_installer_report", "load_retained_report", "get_state"]);
+  assert.deepEqual({...calls[0].args}, {workspace:"C:\\owned\\retained",runId:"assessment-control"});
+  const { args } = calls[1];
   assert.equal(args.kind, "genericAssessment");
   assert.equal(args.workspace, "C:\\owned\\retained");
   assert.equal(args.runId, "assessment-control");
@@ -69,7 +71,7 @@ test("generic retained results use only the read-only load action", async () => 
 
 const retainedRunId = "assessment-control", retainedWorkspace = "C:\\owned\\retained";
 
-async function retainedResultsFixture(invoke, includeReplayReview = false) {
+async function retainedResultsFixture(invoke, includeReplayReview = false, routeInstaller = () => null) {
   const elements = new Map(), calls = [], intervals = [];
   const body = {};
   let activeElement = body, resultsVisible = false;
@@ -96,6 +98,7 @@ async function retainedResultsFixture(invoke, includeReplayReview = false) {
     },
     window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: display, AiwPortableMsix: require("../ui/portable-msix-handoff.js"), __TAURI__: { core: { invoke: async (name, args) => {
       calls.push({ name, args });
+      if (name === "load_generic_installer_report") return routeInstaller(args);
       return invoke(name, args);
     } } } },
     setInterval: callback => intervals.push(callback),
@@ -109,6 +112,81 @@ async function retainedResultsFixture(invoke, includeReplayReview = false) {
   return { element, calls, setResultsVisible: visible => { resultsVisible = visible; }, focused: () => activeElement,
     load: () => element("loadRetained").handlers.click(), poll: intervals.find(callback => callback.name === "poll") };
 }
+
+test("single Results opening dispatches all five existing installer projections and retains exact export authority", async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),entry="Vendor\\control.exe";
+  const project="C:\\owned\\project.json", workspace=retainedWorkspace, runId=retainedRunId;
+  const installer="d".repeat(64), productCode="{A1234567-89AB-CDEF-0123-456789ABCDEF}";
+  const captured={runId,reportKind:"completedCurrentUserCapture",receiptSha256:receipt,evidenceRootHash:evidence,
+    recordedCleanupVerified:true,discovery:{currentUser:{before:{status:"notRegistered"},after:{status:"installed"},context:{administratorsEnabled:false,userSid:"S-1-5-21-1-2-3-1001"},installerToken:{userSid:"S-1-5-21-1-2-3-1001",isElevated:false,isAppContainer:false,integrity:{rid:8192}}}},currentUserCapture:{rootAbsentBefore:true,jobEmpty:true,processSessionId:1,tokenSessionId:1,agentSessionId:1,candidateScanComplete:true,
+      candidates:[{relativePath:entry,architecture:"x64",sizeBytes:100,sha256:installer}],
+      accountCleanup:{environmentDestroyed:true,profileUnloaded:true,accountDeleted:true,errors:[]}},
+    capturedPayload:{rootRelativePath:"Vendor",archiveSha256:installer,manifest:{entries:[{}],totalSizeBytes:100}}};
+  const failed={runId,reportKind:"unsuccessfulAttempt",outcomeRecorded:"failed",recordedCleanupVerified:true,
+    diagnostic:{receiptBound:false,summary:"Expected scope unavailable."}};
+  const reports=[
+    ["installDiscovery",{runId,installerSha256:installer,receiptSha256:receipt,evidenceRootHash:evidence,recordedCleanupVerified:true,
+      discovery:{productCode,beforeInstall:{status:"notRegistered"},afterInstall:{status:"installed"},candidateScanComplete:true,
+        candidates:[{relativePath:entry,componentCode:productCode,sizeBytes:100,sha256:installer}]}},"msiDiscoveryResult"],
+    ["reviewedMsiSession",{runId,outcome:"basicClose",cleanupVerified:true,launchExitCode:0},"reviewedMsiResult"],
+    ["msiCapture",captured,"msiCaptureResult"],
+    ["currentUserMsiInstalledOperator",failed,"msiCaptureResult"],
+    ["exeInstaller",{runId,recordedOutcome:"failed",recordedCleanupVerified:true,requestedScope:"machineProgramFiles"},"msiCaptureResult"],
+  ];
+  let current=reports[0], refuse=false, delay=false, malformed=false, resolve;
+  const selected=()=>({kind:current[0],workspace,runId,project,guestAgentSha256:pin,report:current[1]});
+  const output="C:\\export";
+  const {element,calls,load}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return {phase:"idle",workflowId:null};
+    if(name==="choose_input"){assert.equal(args.kind,"package-output");return output;}
+    if(name==="export_msi_capture"){
+      assert.deepEqual({...args.inputs},{workspace,runId,project,guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,
+        destinationParent:output,destinationLeaf:"captured-app",entryPoint:entry});
+      return {sourcePath:output+"\\captured-app",manifestSha256:installer,entrypointRelativePath:entry};
+    }
+    throw new Error("Unexpected command "+name);
+  },false,args=>{
+    assert.deepEqual({...args},{workspace,runId});
+    if(refuse)throw new Error("The recorded installer pin differs.");
+    if(delay)return new Promise(r=>{resolve=r;});
+    if(malformed)return {...selected(), kind:"unknown"};
+    return selected();
+  });
+  for(const item of reports){
+    current=item;
+    await load();
+    assert.equal(element(item[2]).hidden,false,item[0]+": "+element("reviewedMsiStatus").textContent);
+    assert.equal(element("reviewedMsiProject").value,project);
+    assert.equal(element("reviewedMsiGuestHash").value,pin);
+    assert.equal(element("resultCard").hidden,true);
+  }
+  current=reports[2];
+  await load();
+  assert.equal(element("msiCaptureExportPanel").hidden,false);
+  await element("chooseMsiCaptureParent").handlers.click();
+  element("msiCaptureName").value="captured-app";element("msiCaptureName").handlers.input();
+  await element("exportMsiCapture").handlers.click();
+  assert.match(element("msiCaptureExportStatus").textContent,/Saved/);
+  current=reports[3];
+  await load();
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  assert.equal(element("exportMsiCapture").disabled,true);
+  refuse=true;
+  await load();
+  assert.match(element("reviewedMsiStatus").textContent,/pin differs/);
+  assert.equal(element("msiCaptureResult").hidden,true);
+  refuse=false;malformed=true;
+  await load();assert.match(element("reviewedMsiStatus").textContent,/did not match/);
+  assert.equal(element("msiCaptureResult").hidden,true);
+  malformed=false;delay=true;
+  const pending=load(); await new Promise(setImmediate);
+  element("retainedRunId").value="other";element("retainedRunId").handlers.input();
+  element("retainedRunId").value=runId;element("retainedRunId").handlers.input();
+  resolve(selected());await pending;
+  assert.equal(element("msiCaptureResult").hidden,true);
+  assert.equal(element("exportMsiCapture").disabled,true);
+  assert.ok(calls.every(c=>["get_state","load_generic_installer_report","choose_input","export_msi_capture"].includes(c.name)));
+});
 
 test("one explicit assessment session setup reuses blank MSI, EXE, portable and replay inputs without new execution authority", async()=>{
   const agentA="C:\\tools\\agent-a.exe",agentB="C:\\tools\\agent-b.exe",agentLocal="C:\\tools\\custom.exe",evidence="C:\\evidence",evidenceLocal="D:\\own-evidence",folder="C:\\apps\\portable",msi="C:\\apps\\control.msi",exe="C:\\apps\\installer.exe",pkg="C:\\replay";
@@ -482,7 +560,7 @@ test("generic assessment prepares selected files, then requires separate approva
   });
   assert.equal(reloaded.element("retainedAssessmentWorkflowStatus").textContent, "Passed");
   assert.deepEqual([...new Set(calls.map(call => call.name))], ["get_state", "choose_input", "preview_application_assessment",
-    "prepare_application_assessment", "submit_approval", "start_approved_workflow", "load_retained_report"]);
+    "prepare_application_assessment", "submit_approval", "start_approved_workflow", "load_generic_installer_report", "load_retained_report"]);
 });
 
 test("running generic cancellation sends only the workflow ID and waits for retained cleanup", async () => {
@@ -1025,9 +1103,9 @@ test("generic retained evidence guidance follows the selected report and clears 
   assert.equal(element("reportMarkdown").textContent, nextSnapshot.result.reportMarkdown);
   assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.deepEqual(calls.map(call => call.name), [
-    "get_state", "load_retained_report", "get_state", "load_retained_report", "get_state",
-    "load_retained_report", "get_state", "load_retained_report", "get_state", // two authenticated reports
-    "load_retained_report", "load_retained_report", "get_state",
+    "get_state", "load_generic_installer_report", "load_retained_report", "get_state", "load_generic_installer_report", "load_retained_report", "get_state",
+    "load_generic_installer_report", "load_retained_report", "get_state", "load_generic_installer_report", "load_retained_report", "get_state",
+    "load_generic_installer_report", "load_retained_report", "load_generic_installer_report", "load_retained_report", "get_state",
     "load_retained_report", "get_state",
   ]);
 });
@@ -1100,7 +1178,7 @@ test("reuse of a displayed assessment fills only the selected comparison role", 
   assert.equal(element("comparisonCandidateWorkspace").value, candidateWorkspace);
   assert.equal(element("comparisonCandidateRunId").value, candidate.runId);
   assert.equal(element("comparisonBaselineRunId").value, baseline.runId);
-  assert.ok(calls.every(call => ["get_state", "choose_input", "load_retained_report"].includes(call.name)));
+  assert.ok(calls.every(call => ["get_state", "choose_input", "load_generic_installer_report", "load_retained_report"].includes(call.name)));
   await element("compareAssessments").handlers.click();
   assert.equal(element("assessmentComparisonResult").hidden, false);
   element("useAssessmentAsCandidate").handlers.click();
@@ -1141,7 +1219,7 @@ test("a refused same-locator retry cannot claim a delayed first load", async () 
   assert.equal(element("retainedAssessmentOverview").hidden, true);
   assert.equal(element("useAssessmentAsCandidate").disabled, true);
   assert.match(element("errorRemediation").textContent, /Wait for the current workflow to finish/);
-  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_retained_report", "get_state", "load_retained_report", "get_state"]);
+  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_generic_installer_report", "load_retained_report", "get_state", "load_generic_installer_report", "load_retained_report", "get_state"]);
 });
 
 test("retained guidance waits for a state read issued after acknowledgement", async () => {
@@ -1155,10 +1233,11 @@ test("retained guidance waits for a state read issued after acknowledgement", as
   });
 
   const loading = load();
+  await new Promise(setImmediate);
   const earlierRead = poll();
   acknowledge();
   await new Promise(setImmediate);
-  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_retained_report", "get_state"]);
+  assert.deepEqual(calls.map(call => call.name), ["get_state", "load_generic_installer_report", "load_retained_report", "get_state"]);
 
   resolveEarlierRead(completedRetainedResult("older", "incompleteStart", null, []));
   await earlierRead;
@@ -1181,6 +1260,7 @@ test("editing a retained selection while it opens revokes reuse even after resto
     return snapshot;
   });
   const loading = load();
+  await new Promise(setImmediate);
   const workspace = element("retainedWorkspace");
   workspace.value = "C:\\retained\\another";
   workspace.handlers.input();
