@@ -45,6 +45,16 @@ pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
     "aiw.dev/exe-install-capture-request/v0alpha4";
 pub const CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
     "aiw.dev/exe-install-capture-observation/v0alpha4";
+pub const COMPILED_EXE_INSTALL_LOCATION_DISCOVERY_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha6";
+pub const EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-request/v0alpha6";
+pub const EXE_INSTALL_LOCATION_DISCOVERY_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha6";
+pub const MAX_LOCATION_DISCOVERY_DEPTH: usize = 8;
+pub const MAX_LOCATION_DISCOVERY_DIRECTORIES: usize = 4096;
+pub const MAX_LOCATION_DISCOVERY_LOCATIONS: usize = 64;
+pub const MAX_LOCATION_DISCOVERY_CANDIDATES: usize = 128;
 pub const MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXE_INSTALL_CAPTURE_REQUEST_BYTES: u64 = 128 * 1024;
 pub const COMPILED_CURRENT_USER_EXE_INSTALL_CAPTURE_SCHEMA: &str =
@@ -62,6 +72,7 @@ pub enum ExeInstallCaptureScope {
     CurrentUserLocalAppDataPrograms,
     MachineProgramFilesX86,
     CurrentUserLocalAppDataProgramsMixedPe,
+    MachineProgramFilesDiscovery,
 }
 impl ExeInstallCaptureScope {
     fn is_machine(&self) -> bool {
@@ -80,7 +91,10 @@ impl ExeInstallCaptureScope {
         self == Self::CurrentUserLocalAppDataProgramsMixedPe
     }
     pub fn allows_mixed_pe(self) -> bool {
-        self.is_machine_x86() || self.is_current_user_mixed_pe()
+        self.is_machine_x86() || self.is_current_user_mixed_pe() || self.is_location_discovery()
+    }
+    pub fn is_location_discovery(self) -> bool {
+        self == Self::MachineProgramFilesDiscovery
     }
     /// Presentation hint only. Guest must derive the current-user anchor
     /// from the actual measured user context, not from this string.
@@ -88,6 +102,7 @@ impl ExeInstallCaptureScope {
         match self {
             Self::MachineProgramFiles => r"C:\Program Files",
             Self::MachineProgramFilesX86 => r"C:\Program Files (x86)",
+            Self::MachineProgramFilesDiscovery => r"C:\Program Files and C:\Program Files (x86)",
             Self::CurrentUserLocalAppDataPrograms
             | Self::CurrentUserLocalAppDataProgramsMixedPe => {
                 r"C:\Users\AiwStandardUser\AppData\Local\Programs"
@@ -97,6 +112,7 @@ impl ExeInstallCaptureScope {
     fn compiled_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => COMPILED_EXE_INSTALL_CAPTURE_SCHEMA,
+            Self::MachineProgramFilesDiscovery => COMPILED_EXE_INSTALL_LOCATION_DISCOVERY_SCHEMA,
             Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
                 COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA
             }
@@ -108,6 +124,7 @@ impl ExeInstallCaptureScope {
     fn request_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_REQUEST_SCHEMA,
+            Self::MachineProgramFilesDiscovery => EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA,
             Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
                 MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             }
@@ -119,6 +136,7 @@ impl ExeInstallCaptureScope {
     fn observation_schema(self) -> &'static str {
         match self {
             Self::MachineProgramFiles => EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA,
+            Self::MachineProgramFilesDiscovery => EXE_INSTALL_LOCATION_DISCOVERY_OBSERVATION_SCHEMA,
             Self::MachineProgramFilesX86 | Self::CurrentUserLocalAppDataProgramsMixedPe => {
                 MACHINE_X86_EXE_INSTALL_CAPTURE_OBSERVATION_SCHEMA
             }
@@ -246,7 +264,11 @@ impl CompiledExeInstallCapture {
                 self.installer_architecture.is_some()
             })
             || !arguments_ok(&self.arguments)
-            || !root_ok(&self.root_relative_path)
+            || (if self.scope.is_location_discovery() {
+                !self.root_relative_path.is_empty()
+            } else {
+                !root_ok(&self.root_relative_path)
+            })
             || !(30..=600).contains(&self.timeout_seconds)
             || !hash_ok(&self.semantic_sha256)
             || self.operator.as_ref().is_some_and(|contract| {
@@ -287,6 +309,24 @@ pub fn compile_exe_install_capture(
         root_relative_path,
         timeout_seconds,
         ExeInstallCaptureScope::MachineProgramFiles,
+    )
+}
+
+/// Discovery installs once under an explicit reviewed machine scope, but has
+/// no caller-selected filesystem destination or capture authority.
+pub fn compile_exe_install_location_discovery(
+    project: &Project,
+    scenario_id: &str,
+    installer_size_bytes: u64,
+    timeout_seconds: u32,
+) -> Result<CompiledExeInstallCapture, String> {
+    compile_exe_install_capture_with_scope(
+        project,
+        scenario_id,
+        installer_size_bytes,
+        "",
+        timeout_seconds,
+        ExeInstallCaptureScope::MachineProgramFilesDiscovery,
     )
 }
 
@@ -618,6 +658,171 @@ pub fn validate_installed_exe_candidates_for_scope(
     Ok(())
 }
 
+/// Fixed independent Windows anchors, not caller-selected directories.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum InstalledLocationAnchor {
+    ProgramFiles,
+    ProgramFilesX86,
+}
+impl InstalledLocationAnchor {
+    pub fn guest_path(self) -> &'static str {
+        match self {
+            Self::ProgramFiles => r"C:\Program Files",
+            Self::ProgramFilesX86 => r"C:\Program Files (x86)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscoveredInstallLocation {
+    pub root_relative_path: String,
+    pub absence_confirmed: bool,
+    pub candidate_scan_complete: bool,
+    pub candidates: Vec<InstalledExeCandidate>,
+    pub diagnostic: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledLocationRootObservation {
+    pub anchor: InstalledLocationAnchor,
+    pub pre_scan_complete: bool,
+    pub post_scan_complete: bool,
+    pub locations: Vec<DiscoveredInstallLocation>,
+    pub diagnostic: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallerLocationDiscovery {
+    pub roots: Vec<InstalledLocationRootObservation>,
+    pub locations_complete: bool,
+}
+
+fn discovery_diagnostic_ok(value: Option<&str>) -> bool {
+    value.is_none_or(|text| !text.trim().is_empty() && text.len() <= 1024)
+}
+
+impl InstallerLocationDiscovery {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.roots.as_slice(), [first, second]
+            if first.anchor == InstalledLocationAnchor::ProgramFiles
+            && second.anchor == InstalledLocationAnchor::ProgramFilesX86)
+        {
+            return Err("Location discovery must retain both fixed anchors in order.".into());
+        }
+        let mut locations = 0usize;
+        let mut candidates = 0usize;
+        for root in &self.roots {
+            if !discovery_diagnostic_ok(root.diagnostic.as_deref())
+                || ((!root.pre_scan_complete || !root.post_scan_complete)
+                    && (root.diagnostic.is_none() || self.locations_complete))
+            {
+                return Err("Incomplete location discovery requires a bounded diagnostic.".into());
+            }
+            let mut previous: Option<&str> = None;
+            let mut paths = Vec::<String>::new();
+            for location in &root.locations {
+                locations += 1;
+                candidates += location.candidates.len();
+                if locations > MAX_LOCATION_DISCOVERY_LOCATIONS
+                    || candidates > MAX_LOCATION_DISCOVERY_CANDIDATES
+                    || !root_ok(&location.root_relative_path)
+                    || location.root_relative_path.split('\\').count()
+                        > MAX_LOCATION_DISCOVERY_DEPTH
+                    || previous.is_some_and(|prior| prior >= location.root_relative_path.as_str())
+                    || !discovery_diagnostic_ok(location.diagnostic.as_deref())
+                    || ((!location.absence_confirmed || !location.candidate_scan_complete)
+                        && location.diagnostic.is_none())
+                {
+                    return Err(
+                        "Discovered location is malformed, unsorted or exceeds its bounds.".into(),
+                    );
+                }
+                let folded = location.root_relative_path.to_ascii_lowercase();
+                if paths.iter().any(|path| {
+                    path == &folded
+                        || folded
+                            .strip_prefix(path)
+                            .is_some_and(|rest| rest.starts_with('\\'))
+                        || path
+                            .strip_prefix(&folded)
+                            .is_some_and(|rest| rest.starts_with('\\'))
+                }) {
+                    return Err("Discovered locations contain overlapping or aliased paths.".into());
+                }
+                paths.push(folded);
+                previous = Some(&location.root_relative_path);
+                let mut previous_candidate: Option<&str> = None;
+                let mut candidate_names = std::collections::BTreeSet::new();
+                for candidate in &location.candidates {
+                    if previous_candidate
+                        .is_some_and(|prior| prior >= candidate.relative_path.as_str())
+                        || !candidate_names.insert(candidate.relative_path.to_ascii_lowercase())
+                        || !crate::assessment::safe_assessment_relative_path(
+                            &candidate.relative_path,
+                        )
+                        || !candidate
+                            .relative_path
+                            .to_ascii_lowercase()
+                            .ends_with(".exe")
+                        || !hash_ok(&candidate.sha256)
+                        || !(1..=MAX_EXE_INSTALL_CAPTURE_SOURCE_BYTES)
+                            .contains(&candidate.size_bytes)
+                        || !matches!(
+                            candidate.architecture,
+                            ApplicationArchitecture::X64 | ApplicationArchitecture::X86
+                        )
+                    {
+                        return Err(
+                            "Discovered executable metadata is malformed or aliased.".into()
+                        );
+                    }
+                    previous_candidate = Some(&candidate.relative_path);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A complete independently confirmed location can seed a different fresh
+    /// known-root capture review. Incomplete unrelated branches do not negate
+    /// the exact location proof; the wider search remains explicitly partial.
+    pub fn capture_scope_for_location(
+        &self,
+        anchor: InstalledLocationAnchor,
+        relative_path: &str,
+        installer_architecture: ApplicationArchitecture,
+    ) -> Result<ExeInstallCaptureScope, String> {
+        self.validate()?;
+        let location = self
+            .roots
+            .iter()
+            .find(|root| root.anchor == anchor)
+            .and_then(|root| {
+                root.locations.iter().find(|location| {
+                    location.root_relative_path == relative_path
+                        && location.absence_confirmed
+                        && location.candidate_scan_complete
+                })
+            })
+            .filter(|location| !location.candidates.is_empty())
+            .ok_or("Choose a complete, exactly measured newly discovered location.")?;
+        match anchor {
+            InstalledLocationAnchor::ProgramFilesX86
+                if matches!(installer_architecture, ApplicationArchitecture::X86 | ApplicationArchitecture::X64) =>
+                Ok(ExeInstallCaptureScope::MachineProgramFilesX86),
+            InstalledLocationAnchor::ProgramFiles
+                if installer_architecture == ApplicationArchitecture::X64
+                    && location.candidates.iter().any(|candidate| candidate.architecture == ApplicationArchitecture::X64) =>
+                Ok(ExeInstallCaptureScope::MachineProgramFiles),
+            _ => Err("The existing known-root capture route does not support this installer/location architecture combination.".into()),
+        }
+    }
+}
+
 /// A fresh installed-context test, never authority to run the prior ZIP.
 /// All source receipt identities and the selected measured candidate are
 /// carried from the independently verified prior capture by the host.
@@ -821,6 +1026,8 @@ pub struct ExeInstallCaptureObservation {
     pub captured_payload: Option<InstalledCapturedPayload>,
     pub candidates: Vec<InstalledExeCandidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_discovery: Option<InstallerLocationDiscovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard_context: Option<StandardUserRuntimeContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_cleanup: Option<AssessmentAccountCleanup>,
@@ -844,6 +1051,7 @@ impl ExeInstallCaptureObservation {
             candidate_scan_complete: false,
             captured_payload: None,
             candidates: vec![],
+            location_discovery: None,
             standard_context: None,
             account_cleanup: None,
             operator: request
@@ -889,7 +1097,23 @@ impl ExeInstallCaptureObservation {
             && app.process_session_id == installer.agent_session_id
             && app.token_session_id == installer.agent_session_id
     }
+    pub fn has_captured_archive(&self) -> bool {
+        self.passed() && self.captured_payload.is_some()
+    }
     pub fn passed(&self) -> bool {
+        if self.scope.is_location_discovery() {
+            return self.error.is_none()
+                && self.source_staged
+                && self.process.is_some()
+                && self.exit_code == Some(0)
+                && self.job_empty == Some(true)
+                && self.location_discovery.is_some()
+                && !self.root_absent_before
+                && !self.candidate_scan_complete
+                && self.captured_payload.is_none()
+                && self.candidates.is_empty()
+                && self.operator.is_none();
+        }
         if let Some(operator) = &self.operator {
             return self.error.is_none()
                 && self.complete_install()
@@ -951,12 +1175,43 @@ impl ExeInstallCaptureObservation {
             context.validate()?;
         }
         if let Some(process) = &self.process {
-            if !self.source_staged || !self.root_absent_before {
+            if !self.source_staged
+                || (!self.scope.is_location_discovery() && !self.root_absent_before)
+            {
                 return Err("Installer launched before source or new root verification.".into());
             }
             process.validate_for_with_context(&request.capture, self.standard_context.as_ref())?;
         } else if self.exit_code.is_some() || self.job_empty.is_some() {
             return Err("Installer exit/job observation lacks exact process identity.".into());
+        }
+        if self.scope.is_location_discovery() {
+            if self.root_absent_before
+                || self.candidate_scan_complete
+                || self.captured_payload.is_some()
+                || !self.candidates.is_empty()
+                || self.operator.is_some()
+                || (self.error.is_none() && !self.passed())
+            {
+                return Err("Location discovery cannot carry capture or operator evidence.".into());
+            }
+            if let Some(discovery) = &self.location_discovery {
+                discovery.validate()?;
+                if self.process.is_none()
+                    || self.exit_code != Some(0)
+                    || self.job_empty != Some(true)
+                {
+                    return Err(
+                        "Post-install location discovery requires a settled successful installer."
+                            .into(),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if self.location_discovery.is_some() {
+            return Err(
+                "Location discovery observations require the explicit discovery scope.".into(),
+            );
         }
         match (&self.operator, &request.capture.operator) {
             (Some(operator), Some(contract)) => {
@@ -1604,6 +1859,129 @@ pub(crate) mod tests {
         });
         assert!(result.passed());
         result.validate_for(&request).unwrap();
+        // Location discovery is separately typed and does not authorize capture
+        // or installed application execution even with a complete PE roster.
+        let discovery =
+            compile_exe_install_location_discovery(&fixture_project(), "capture", 1024, 300)
+                .unwrap();
+        let discovery_request = ExeInstallCaptureGuestRequest::new(
+            "discovery-run",
+            &request.sandbox_id,
+            &request.config_sha256,
+            &request.agent_sha256,
+            &request.project_revision_sha256,
+            discovery.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            discovery_request.schema_version,
+            EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA
+        );
+        assert_ne!(discovery.semantic_sha256, request.capture.semantic_sha256);
+        assert!(discovery.root_relative_path.is_empty() && discovery.operator.is_none());
+        assert!(
+            compile_exe_install_capture_with_scope(
+                &fixture_project(),
+                "capture",
+                1024,
+                "not-allowed",
+                300,
+                ExeInstallCaptureScope::MachineProgramFilesDiscovery
+            )
+            .is_err()
+        );
+        let mut observed = ExeInstallCaptureObservation::empty(&discovery_request);
+        observed.source_staged = true;
+        observed.process = result.process.clone();
+        observed.exit_code = Some(0);
+        observed.job_empty = Some(true);
+        assert!(observed.validate_for(&discovery_request).is_err());
+        let mut location = DiscoveredInstallLocation {
+            root_relative_path: r"Vendor\Product".into(),
+            absence_confirmed: true,
+            candidate_scan_complete: true,
+            candidates: result.candidates.clone(),
+            diagnostic: None,
+        };
+        let roots = vec![
+            InstalledLocationRootObservation {
+                anchor: InstalledLocationAnchor::ProgramFiles,
+                pre_scan_complete: false,
+                post_scan_complete: false,
+                locations: vec![location.clone()],
+                diagnostic: Some("An unrelated branch could not be measured.".into()),
+            },
+            InstalledLocationRootObservation {
+                anchor: InstalledLocationAnchor::ProgramFilesX86,
+                pre_scan_complete: true,
+                post_scan_complete: true,
+                locations: vec![],
+                diagnostic: None,
+            },
+        ];
+        let locations = InstallerLocationDiscovery {
+            roots,
+            locations_complete: false,
+        };
+        observed.location_discovery = Some(locations.clone());
+        assert!(observed.passed() && !observed.has_captured_archive());
+        observed.validate_for(&discovery_request).unwrap();
+        assert_eq!(
+            locations
+                .capture_scope_for_location(
+                    InstalledLocationAnchor::ProgramFiles,
+                    &location.root_relative_path,
+                    ApplicationArchitecture::X64
+                )
+                .unwrap(),
+            ExeInstallCaptureScope::MachineProgramFiles
+        );
+        assert!(
+            locations
+                .capture_scope_for_location(
+                    InstalledLocationAnchor::ProgramFiles,
+                    &location.root_relative_path,
+                    ApplicationArchitecture::X86
+                )
+                .is_err()
+        );
+        assert!(
+            locations
+                .capture_scope_for_location(
+                    InstalledLocationAnchor::ProgramFiles,
+                    "Vendor",
+                    ApplicationArchitecture::X64
+                )
+                .is_err()
+        );
+        let mut incomplete = locations.clone();
+        incomplete.locations_complete = true;
+        assert!(incomplete.validate().is_err());
+        incomplete.locations_complete = false;
+        incomplete.roots[0].locations[0].absence_confirmed = false;
+        incomplete.roots[0].locations[0].diagnostic = Some("Unconfirmed".into());
+        incomplete.validate().unwrap();
+        assert!(
+            incomplete
+                .capture_scope_for_location(
+                    InstalledLocationAnchor::ProgramFiles,
+                    &location.root_relative_path,
+                    ApplicationArchitecture::X64
+                )
+                .is_err()
+        );
+        location.root_relative_path.push_str("\\bin");
+        incomplete.roots[0].locations.push(location);
+        assert!(incomplete.validate().is_err());
+        let mut bad = observed.clone();
+        bad.captured_payload = result.captured_payload.clone();
+        assert!(bad.validate_for(&discovery_request).is_err());
+        let mut bad = observed.clone();
+        bad.job_empty = Some(false);
+        assert!(bad.validate_for(&discovery_request).is_err());
+        let mut bad = result.clone();
+        bad.location_discovery = Some(locations);
+        assert!(bad.validate_for(&request).is_err());
         // Installer architecture is explicit and independent from the payload
         // candidate. A 64-bit bootstrapper may install x86; both are measured.
         assert!(

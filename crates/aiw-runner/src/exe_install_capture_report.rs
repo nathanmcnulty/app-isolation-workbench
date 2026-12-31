@@ -68,7 +68,7 @@ pub(crate) fn hold_output(
     request: &ExeInstallCaptureGuestRequest,
 ) -> Result<Vec<aiw_windows_platform::HeldApplicationFile>, RunnerError> {
     let mut files = installed_payload::hold_capture_result(output)?;
-    if read_observation(output, request)?.passed() && !request.capture.is_installed_operator() {
+    if read_observation(output, request)?.has_captured_archive() {
         installed_payload::hold_capture_archive(output, &mut files)?;
     }
     Ok(files)
@@ -83,7 +83,7 @@ pub(crate) fn verify_completion(
     request: &ExeInstallCaptureGuestRequest,
 ) -> Result<WindowsSandboxCompletionVerification, RunnerError> {
     let mut expectation = expectation.clone();
-    if read_observation(output, request)?.passed() && !request.capture.is_installed_operator() {
+    if read_observation(output, request)?.has_captured_archive() {
         expectation.artifacts.push(CompletionArtifactExpectation {
             path: INSTALLED_CAPTURE_ARCHIVE_LEAF.into(),
             role: aiw_evidence::ArtifactRole::ScenarioResults,
@@ -198,7 +198,9 @@ fn with_bound_report<T>(
         "exe-install-capture-request.json",
     )?;
     let mut report = WsbExeInstallCaptureReport {
-        schema_version: if request.capture.scope.allows_mixed_pe() {
+        schema_version: if request.capture.scope.is_location_discovery() {
+            "aiw.dev/wsb-exe-install-capture-report/v6"
+        } else if request.capture.scope.allows_mixed_pe() {
             "aiw.dev/wsb-exe-install-capture-report/v5"
         } else if request.capture.is_current_user_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-report/v4"
@@ -236,7 +238,9 @@ fn with_bound_report<T>(
         evidence_root_hash: None,
         observation: None,
         limitations: vec![
-            if request.capture.is_current_user_installed_operator() {
+            if request.capture.scope.is_location_discovery() {
+                "Requested machine installer location discovery under both fixed Program Files anchors. Bounded before/after directory metadata and independently measured new-subtree executable candidates only; partial search coverage is explicit. No payload archive, app launch, or compatibility verdict.".into()
+            } else if request.capture.is_current_user_installed_operator() {
                 "Requested fresh ordinary current-user installation and subsequent use of the exact previously measured selected image in the reviewed LocalAppData Programs subtree, under the same actual fresh account and logon. Only accepted observations establish which stages occurred; one final account cleanup follows both phases. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
@@ -249,7 +253,9 @@ fn with_bound_report<T>(
             } else {
                 "Receipt-bound installer observation, not signed collector or MSI registration evidence. Only the selected fresh Program Files subtree was captured; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             },
-            if request.capture.is_installed_operator() {
+            if request.capture.scope.is_location_discovery() {
+                "Only explicit independently confirmed new locations can seed a separate known-root capture review, when supported by existing capture architecture. The installer is not rerun automatically; registry/services/drivers, changes to existing files, and locations outside the fixed roots are unmeasured.".into()
+            } else if request.capture.is_installed_operator() {
                 "Installer and application root lifecycles and owned-job completion are measured separately; outside-job processes, services, drivers, registry dependencies, operator task completion, and general compatibility or isolation are not established. The original capture remains independently exportable.".into()
             } else {
                 "AIW does not separately launch captured executables; installer child behavior beyond owned-job completion is unmeasured. Reassess exported files as a portable candidate; this is not an installer conversion or isolation verdict.".into()
@@ -329,7 +335,8 @@ pub fn export_verified_exe_captured_payload(
         project,
         expected_agent,
         |report, held, custody, _, _| {
-            if report.requested_operator.is_some()
+            if report.requested_scope.is_location_discovery()
+                || report.requested_operator.is_some()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.receipt_sha256.as_deref() != Some(expected_receipt_sha256)
                 || report.evidence_root_hash.as_deref() != Some(expected_evidence_root_hash)
@@ -546,6 +553,75 @@ pub fn prepare_verified_installed_exe_operator(
         },
     )
 }
+/// A separate known-root capture preparation from the exact verified discovery
+/// report, not a new run until the existing approval/Start flow is used.
+#[cfg(windows)]
+pub struct WsbDiscoveredExeLocationPrepareInput<'a> {
+    pub workspace: &'a Path,
+    pub run_id: &'a str,
+    pub project: &'a Project,
+    pub expected_agent: &'a str,
+    pub current_agent: Option<(&'a Path, &'a str)>,
+    pub receipt_sha256: &'a str,
+    pub evidence_root_hash: &'a str,
+    pub anchor: aiw_provider_wsb::exe_install_capture::InstalledLocationAnchor,
+    pub root_relative_path: &'a str,
+    pub workspace_parent: &'a Path,
+    pub new_run_id: &'a str,
+    pub created_at: &'a str,
+}
+
+#[cfg(windows)]
+pub fn prepare_verified_exe_discovered_location_capture(
+    input: WsbDiscoveredExeLocationPrepareInput<'_>,
+) -> Result<(PreparedWsbArtifacts, bool), RunnerError> {
+    with_bound_report(
+        input.workspace,
+        input.run_id,
+        input.project,
+        input.expected_agent,
+        |report, _, _, capture, agent| {
+            if !capture.compiled.scope.is_location_discovery()
+                || report.recorded_cleanup_verified != Some(true)
+                || report.receipt_sha256.as_deref() != Some(input.receipt_sha256)
+                || report.evidence_root_hash.as_deref() != Some(input.evidence_root_hash)
+                || report.evidence_status != "receiptBound"
+                || input.new_run_id == input.run_id
+            {
+                return Err(RunnerError::ApprovalBinding);
+            }
+            let discovery = report
+                .observation
+                .as_ref()
+                .filter(|o| o.passed())
+                .and_then(|o| o.location_discovery.as_ref())
+                .ok_or(RunnerError::ApprovalBinding)?;
+            let scope = discovery
+                .capture_scope_for_location(
+                    input.anchor,
+                    input.root_relative_path,
+                    capture.compiled.installer_execution_architecture(),
+                )
+                .map_err(RunnerError::Preparation)?;
+            let (fresh_agent, fresh_agent_pin) =
+                input.current_agent.unwrap_or((agent, input.expected_agent));
+            let prepared = preparation::exe_install_capture::prepare_windows_sandbox_exe_install_capture_operation(
+                input.workspace_parent, input.new_run_id, input.project,
+                fresh_agent, fresh_agent_pin, input.created_at,
+                preparation::WsbExeInstallCapturePreparationInput {
+                    source: Path::new(&capture.staged.file.final_path),
+                    scenario_id: &capture.scenario_id,
+                    root_relative_path: input.root_relative_path,
+                    timeout_seconds: capture.compiled.timeout_seconds,
+                    scope,
+                },
+                None,
+            ).map_err(|e| RunnerError::Preparation(e.to_string()))?;
+            Ok((prepared, report.download_metadata_archived))
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

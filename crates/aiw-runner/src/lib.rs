@@ -132,8 +132,9 @@ mod installed_payload;
 pub use exe_install_capture_report::WsbExeInstallCaptureReport;
 #[cfg(windows)]
 pub use exe_install_capture_report::{
-    WsbInstalledExeOperatorPrepareInput, export_verified_exe_captured_payload,
-    installed_exe_operator_project, installed_exe_operator_project_with_scope,
+    WsbDiscoveredExeLocationPrepareInput, WsbInstalledExeOperatorPrepareInput,
+    export_verified_exe_captured_payload, installed_exe_operator_project,
+    installed_exe_operator_project_with_scope, prepare_verified_exe_discovered_location_capture,
     prepare_verified_installed_exe_operator, report_windows_sandbox_exe_install_capture,
 };
 pub use installed_payload::WsbInstalledPayloadSource;
@@ -3564,6 +3565,7 @@ fn ensure_approval(
             installed_operator,
             machine_x86,
             current_user_mixed_pe,
+            location_discovery,
             intake_receipt_sha256,
             capture_sha256,
             ..
@@ -3578,6 +3580,7 @@ fn ensure_approval(
             || *installed_operator != capture.compiled.is_installed_operator()
             || *machine_x86 != capture.compiled.scope.is_machine_x86()
             || *current_user_mixed_pe != capture.compiled.scope.is_current_user_mixed_pe()
+            || *location_discovery != capture.compiled.scope.is_location_discovery()
             || intake_receipt_sha256 != &capture.intake_receipt_sha256
             || capture_sha256
                 != &capture
@@ -3593,6 +3596,7 @@ fn ensure_approval(
                             *installed_operator,
                             *machine_x86,
                             *current_user_mixed_pe,
+                            *location_discovery,
                         )
                 })
                 .count()

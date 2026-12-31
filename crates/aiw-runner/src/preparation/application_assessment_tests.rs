@@ -1019,6 +1019,48 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
         installed.run_plan.schema,
         aiw_orchestrator::INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
     );
+    let mut discovery = artifacts.clone();
+    discovery
+        .receipt
+        .exe_install_capture
+        .as_mut()
+        .unwrap()
+        .compiled = aiw_provider_wsb::exe_install_capture::compile_exe_install_location_discovery(
+        &project, "capture", size, 300,
+    )
+    .unwrap();
+    assert!(
+        discovery.validate().is_err(),
+        "discovery cannot reuse capture approval"
+    );
+    discovery.receipt.schema_version = discovery
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .preparation_schema()
+        .into();
+    discovery.run_plan = expected_exe_install_capture_run_plan(&discovery.receipt).unwrap();
+    discovery.receipt.run_plan_sha256 = discovery.run_plan.hash().unwrap();
+    discovery.validate().unwrap();
+    assert_eq!(
+        discovery.run_plan.schema,
+        aiw_orchestrator::EXE_INSTALL_LOCATION_DISCOVERY_RUN_PLAN_SCHEMA
+    );
+    assert_eq!(
+        serde_json::to_value(&discovery.run_plan).unwrap()["actions"][2]["locationDiscovery"],
+        true
+    );
+    assert_ne!(discovery.run_plan.hash().unwrap(), machine_plan_hash);
+    assert_eq!(discovery.wsb_plan, artifacts.wsb_plan);
+    assert!(
+        crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
+            &project,
+            task,
+            ExeInstallCaptureScope::MachineProgramFilesDiscovery
+        )
+        .is_err()
+    );
     let mut user = artifacts.clone();
     let current = user.receipt.exe_install_capture.as_mut().unwrap();
     current.compiled = compile_exe_install_capture_with_scope(
