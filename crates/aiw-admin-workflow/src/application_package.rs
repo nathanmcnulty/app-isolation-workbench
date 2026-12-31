@@ -310,6 +310,104 @@ pub fn verify_package_with_manifest_sha256(
     })
 }
 
+/// Reopen the exact source package from a *natively verified* signed candidate
+/// plan. The caller also holds the original receipt-bound operator source.
+/// Labels alone are not evidence: independently verify the package's closed
+/// inventory, raw package.json pin, selected PE, and exact signed payload.
+#[cfg(windows)]
+pub(super) fn verify_saved_task_source(
+    plan: &aiw_probe::PortableMsixV1Plan,
+    prior: &aiw_runner::WsbPortableOperatorPackageSource,
+) -> Result<VerifiedApplicationReplayPackage> {
+    use aiw_probe::{PortableContentEntryKind, SignedMsixPayload};
+    use aiw_schema::{ApplicationArchitecture, ApplicationSource};
+    use anyhow::Context;
+
+    let verified = verify_package_with_manifest_sha256(
+        Path::new(&plan.source_package),
+        Some(&plan.source_package_sha256),
+    )
+    .context("The reviewed MSIX application source is absent or changed. Reuse requires the original verified packaging source; otherwise prepare a manual saved-file check")?;
+    let labels = &verified.package.project.metadata.labels;
+    let compiled = &verified.package.compiled;
+    let architecture = match prior.architecture {
+        ApplicationArchitecture::X64 => "x64",
+        ApplicationArchitecture::X86 => "x86",
+        _ => bail!("Unsupported prior application architecture."),
+    };
+    let expected_receipt = prior
+        .receipt_sha256
+        .as_deref()
+        .context("No retained receipt identity")?;
+    let source = match &verified.package.project.application {
+        ApplicationSource::PortableDirectory(source) => source,
+        _ => bail!("The reviewed package source is not a portable payload."),
+    };
+    let same_lineage = [
+        ("aiw.sourceRunId", prior.run_id.as_str()),
+        (
+            "aiw.sourceProjectRevisionSha256",
+            prior.project_revision_sha256.as_str(),
+        ),
+        (
+            "aiw.sourceManifestSha256",
+            prior.manifest.manifest_sha256.as_str(),
+        ),
+        ("aiw.sourceReceiptSha256", expected_receipt),
+    ]
+    .into_iter()
+    .all(|(key, value)| labels.get(key).map(String::as_str) == Some(value));
+    if !same_lineage
+        || compiled.portable_manifest_sha256 != prior.manifest.manifest_sha256
+        || compiled.portable_entries != prior.manifest.entries
+        || compiled.portable_total_size_bytes != prior.manifest.total_size_bytes
+        || source.architecture != prior.architecture
+        || plan.architecture != architecture
+        || plan.executable != prior.executable
+        || !compiled.steps.iter().any(|step| {
+            matches!(step,
+            CompiledAssessmentStep::Launch { path, arguments, .. }
+                if path == &prior.executable && arguments.is_empty())
+        })
+        || !verified.inputs.is_empty()
+    {
+        bail!(
+            "The signed candidate does not have the same verified application source and selected entry as this retained task. Choose its matching source or prepare a manual saved-file check."
+        );
+    }
+    let actual_architecture = verified
+        .held
+        .execution_architecture(&format!("payload/{}", prior.executable))
+        .map_err(anyhow::Error::msg)?;
+    if actual_architecture != prior.architecture {
+        bail!("The held selected executable no longer has the reviewed PE architecture.");
+    }
+    let expected_payload = prior
+        .manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == PortableContentEntryKind::File)
+        .map(|entry| {
+            Ok(SignedMsixPayload {
+                source: entry.relative_path.clone(),
+                destination: format!("App/{}", entry.relative_path),
+                size: entry.size_bytes,
+                sha256: entry
+                    .sha256
+                    .clone()
+                    .context("Missing reviewed file digest")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if plan.payload != expected_payload {
+        bail!(
+            "The signed candidate's exact payload differs from the reviewed application inventory. Prepare a manual saved-file check instead."
+        );
+    }
+    verified.revalidate()?;
+    Ok(verified)
+}
+
 #[cfg(windows)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1210,6 +1308,118 @@ mod tests {
             );
             assert!(verified.package.compiled.steps.iter().any(|step| matches!(step,
                 CompiledAssessmentStep::Launch { path, arguments, .. } if path == entry && arguments.is_empty())));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_task_source_requires_held_exact_lineage_payload_and_selected_pe() {
+        use aiw_probe::{PortableContentEntryKind, PortableMsixV1Plan, SignedMsixPayload};
+        use aiw_runner::WsbPortableOperatorPackageSource;
+        use aiw_schema::ApplicationArchitecture;
+
+        let (root, folder, _, _, _) = fixture();
+        for (index, (architecture, machine, magic, name)) in [
+            (ApplicationArchitecture::X64, 0x8664u16, 0x20bu16, "x64"),
+            (ApplicationArchitecture::X86, 0x014cu16, 0x10bu16, "x86"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bytes = vec![0u8; 256];
+            bytes[..2].copy_from_slice(b"MZ");
+            bytes[60] = 64;
+            bytes[64..68].copy_from_slice(b"PE\0\0");
+            bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+            bytes[84..86].copy_from_slice(&112u16.to_le_bytes());
+            bytes[86..88].copy_from_slice(&2u16.to_le_bytes());
+            bytes[88..90].copy_from_slice(&magic.to_le_bytes());
+            std::fs::write(folder.join("tool.exe"), &bytes).unwrap();
+            let held = aiw_windows_platform::HeldPortableDirectory::open(&folder).unwrap();
+            let manifest = held.manifest().clone();
+            drop(held);
+            let prior = |receipt: char| WsbPortableOperatorPackageSource {
+                source: folder.clone(),
+                manifest: manifest.clone(),
+                standalone_exe: false,
+                executable: "tool.exe".into(),
+                architecture,
+                mode: AssessmentMode::Ordinary,
+                run_id: "retained-saved-task".into(),
+                project_revision_sha256: "a".repeat(64),
+                receipt_sha256: Some(receipt.to_string().repeat(64)),
+            };
+            let (package, pin) = super::super::guided_assessment::export_operator_packaging_source(
+                prior('b'),
+                &root,
+                &format!("saved-task-{index}"),
+            )
+            .unwrap();
+            let payload = manifest
+                .entries
+                .iter()
+                .filter(|e| e.kind == PortableContentEntryKind::File)
+                .map(|e| SignedMsixPayload {
+                    source: e.relative_path.clone(),
+                    destination: format!("App/{}", e.relative_path),
+                    size: e.size_bytes,
+                    sha256: e.sha256.clone().unwrap(),
+                })
+                .collect();
+            // Inert typed post-verifier projection: the source check itself
+            // needs no signature, worker, installation or application launch.
+            let plan = PortableMsixV1Plan {
+                schema: "aiw.dev/portable-msix-candidate/v1".into(),
+                source_package: package.to_string_lossy().trim_start_matches(r"\\?\").into(),
+                source_package_sha256: pin,
+                name: "AIW.SavedTaskControl".into(),
+                publisher: "CN=Test".into(),
+                version: "1.0.0.0".into(),
+                architecture: name.into(),
+                full_trust: false,
+                internet_client: false,
+                executable: "tool.exe".into(),
+                payload,
+                manifest_sha256: "c".repeat(64),
+                logo_sha256: "d".repeat(64),
+                verification_engine: "test-only".into(),
+                verification_engine_sha256: "e".repeat(64),
+                make_appx_sha256: "f".repeat(64),
+                output: "unused.msix".into(),
+            };
+            let verified = verify_saved_task_source(&plan, &prior('b')).unwrap();
+            assert_eq!(verified.package.compiled.portable_entries, manifest.entries);
+            verified.revalidate().unwrap();
+            drop(verified);
+
+            assert!(verify_saved_task_source(&plan, &prior('9')).is_err());
+            let mut wrong = plan.clone();
+            wrong.executable = "different.exe".into();
+            assert!(verify_saved_task_source(&wrong, &prior('b')).is_err());
+            let mut wrong = plan.clone();
+            wrong.architecture = if name == "x64" { "x86" } else { "x64" }.into();
+            assert!(verify_saved_task_source(&wrong, &prior('b')).is_err());
+            let mut wrong = plan.clone();
+            wrong.payload[0].sha256 = "0".repeat(64);
+            assert!(verify_saved_task_source(&wrong, &prior('b')).is_err());
+
+            // A changed label with a matching revised package.json pin and
+            // unchanged actual payload still cannot claim this prior lineage.
+            let path = package.join("package.json");
+            let mut manifest_json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            manifest_json["project"]["metadata"]["labels"]["aiw.sourceRunId"] =
+                serde_json::json!("unrelated-run");
+            let raw = serde_json::to_vec(&manifest_json).unwrap();
+            std::fs::write(&path, &raw).unwrap();
+            let mut changed = plan.clone();
+            changed.source_package_sha256 = hex::encode(Sha256::digest(&raw));
+            assert!(
+                verify_package_with_manifest_sha256(&package, Some(&changed.source_package_sha256))
+                    .is_ok()
+            );
+            assert!(verify_saved_task_source(&changed, &prior('b')).is_err());
+            assert!(verify_saved_task_source(&plan, &prior('b')).is_err());
         }
         std::fs::remove_dir_all(root).unwrap();
     }
