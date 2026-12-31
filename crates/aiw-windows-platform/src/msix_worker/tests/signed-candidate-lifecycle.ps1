@@ -185,3 +185,54 @@ $request.fullTrust=$true
 $token.IsAppContainer=$false;$token.IntegritySid='S-1-16-8192'
 if(!(Test-AiwLifecycleRootToken $request $token $operator 3 '')){throw 'Existing full-trust token refused'}
 'Both manifest modes and root-token mismatch/unobserved controls passed'
+
+# Opt-in is the exact standard outbound declaration and actual enabled SID.
+# The inert controls never perform any network call or application activation.
+$request.fullTrust=$false
+$request.internetClient=$true
+Assert-AiwLifecycleManifest $extra $request
+Assert-Fails {Assert-AiwLifecycleManifest $restricted $request}
+$extraDuplicate=[xml]($extra.OuterXml.Replace('</Capabilities>','<Capability Name="internetClient"/></Capabilities>'))
+Assert-Fails {Assert-AiwLifecycleManifest $extraDuplicate $request}
+$wrongAttribute=[xml]($extra.OuterXml.Replace('Name="internetClient"','Name="internetClient" Extra="1"'))
+Assert-Fails {Assert-AiwLifecycleManifest $wrongAttribute $request}
+$wrongCapability=[xml]($extra.OuterXml.Replace('internetClient','privateNetworkClientServer'))
+Assert-Fails {Assert-AiwLifecycleManifest $wrongCapability $request}
+$token=[pscustomobject]@{UserSid=$operator.UserSid;TokenSessionId=3;IsElevated=$false;AdministratorsEnabled=$false;IsAppContainer=$true;IntegritySid='S-1-16-4096';TokenType=1;AppContainerSid=$expectedSid;Capabilities=@();PackageFullName='AIW.Test_1.0.0.0_x64__test'}
+$internet=[pscustomobject]@{Sid='S-1-15-3-1';Attributes=[uint32]4}
+foreach($roster in @(@($internet),@($capability,$internet))){
+ $token.Capabilities=@($roster)
+ if(!(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid)){throw 'Exact enabled Internet client token refused'}
+ $e=Get-AiwRestrictedCapabilityEvidence $token $expectedSid $true
+ if(!$e.matches -or $e.internetClientCapabilityCount -ne 1 -or $e.expectedInternetClientCapabilitySid -cne $internet.Sid -or $e.additionalCapabilityCount -ne 0){throw 'Incorrect Internet client capability evidence'}
+}
+$token.Capabilities=@($capability)
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Missing Internet client capability passed'}
+$token.Capabilities=@($internet,$internet)
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Duplicate Internet client capability passed'}
+$token.Capabilities=@($internet,[pscustomobject]@{Sid='S-1-15-3-2';Attributes=[uint32]4})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Extra Internet server capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$internet.Sid;Attributes=[uint32]0})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Disabled Internet client capability passed'}
+$token.Capabilities=@([pscustomobject]@{Sid=$internet.Sid;Attributes='4'})
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Malformed Internet client attributes passed'}
+$token.Capabilities=@($internet,$capability)
+$windowResult=[ordered]@{operator=[pscustomobject]@{UserSid=$operator.UserSid;TokenSessionId=3};installation=@{packageFullName=$token.PackageFullName};activation=@{expectedAppContainerSid=$expectedSid;observation=@{creationFileTime=42}}}
+Confirm-AiwLifecycleInternetClientWindowToken $windowResult $request $token 42
+if(!$windowResult.activation.windowRestrictedCapabilityEvidence.matches -or $windowResult.activation.windowCreationFileTime -ne 42 -or $windowResult.activation.windowToken -ne $token){throw 'Missing actual window evidence'}
+Assert-Fails {Confirm-AiwLifecycleInternetClientWindowToken $windowResult $request $token 43}
+$token.PackageFullName='unrelated'
+Assert-Fails {Confirm-AiwLifecycleInternetClientWindowToken $windowResult $request $token 42}
+$token.PackageFullName=$windowResult.installation.packageFullName
+$token.TokenSessionId=4
+Assert-Fails {Confirm-AiwLifecycleInternetClientWindowToken $windowResult $request $token 42}
+$token.TokenSessionId=3;$token.Capabilities=@($capability)
+Assert-Fails {Confirm-AiwLifecycleInternetClientWindowToken $windowResult $request $token 42}
+if($windowResult.activation.windowRestrictedCapabilityEvidence.matches){throw 'Contradictory window roster evidence passed'}
+$request.fullTrust=$true
+Assert-Fails {Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid}
+$request.fullTrust=$false
+$request.Remove('internetClient')
+$token.Capabilities=@($internet)
+if(Test-AiwLifecycleRootToken $request $token $operator 3 $expectedSid){throw 'Internet client passed empty requested policy'}
+'Exact Internet client declaration, initial token and held-window mismatch controls passed'
