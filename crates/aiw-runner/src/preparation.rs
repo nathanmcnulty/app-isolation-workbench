@@ -3755,8 +3755,12 @@ fn read_json_bounded<T: for<'de> Deserialize<'de>>(
         .map_err(|error| WsbPreparationError::Persistence(error.to_string()))
 }
 
+/// Open the bounded typed preparation receipt for read-only report routing.
+/// This does not verify execution evidence, the project, or the agent pin.
+/// Keep the returned file held until the selected existing report verifier
+/// completes; never use this receipt alone to authorize export or execution.
 #[cfg(windows)]
-pub(crate) fn open_preparation_receipt(
+pub fn open_preparation_receipt(
     root: &Path,
 ) -> Result<(std::fs::File, WsbPreparationReceipt), WsbPreparationError> {
     let file = open_bundle_file(&root.join(RECEIPT_FILE))?;

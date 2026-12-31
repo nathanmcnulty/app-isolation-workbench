@@ -15,6 +15,7 @@
     "allow-load-exe-install-capture",
     "allow-export-exe-install-capture",
     "allow-prepare-reviewed-msi-capture",
+    "allow-load-generic-installer-report",
     "allow-load-msi-capture",
     "allow-export-msi-capture", "allow-review-msi-replay-package", "allow-analyze-package", "allow-create-package",
     "allow-export-portable-replay", "allow-export-operator-packaging-source", "allow-export-direct-packaging-source", "allow-inspect-portable-executables", "allow-save-basic-portable-check", "allow-preview-application-assessment", "allow-prepare-application-assessment", "allow-prepare-portable-operator-session", "allow-repeat-portable-operator", "allow-compare-retained-assessments",
