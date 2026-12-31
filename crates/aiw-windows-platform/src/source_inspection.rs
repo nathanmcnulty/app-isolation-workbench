@@ -852,6 +852,7 @@ impl HeldPortableDirectory {
                         policy,
                         DirectoryInspectionPolicy::PortableInput
                             | DirectoryInspectionPolicy::InstalledPayload
+                            | DirectoryInspectionPolicy::DesktopDistribution
                     ) && opened_path.file_name() != Some(OsStr::new(&child.name)))
                 {
                     return Err(SourceInspectionError::Drift);
@@ -1063,11 +1064,14 @@ fn observe_portable_object(
         verify_stream_policy(file, true, 0).map_err(exact)?;
         let mut children = match policy {
             DirectoryInspectionPolicy::PortableInput
-            | DirectoryInspectionPolicy::InstalledPayload => {
+            | DirectoryInspectionPolicy::InstalledPayload
+            // A distribution extracted on an ordinary NTFS volume can have
+            // 8.3 aliases. Use the paired identity inventory and open only
+            // the fixed long names, never an alias.
+            | DirectoryInspectionPolicy::DesktopDistribution => {
                 portable_input_directory_entries(file).map_err(exact)?
             }
-            DirectoryInspectionPolicy::ReplayPackage
-            | DirectoryInspectionPolicy::DesktopDistribution => {
+            DirectoryInspectionPolicy::ReplayPackage => {
                 source_directory_entries(file).map_err(exact)?
             }
             DirectoryInspectionPolicy::Evidence => {

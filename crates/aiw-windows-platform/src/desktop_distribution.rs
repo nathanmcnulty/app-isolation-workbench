@@ -362,6 +362,8 @@ mod tests {
         );
         assert!(verify_at(&desktop, &"c".repeat(64)).is_err());
         assert!(verify_at(&root.join("aiw.exe"), &pin).is_err());
+        assert!(verify_at(&root.join("AIW-DE~1.EXE"), &pin).is_err());
+        assert!(verify_at(&root.join("AIW-DESKTOP.EXE"), &pin).is_err());
         let original_receipt = fs::read_to_string(root.join(RECEIPT)).unwrap();
         fs::write(
             root.join(RECEIPT),
