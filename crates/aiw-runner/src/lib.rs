@@ -17,9 +17,10 @@ pub use portable_operator_report::{
 #[cfg(windows)]
 pub use portable_operator_report::{
     WsbPortableOperatorPackageSource, WsbPortableOperatorRepeat, WsbPortableOperatorReportInput,
-    compare_windows_sandbox_portable_operator_sessions,
+    WsbPortableSavedTask, compare_windows_sandbox_portable_operator_sessions,
     report_windows_sandbox_portable_operator_session,
     with_verified_portable_operator_package_source, with_verified_portable_operator_repeat,
+    with_verified_portable_saved_task,
 };
 pub use preparation::{
     WsbExeCaptureStagedPayload, WsbExeInstallCapture, WsbPortableOperatorSession,
