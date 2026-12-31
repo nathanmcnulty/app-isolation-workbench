@@ -71,6 +71,22 @@
       token.Capabilities.filter(capability => capability.Sid === evidence.expectedInternetClientCapabilitySid).length === 1 &&
       token.Capabilities.filter(capability => capability.Sid === evidence.expectedPackageCapabilitySid && capability.Sid !== evidence.expectedInternetClientCapabilitySid).length === evidence.intrinsicPackageCapabilityCount;
   }
+  // Presence of the requested SID and an exact approved restricted roster are
+  // distinct observations. A real mismatching token may contain Internet client.
+  function internetCapabilityText(evidence, token) {
+    const raw = Array.isArray(token?.Capabilities) ? token.Capabilities : null;
+    if (!raw) return "unverified or unobserved";
+    if (internetCapabilityMeasured(evidence, token)) return "observed (exact approved roster)";
+    const requiredCount = raw.filter(capability => capability?.Sid === "S-1-15-3-1" && capability.Attributes === 4).length;
+    const required = requiredCount === 1 ? "observed (required enabled SID S-1-15-3-1)" :
+      requiredCount > 1 ? "observed more than once (unexpected duplicate enabled SID S-1-15-3-1)" : "required enabled SID not observed";
+    const count = evidence?.rosterObserved === true && evidence.rawCapabilityCount === raw.length &&
+      Number.isSafeInteger(evidence.additionalCapabilityCount) && evidence.additionalCapabilityCount >= 0 &&
+      evidence.additionalCapabilityCount <= raw.length ? evidence.additionalCapabilityCount : null;
+    const additional = count === null ? "additional capabilities: unverified" : "additional capabilities: " + count + " unexpected";
+    const profile = evidence?.rosterObserved === true && evidence.matches === false ? "restricted profile did not match the approved roster" : "restricted profile unverified";
+    return required + "; " + additional + "; " + profile;
+  }
   const originalUnsigned = $("originalUnsignedMsix");
   const signedCopy = $("signedMsixCopy");
   const signedStatus = $("signedMsixStatus");
@@ -524,8 +540,8 @@
           throw new Error("Passed Internet client report lacks matching measured token capability evidence.");
         const intended = policyText(request);
         const internetText = internetPolicy(request) ?
-          " · Internet client capability at activation: " + (rootInternetMeasured ? "observed (exact approved roster)" : "unverified or unobserved") +
-          (request.operatorUse ? " · At visible window: " + (windowInternetMeasured ? "observed (exact approved roster)" : "unverified or unobserved") : "") +
+          " · Internet client capability at activation: " + internetCapabilityText(result.activation?.restrictedCapabilityEvidence,result.activation?.observation?.token) +
+          (request.operatorUse ? " · At visible window: " + internetCapabilityText(result.activation?.windowRestrictedCapabilityEvidence,result.activation?.windowToken) : "") +
           " · Network reachability not tested." : "";
         const observed = report.legacyRootModeFromToken ? "Non-AppContainer (recorded legacy token)" :
           {appContainer:"AppContainer",nonAppContainer:"Non-AppContainer"}[result.activation?.observedRootTokenMode] || "Unobserved";

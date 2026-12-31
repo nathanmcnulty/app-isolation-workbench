@@ -21,6 +21,13 @@ and the optional intrinsic package capability are accepted. A missing,
 unexpected or incomplete roster cannot pass. Workbench shows the declared
 policy separately from actual recorded token evidence. This does not test
 network reachability, inbound/private-network access, or filesystem grants.
+A real test of a signed Internet-client control observed the required enabled
+SID, its intrinsic package capability, and two additional unattributed
+capability SIDs. The root roster failed closed and its registration was removed;
+no operator window or network task was verified. Results distinguish the
+enabled Internet client observation from the restricted profile mismatch and
+retain the raw capability entries. Additional capabilities are not accepted
+just because the required SID was present.
 
 ## Prepare and run
 

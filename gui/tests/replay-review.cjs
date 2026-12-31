@@ -788,6 +788,7 @@ test("explicit restricted Internet client policy stays bound from Review to sign
   const internetSid="S-1-15-3-1",intrinsicSid="S-1-15-3-1-2-3-4-5-6-7",internet={Sid:internetSid,Attributes:4},intrinsic={Sid:intrinsicSid,Attributes:4};
   const evidence=(intrinsicCount=1)=>({rosterObserved:true,expectedPackageCapabilitySid:intrinsicSid,expectedInternetClientCapabilitySid:internetSid,rawCapabilityCount:1+intrinsicCount,
     intrinsicPackageCapabilityCount:intrinsicCount,internetClientCapabilityCount:1,additionalCapabilityCount:0,matches:true});
+  const extras=[{Sid:"S-1-15-3-1024-11-12-13-14-15-16-17-18",Attributes:4},{Sid:"S-1-15-3-1024-21-22-23-24-25-26-27-28",Attributes:4}];
   const calls=[];let selected=output,wrong=null,pair=null,operatorUse=null;
   const context={document:{getElementById:element,createElement:tag=>({tag})},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,AiwReplayHandoff:handoff,AiwPortableMsix:msix,
     __TAURI__:{core:{invoke:async(name,args)=>{
@@ -816,13 +817,13 @@ test("explicit restricted Internet client policy stays bound from Review to sign
         return {folder,requestSha256:requestPin,signedSha256:signedPin,workerId:worker,packageName:"Example.Control",fullTrust:false,operatorUse,...(wrong==="handoff"?{}:{internetClient:true})};
       }
       if(name==="open_signed_msix_test_report"){
-        const rootToken={Capabilities:wrong==="rootRaw"?[intrinsic]:wrong==="attributes"?[{...internet,Attributes:0},intrinsic]:wrong==="extra"?[internet,intrinsic,{Sid:"S-1-15-3-2",Attributes:4}]:[internet,intrinsic]};
+        const rootToken={Capabilities:wrong==="actualMismatch"?[internet,intrinsic,...extras]:wrong==="rootRaw"?[intrinsic]:wrong==="attributes"?[{...internet,Attributes:0},intrinsic]:wrong==="extra"?[internet,intrinsic,{Sid:"S-1-15-3-2",Attributes:4}]:[internet,intrinsic]};
         return {requestSha256:requestPin,request:{schema:"aiw.dev/signed-msix-lifecycle/v4",planSha256:planPin,signedSha256:signedPin,packageName:"Example.Control",fullTrust:false,internetClient:true,operatorUse},
           result:{schema:wrong==="resultSchema"?"aiw.dev/signed-msix-lifecycle-result/v3":"aiw.dev/signed-msix-lifecycle-result/v4",
-            ...(wrong==="resultPolicy"?{}:{internetClient:true}),requestSha256:requestPin,planSha256:planPin,signedSha256:signedPin,status:wrong==="failed"?"failed":"passed",observedWorkerUuid:worker,
-            activation:{status:"runtimeObserved",observedRootTokenMode:"appContainer",observation:{token:rootToken},restrictedCapabilityEvidence:wrong==="rootEvidence"||wrong==="failed"?null:evidence(),
-              ...(operatorUse?{operatorWindowObserved:true,windowToken:{Capabilities:wrong==="windowRaw"?[]:[internet]},windowRestrictedCapabilityEvidence:wrong==="windowEvidence"?null:evidence(0)}:{}),
-              processExitObserved:true,closeRequested:false,forcedTermination:false,deadlineExceeded:false},cleanup:{registrationAbsent:true}}};
+            ...(wrong==="resultPolicy"?{}:{internetClient:true}),requestSha256:requestPin,planSha256:planPin,signedSha256:signedPin,status:["failed","actualMismatch"].includes(wrong)?"failed":"passed",observedWorkerUuid:worker,
+            activation:{status:wrong==="actualMismatch"?"runtimeMismatch":"runtimeObserved",observedRootTokenMode:"appContainer",observation:{token:wrong==="failed"?null:rootToken},restrictedCapabilityEvidence:wrong==="actualMismatch"?{...evidence(),rawCapabilityCount:4,additionalCapabilityCount:2,matches:false}:wrong==="rootEvidence"||wrong==="failed"?null:evidence(),
+              ...(operatorUse?wrong==="actualMismatch"?{operatorWindowObserved:false,windowToken:null,windowRestrictedCapabilityEvidence:null}:{operatorWindowObserved:true,windowToken:{Capabilities:wrong==="windowRaw"?[]:[internet]},windowRestrictedCapabilityEvidence:wrong==="windowEvidence"?null:evidence(0)}:{}),
+              processExitObserved:wrong!=="actualMismatch",closeRequested:false,forcedTermination:wrong==="actualMismatch",deadlineExceeded:false},cleanup:{registrationRemoved:true,registrationAbsent:true}}};
       }
       throw new Error("Unexpected "+name);
     }}}}};
@@ -849,6 +850,13 @@ test("explicit restricted Internet client policy stays bound from Review to sign
   wrong=null;set("msixTestMode","operator","change");set("msixTestOperatorSeconds","120");set("msixTestOperatorTask","Use the app");await click("prepareMsixTestPackage");
   selected=reportPath;await click("chooseMsixTestResult");await click("openMsixTestResult");assert.match(element("msixTestResultMode").textContent,/At visible window: observed/);
   for(const invalid of ["windowRaw","windowEvidence"]){wrong=invalid;await click("openMsixTestResult");assert.match(element("msixTestResultStatus").textContent,/Internet client/);}
+  wrong="actualMismatch";await click("openMsixTestResult");
+  assert.match(element("msixTestResultSummary").textContent,/Recorded test: Failed/);
+  assert.match(element("msixTestResultMode").textContent,/Internet client capability at activation: observed \(required enabled SID S-1-15-3-1\); additional capabilities: 2 unexpected; restricted profile did not match/);
+  assert.match(element("msixTestResultMode").textContent,/At visible window: unverified or unobserved.*Network reachability not tested/);
+  assert.match(element("msixTestResultDetails").textContent,/S-1-15-3-1024-11-12-13-14-15-16-17-18/);
+  assert.match(element("msixTestResultDetails").textContent,/S-1-15-3-1024-21-22-23-24-25-26-27-28/);
+  assert.doesNotMatch(element("msixTestResultTask").textContent,/Natural exit observed/);
   wrong=null;await open();assert.equal(element("msixPackageMode").value,"AppContainer");assert.equal(element("buildMsix").disabled,true);
   assert.ok(!calls.some(c=>["prepare_portable_replay","submit_approval","start_approved_workflow"].includes(c.name)));
 });
