@@ -89,6 +89,7 @@ try {
     & (Join-Path $PSScriptRoot 'test-build-storage.ps1') | ConvertFrom-Json | Out-Null
     & (Join-Path $PSScriptRoot 'test-build-assessment-logs.ps1') | ConvertFrom-Json | Out-Null
     & (Join-Path $PSScriptRoot 'test-build-cache-measurement.ps1') | ConvertFrom-Json | Out-Null
+    & (Join-Path $PSScriptRoot 'test-assessment-tool-measurement-scope.ps1') | ConvertFrom-Json | Out-Null
     & (Join-Path $PSScriptRoot 'test-local-check-failure.ps1') | ConvertFrom-Json | Out-Null
     if ($IsWindows) {
         & (Join-Path $PSScriptRoot 'test-aiw-pair.ps1')
