@@ -7,6 +7,14 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
+**Named authoring retired:** the acceptance record below is historical.
+New Bambu-specific CLI assessment/build/import/preparation commands are no
+longer exposed. The original verified historical package and
+[pre-retirement source](https://github.com/nathanmcnulty/app-isolation-workbench/tree/3cfb1ac4f38977be68dd8dcc0f9167958bd44b5b)
+preserve that contract; historical report verification remains scoped to its
+original evidence. Use [generic assessment](APPLICATION-ASSESSMENT.md) for new
+applications; it does not assert equivalent automated STL-to-3MF validation.
+
 The next supported application candidate is the exact Bambu Studio 02.08.02.60
 EXE already covered by the fixed STL-to-3MF export profile. This is a second
 application workflow, not general EXE support. The existing [Bambu profile](BAMBU-STUDIO-PROFILE.md)

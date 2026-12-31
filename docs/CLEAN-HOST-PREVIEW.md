@@ -7,6 +7,17 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
+**Builder retired:** the current repository no longer publishes or builds the
+named Notepad++/Bambu CLI previews. The historical instructions below require
+the original verified package/executable or the pinned
+[pre-retirement builder and source](https://github.com/nathanmcnulty/app-isolation-workbench/blob/3cfb1ac4f38977be68dd8dcc0f9167958bd44b5b/scripts/build-preview-package.ps1).
+That checkout retains the old CLI routes; it is not a claim that a rebuilt
+archive reproduces a recorded package bit-for-bit. The current
+`verify-preview-package.ps1` and its regressions remain for exact historical
+verification. The original templates under `packaging/preview/` are historical
+data, not current authoring guidance. Use the application-neutral desktop and
+CLI for new work.
+
 Current source requires stable x64 PowerShell Core 7.6 or later at the machine-wide path. The [MSIX execution record](MSIX-EXECUTION.md) documents the separately approved VM107 baseline and the exact fixed workflow accepted on Core 7.6.9. The preview observations below retain their original runtime provenance.
 
 This is the release-candidate handoff for the first supported administrator

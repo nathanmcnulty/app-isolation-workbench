@@ -7,6 +7,16 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
+**CLI retirement:** `admin launch-document` is a historical named authoring
+command, unavailable in the current CLI. Its old command, executable and inputs
+belong to the matching verified historical package; the
+[pre-retirement source](https://github.com/nathanmcnulty/app-isolation-workbench/tree/3cfb1ac4f38977be68dd8dcc0f9167958bd44b5b)
+retains the old route. The existing verified `admin export-document` and
+`run export-wsb-msi-document` remain explicit, read-only run verification plus
+create-new export operations; they do not authorize another install or launch.
+Use the [current application-neutral workflow](APPLICATION-ASSESSMENT.md)
+for new operator tasks and avoid assuming automated document parity.
+
 ## Administrator preview entry
 
 The fixed `NotepadPlusPlusInteractive` preview package exposes
