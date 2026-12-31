@@ -17,21 +17,13 @@ pub enum Phase {
     Cancelled,
     Failed,
     Exporting,
-    Analyzing,
-    Packaging,
 }
 
 impl Phase {
     fn busy(self) -> bool {
         matches!(
             self,
-            Self::Preparing
-                | Self::Review
-                | Self::Approved
-                | Self::Running
-                | Self::Exporting
-                | Self::Analyzing
-                | Self::Packaging
+            Self::Preparing | Self::Review | Self::Approved | Self::Running | Self::Exporting
         )
     }
 }
@@ -158,7 +150,6 @@ struct ActiveAssessment {
 
 struct Inner {
     snapshot: Snapshot,
-    auxiliary_snapshot: Option<Snapshot>,
     pending: Option<Pending>,
     cancelled: bool,
     closing: bool,
@@ -214,7 +205,6 @@ impl Controller {
                 paired_recovery_required: false,
             },
             pending: None,
-            auxiliary_snapshot: None,
             cancelled: false,
             closing: false,
             worker_active: false,
@@ -246,12 +236,6 @@ impl Controller {
     pub fn begin_recovery(&self) -> Result<String, String> {
         self.begin_phase(Phase::Running)
     }
-    pub fn begin_analysis(&self) -> Result<String, String> {
-        self.begin_phase(Phase::Analyzing)
-    }
-    pub fn begin_packaging(&self) -> Result<String, String> {
-        self.begin_phase(Phase::Packaging)
-    }
     fn begin_phase(&self, phase: Phase) -> Result<String, String> {
         let mut i = self.0.lock().map_err(|_| "controller unavailable")?;
         if i.worker_active
@@ -263,8 +247,6 @@ impl Controller {
         }
         let id = Uuid::new_v4().to_string();
         i.snapshot.progress = None;
-        i.auxiliary_snapshot =
-            matches!(phase, Phase::Analyzing | Phase::Packaging).then(|| i.snapshot.clone());
         i.snapshot.phase = phase;
         i.snapshot.workflow_id = Some(id.clone());
         i.snapshot.review = None;
@@ -655,14 +637,6 @@ impl Controller {
             return false;
         }
         Self::cancel_gate(&mut i);
-        // Auxiliary errors are returned by their IPC call. Restore the retained
-        // workflow and its error and export state.
-        if let Some(previous) = i.auxiliary_snapshot.take() {
-            i.snapshot = previous;
-            i.worker_active = false;
-            i.snapshot.close_refused = false;
-            return i.closing && !i.snapshot.paired_recovery_required;
-        }
         i.snapshot.phase = phase;
         #[cfg(windows)]
         {
@@ -992,7 +966,7 @@ mod tests {
         c.finish(&id, Phase::Failed, None, None);
         assert!(!c.request_close());
         assert!(c.begin().is_err());
-        assert!(c.begin_packaging().is_err());
+        assert!(c.begin_recovery().is_err());
         assert!(c.claim_paired_recovery("foreign").is_err());
         assert!(c.claim_paired_recovery(&id).is_ok());
         assert!(c.claim_paired_recovery(&id).is_err());
@@ -1059,26 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn packaging_operations_exclude_execution_and_guard_close_until_publication() {
-        let c = Controller::new("test".into());
-        let id = c.begin_analysis().unwrap();
-        assert_eq!(c.snapshot().phase, Phase::Analyzing);
-        assert!(c.begin().is_err());
-        assert!(c.begin_packaging().is_err());
-        assert!(c.cancel(&id).is_err());
-        assert!(!c.request_close());
-        c.finish(&id, Phase::Idle, None, None);
-        assert!(c.request_close());
-        let id = c.begin_packaging().unwrap();
-        assert_eq!(c.snapshot().phase, Phase::Packaging);
-        assert!(c.offer_review(&id, review()).is_err());
-        assert!(!c.request_close());
-        c.finish(&id, Phase::Idle, None, None);
-        assert!(c.request_close());
-    }
-
-    #[test]
-    fn auxiliary_operations_preserve_completed_transfer_export_authority() {
+    fn retained_transfer_export_stays_owned_and_blocks_new_preparation() {
         let c = Controller::new("test".into());
         let id = c.begin().unwrap();
         let result = ResultView {
@@ -1107,33 +1062,21 @@ mod tests {
             run_id: Some("retained-run".into()),
         };
         c.finish(&id, Phase::Completed, Some(result), Some(trial_error));
-        let auxiliary = c.begin_analysis().unwrap();
-        assert!(c.begin_export().is_err());
-        c.finish(&auxiliary, Phase::Idle, None, None);
         assert_eq!(c.snapshot().phase, Phase::Completed);
         assert_eq!(c.snapshot().result.unwrap().run_id, "retained-run");
-        let auxiliary = c.begin_packaging().unwrap();
-        c.finish(
-            &auxiliary,
-            Phase::Failed,
-            None,
-            Some(ErrorView {
-                code: "package-error".into(),
-                summary: "package failed".into(),
-                remediation: "preserve package evidence".into(),
-                detail: "auxiliary error".into(),
-                run_id: None,
-            }),
-        );
         assert_eq!(c.snapshot().error.unwrap().code, "retained-export-error");
-        let auxiliary = c.begin_packaging().unwrap();
-        c.finish(&auxiliary, Phase::Idle, None, None);
-        assert_eq!(c.snapshot().error.unwrap().code, "retained-export-error");
-        assert_eq!(c.snapshot().workflow_id.as_deref(), Some(id.as_str()));
-        assert_eq!(c.snapshot().error.unwrap().code, "retained-export-error");
-        let (_, result) = c.begin_export().unwrap();
+        let (export_id, result) = c.begin_export().unwrap();
+        assert_eq!(export_id, id);
         assert!(result.can_export_document);
         assert_eq!(result.run_id, "retained-run");
+        assert_eq!(c.snapshot().phase, Phase::Exporting);
+        assert!(c.begin().is_err());
+        assert!(c.begin_recovery().is_err());
+        assert!(c.begin_export().is_err());
+        assert!(!c.request_close());
+        c.finish(&export_id, Phase::Completed, Some(result), None);
+        assert_eq!(c.snapshot().result.unwrap().run_id, "retained-run");
+        assert!(c.request_close());
     }
     fn review() -> Review {
         Review {

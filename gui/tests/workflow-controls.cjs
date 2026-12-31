@@ -1194,61 +1194,61 @@ test("editing a retained selection while it opens revokes reuse even after resto
   assert.equal(element("comparisonCandidateRunId").value, "");
 });
 
-test("MSIX selects its own file path and keeps editing and recovery under backend control", async () => {
+test("historical VM MSIX reopens and requests only explicit exact recovery", async () => {
   const elements=new Map();
   const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
-  const radios=[{value:"msix",handlers:{},addEventListener(event,handler){this.handlers[event]=handler;}}];
   const calls=[],intervals=[];let snapshot={phase:"idle",workflowId:null};
-  const context={document:{getElementById:element,querySelector:()=>({value:"msix"}),querySelectorAll:()=>radios},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{calls.push({name,args});if(name==="choose_input")return "C:\\input\\application.msix";return snapshot;}}}},setInterval:callback=>intervals.push(callback)};
+  const workspace="C:\\retained\\msix", runId="msix-history";
+  const context={document:{getElementById:element,querySelector:()=>null,querySelectorAll:()=>[]},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
+    calls.push({name,args});
+    if(name==="choose_input")return workspace;
+    if(name==="load_retained_report") snapshot={phase:"completed",workflowId:"history",result:{outcome:"incomplete",canExportDocument:false}};
+    if(name==="recover_msix_worker") snapshot={phase:"running",workflowId:"recovery",progress:"Recovering only the recorded worker"};
+    return snapshot;
+  }}}},setInterval:callback=>intervals.push(callback)};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);
-  await new Promise(setImmediate);radios[0].handlers.change();
-  await element("chooseInstaller").handlers.click();assert.equal(calls.at(-1).args.kind,"msix");
-  element("evidence").value="C:\\evidence";element("operatorIdentity").value="operator";
-  await element("prepare").handlers.click();assert.equal(calls.find(c=>c.name==="prepare_workflow").args.kind,"msix");
-  assert.equal(calls.some(c=>c.name==="start_approved_workflow"),false);
-  snapshot={phase:"running",workflowId:"msix-run",progress:"Open VM107 document; save and close"};
-  await intervals.find(callback=>callback.name==="poll")();
+  await new Promise(setImmediate);
+  element("retainedKind").value="msix";element("retainedKind").handlers.change();
+  await element("chooseWorkspace").handlers.click();
+  assert.equal(calls.find(c=>c.name==="choose_input").args.kind,"workspace");
+  element("retainedRunId").value=runId;await element("loadRetained").handlers.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="load_retained_report").args)),{kind:"msix",workspace,runId});
+  assert.equal(calls.some(c=>c.name==="recover_msix_worker"),false);
+  assert.equal(element("recoverMsix").disabled,false);
+  await element("recoverMsix").handlers.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="recover_msix_worker").args)),{workspace,runId});
   assert.equal(element("progressSummary").textContent,snapshot.progress);
-  assert.equal(element("prepare").disabled,true);assert.equal(element("recoverMsix").disabled,true);
+  assert.equal(element("recoverMsix").disabled,true);
   assert.equal(element("export").disabled,true);
+  assert.ok(!calls.some(c=>/^(prepare_|analyze_package|create_package|submit_approval|start_approved_workflow)/.test(c.name)));
 });
 
-test("verified transfer restores destination selection after a busy action", async () => {
-  const elements = new Map();
-  const element = (id) => {
-    if (!elements.has(id)) elements.set(id, {
-      value: "", disabled: false, handlers: {},
-      classList: { toggle() {} }, scrollIntoView() {},
-      addEventListener(event, handler) { this.handlers[event] = handler; },
-    });
-    return elements.get(id);
-  };
-  const intervals = [];
-  let snapshot = { phase: "idle", workflowId: null };
-  const context = {
-    document: {
-      getElementById: element,
-      querySelector: () => ({ value: "interactive" }),
-      querySelectorAll: () => [],
-    },
-    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name) => {
-      if (name === "prepare_workflow") snapshot = { phase: "preparing", workflowId: "first" };
-      return snapshot;
-    } } } },
-    setInterval: (callback) => intervals.push(callback),
-  };
-  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
+test("historical verified transfer restores destination selection after a read-only load", async () => {
+  const elements=new Map(),calls=[],intervals=[];
+  const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
+  let snapshot={phase:"idle",workflowId:null};
+  const context={document:{getElementById:element,querySelector:()=>null,querySelectorAll:()=>[]},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
+    calls.push({name,args});
+    if(name==="load_retained_report")snapshot={phase:"preparing",workflowId:"history"};
+    return snapshot;
+  }}}},setInterval:callback=>intervals.push(callback)};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);
   await new Promise(setImmediate);
-  await element("prepare").handlers.click();
-  assert.equal(element("chooseDestination").disabled, true);
-  snapshot = { phase: "completed", workflowId: "first", result: { outcome: "verified", canExportDocument: true } };
-  await intervals.find((callback) => callback.name === "poll")();
-  assert.equal(element("chooseDestination").disabled, false);
-  assert.equal(element("export").disabled, false);
-  snapshot.result.canExportDocument = false;
-  await intervals.find((callback) => callback.name === "poll")();
-  assert.equal(element("chooseDestination").disabled, true);
-  assert.equal(element("export").disabled, true);
+  element("retainedKind").value="interactive";element("retainedWorkspace").value="C:\\retained\\document";element("retainedRunId").value="document-history";
+  await element("loadRetained").handlers.click();
+  assert.equal(element("chooseDestination").disabled,true);
+  snapshot={phase:"completed",workflowId:"history",result:{outcome:"verified",canExportDocument:true}};
+  await intervals.find(callback=>callback.name==="poll")();
+  assert.equal(element("chooseDestination").disabled,false);
+  assert.equal(element("export").disabled,false);
+  element("destination").value="C:\\export\\edited.txt";
+  await element("export").handlers.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="export_document").args)),{destination:"C:\\export\\edited.txt"});
+  snapshot.result.canExportDocument=false;
+  await intervals.find(callback=>callback.name==="poll")();
+  assert.equal(element("chooseDestination").disabled,true);
+  assert.equal(element("export").disabled,true);
+  assert.ok(!calls.some(c=>/^(prepare_|submit_approval|start_approved_workflow)/.test(c.name)));
 });
 
 test("review overview stays inert, preserves expanded details, and resets on a new challenge", async () => {
@@ -1357,112 +1357,60 @@ test("review overview stays inert, preserves expanded details, and resets on a n
   assert.equal(element("reviewLifetime").textContent, "");
 });
 
-test("Bambu mode selects the EXE path and dispatches the fixed workflow without export", async () => {
-  const elements = new Map();
-  const element = (id) => {
-    if (!elements.has(id)) elements.set(id, {
-      value: "", textContent: "", placeholder: "", disabled: false, handlers: {},
-      classList: { toggle() {} }, scrollIntoView() {},
-      addEventListener(event, handler) { this.handlers[event] = handler; },
-    });
-    return elements.get(id);
-  };
-  let selectedKind = "assessment";
-  const radios = ["assessment", "interactive", "bambu"].map((value) => ({ value, disabled: false, handlers: {}, addEventListener(event, handler) { this.handlers[event] = handler; } }));
-  const calls = [];
-  const intervals = [];
-  let snapshot = { phase: "idle", workflowId: null };
-  const context = {
-    document: {
-      getElementById: element,
-      querySelector: () => ({ value: selectedKind }),
-      querySelectorAll: () => radios,
-    },
-    window: { AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay: { clean }, __TAURI__: { core: { invoke: async (name, args) => {
-      calls.push({ name, args });
-      if (name === "choose_input") return "C:\\input\\BambuStudio.exe";
-      if (name === "prepare_workflow") snapshot = { phase: "preparing", workflowId: "bambu-run" };
-      return snapshot;
-    } } } },
-    setInterval: (callback) => intervals.push(callback),
-  };
-  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"), "utf8"), context);
-  await new Promise(setImmediate);
-  selectedKind = "bambu";
-  radios[2].handlers.change();
-  assert.equal(element("chooseInstaller").textContent, "Choose EXE");
-  assert.match(element("setupHint").textContent, /fixed STL input is package supplied/);
-  await element("chooseInstaller").handlers.click();
-  assert.equal(calls.at(-1).args.kind, "bambu-installer");
-  element("evidence").value = "C:\\evidence";
-  element("operatorIdentity").value = "operator";
-  await element("prepare").handlers.click();
-  const dispatch = calls.find((call) => call.name === "prepare_workflow");
-  assert.equal(dispatch.args.kind, "bambu");
-  assert.equal(dispatch.args.documentInput, null);
-  snapshot = { phase: "completed", workflowId: "bambu-run", result: { outcome: "verified", canExportDocument: false } };
-  await intervals.find((callback) => callback.name === "poll")();
-  assert.equal(element("chooseDestination").disabled, true);
-  assert.equal(element("export").disabled, true);
-});
-
-
-test("paired workflow drops installer inputs, fences stale polling and serializes explicit cancellation/recovery", async () => {
-  const elements = new Map(), calls = [], intervals = [];
-  const element = id => {
-    if (!elements.has(id)) elements.set(id, { value:"", textContent:"", disabled:false, hidden:false, handlers:{},
-      classList:{toggle(name,on){if(name==="hidden") element(id).hidden=on;}}, scrollIntoView(){}, focus(){},
-      addEventListener(event,handler){this.handlers[event]=handler;} });
-    return elements.get(id);
-  };
-  let snapshot={phase:"idle",workflowId:null}, heldPoll=null, releaseAction=null;
-  const context={document:{getElementById:element,querySelector:()=>({value:"paired"}),querySelectorAll:()=>[]},
-    window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"), AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
-      calls.push({name,args});
-      if(name==="get_state") { if(heldPoll) { const held=heldPoll; heldPoll=null; return held.promise; } return snapshot; }
-      if(name==="prepare_workflow") { await new Promise(resolve=>releaseAction=resolve); snapshot={phase:"preparing",workflowId:"owned-pair"}; }
-      if(name==="cancel_paired_workflow") snapshot={phase:"running",workflowId:"owned-pair",pairedCancelRequested:true};
-      if(name==="recover_paired_workflow") snapshot={phase:"running",workflowId:"owned-pair",pairedRecoveryRequired:true};
-    }}}},setInterval:callback=>intervals.push(callback)};
+test("historical Bambu report reopens read-only without authoring or document export", async () => {
+  const elements=new Map(),calls=[];
+  const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,handlers:{},classList:{toggle(){}},scrollIntoView(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
+  let snapshot={phase:"idle",workflowId:null};
+  const context={document:{getElementById:element,querySelector:()=>null,querySelectorAll:()=>[]},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
+    calls.push({name,args});
+    if(name==="load_retained_report")snapshot={phase:"completed",workflowId:"bambu-history",result:{outcome:"verified",canExportDocument:false}};
+    return snapshot;
+  }}}},setInterval(){}};
   vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);
   await new Promise(setImmediate);
-  assert.equal(element("installerField").hidden,true);
-  element("installer").value="must not enter paired request";
-  element("documentInput").value="must not enter paired request";
-  element("pairedGuestWindows").value="10.0.26100.2";
-  assert.equal(element("pairedGuestWindowsField").hidden,false);
+  element("retainedKind").value="bambu";element("retainedWorkspace").value="C:\\retained\\bambu";element("retainedRunId").value="bambu-history";
+  await element("loadRetained").handlers.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="load_retained_report").args)),{kind:"bambu",workspace:"C:\\retained\\bambu",runId:"bambu-history"});
+  assert.equal(element("chooseDestination").disabled,true);
+  assert.equal(element("export").disabled,true);
+  assert.ok(calls.every(c=>["get_state","load_retained_report"].includes(c.name)));
+});
+
+test("existing owned paired run fences stale polling and serializes explicit cancellation/recovery", async () => {
+  const elements=new Map(),calls=[],intervals=[];
+  const element=id=>{if(!elements.has(id))elements.set(id,{value:"",textContent:"",disabled:false,hidden:false,handlers:{},classList:{toggle(name,on){if(name==="hidden") element(id).hidden=on;}},scrollIntoView(){},focus(){},addEventListener(event,handler){this.handlers[event]=handler;}});return elements.get(id);};
+  let snapshot={phase:"running",workflowId:"owned-pair",pairedCancelAvailable:true},heldPoll=null;
+  const context={document:{getElementById:element,querySelector:()=>null,querySelectorAll:()=>[]},window:{AiwOperatorArtifactForm:require("../ui/operator-artifact.js"),AiwDisplay:display,__TAURI__:{core:{invoke:async(name,args)=>{
+    calls.push({name,args});
+    if(name==="get_state"){if(heldPoll){const held=heldPoll;heldPoll=null;return held.promise;}return snapshot;}
+    if(name==="cancel_paired_workflow")snapshot={phase:"running",workflowId:"owned-pair",pairedCancelRequested:true};
+    if(name==="recover_paired_workflow")snapshot={phase:"running",workflowId:"owned-pair",pairedRecoveryRequired:true};
+  }}}},setInterval:callback=>intervals.push(callback)};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../ui/app.js"),"utf8"),context);
+  await new Promise(setImmediate);
   let releasePoll;
   heldPoll={promise:new Promise(resolve=>releasePoll=resolve)};
   const poll=intervals.find(callback=>callback.name==="poll");
   const oldPoll=poll();
-  const preparing=element("prepare").handlers.click();
-  await element("prepare").handlers.click();
-  assert.equal(calls.filter(c=>c.name==="prepare_workflow").length,1);
-  const request=calls.find(c=>c.name==="prepare_workflow").args;
-  assert.equal(request.installer,""); assert.equal(request.documentInput,null);
-  assert.equal(request.pairedGuestWindows,"10.0.26100.2");
-  assert.equal(element("pairedGuestWindows").disabled,true);
-  releasePoll({phase:"completed",workflowId:"stale",result:{outcome:"verified",canExportDocument:true}});
-  await oldPoll;
-  assert.equal(element("export").disabled,true);
-  releaseAction(); await preparing;
-  assert.equal(calls.some(c=>c.name==="start_approved_workflow"),false);
-  snapshot={phase:"running",workflowId:"owned-pair",pairedCancelAvailable:true}; await poll();
-  element("cancel").handlers.click(); element("cancel").handlers.click(); await new Promise(setImmediate);
+  const cancelling=element("cancel").handlers.click();
+  element("cancel").handlers.click();
   assert.equal(calls.filter(c=>c.name==="cancel_paired_workflow").length,1);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="cancel_paired_workflow").args)),{workflowId:"owned-pair"});
+  releasePoll({phase:"completed",workflowId:"stale",result:{outcome:"verified",canExportDocument:true}});
+  await oldPoll;await cancelling;
+  assert.equal(element("export").disabled,true);
   assert.match(element("cancel").textContent,/waiting for cleanup/);
-  snapshot={phase:"failed",workflowId:"owned-pair",pairedRecoveryRequired:true}; await poll();
-  assert.equal(element("prepare").disabled,true);
+  snapshot={phase:"failed",workflowId:"owned-pair",pairedRecoveryRequired:true};await poll();
+  assert.equal(element("prepareAssessment").disabled,true);
   assert.equal(element("recoverPaired").disabled,false);
   assert.equal(calls.some(c=>c.name==="recover_paired_workflow"),false);
-  element("recoverPaired").handlers.click(); element("recoverPaired").handlers.click(); await new Promise(setImmediate);
+  element("recoverPaired").handlers.click();element("recoverPaired").handlers.click();await new Promise(setImmediate);
   assert.equal(calls.filter(c=>c.name==="recover_paired_workflow").length,1);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="recover_paired_workflow").args)),{workflowId:"owned-pair"});
-  snapshot={phase:"completed",workflowId:"owned-pair",pairedCancelRequested:false,pairedRecoveryRequired:false}; await poll();
-  assert.equal(element("cancel").hidden,true); assert.equal(element("recoverPaired").hidden,true);
+  snapshot={phase:"completed",workflowId:"owned-pair",pairedCancelRequested:false,pairedRecoveryRequired:false};await poll();
+  assert.equal(element("cancel").hidden,true);assert.equal(element("recoverPaired").hidden,true);
+  assert.ok(!calls.some(c=>/^(prepare_|submit_approval|start_approved_workflow)/.test(c.name)));
 });
-
 
 test("phase transitions focus their destination without stealing focus on repeated polls", async () => {
   const elements=new Map(),intervals=[];let focused=null,snapshot={phase:"idle",workflowId:null},fail=false,view="workflowView";

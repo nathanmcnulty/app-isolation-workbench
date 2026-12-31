@@ -10,10 +10,10 @@ test('UI-only replay requires exact separate gates and rejects every provider/re
   } };
   const invoke = createReplay(data, callback => later.push(callback));
   await assert.rejects(invoke('start_approved_workflow', {}));
-  await assert.rejects(invoke('prepare_workflow', { kind: 'msix' }));
-  await invoke('prepare_workflow', { kind: 'paired', operatorIdentity: 'synthetic' });
-  await assert.rejects(invoke('prepare_workflow', { kind: 'paired', operatorIdentity: 'synthetic' }));
-  later.shift()();
+  for (const kind of ['msix', 'paired', 'sevenzip', 'assessment', 'interactive', 'bambu']) {
+    await assert.rejects(invoke('prepare_workflow', { kind, operatorIdentity: 'synthetic' }));
+  }
+  assert.equal((await invoke('get_state')).phase, 'review');
   await assert.rejects(invoke('submit_approval', { workflowId: 'other', challengeId: 'approval', confirmation: 'approve exact' }));
   await assert.rejects(invoke('submit_approval', { workflowId: 'owned', challengeId: 'approval', confirmation: 'wrong' }));
   await invoke('submit_approval', { workflowId: 'owned', challengeId: 'approval', confirmation: 'approve exact' });

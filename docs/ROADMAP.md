@@ -332,6 +332,11 @@ that the product does not need to recognize an app to assess it.
   exact recovery compatibility and declarative fixtures; test that they cannot
   authorize new execution or publish a product bundle.
 
+The current desktop has retired named fixed-application new trials and fixed
+bundle authoring, including their IPC/permissions. Historical readers, verified
+export and exact recovery remain. Fixed CLI, service and guest execution still
+require migration; the matrix and holdout remain open.
+
 **Exit evidence:** matrix, holdout record, no product-name/hash admission gates,
 architecture/negative tests, reviewed deletion diff and required exact-head checks.
 Ship an AIW-only package under [release gates](RELEASE-GATES.md), not an app bundle.

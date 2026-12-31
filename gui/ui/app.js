@@ -3,7 +3,7 @@
 
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, stateReadError: null, analysis: null, analyzedPath: null, packageResult: null, retainedSelection: null };
+  const state = { current: null, polling: false, pollPromise: null, epoch: 0, timer: null, startedAt: null, reviewChallenge: null, busy: false, localError: null, stateReadError: null, retainedSelection: null };
   let renderedAssessment = { report: null, runId: null, visible: false };
   let pickedRetainedWorkspace = null;
   let exportingAssessmentReport = false;
@@ -12,8 +12,7 @@
   const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
   const value = (id) => $(id).value.trim();
   const retainedWorkspace = () => pickedRetainedWorkspace ?? value("retainedWorkspace");
-  const kind = () => document.querySelector("input[name=workflowKind]:checked").value;
-  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting", analyzing: "Analyzing installer", packaging: "Creating package" }[phase] || "Loading state");
+  const phaseLabel = (phase) => ({ idle: "Ready", preparing: "Preparing", review: "Review required", approved: "Approved · Start required", running: "Running", completed: "Completed", cancelled: "Cancelled", failed: "Needs attention", exporting: "Exporting" }[phase] || "Loading state");
 
   function errorText(error) {
     if (!error) return "The backend did not provide an error.";
@@ -1576,30 +1575,8 @@
         pickedRetainedWorkspace = selected;
         clearRetainedSelection();
       }
-      if (selected != null && inputId === "packageInstaller") {
-        state.analysis = null; state.analyzedPath = null; state.packageResult = null;
-        text("packageStatus", "Installer changed. Analyze before selecting a recipe.");
-        renderPackage();
-      }
       applyControls(state.current, state.busy);
     } catch (error) { displayLocalError(error); }
-  }
-
-  function renderMode() {
-    const bambu = kind() === "bambu";
-    const msix = kind() === "msix";
-    const paired = ["paired", "sevenzip"].includes(kind());
-    show("installerField", !paired);
-    show("pairedGuestWindowsField", paired);
-    text("pairedGuestWindowsRequirement", kind() === "sevenzip" ? "required" : "optional");
-    show("documentField", kind() === "interactive");
-    text("installerLabel", msix ? "Supported signed Notepad++ MSIX" : bambu ? "Supported Bambu Studio installer" : "Supported Notepad++ installer");
-    text("chooseInstaller", msix ? "Choose MSIX" : bambu ? "Choose EXE" : "Choose MSI");
-    $("installer").placeholder = msix ? "Choose the exact signed Notepad++ 8.9.8 MSIX" : bambu ? "Choose the exact supported EXE" : "Choose the exact supported MSI";
-    text("setupHint", kind() === "sevenzip" ? "Uses the bundled, pinned official 7-Zip 26.05 installer. Automates create/test/extract/content verification as a standard user and zero-capability AppContainer. Enter the exact guest Windows version, then review and separately approve/Start. GUI/shell and broader isolation remain unmeasured." : paired ? "Uses only AIW's enrolled fixed control agent. No installer or application input is accepted. Review exact file/registry/child scope and separate approval/Start. No general compatibility or isolation verdict." : msix ? "Uses enrolled VM107 with lab-network access. Creates a temporary standard session, requires console editing, then collects evidence and cold restores. Broader isolation remains unmeasured." : bambu
-      ? "Select the exact supported Bambu Studio EXE and identify the operator before preparing. The fixed STL input is package supplied."
-      : "Select the exact supported MSI and identify the operator before preparing.");
-    $("installer").value = "";
   }
 
   function displayLocalError(error) {
@@ -1618,8 +1595,7 @@
   }
 
   function setBusy(busy) {
-    ["prepare", "approve", "start", "cancel", "chooseInstaller", "chooseDocument", "chooseEvidence", "chooseDestination", "chooseWorkspace", "operatorIdentity", "pairedGuestWindows", "export", "loadRetained", "recoverPaired"].forEach((id) => { if ($(id)) $(id).disabled = busy; });
-    document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = busy; });
+    ["approve", "start", "cancel", "chooseDestination", "chooseWorkspace", "export", "loadRetained", "recoverPaired"].forEach((id) => { if ($(id)) $(id).disabled = busy; });
   }
 
   function applyControls(snapshot, busy) {
@@ -1631,14 +1607,12 @@
     const phase = snapshot ? snapshot.phase : "idle";
     const editable = ["idle", "cancelled", "failed", "completed"].includes(phase);
     const pending = ["preparing", "review", "approved"].includes(phase);
-    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting", "analyzing", "packaging"].includes(phase);
-    ["chooseInstaller", "chooseDocument", "chooseEvidence", "operatorIdentity", "pairedGuestWindows", "prepare"].forEach((id) => { $(id).disabled = locked || !editable; });
+    const locked = busy || !!snapshot?.pairedRecoveryRequired || ["preparing", "running", "exporting"].includes(phase);
     $("chooseWorkspace").disabled = !!busy;
     $("loadRetained").disabled = !!busy;
     const historicalMsix = value("retainedKind") === "msix";
     show("retainedMsixRecovery", historicalMsix);
     $("recoverMsix").disabled = locked || !editable || !historicalMsix;
-    document.querySelectorAll("input[name=workflowKind]").forEach((radio) => { radio.disabled = locked || !editable; });
     $("approve").disabled = busy || phase !== "review";
     $("start").disabled = busy || phase !== "approved";
     const liveCancel = phase === "running" && !!(snapshot?.pairedCancelAvailable || snapshot?.assessmentCancelAvailable);
@@ -1653,64 +1627,6 @@
     $("exportAssessmentReport").disabled = !invoke || busy || exportingAssessmentReport ||
       !snapshot?.workflowId || snapshot.result?.canExportAssessmentReport !== true || !editable;
     $("chooseDestination").disabled = busy || phase !== "completed" || !(snapshot && snapshot.result && snapshot.result.canExportDocument);
-    ["choosePackageInstaller", "choosePackageOutput", "choosePackageDocument", "packageProduct", "packageProfile", "packageIsolation"].forEach((id) => { $(id).disabled = locked || !editable; });
-    $("analyzePackage").disabled = locked || !editable || !value("packageInstaller");
-    $("createPackage").disabled = locked || !editable || !selectedPackageOption() || !value("packageOutput");
-    $("validatePackage").disabled = locked || !editable || !state.packageResult;
-  }
-
-  function selectedPackageOption() {
-    return state.analysis && state.analyzedPath === value("packageInstaller") &&
-      state.analysis.options.find((option) => option.profile === value("packageProfile") && option.isolationPreset === value("packageIsolation"));
-  }
-
-  function renderPackage() {
-    const options = state.analysis ? state.analysis.options : [];
-    show("packageSelection", options.length > 0);
-    show("packageAdvanced", !!state.analysis || !!state.packageResult);
-    show("packageResult", !!state.packageResult);
-    show("packageDocumentField", !!state.packageResult && state.packageResult.profile === "interactiveDocument");
-    text("packageDescription", (selectedPackageOption() || {}).description || "");
-    text("packageLimits", state.analysis ? state.analysis.limitations.join("\n\n") : "");
-    text("packageAnalysisJson", state.analysis ? JSON.stringify(state.analysis, null, 2) : "");
-    text("packageResultJson", state.packageResult ? JSON.stringify(state.packageResult, null, 2) : "");
-    if (state.packageResult) {
-      text("packageResultSummary", state.packageResult.next);
-      text("packageResultPath", "Workflow: " + state.packageResult.profile + "\n" + state.packageResult.bundle.bundlePath);
-      text("packageResultHash", "Manifest SHA-256: " + state.packageResult.bundle.manifestSha256);
-    }
-  }
-
-  async function packageAction(create) {
-    if (state.busy) return;
-    const option = selectedPackageOption();
-    if (create && !option) return;
-    state.busy = true; setBusy(true); applyControls(state.current, true); state.localError = null;
-    text("packageStatus", create ? "Creating and verifying a fresh package. No Sandbox is started." : "Analyzing installer identity. No installer is executed.");
-    try {
-      if (create) {
-        state.packageResult = null; renderPackage();
-        state.packageResult = await call("create_package", { request: {
-          installer: state.analyzedPath, profile: option.profile, isolationPreset: option.isolationPreset,
-          analyzedInstallerSha256: state.analysis.installer.sha256, analyzedProjectSha256: option.projectSha256,
-          evidenceParent: value("evidence"), outputParent: value("packageOutput"),
-        } });
-        text("packageStatus", "Package created. Compatibility still requires an approved disposable-worker trial.");
-      } else {
-        const path = value("packageInstaller");
-        state.analysis = null; state.packageResult = null; state.analyzedPath = null; renderPackage();
-        const analysis = await call("analyze_package", { installer: path, product: value("packageProduct") || "notepad" });
-        state.analysis = analysis; state.analyzedPath = path;
-        if (analysis.options.length) $("packageProfile").value = analysis.options[0].profile;
-        $("packageAssessmentOption").disabled = !analysis.options.some((option) => option.profile === "localSettingsAssessment");
-        $("packageInteractiveOption").disabled = !analysis.options.some((option) => option.profile === "interactiveDocument");
-        $("packageBambuOption").disabled = !analysis.options.some((option) => option.profile === "bambuStudioExport");
-        text("packageStatus", analysis.options.length ? "Supported installer identity. Choose an isolation preset and workflow." : "These installer bytes have no supported package recipe. Analysis is not a compatibility verdict.");
-      }
-      renderPackage(); await poll();
-      $(create ? "packageResult" : "packageSelection").scrollIntoView({ block: "nearest" });
-    } catch (error) { text("packageStatus", "Packaging action stopped. Read the error and preserve retained evidence before retrying."); displayLocalError(error); }
-    finally { state.busy = false; applyControls(state.current, false); }
   }
 
   function renderReview(review) {
@@ -2071,18 +1987,12 @@
     show("progressTrack", ["preparing", "running", "exporting"].includes(snapshot.phase));
     const messages = { preparing: "Preparing or recording the reviewed plan.", review: "Review the exact plan and type the literal confirmation.", approved: "Approval recorded. Worker execution has not started; press Start when ready.", running: "Start accepted. The backend is validating and executing the workflow. Wait for the retained result and cleanup.", exporting: snapshot.result?.canExportAssessmentReport ? "Choose a file for the reverified assessment report." : "Exporting the last verified document to the selected new file.", completed: "The workflow finished; inspect its retained result in Results.", cancelled: "The workflow was cancelled; inspect the retained state in Results before retrying.", failed: "The workflow failed; inspect the retained diagnostic and remediation." };
     text("progressSummary", (["preparing", "running"].includes(snapshot.phase) && snapshot.progress) || messages[snapshot.phase] || "Ready.");
-    const editing = snapshot.phase === "running" && snapshot.review && snapshot.review.workflowName === "Interactive Notepad++ document transfer";
-    show("editingInstructions", editing);
     const running = snapshot.phase === "running";
     if (running && !state.startedAt) state.startedAt = Date.now();
     if (!running) state.startedAt = null;
     show("reviewCard", !!snapshot.review || ["approved"].includes(snapshot.phase));
     show("startBox", snapshot.phase === "approved");
     show("closeWarning", !!snapshot.closeRefused);
-    if (snapshot.defaults && snapshot.defaults.evidence) {
-      if (!value("evidence")) $("evidence").value = clean(snapshot.defaults.evidence);
-      if (!value("packageOutput")) $("packageOutput").value = clean(snapshot.defaults.evidence);
-    }
     if (snapshot.review) renderReview(snapshot.review);
     else show("reviewOutputsSection", false);
   }
@@ -2100,9 +2010,8 @@
     }
     state.current = snapshot; text("phaseBadge", phaseLabel(snapshot.phase)); renderProgress(snapshot); renderResult(snapshot.result, snapshot.workflowId); renderError(snapshot.error);
     applyControls(snapshot, state.busy);
-    if ((previousPhase !== snapshot.phase || previousId !== snapshot.workflowId ||
-      previousRecovery !== !!snapshot.pairedRecoveryRequired) &&
-      ![previousPhase, snapshot.phase].some((phase) => ["analyzing", "packaging"].includes(phase))) {
+    if (previousPhase !== snapshot.phase || previousId !== snapshot.workflowId ||
+      previousRecovery !== !!snapshot.pairedRecoveryRequired) {
       // An unresolved owned worker outranks the read-only result. Keep recovery
       // visible without performing it or stealing focus on repeated polls.
       const target = snapshot.pairedRecoveryRequired ? "progressCard" :
@@ -2170,9 +2079,6 @@
 
   function elapsed() { if (state.startedAt) { const seconds = Math.floor((Date.now() - state.startedAt) / 1000); text("elapsed", "Elapsed " + String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0")); } }
 
-  $("chooseInstaller").addEventListener("click", () => choose(kind() === "msix" ? "msix" : kind() === "bambu" ? "bambu-installer" : "installer", "installer"));
-  $("chooseDocument").addEventListener("click", () => choose("document", "documentInput"));
-  $("chooseEvidence").addEventListener("click", () => choose("evidence", "evidence"));
   $("chooseDestination").addEventListener("click", () => choose("destination", "destination"));
   $("chooseWorkspace").addEventListener("click", () => choose("workspace", "retainedWorkspace"));
   $("retainedKind").addEventListener("change", () => { clearRetainedSelection(); applyControls(state.current, state.busy); });
@@ -2181,7 +2087,6 @@
     pickedRetainedWorkspace = null;
     clearRetainedSelection();
   });
-  $("prepare").addEventListener("click", () => action("prepare_workflow", { kind: kind(), installer: ["paired", "sevenzip"].includes(kind()) ? "" : value("installer"), documentInput: ["paired", "sevenzip"].includes(kind()) ? null : value("documentInput") || null, evidence: value("evidence"), operatorIdentity: value("operatorIdentity"), pairedGuestWindows: ["paired", "sevenzip"].includes(kind()) ? value("pairedGuestWindows") || null : null }));
   $("approve").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "review" && snapshot.review) return action("submit_approval", { workflowId: snapshot.workflowId, challengeId: snapshot.review.challengeId, confirmation: value("confirmation") }); });
   $("start").addEventListener("click", () => { const snapshot = state.current; if (snapshot?.phase === "approved") return action("start_approved_workflow", { workflowId: snapshot.workflowId, challengeId: snapshot.startChallengeId }); });
   $("cancel").addEventListener("click", () => {
@@ -2213,29 +2118,6 @@
   });
   $("recoverMsix").addEventListener("click", () => action("recover_msix_worker", { workspace: retainedWorkspace(), runId: value("retainedRunId") }));
   $("loadRetained").addEventListener("click", () => action("load_retained_report", { kind: value("retainedKind"), workspace: retainedWorkspace(), runId: value("retainedRunId") }));
-  $("choosePackageInstaller").addEventListener("click", () => choose(value("packageProduct") === "bambu" ? "bambu-installer" : "installer", "packageInstaller"));
-  $("packageProduct").addEventListener("change", () => {
-    if (state.busy || $("packageProduct").disabled) return;
-    $("packageInstaller").value = "";
-    state.analysis = null; state.analyzedPath = null; state.packageResult = null;
-    renderPackage(); applyControls(state.current, false);
-    text("packageStatus", "Choose the supported installer for this application and analyze again.");
-  });
-  $("choosePackageOutput").addEventListener("click", () => choose("package-output", "packageOutput"));
-  $("choosePackageDocument").addEventListener("click", () => choose("document", "packageDocumentInput"));
-  $("analyzePackage").addEventListener("click", () => packageAction(false));
-  $("createPackage").addEventListener("click", () => packageAction(true));
-  $("validatePackage").addEventListener("click", () => {
-    const result = state.packageResult;
-    if (!result || state.busy) return;
-    return action("prepare_workflow", { kind: result.profile === "bambuStudioExport" ? "bambu" : result.profile === "interactiveDocument" ? "interactive" : "assessment", installer: "",
-      documentInput: result.profile === "interactiveDocument" ? value("packageDocumentInput") : null,
-      evidence: value("evidence"), operatorIdentity: value("operatorIdentity"),
-      package: { bundleRoot: result.bundle.bundlePath, manifestSha256: result.bundle.manifestSha256 } });
-  });
-  ["packageProfile", "packageIsolation"].forEach((id) => $(id).addEventListener("change", () => { renderPackage(); applyControls(state.current, state.busy); }));
-  document.querySelectorAll("input[name=workflowKind]").forEach((radio) => radio.addEventListener("change", renderMode));
-  renderMode();
   const updateNewMsiControls = setupNewMsi();
   const updateAssessmentControls = setupAssessmentPreview();
   const updateAssessmentComparisonControls = setupAssessmentComparison();

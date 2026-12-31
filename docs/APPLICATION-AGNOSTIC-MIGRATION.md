@@ -14,8 +14,18 @@ and [R0-R5 of the roadmap](ROADMAP.md#current-delivery-sequence).
 | [Offline MSI discovery and reviewed launch](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install) | Protected exact x64 MSI intake and retained executable selection enable a fresh reviewed launch, including a bounded operator window mode. Sampled discovery, fresh replay and window smoke checks leave broader MSI and EXE normal-use workflows open. |
 | [Desktop replay review and pinned PowerShell preparation handoff](ARCHITECTURE.md#shipped-workflows) | Shared package verification is available for portable and MSI replay. Native MSI replay review and handoff were sampled with VLC. General desktop intake, preparation, approval, execution and results remain R4 work. [Desktop MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial), [R4](ROADMAP.md#r4---one-administrator-path-and-truthful-reports). |
 
-Retiring the remaining fixed Notepad++, Bambu Studio and 7-Zip execution
-requires transferred regressions and the [R5 matrix and holdout](ROADMAP.md#r5---prove-generality-and-retire-fixed-execution).
+**Desktop retirement slice:** the ordinary desktop no longer offers named
+Notepad++/Bambu bundle creation, fixed document/assessment trials, enrolled
+VM107 Notepad++ MSIX execution, fixed paired controls or the 7-Zip comparison
+as new authoring actions. The corresponding IPC handlers, generated commands,
+window permissions and obsolete picker/render state are removed, not hidden.
+Read-only historical readers/summary and verified document export, exact
+recorded-worker cancellation/recovery and their verifiers remain. Use the
+matching verified historical package when a retained report or export requires
+original named manifest/project/agent assets. The fixed CLI/service, guest and
+runtime paths remain migration code; no generic Bambu export or 7-Zip archive
+workflow parity is claimed. Retiring those remaining execution paths requires
+transferred regressions and the [R5 matrix and holdout](ROADMAP.md#r5---prove-generality-and-retire-fixed-execution).
 Generic authoring is downstream. [Draft PR #111](https://github.com/nathanmcnulty/app-isolation-workbench/pull/111)
 is paused as a legacy research record. Its lifetime, image and job-accounting
 mechanisms require independent integration and tests in the generic collector
@@ -53,7 +63,7 @@ requires a repository-wide symbol/call-site audit and deletion evidence.
 | [Windows platform](../crates/aiw-windows-platform/src) `guest_msi`, `guest_document`, `guest_bambu`, `guest_sevenzip`, `guest_standard_user`, `control_appcontainer` | Reusable native safety and file/process primitives mixed with fixed application logic. | Extract held installer/image validation, reviewed MSI/EXE preparation, standard-user launch, job/deadline/output/cleanup, and measured policy controls. Delete product workflow assembly only after portable and native negative tests cover extracted behavior. |
 | [Runner](../crates/aiw-runner/src) preparation/session/report/bundle/profile modules | Shared custody/recovery core plus product-specific preparation, report, package and replay contracts. | Use the shipped generic preparation, verified reporting and replay machinery where its capabilities cover the workload. Extend coverage through the same transaction authority. Keep legacy readers separate from new run authorization. |
 | [Core](../crates/aiw-core/src), [orchestrator](../crates/aiw-orchestrator/src), [evidence](../crates/aiw-evidence/src), [probe](../crates/aiw-probe/src) | Reusable comparison, approvals, journals, hashes and host/intake observations; some actions bind fixed WSB workspaces. | Reuse rather than create another verdict engine. Review contract changes that let generic preparation enter authoritative state; never accept caller summaries as verified results. |
-| [Desktop backend](../gui/src/main.rs), [Results](../gui/src/results.rs), [frontend](../gui) | Product pickers, package branches, hard-coded application/function projections. | Generic action/identity/function data from shared services; keep read-only versioned historical projections. UI selections cannot bypass service validation. |
+| [Desktop backend](../gui/src/main.rs), [Results](../gui/src/results.rs), [frontend](../gui) | Product pickers, package branches, hard-coded application/function projections. | Named new-authoring picker/control/IPC/permission branches removed. Generic action/identity/function data from shared services; retain read-only versioned historical projections, verified export and exact recorded cleanup/recovery. UI selections cannot bypass service validation. |
 | [MSIX worker](../crates/aiw-msix-worker/src), [VM scripts](../scripts/vm-msix), [packaging](../packaging) | Fixed Notepad++ capture/execution/manifest assets. | Defer generic authoring to R6. Preserve existing historical verification and exact recovery, not a new fixed app distribution route. |
 | [Fixtures](../fixtures), [examples](../examples), [PowerShell](../powershell), [tests/scripts](../scripts) | Fixed workflow inputs, test assertions, developer/operator handoffs. | Project-owned fixture data and generic mechanism tests. Keep historical application instructions dated; external vendor payloads stay external. Audit generated fixtures as well as source. |
 | [Hosted workflows](../.github/workflows), desktop builders and verifiers | Prior release layout still expects product assets. App-MSIX workflow and installer-bundling builder removed; desktop candidate jobs paused. | AIW-only tools/contracts/project-owned controls and required dependency notices. Review output inventories, archive contents, signing and publication before resuming. Never treat a passing source-content scan as a release-archive audit. |
