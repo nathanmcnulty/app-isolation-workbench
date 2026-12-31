@@ -115,7 +115,7 @@ function Invoke-AiwPortableMsixCandidate {
     })
     $launches = @($source.compiled.steps | Where-Object { $_.type -ceq 'launch' -and $_.path -ceq $Executable })
     if (@($launches | Where-Object { $_.arguments.Count -eq 0 }).Count -eq 0 -or @($files | Where-Object source -ceq $Executable).Count -ne 1 -or
-        -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose an exact executable launched without arguments by the reviewed replay project.' }
+        -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose the exact no-argument executable declared by the reviewed source.' }
     Assert-AiwMsixArchitecture (Join-Path (Join-Path $root 'payload') $Executable) $architecture
     $fullTrust = $PackageMode -ieq 'FullTrust'
     $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust $architecture

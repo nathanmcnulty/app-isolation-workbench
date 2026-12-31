@@ -262,6 +262,50 @@ fn basic_settings(project: &Project) -> AssessmentSettings {
     }
 }
 
+/// Package-first uses the same held source inventory and normalized portable
+/// entry as assessment authoring, without inventing a run, test, or output.
+pub fn export_direct_packaging_source(
+    source: &Path,
+    kind: PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    mode: AssessmentMode,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
+    if !application_assessment::is_local_disk_path(source) {
+        bail!("Choose an application on a local drive.");
+    }
+    crate::application_package::export_direct_packaging_source(
+        source,
+        kind,
+        manifest_sha256,
+        entry,
+        mode,
+        parent,
+        leaf,
+    )
+}
+
+/// Reuse the existing portable entry projection, but remove executable
+/// assessment assertions and never construct old run provenance.
+pub(super) fn direct_packaging_projection(
+    manifest: &PortableContentManifest,
+    entry: &str,
+    mode: AssessmentMode,
+    architecture: ApplicationArchitecture,
+) -> Result<(Project, AssessmentSettings)> {
+    let mut project = project_for_entry(PortableKind::Folder, manifest, entry, mode, architecture)?;
+    project.metadata.name = "portable-msix-source".into();
+    project.metadata.display_name = format!("Packaging source: {entry}");
+    project.scenarios[0].steps.pop();
+    project.scenarios[0].description =
+        "Reviewed no-argument packaging entry only; no assessment or runtime claim.".into();
+    let mut settings = basic_settings(&project);
+    settings.assertions.clear();
+    Ok((project, settings))
+}
+
 /// Use the existing portable replay format as a new packaging input. Only
 /// the exact retained application manifest and selected no-argument entry
 /// are copied. The original manual task, input/reference/output and approval
@@ -369,7 +413,7 @@ pub fn author_basic_check(
     }
     if architectures.get(entry) == Some(&ApplicationArchitecture::X86) {
         bail!(
-            "Use it myself is the supported assessment for a measured x86 portable executable; unattended/basic checks remain x64 only; unsigned packaging is a separate Results action."
+            "Use it myself is the supported assessment for a measured x86 portable executable; unattended/basic checks remain x64 only; package-first is available without an assessment."
         );
     }
     basic_check(kind, &manifest, entry, mode)
