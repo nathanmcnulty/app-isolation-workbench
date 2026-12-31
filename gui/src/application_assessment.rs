@@ -2012,6 +2012,7 @@ mod tests {
                 &retained.run_id,
                 &retained.project,
                 None,
+                None,
             );
             return;
         }
@@ -2104,6 +2105,7 @@ mod tests {
             &captured.run_id,
             &locator.project,
             Some(locator),
+            None,
         );
     }
 
@@ -2152,6 +2154,7 @@ mod tests {
                 &retained.workspace,
                 &retained.run_id,
                 &retained.project,
+                None,
                 None,
             );
             return;
@@ -2207,6 +2210,7 @@ mod tests {
             &captured.run_id,
             &locator.project,
             Some(locator),
+            None,
         );
     }
 
@@ -2215,10 +2219,17 @@ mod tests {
     #[test]
     #[ignore = "requires an enrolled static guest agent, exact benign x86 MSI and approved disposable Sandbox"]
     fn native_machine_x86_msi_capture_to_portable_candidate() {
-        let fixture_path = PathBuf::from(
-            std::env::var_os("AIW_DESKTOP_MACHINE_X86_MSI_CAPTURE_FIXTURE")
-                .expect("set fixture JSON path"),
-        );
+        native_intel_msi_capture("AIW_DESKTOP_MACHINE_X86_MSI_CAPTURE_FIXTURE", false);
+    }
+
+    #[test]
+    #[ignore = "requires an enrolled static guest agent, exact benign per-user x86 MSI and approved disposable Sandbox"]
+    fn native_current_user_x86_msi_capture_to_portable_candidate() {
+        native_intel_msi_capture("AIW_DESKTOP_CURRENT_USER_X86_MSI_CAPTURE_FIXTURE", true);
+    }
+
+    fn native_intel_msi_capture(env: &str, current_user: bool) {
+        let fixture_path = PathBuf::from(std::env::var_os(env).expect("set fixture JSON path"));
         let fixture: NativeMsiCaptureFixture =
             serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
         assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
@@ -2247,6 +2258,11 @@ mod tests {
             "Intel;1033"
         );
         drop(installer);
+        let expected_kind = if current_user {
+            "completedCurrentUserX86Capture"
+        } else {
+            "completedMachineX86Capture"
+        };
         if let Some(retained) = &fixture.retained_capture {
             native_capture_to_portable_candidate(
                 &fixture,
@@ -2254,6 +2270,7 @@ mod tests {
                 &retained.run_id,
                 &retained.project,
                 None,
+                Some(expected_kind),
             );
             return;
         }
@@ -2262,7 +2279,12 @@ mod tests {
             start: true,
             offered_start: Cell::new(false),
         };
-        let (phase, captured) = crate::msi_capture::run_new_machine_x86(
+        let run = if current_user {
+            crate::msi_capture::run_new_current_user_x86
+        } else {
+            crate::msi_capture::run_new_machine_x86
+        };
+        let (phase, captured) = run(
             &fixture.installer,
             &fixture.capture_root_relative_path,
             &fixture.guest_agent,
@@ -2284,13 +2306,14 @@ mod tests {
         let locator = captured
             .msi_capture
             .as_ref()
-            .expect("verified machine x86 capture locator");
+            .expect("verified Intel MSI capture locator");
         native_capture_to_portable_candidate(
             &fixture,
             Path::new(&captured.workspace),
             &captured.run_id,
             &locator.project,
             Some(locator),
+            Some(expected_kind),
         );
     }
     fn native_current_user_msi_installed_context(
@@ -2894,13 +2917,19 @@ mod tests {
         run_id: &str,
         project: &Path,
         expected: Option<&crate::MsiDiscoveryLocator>,
+        expected_report_kind: Option<&str>,
     ) {
         use aiw_admin_workflow::guided_assessment::{AssessmentMode, PortableKind};
         let report =
             crate::msi_capture::load(workspace, run_id, project, &fixture.guest_agent_sha256)
                 .unwrap();
+        if let Some(kind) = expected_report_kind {
+            assert_eq!(report["reportKind"], kind);
+        }
         let current_user = report["reportKind"] == "completedCurrentUserCapture";
         let machine_x86 = report["reportKind"] == "completedMachineX86Capture";
+        let user_x86 = report["reportKind"] == "completedCurrentUserX86Capture";
+        let intel = machine_x86 || user_x86;
         if current_user {
             assert_eq!(
                 report["discovery"]["currentUser"]["before"]["status"],
@@ -2948,8 +2977,12 @@ mod tests {
                 fixture.entry_point_sha256.as_deref().unwrap()
             );
             assert_eq!(candidate["architecture"], "x64");
-        } else if machine_x86 {
-            let capture = &report["machineX86Capture"];
+        } else if intel {
+            let capture = if user_x86 {
+                &report["currentUserX86Capture"]["capture"]
+            } else {
+                &report["machineX86Capture"]
+            };
             assert_eq!(capture["packageTemplate"], "Intel;1033");
             assert_eq!(capture["clientArchitecture"], "x64");
             assert_eq!(
@@ -2963,13 +2996,39 @@ mod tests {
                 report["discovery"]["beforeInstall"]["status"],
                 "notRegistered"
             );
-            assert_eq!(report["discovery"]["afterInstall"]["status"], "installed");
-            assert!(report["discovery"]["currentUser"].is_null());
-            assert_eq!(capture["installerToken"]["isElevated"], true);
-            assert_eq!(
-                capture["installerToken"]["userSid"],
-                capture["agentUserSid"]
-            );
+            if user_x86 {
+                assert_eq!(
+                    report["discovery"]["afterInstall"]["status"],
+                    "notRegistered"
+                );
+                let user = &report["discovery"]["currentUser"];
+                assert_eq!(user["before"]["status"], "notRegistered");
+                assert_eq!(user["after"]["status"], "installed");
+                assert_eq!(user["context"]["administratorsEnabled"], false);
+                assert_eq!(
+                    user["context"]["userSid"],
+                    capture["installerToken"]["userSid"]
+                );
+                assert_ne!(
+                    capture["installerToken"]["userSid"],
+                    capture["agentUserSid"]
+                );
+                assert_eq!(capture["installerToken"]["isElevated"], false);
+                assert_eq!(capture["installerToken"]["integrity"]["rid"], 8192);
+                let cleanup = &report["currentUserX86Capture"]["accountCleanup"];
+                for key in ["environmentDestroyed", "profileUnloaded", "accountDeleted"] {
+                    assert_eq!(cleanup[key], true);
+                }
+                assert_eq!(cleanup["errors"], json!([]));
+            } else {
+                assert_eq!(report["discovery"]["afterInstall"]["status"], "installed");
+                assert!(report["discovery"]["currentUser"].is_null());
+                assert_eq!(capture["installerToken"]["isElevated"], true);
+                assert_eq!(
+                    capture["installerToken"]["userSid"],
+                    capture["agentUserSid"]
+                );
+            }
             assert!(capture["processSessionId"].as_u64().unwrap() > 0);
             assert_eq!(capture["processSessionId"], capture["tokenSessionId"]);
             assert_eq!(capture["processSessionId"], capture["agentSessionId"]);
@@ -3005,7 +3064,7 @@ mod tests {
             report["capturedPayload"]["rootRelativePath"],
             fixture.capture_root_relative_path
         );
-        let entry = if current_user || machine_x86 {
+        let entry = if current_user || intel {
             fixture.entry_point.as_str()
         } else {
             report["entrypointRelativePath"].as_str().unwrap()
@@ -3030,7 +3089,7 @@ mod tests {
             "workspace":workspace,"runId":run_id,"project":project,
             "guestAgentSha256":fixture.guest_agent_sha256,"receiptSha256":report["receiptSha256"],
             "evidenceRootHash":report["evidenceRootHash"],"destinationParent":fixture.evidence_parent,
-            "destinationLeaf":"captured-application","entryPoint":if current_user || machine_x86 { Some(entry) } else { None },"machineX86Capture":machine_x86
+            "destinationLeaf":"captured-application","entryPoint":if current_user || intel { Some(entry) } else { None },"machineX86Capture":machine_x86,"currentUserX86Capture":user_x86
         })).unwrap();
         let exported = crate::msi_capture::export(export_inputs).unwrap();
         let source_path = PathBuf::from(exported["sourcePath"].as_str().unwrap());
@@ -3062,7 +3121,7 @@ mod tests {
             );
             file.revalidate().unwrap();
         }
-        if machine_x86 {
+        if intel {
             assert_eq!(exported["entrypointArchitecture"], "x86");
             assert_eq!(
                 observed.architectures.get(entry),

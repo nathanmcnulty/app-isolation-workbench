@@ -385,6 +385,7 @@ fn stage_generic_msi(
     fs::create_dir(GENERIC_MSI_LOCAL_ROOT).map_err(native)?;
     let mut source = fs::File::open(&operation.installer_path).map_err(native)?;
     let stage = if operation.is_current_user_capture()
+        || operation.is_current_user_x86_capture()
         || operation.is_current_user_installed_operator()
         || operation.is_machine_x86_capture()
     {
@@ -511,6 +512,7 @@ struct CurrentUserCaptureGuard<'a> {
     stage: &'a crate::guest_assessment::Directories,
     relative: &'a str,
     agent_session_id: u32,
+    intel_contract: Option<&'a aiw_provider_wsb::IntelMsiCaptureContract>,
 }
 impl CurrentUserCaptureGuard<'_> {
     fn require_fresh_root(
@@ -526,6 +528,9 @@ impl CurrentUserCaptureGuard<'_> {
         local
             .revalidate()
             .map_err(|error| GuestMsiExecutionError::Process(error.to_string()))?;
+        if let Some(contract) = self.intel_contract {
+            read_reviewed_intel_msi_template(local, contract)?;
+        }
         self.anchor.require_absent(self.relative)
     }
 }
@@ -546,6 +551,7 @@ struct CurrentUserMsiInstallNativeOutcome {
     job_empty: bool,
     retained_installer: Option<crate::guest_msi::GuestProcess>,
     installer_logon: Option<(String, String)>,
+    intel_client_lifetime: Option<(u32, u64)>,
 }
 
 struct CurrentUserBrokerLaunch<'a> {
@@ -567,6 +573,56 @@ fn observe_current_user_msi_client(
         .validate_token(&client.token)
         .map_err(GuestMsiExecutionError::Process)?;
     Ok(client)
+}
+
+/// The declaration and actual client architecture are independent observations.
+/// Read the exact held package with the same bounded read-only summary API in
+/// both explicit Intel capture profiles; the old x64 paths don't use this gate.
+fn read_reviewed_intel_msi_template(
+    local: &crate::HeldApplicationFile,
+    contract: &aiw_provider_wsb::IntelMsiCaptureContract,
+) -> Result<String, GuestMsiExecutionError> {
+    let native = GuestMsiExecutionError::Process;
+    let template = read_msi_template(local).map_err(native)?;
+    aiw_provider_wsb::validate_machine_x86_msi_template(&template).map_err(native)?;
+    if template != contract.package_template {
+        return Err(native(
+            "staged MSI declaration differs from the reviewed package template".into(),
+        ));
+    }
+    Ok(template)
+}
+
+/// Measure the native System32 client architecture and lifetime from the
+/// already held suspended root. Never reopen by PID or infer from PID_TEMPLATE.
+fn observe_native_amd64_msi_client_lifetime(
+    handle: &std::os::windows::io::OwnedHandle,
+    client: &ObservedMsiClient,
+) -> Result<(u32, u64), GuestMsiExecutionError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{SystemInformation::IMAGE_FILE_MACHINE, Threading::IsWow64Process2},
+    };
+    let native = GuestMsiExecutionError::Process;
+    let (pid, birth) = crate::guest_msi::held_process_identity(handle)?;
+    let mut process_machine = IMAGE_FILE_MACHINE(0);
+    let mut native_machine = IMAGE_FILE_MACHINE(0);
+    // SAFETY: query the same owned suspended process, without reopening its PID.
+    unsafe {
+        IsWow64Process2(
+            HANDLE(handle.as_raw_handle()),
+            &mut process_machine,
+            Some(&mut native_machine),
+        )
+    }
+    .map_err(|error| native(format!("held MSI client IsWow64Process2: {error}")))?;
+    if process_machine.0 != 0 || native_machine.0 != 0x8664 || client.token.process_id != pid {
+        return Err(native(
+            "held MSI client must be native AMD64 with its measured identity".into(),
+        ));
+    }
+    Ok((pid, birth))
 }
 
 fn observe_fixed_msi_client(
@@ -616,6 +672,22 @@ fn observe_fixed_msi_client(
         agent_session_id,
         image_path: path,
     })
+}
+
+/// Intel current-user capture must not tear down the profile until both
+/// the owned job and exact held root have settled. Job accounting may reach
+/// zero before the root object is signaled. This also applies to forced/error
+/// exits and does not turn a cleanup into natural completion.
+fn settle_current_user_msi_cleanup(
+    cleanup: Result<(), GuestMsiExecutionError>,
+    require_held_root_signal: bool,
+    verify_held_root_signal: impl FnOnce() -> Result<(), GuestMsiExecutionError>,
+) -> Result<(), GuestMsiExecutionError> {
+    cleanup?;
+    if require_held_root_signal {
+        verify_held_root_signal()?;
+    }
+    Ok(())
 }
 
 fn execute_current_user_msi_install_in_session(
@@ -689,6 +761,9 @@ fn execute_current_user_msi_install_in_session(
         };
     let mut observed_client = None;
     let mut installer_logon = None;
+    let mut intel_client_lifetime = None;
+    let require_intel_root_signal =
+        reviewed_capture.is_some_and(|guard| guard.intel_contract.is_some());
     let same_user = broker_launch.is_some();
     let (process, installer_token) = if let Some(guard) = reviewed_capture {
         let mut check = |handle: &std::os::windows::io::OwnedHandle, auth: Option<&str>| {
@@ -724,6 +799,10 @@ fn execute_current_user_msi_install_in_session(
                     ));
                 }
                 installer_logon = Some((birth.to_string(), actual));
+            }
+            if guard.intel_contract.is_some() {
+                intel_client_lifetime =
+                    Some(observe_native_amd64_msi_client_lifetime(handle, &client)?);
             }
             observed_client = Some(client);
             Ok(())
@@ -781,7 +860,10 @@ fn execute_current_user_msi_install_in_session(
         && (observed_client.as_ref().map(|client| &client.token) != Some(&installer_token)
             || process.process_id() != installer_token.process_id)
     {
-        let cleanup = process.cleanup();
+        let cleanup =
+            settle_current_user_msi_cleanup(process.cleanup(), require_intel_root_signal, || {
+                process.verify_held_root_signaled()
+            });
         *launch_unsettled = cleanup.is_err();
         return Err(GuestMsiExecutionError::Process(format!(
             "ordinary MSI client changed after suspended observation; cleanup={cleanup:?}"
@@ -800,6 +882,9 @@ fn execute_current_user_msi_install_in_session(
     } else {
         process.cleanup()
     };
+    let cleanup = settle_current_user_msi_cleanup(cleanup, require_intel_root_signal, || {
+        process.verify_held_root_signaled()
+    });
     let job_empty = cleanup.is_ok();
     *launch_unsettled = cleanup.is_err();
     let code = complete_install_wait(false, exit, cleanup, || None)?;
@@ -807,6 +892,23 @@ fn execute_current_user_msi_install_in_session(
         return Err(GuestMsiExecutionError::Process(format!(
             "current-user MSI exited with {code}"
         )));
+    }
+    if let Some(lifetime) = intel_client_lifetime {
+        // Both the owned job and exact held root were settled above, including
+        // the forced/error paths. Natural completion is independently required.
+        match crate::guest_msi::held_process_identity(process.held_process()) {
+            Ok(actual) if actual == lifetime => {}
+            _ => {
+                *launch_unsettled = true;
+                return Err(GuestMsiExecutionError::Process(
+                    "held ordinary Intel MSI client lifetime changed or is unavailable".into(),
+                ));
+            }
+        }
+    } else if require_intel_root_signal {
+        return Err(GuestMsiExecutionError::Process(
+            "held ordinary Intel MSI client architecture/lifetime observation missing".into(),
+        ));
     }
     context
         .validate_token(&installer_token)
@@ -837,6 +939,7 @@ fn execute_current_user_msi_install_in_session(
         job_empty,
         retained_installer: same_user.then_some(process),
         installer_logon,
+        intel_client_lifetime,
         discovery: aiw_provider_wsb::MsiInstallDiscovery {
             product_code: capture.product_code,
             before_install: capture.before_install,
@@ -861,34 +964,140 @@ pub struct CurrentUserMsiCaptureOutcome {
     pub archive: crate::HeldApplicationFile,
 }
 
-/// Direct reviewed ordinary-account MSI installation and one fresh selected
-/// LocalAppData\Programs subtree. Capture is never inferred from a registry
-/// component key path, and no captured executable is launched here.
+pub struct CurrentUserX86MsiCaptureOutcome {
+    pub discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    pub captured_payload: aiw_provider_wsb::MsiCapturedPayload,
+    pub observation: aiw_provider_wsb::CurrentUserX86MsiCaptureObservation,
+    pub archive: crate::HeldApplicationFile,
+}
+
+struct IntelMsiClientMeasurement {
+    package_template: String,
+    pid: u32,
+    birth: u64,
+    agent_user_sid: String,
+}
+
+struct CurrentUserMsiCaptureNativeOutcome {
+    discovery: aiw_provider_wsb::MsiInstallDiscovery,
+    captured_payload: aiw_provider_wsb::MsiCapturedPayload,
+    archive: crate::HeldApplicationFile,
+    candidates: Vec<aiw_provider_wsb::InstalledExeCandidate>,
+    client: ObservedMsiClient,
+    job_empty: bool,
+    cleanup: aiw_provider_wsb::assessment_observation::AssessmentAccountCleanup,
+    intel: Option<IntelMsiClientMeasurement>,
+}
+
+/// The legacy explicit current-user x64 capture retains its existing result
+/// type and does not accept the Intel/mixed package profile.
 pub fn execute_current_user_msi_capture(
     operation: &aiw_provider_wsb::CompiledMsiScenario,
     expected_bytes: u64,
 ) -> Result<CurrentUserMsiCaptureOutcome, GuestMsiExecutionError> {
+    if !operation.is_current_user_capture() {
+        return Err(failure("current-user capture contract", ERROR_INVALID_DATA));
+    }
+    let outcome = execute_current_user_msi_capture_profile(operation, expected_bytes)?;
+    if outcome.intel.is_some() {
+        return Err(failure("current-user capture profile", ERROR_INVALID_DATA));
+    }
+    Ok(CurrentUserMsiCaptureOutcome {
+        discovery: outcome.discovery,
+        captured_payload: outcome.captured_payload,
+        archive: outcome.archive,
+        observation: aiw_provider_wsb::CurrentUserMsiCaptureObservation {
+            root_absent_before: true,
+            candidate_scan_complete: true,
+            candidates: outcome.candidates,
+            account_cleanup: outcome.cleanup,
+            job_empty: outcome.job_empty,
+            process_session_id: outcome.client.process_session_id,
+            token_session_id: outcome.client.token_session_id,
+            agent_session_id: outcome.client.agent_session_id,
+            installer_image_path: outcome.client.image_path,
+        },
+    })
+}
+
+/// The explicitly reviewed Intel/mixed capture uses the same ordinary-account
+/// installation and capture engine. Its separate observation binds the actual
+/// native AMD64 client, not an inferred x86 process or app launch.
+pub fn execute_current_user_x86_msi_capture(
+    operation: &aiw_provider_wsb::CompiledMsiScenario,
+    expected_bytes: u64,
+) -> Result<CurrentUserX86MsiCaptureOutcome, GuestMsiExecutionError> {
+    if !operation.is_current_user_x86_capture() {
+        return Err(failure(
+            "current-user Intel capture contract",
+            ERROR_INVALID_DATA,
+        ));
+    }
+    let outcome = execute_current_user_msi_capture_profile(operation, expected_bytes)?;
+    let intel = outcome
+        .intel
+        .ok_or_else(|| failure("current-user Intel capture profile", ERROR_INVALID_DATA))?;
+    Ok(CurrentUserX86MsiCaptureOutcome {
+        discovery: outcome.discovery,
+        captured_payload: outcome.captured_payload,
+        archive: outcome.archive,
+        observation: aiw_provider_wsb::CurrentUserX86MsiCaptureObservation {
+            capture: aiw_provider_wsb::IntelMsiCaptureObservation {
+                package_template: intel.package_template,
+                installer_image_path: outcome.client.image_path,
+                installer_process_id: intel.pid,
+                installer_lifetime_id: intel.birth.to_string(),
+                installer_token: outcome.client.token,
+                process_session_id: outcome.client.process_session_id,
+                token_session_id: outcome.client.token_session_id,
+                agent_session_id: outcome.client.agent_session_id,
+                agent_user_sid: intel.agent_user_sid,
+                client_architecture: aiw_schema::ApplicationArchitecture::X64,
+                job_empty: outcome.job_empty,
+                root_absent_before: true,
+                candidate_scan_complete: true,
+                candidates: outcome.candidates,
+            },
+            account_cleanup: outcome.cleanup,
+        },
+    })
+}
+
+/// One direct reviewed ordinary-account MSI installation and one fresh selected
+/// LocalAppData\Programs subtree. Capture is never inferred from a registry
+/// component key path, and no captured executable is launched here.
+fn execute_current_user_msi_capture_profile(
+    operation: &aiw_provider_wsb::CompiledMsiScenario,
+    expected_bytes: u64,
+) -> Result<CurrentUserMsiCaptureNativeOutcome, GuestMsiExecutionError> {
     use crate::{
         guest_assessment::{self, CaptureInstallerStage, Directories},
         guest_msi_capture::{
             InstalledCaptureAnchor, finish_installed_capture, hold_installed_payload_at,
-            measured_candidates,
+            measured_candidates, measured_candidates_for_scope,
         },
         guest_standard_user::StandardUserSession,
     };
     use MsiMachineProductState::{Installed, NotRegistered};
-    use aiw_provider_wsb::GENERIC_MSI_LOCAL_ROOT;
+    use aiw_provider_wsb::{GENERIC_MSI_LOCAL_ROOT, exe_install_capture::ExeInstallCaptureScope};
     use aiw_token::{IntegrityLevel, TokenType};
     use std::path::Path;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
     let native = |error: String| GuestMsiExecutionError::Process(error);
-    if !operation.is_current_user_capture() || operation.validate().is_err() {
+    if !(operation.is_current_user_capture() || operation.is_current_user_x86_capture())
+        || operation.validate().is_err()
+    {
         return Err(failure("current-user capture contract", ERROR_INVALID_DATA));
     }
-    let relative = operation
-        .capture_root_relative_path
-        .as_deref()
-        .ok_or_else(|| failure("reviewed current-user capture root", ERROR_INVALID_DATA))?;
+    let intel_contract = operation.current_user_x86_capture.as_ref();
+    let relative = if let Some(contract) = intel_contract {
+        contract.root_relative_path.as_str()
+    } else {
+        operation
+            .capture_root_relative_path
+            .as_deref()
+            .ok_or_else(|| failure("reviewed current-user capture root", ERROR_INVALID_DATA))?
+    };
     guest_assessment::guard_no_impersonation().map_err(native)?;
     let agent =
         aiw_token::collect_current_process_token().map_err(|error| native(error.to_string()))?;
@@ -909,6 +1118,9 @@ pub fn execute_current_user_msi_capture(
         .map_err(native)?;
     let local = stage_generic_msi(operation, expected_bytes)?;
     let stage = Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).map_err(native)?;
+    if let Some(contract) = intel_contract {
+        read_reviewed_intel_msi_template(&local, contract)?;
+    }
     let capture = ProductCapture::before_install()?;
     if capture.before_install != NotRegistered {
         return Err(failure(
@@ -946,6 +1158,7 @@ pub fn execute_current_user_msi_capture(
             stage: &stage,
             relative,
             agent_session_id,
+            intel_contract,
         };
         let installed = execute_current_user_msi_install_in_session(
             operation,
@@ -964,9 +1177,21 @@ pub fn execute_current_user_msi_capture(
         anchor_hold.revalidate().map_err(native)?;
         stage.revalidate().map_err(native)?;
         let (held, manifest) = hold_installed_payload_at(anchor, relative)?;
-        let candidates = measured_candidates(&held, &manifest).map_err(native)?;
+        let candidates = if intel_contract.is_some() {
+            measured_candidates_for_scope(
+                &held,
+                &manifest,
+                ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+            ).map_err(native)?
+        } else {
+            measured_candidates(&held, &manifest).map_err(native)?
+        };
         if candidates.is_empty() {
-            return Err(native("captured current-user MSI subtree has no measured x64 executable candidates".into()));
+            return Err(native(if intel_contract.is_some() {
+                "captured current-user MSI subtree has no measured x86 or x64 executable candidates"
+            } else {
+                "captured current-user MSI subtree has no measured x64 executable candidates"
+            }.into()));
         }
         let (payload, archive) = finish_installed_capture(&held, manifest, relative, Path::new(GENERIC_MSI_LOCAL_ROOT))?;
         // The same actual ProductCode/context still exists after capture;
@@ -982,7 +1207,10 @@ pub fn execute_current_user_msi_capture(
         stage.revalidate().map_err(native)?;
         local.revalidate().map_err(|error| native(error.to_string()))?;
         archive.revalidate().map_err(|error| native(error.to_string()))?;
-        Ok((discovery, payload, candidates, archive, client, job_empty))
+        if let Some(contract) = intel_contract {
+            read_reviewed_intel_msi_template(&local, contract)?;
+        }
+        Ok((discovery, payload, candidates, archive, client, job_empty, installed.intel_client_lifetime))
         })().map_err(|error: GuestMsiExecutionError| native(format!("ordinary MSI registration and natural client exit verified, selected file capture failed: {error}")))
     })();
     let cleanup = if launch_unsettled {
@@ -994,10 +1222,17 @@ pub fn execute_current_user_msi_capture(
         && cleanup.profile_unloaded == Some(true)
         && cleanup.account_deleted == Some(true)
         && cleanup.errors.is_empty();
-    let (discovery, captured_payload, candidates, archive, client, job_empty) =
-        result.map_err(|error: GuestMsiExecutionError| {
-            native(format!("{error}; ordinary MSI account cleanup={cleanup:?}"))
-        })?;
+    let (
+        discovery,
+        captured_payload,
+        candidates,
+        archive,
+        client,
+        job_empty,
+        intel_client_lifetime,
+    ) = result.map_err(|error: GuestMsiExecutionError| {
+        native(format!("{error}; ordinary MSI account cleanup={cleanup:?}"))
+    })?;
     if !complete {
         return Err(native(format!(
             "ordinary MSI account/profile/environment cleanup was not fully verified: {cleanup:?}"
@@ -1010,21 +1245,31 @@ pub fn execute_current_user_msi_capture(
         .revalidate()
         .map_err(|error| native(error.to_string()))?;
     stage.revalidate().map_err(native)?;
-    Ok(CurrentUserMsiCaptureOutcome {
+    let intel = if let Some(contract) = intel_contract {
+        let package_template = read_reviewed_intel_msi_template(&local, contract)?;
+        let (pid, birth) = intel_client_lifetime.ok_or_else(|| {
+            native(
+                "held ordinary Intel MSI client architecture/lifetime observation missing".into(),
+            )
+        })?;
+        Some(IntelMsiClientMeasurement {
+            package_template,
+            pid,
+            birth,
+            agent_user_sid: agent.user_sid,
+        })
+    } else {
+        None
+    };
+    Ok(CurrentUserMsiCaptureNativeOutcome {
         discovery,
         captured_payload,
         archive,
-        observation: aiw_provider_wsb::CurrentUserMsiCaptureObservation {
-            root_absent_before: true,
-            candidate_scan_complete: true,
-            candidates,
-            account_cleanup: cleanup,
-            job_empty,
-            process_session_id: client.process_session_id,
-            token_session_id: client.token_session_id,
-            agent_session_id: client.agent_session_id,
-            installer_image_path: client.image_path,
-        },
+        candidates,
+        client,
+        job_empty,
+        cleanup,
+        intel,
     })
 }
 
@@ -1054,22 +1299,15 @@ pub fn execute_machine_x86_msi_capture(
     use MsiMachineProductState::{Installed, NotRegistered};
     use aiw_provider_wsb::{
         GENERIC_MSI_LOCAL_ROOT, MachineX86MsiCaptureObservation, MsiInstallDiscovery,
-        exe_install_capture::ExeInstallCaptureScope, validate_machine_x86_msi_template,
+        exe_install_capture::ExeInstallCaptureScope,
     };
     use aiw_schema::ApplicationArchitecture;
     use aiw_token::{IntegrityLevel, TokenEvidence, TokenType};
     use std::{
-        os::windows::io::AsRawHandle,
         path::Path,
         time::{Duration, Instant},
     };
-    use windows::Win32::{
-        Foundation::HANDLE,
-        System::{
-            SystemInformation::IMAGE_FILE_MACHINE,
-            Threading::{GetCurrentProcess, GetCurrentProcessId, IsWow64Process2},
-        },
-    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
     let native = |error: String| GuestMsiExecutionError::Process(error);
     let elevated = |token: &TokenEvidence| {
         token.is_elevated
@@ -1106,16 +1344,7 @@ pub fn execute_machine_x86_msi_capture(
         .map_err(native)?;
     let local = stage_generic_msi(operation, expected_bytes)?;
     let stage = Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).map_err(native)?;
-    let read_template = || -> Result<String, GuestMsiExecutionError> {
-        let template = read_msi_template(&local).map_err(native)?;
-        validate_machine_x86_msi_template(&template).map_err(native)?;
-        if template != contract.package_template {
-            return Err(native(
-                "staged MSI declaration differs from the reviewed package template".into(),
-            ));
-        }
-        Ok(template)
-    };
+    let read_template = || read_reviewed_intel_msi_template(&local, contract);
     let package_template = read_template()?;
     let capture = ProductCapture::before_install()?;
     if capture.before_install != NotRegistered {
@@ -1137,24 +1366,8 @@ pub fn execute_machine_x86_msi_capture(
         GuestProcess::start_checked(MSI_CLIENT, &operation.install_arguments, |handle| {
             guest_assessment::guard_no_impersonation().map_err(native)?;
             let client = observe_fixed_msi_client(handle, agent_session_id)?;
-            let (pid, birth) = held_process_identity(handle)?;
-            let mut process_machine = IMAGE_FILE_MACHINE(0);
-            let mut native_machine = IMAGE_FILE_MACHINE(0);
-            // SAFETY: query the same owned suspended process, without reopening its PID.
-            unsafe {
-                IsWow64Process2(
-                    HANDLE(handle.as_raw_handle()),
-                    &mut process_machine,
-                    Some(&mut native_machine),
-                )
-            }
-            .map_err(|error| native(format!("held MSI client IsWow64Process2: {error}")))?;
-            if process_machine.0 != 0
-                || native_machine.0 != 0x8664
-                || !elevated(&client.token)
-                || client.token.user_sid != agent.user_sid
-                || client.token.process_id != pid
-            {
+            let (pid, birth) = observe_native_amd64_msi_client_lifetime(handle, &client)?;
+            if !elevated(&client.token) || client.token.user_sid != agent.user_sid {
                 return Err(native(
                     "held MSI client must be native AMD64 in the same elevated guest identity"
                         .into(),
@@ -1363,6 +1576,7 @@ pub fn execute_current_user_msi_installed_operator(
             stage: &stage,
             relative,
             agent_session_id,
+            intel_contract: None,
         };
         let installed = execute_current_user_msi_install_in_session(
             operation,
@@ -2233,6 +2447,48 @@ mod template_tests {
         assert_eq!(held.observation().sha256, expected_sha);
         assert_eq!(read_msi_template(&held).unwrap(), expected_template);
         held.revalidate().unwrap();
+    }
+
+    #[test]
+    fn intel_current_user_msi_cleanup_requires_exact_held_root_signal() {
+        use super::{GuestMsiExecutionError, settle_current_user_msi_cleanup};
+        use std::cell::Cell;
+        let probed = Cell::new(false);
+        let probe_failure = || {
+            probed.set(true);
+            Err(GuestMsiExecutionError::Process(
+                "held root not signaled".into(),
+            ))
+        };
+        // A zero/settled job count alone is insufficient; the caller keeps
+        // account teardown unsettled for a natural, forced or error exit.
+        assert!(settle_current_user_msi_cleanup(Ok(()), true, probe_failure).is_err());
+        assert!(probed.get());
+        probed.set(false);
+        assert!(
+            settle_current_user_msi_cleanup(
+                Err(GuestMsiExecutionError::Process(
+                    "owned job not settled".into()
+                )),
+                true,
+                probe_failure,
+            )
+            .is_err()
+        );
+        assert!(!probed.get());
+        assert!(settle_current_user_msi_cleanup(Ok(()), false, probe_failure).is_ok());
+        assert!(
+            !probed.get(),
+            "legacy profile must not acquire a new cleanup gate"
+        );
+        assert!(
+            settle_current_user_msi_cleanup(Ok(()), true, || {
+                probed.set(true);
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(probed.get());
     }
 
     #[test]

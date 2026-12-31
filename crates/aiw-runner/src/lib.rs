@@ -153,19 +153,23 @@ mod operator_artifact;
 #[cfg(windows)]
 mod retained_interactive;
 pub use msi_capture::{
-    WsbCurrentUserMsiCapturedPayloadReport, WsbMachineX86MsiCapturedPayloadReport,
-    WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport, WsbMsiCapturedSource,
+    WsbCurrentUserMsiCapturedPayloadReport, WsbCurrentUserX86MsiCapturedPayloadReport,
+    WsbMachineX86MsiCapturedPayloadReport, WsbMsiCaptureRunReport, WsbMsiCapturedPayloadReport,
+    WsbMsiCapturedSource,
 };
 #[cfg(windows)]
 pub use msi_capture::{
     export_verified_current_user_msi_captured_payload,
+    export_verified_current_user_x86_msi_captured_payload,
     export_verified_machine_x86_msi_captured_payload, export_verified_msi_captured_payload,
     report_windows_sandbox_msi_capture,
 };
 #[cfg(windows)]
 pub use preparation::{
-    WsbCurrentUserMsiCapturePreparationInput, WsbMachineX86MsiCapturePreparationInput,
-    WsbMsiCapturePreparationInput, prepare_windows_sandbox_current_user_msi_capture,
+    WsbCurrentUserMsiCapturePreparationInput, WsbCurrentUserX86MsiCapturePreparationInput,
+    WsbMachineX86MsiCapturePreparationInput, WsbMsiCapturePreparationInput,
+    prepare_windows_sandbox_current_user_msi_capture,
+    prepare_windows_sandbox_current_user_x86_msi_capture,
     prepare_windows_sandbox_machine_x86_msi_capture, prepare_windows_sandbox_msi_capture,
 };
 mod preparation;
@@ -1621,7 +1625,7 @@ fn start_approved_windows_sandbox_inner(
             .receipt
             .msi
             .as_ref()
-            .is_some_and(|msi| msi.scenario.is_machine_x86_capture())
+            .is_some_and(|msi| msi.scenario.is_intel_capture())
         {
             "aiw.dev/wsb-machine-x86-msi-capture-start/v1"
         } else if artifacts.receipt.msi.is_some() {
@@ -2535,14 +2539,14 @@ fn build_execution_context(
         ))
     } else if let Some(msi) = &request.msi {
         revalidate_identity(&msi.staged_payload)?;
-        if msi.scenario.is_machine_x86_capture() {
+        if msi.scenario.is_intel_capture() {
             #[cfg(windows)]
             {
                 let staged = aiw_windows_platform::HeldApplicationFile::open(Path::new(
                     &msi.staged_payload.canonical_path,
                 ))
                 .map_err(|_| RunnerError::Drift)?;
-                preparation::verify_machine_x86_msi_template(msi, &staged)
+                preparation::verify_intel_msi_template(msi, &staged)
                     .map_err(|_| RunnerError::Drift)?;
             }
             #[cfg(not(windows))]
@@ -3713,6 +3717,7 @@ fn ensure_approval(
             (
                 PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
                     machine_x86_capture,
+                    current_user_x86_capture,
                     import_receipt_sha256,
                     application_sha256,
                     scenario_sha256,
@@ -3725,11 +3730,12 @@ fn ensure_approval(
                 && application_sha256 == &msi.staged_payload.sha256
                 && scenario_sha256 == &msi.scenario_sha256
                 && provider_protocol.is_some() == msi.scenario.uses_generic_installer()
-                && *machine_x86_capture == msi.scenario.is_machine_x86_capture() =>
+                && *machine_x86_capture == msi.scenario.is_machine_x86_capture()
+                && *current_user_x86_capture == msi.scenario.is_current_user_x86_capture() =>
             {
                 msi.validate(&request.workspace)
                     .map_err(|_| RunnerError::ApprovalBinding)?;
-                if msi.scenario.is_machine_x86_capture()
+                if msi.scenario.is_intel_capture()
                     || msi.scenario.is_current_user_capture()
                     || msi.scenario.is_current_user_installed_operator()
                 {
@@ -3821,7 +3827,7 @@ fn validate_start(
     } else if request
         .msi
         .as_ref()
-        .is_some_and(|msi| msi.scenario.is_machine_x86_capture())
+        .is_some_and(|msi| msi.scenario.is_intel_capture())
     {
         "aiw.dev/wsb-machine-x86-msi-capture-start/v1"
     } else if request.msi.is_some() {
@@ -4092,7 +4098,7 @@ fn completion_expectation(
 
 #[cfg(windows)]
 fn msi_execution_schema(scenario: &aiw_provider_wsb::CompiledMsiScenario) -> &'static str {
-    if scenario.is_machine_x86_capture() {
+    if scenario.is_intel_capture() {
         "aiw.dev/wsb-machine-x86-msi-capture-execution/v1"
     } else if scenario.is_current_user_installed_operator() {
         "aiw.dev/wsb-current-user-msi-installed-operator-execution/v1"
@@ -6544,6 +6550,7 @@ mod tests {
                 PlannedAction::PrepareWorkspace,
                 PlannedAction::ExecuteWindowsSandboxImportedMsiScenario {
                     machine_x86_capture: false,
+                    current_user_x86_capture: false,
                     provider_protocol: None,
                     sandbox_plan_sha256: canonical_hash(&start.wsb_plan).unwrap(),
                     provider_sha256: start.provider.sha256.clone(),

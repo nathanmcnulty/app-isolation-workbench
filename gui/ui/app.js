@@ -519,7 +519,7 @@
     return updateControls;
   }
 
-  function validMachineX86MsiTemplate(template) {
+  function validIntelMsiTemplate(template) {
     if(typeof template!=="string"||template.length>256||/[^\x00-\x7f]/.test(template))return false;
     const fields=template.split(";");
     if(fields.length!==2)return false;
@@ -536,7 +536,8 @@
       ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
     const extra = ["exeInstallerScope","exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout","msiCurrentUserTask","msiCurrentUserRoot","msiMachineX86Root"];
     const scope = () => value("exeInstallerScope") || "machineProgramFiles";
-    const msiUserCapture = () => !exeMode() && value("newMsiScope")==="currentUser" && value("msiCurrentUserTask")==="capture";
+    const msiUserX86Capture = () => !exeMode() && value("newMsiScope")==="currentUserX86Capture";
+    const msiUserCapture = () => msiUserX86Capture() || (!exeMode() && value("newMsiScope")==="currentUser" && value("msiCurrentUserTask")==="capture");
     const msiMachineX86Capture = () => !exeMode() && value("newMsiScope")==="machineX86Capture";
     function args() {
       try { const parsed=JSON.parse($("exeInstallerArguments").value); return Array.isArray(parsed) && parsed.every(a=>typeof a==="string" && !/[\x00-\x1f\x7f-\x9f]/u.test(a)) ? parsed : null; }
@@ -553,7 +554,7 @@
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()), x86Root=scope()==="machineProgramFilesX86";
       text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":x86Root?"New directory relative to C:\\Program Files (x86)":"New directory relative to C:\\Program Files");
       text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
-      text("newMsiDescription",exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":msiMachineX86Capture()?"Choose an x86 MSI. AIW reads its declared Intel package platform from the protected selected bytes before Review, installs using the fixed machine Windows Installer client, then captures the new Program Files (x86) folder. It does not launch an installed app.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      text("newMsiDescription",exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":msiUserX86Capture()?"Choose an x86 per-user MSI and one new folder under the fresh ordinary user's LocalAppData Programs. AIW reads the declared Intel platform from the held MSI before Review, uses the fixed native MSI client without AIW elevation or machine fallback, and measures the captured executable architectures separately. Capture only.":msiMachineX86Capture()?"Choose an x86 MSI. AIW reads its declared Intel package platform from the protected selected bytes before Review, installs using the fixed machine Windows Installer client, then captures the new Program Files (x86) folder. It does not launch an installed app.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
       text("prepareNewMsi",exe||msiUserCapture()||msiMachineX86Capture()?"Prepare installer capture for review":"Prepare install assessment for review");
       const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
@@ -893,8 +894,8 @@
       discovery.disabled = open.disabled = captureOpen.disabled = exeCaptureOpen.disabled = msiInstalledOpen.disabled = !invoke || busy || !ready();
       $("chooseMsiCaptureParent").disabled = !captureSource || busy;
       captureName.disabled = !captureSource || busy;
-      exeCaptureEntry.disabled = !captureSource || busy || !["exe","msiUser","msiMachineX86"].includes(captureKind);
-      captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim() || (["exe","msiUser","msiMachineX86"].includes(captureKind) && !exeCaptureEntry.value);
+      exeCaptureEntry.disabled = !captureSource || busy || !["exe","msiUser","msiMachineX86","msiUserX86"].includes(captureKind);
+      captureExport.disabled = !invoke || busy || !captureSource || !captureParent || !captureName.value.trim() || (["exe","msiUser","msiMachineX86","msiUserX86"].includes(captureKind) && !exeCaptureEntry.value);
       captureAssess.disabled = !!locked || !captureExported;
       for(const id of installedFields)$(id).disabled=!!locked||!installedEligible;
       $("chooseExeInstalledNewAgent").disabled=!!locked||!installedEligible;
@@ -1131,13 +1132,13 @@
         const diagnostic = result.diagnostic?.summary
           ? (result.diagnostic.receiptBound === true ? " Receipt-bound diagnostic: " : " Unverified guest diagnostic: ") + result.diagnostic.summary
           : " No accepted guest diagnostic.";
-        text("msiCaptureSummary", outcome + ". " + (result.machineX86CaptureContract?"Requested machine Program Files (x86)\\"+result.machineX86CaptureContract.rootRelativePath+". MSI package declaration: "+result.machineX86CaptureContract.packageTemplate+". ":result.currentUserCaptureRootRelativePath?"Requested current-user LocalAppData\\Programs\\"+result.currentUserCaptureRootRelativePath+". ":"") + cleanup + diagnostic + " No exportable capture accepted.");
+        text("msiCaptureSummary", outcome + ". " + (result.currentUserX86CaptureContract?"Requested current-user LocalAppData\\Programs\\"+result.currentUserX86CaptureContract.rootRelativePath+". MSI package declaration: "+result.currentUserX86CaptureContract.packageTemplate+". ":result.machineX86CaptureContract?"Requested machine Program Files (x86)\\"+result.machineX86CaptureContract.rootRelativePath+". MSI package declaration: "+result.machineX86CaptureContract.packageTemplate+". ":result.currentUserCaptureRootRelativePath?"Requested current-user LocalAppData\\Programs\\"+result.currentUserCaptureRootRelativePath+". ":"") + cleanup + diagnostic + " No exportable capture accepted.");
         show("msiCaptureResult", true);
         text(status, "Retained unsuccessful capture attempt verified.");
         return;
       }
-      const currentUser=result.reportKind==="completedCurrentUserCapture", machineX86=result.reportKind==="completedMachineX86Capture";
-      if (!currentUser && !machineX86 && result.reportKind !== "completedCapture") throw new Error("Unrecognized capture report kind.");
+      const currentUser=result.reportKind==="completedCurrentUserCapture", machineX86=result.reportKind==="completedMachineX86Capture", userX86=result.reportKind==="completedCurrentUserX86Capture", intelCapture=machineX86||userX86;
+      if (!currentUser && !intelCapture && result.reportKind !== "completedCapture") throw new Error("Unrecognized capture report kind.");
       const payload = result.capturedPayload;
       if (!payload || !Array.isArray(payload.manifest?.entries) || !Number.isSafeInteger(payload.manifest.totalSizeBytes) || payload.manifest.totalSizeBytes < 0 || result.recordedCleanupVerified !== true ||
           ![result.receiptSha256, result.evidenceRootHash,payload.archiveSha256].every(v => /^[a-f0-9]{64}$/.test(v)))
@@ -1149,10 +1150,15 @@
           !measured.candidates.every(candidate=>candidate.architecture==="x64" && candidate.relativePath && /^[a-f0-9]{64}$/.test(candidate.sha256)) ||
           account?.environmentDestroyed!==true || account?.profileUnloaded!==true || account?.accountDeleted!==true || !Array.isArray(account.errors) || account.errors.length!==0))
         throw new Error("The returned current-user registration, candidate scan or account cleanup is incomplete.");
-      const x86=result.machineX86Capture, x86Token=x86?.installerToken, session=x86?.processSessionId;
-      if(machineX86 && (!validMachineX86MsiTemplate(x86?.packageTemplate) || x86?.clientArchitecture!=="x64" || x86?.installerImagePath?.toLowerCase()!=="c:\\windows\\system32\\msiexec.exe" || x86Token?.isElevated!==true || x86Token?.isAppContainer!==false || ![12288,16384].includes(x86Token?.integrity?.rid) || x86Token?.userSid!==x86?.agentUserSid || !x86?.agentUserSid || !Number.isSafeInteger(session) || session<=0 || x86.tokenSessionId!==session || x86.agentSessionId!==session || result.discovery?.beforeInstall?.status!=="notRegistered" || result.discovery?.afterInstall?.status!=="installed" || result.discovery?.currentUser!=null || x86?.rootAbsentBefore!==true || x86?.jobEmpty!==true || x86?.candidateScanComplete!==true || !Array.isArray(x86.candidates) || !x86.candidates.length || !x86.candidates.every(candidate=>["x86","x64"].includes(candidate.architecture)&&candidate.relativePath&&/^[a-f0-9]{64}$/.test(candidate.sha256))))
+      const x86=userX86?result.currentUserX86Capture?.capture:result.machineX86Capture, x86Token=x86?.installerToken, session=x86?.processSessionId;
+      if(intelCapture && (!validIntelMsiTemplate(x86?.packageTemplate) || x86?.clientArchitecture!=="x64" || x86?.installerImagePath?.toLowerCase()!=="c:\\windows\\system32\\msiexec.exe" || !Number.isSafeInteger(session) || session<=0 || x86.tokenSessionId!==session || x86.agentSessionId!==session || x86?.rootAbsentBefore!==true || x86?.jobEmpty!==true || x86?.candidateScanComplete!==true || !Array.isArray(x86.candidates) || !x86.candidates.length || !x86.candidates.every(candidate=>["x86","x64"].includes(candidate.architecture)&&candidate.relativePath&&/^[a-f0-9]{64}$/.test(candidate.sha256))))
+        throw new Error("The returned actual MSI client or candidate scan is incomplete.");
+      const userAccount=result.currentUserX86Capture?.accountCleanup;
+      if(userX86 && (!user || user.before?.status!=="notRegistered" || user.after?.status!=="installed" || result.discovery?.beforeInstall?.status!=="notRegistered" || result.discovery?.afterInstall?.status!=="notRegistered" || context?.administratorsEnabled!==false || !context?.userSid || context.userSid!==token?.userSid || x86Token?.userSid!==context.userSid || x86?.agentUserSid===context.userSid || !x86?.agentUserSid || x86Token?.isElevated!==false || x86Token?.isAppContainer!==false || x86Token?.integrity?.rid!==8192 || token?.isElevated!==false || token?.isAppContainer!==false || token?.integrity?.rid!==8192 || userAccount?.environmentDestroyed!==true || userAccount?.profileUnloaded!==true || userAccount?.accountDeleted!==true || !Array.isArray(userAccount.errors) || userAccount.errors.length!==0))
+        throw new Error("The returned current-user registration, ordinary client or account cleanup is incomplete.");
+      if(machineX86 && (x86Token?.isElevated!==true || x86Token?.isAppContainer!==false || ![12288,16384].includes(x86Token?.integrity?.rid) || x86Token?.userSid!==x86?.agentUserSid || !x86?.agentUserSid || result.discovery?.beforeInstall?.status!=="notRegistered" || result.discovery?.afterInstall?.status!=="installed" || result.discovery?.currentUser!=null))
         throw new Error("The returned machine registration, actual MSI client or candidate scan is incomplete.");
-      captureKind=machineX86?"msiMachineX86":currentUser?"msiUser":"msi"; captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
+      captureKind=userX86?"msiUserX86":machineX86?"msiMachineX86":currentUser?"msiUser":"msi"; captureSource = {workspace:locations[0].selected,runId:result.runId,project:locations[1].selected,
         guestAgentSha256:hash.value.trim(),receiptSha256:result.receiptSha256,evidenceRootHash:result.evidenceRootHash};
       if(currentUser){
         exeCaptureEntry.replaceChildren(...measured.candidates.map(candidate=>{
@@ -1165,15 +1171,15 @@
         text("exeInstalledScopeHint","Reinstall the exact reviewed current-user MSI in a fresh offline Sandbox, then use the measured installed executable as the same ordinary user and logon. AIW does not elevate its MSI client or independently verify installer service/custom-action behavior. Separate Review, approval and Start. No new portable export or isolation test.");
         show("exeInstalledOperatorPanel",true);
       }
-      if(machineX86){
+      if(intelCapture){
         captureCandidateArchitectures=new Map(x86.candidates.map(candidate=>[candidate.relativePath,candidate.architecture]));
         exeCaptureEntry.replaceChildren(...x86.candidates.map(candidate=>{const option=document.createElement("option");option.value=candidate.relativePath;option.textContent=clean(candidate.relativePath+" ("+candidate.architecture+")");return option;}));
         exeCaptureEntry.value=x86.candidates.length===1?x86.candidates[0].relativePath:"";
         if(x86.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
         show("exeCaptureEntryField",true);
       }
-      text("msiCaptureSummary", (currentUser?"LocalAppData\\Programs\\":machineX86?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+
-        (currentUser?"; same-user unmanaged MSI registration verified; ordinary-user session and empty installer job measured; environment destroyed, profile unloaded, account deleted; "+measured.candidates.length+" measured x64 candidate(s)":machineX86?"; MSI package declares x86 (Intel): "+x86.packageTemplate+"; actual fixed native x64 elevated Windows Installer client and fresh machine registration verified; empty owned client job; "+x86.candidates.filter(c=>c.architecture==="x86").length+" measured x86, "+x86.candidates.filter(c=>c.architecture==="x64").length+" measured x64 candidate(s). Capture only; AIW did not separately launch an installed app":"; entry point: "+result.entrypointRelativePath)+
+      text("msiCaptureSummary", (currentUser||userX86?"LocalAppData\\Programs\\":machineX86?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+
+        (currentUser?"; same-user unmanaged MSI registration verified; ordinary-user session and empty installer job measured; environment destroyed, profile unloaded, account deleted; "+measured.candidates.length+" measured x64 candidate(s)":intelCapture?"; MSI package declares x86 (Intel): "+x86.packageTemplate+"; actual fixed native x64 "+(userX86?"ordinary Windows Installer client, same-user unmanaged registration and environment/profile/account cleanup verified":"elevated Windows Installer client and fresh machine registration verified")+"; empty owned client job; "+x86.candidates.filter(c=>c.architecture==="x86").length+" measured x86, "+x86.candidates.filter(c=>c.architecture==="x64").length+" measured x64 candidate(s). Capture only; AIW did not separately launch an installed app":"; entry point: "+result.entrypointRelativePath)+
         "; "+payload.manifest.entries.length+" entries, "+payload.manifest.totalSizeBytes.toLocaleString()+" bytes. Archive SHA-256: "+payload.archiveSha256+". Cleanup verified.");
       show("msiCaptureResult",true); show("msiCaptureExportPanel",true); text(status,"Retained installed-file capture verified.");
     }, "msiCapture");
@@ -1354,7 +1360,7 @@
       const requested=revision;
       const inputs={...captureSource,destinationParent:captureParent,destinationLeaf:captureName.value.trim()};
       const selectedEntry=exeCaptureEntry.value, selectedArchitecture=captureCandidateArchitectures.get(selectedEntry);
-      const exported=captureKind==="exe"?await call("export_exe_install_capture",{inputs:{...inputs,entryPoint:selectedEntry}}):await call("export_msi_capture",{inputs:captureKind==="msiMachineX86"?{...inputs,entryPoint:selectedEntry,machineX86Capture:true}:captureKind==="msiUser"?{...inputs,entryPoint:exeCaptureEntry.value}:inputs});
+      const exported=captureKind==="exe"?await call("export_exe_install_capture",{inputs:{...inputs,entryPoint:selectedEntry}}):await call("export_msi_capture",{inputs:captureKind==="msiUserX86"?{...inputs,entryPoint:selectedEntry,currentUserX86Capture:true}:captureKind==="msiMachineX86"?{...inputs,entryPoint:selectedEntry,machineX86Capture:true}:captureKind==="msiUser"?{...inputs,entryPoint:exeCaptureEntry.value}:inputs});
       if (requested !== revision) return;
       if (!exported?.sourcePath || !/^[a-f0-9]{64}$/.test(exported.manifestSha256) || !exported.entrypointRelativePath || (exported.entrypointArchitecture!=null&&!["x86","x64"].includes(exported.entrypointArchitecture)))
         throw new Error("The export did not return a usable source identity.");
@@ -1691,10 +1697,11 @@
         recipe.downloadMetadataArchived===true?"Allowlisted original download metadata is archived on this computer, not mapped into the guest.":"Only a separately staged ordinary EXE file is mapped into the guest."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};
     }
-    if(recipe?.schemaVersion==="aiw.dev/msi-machine-x86-capture-review/v0alpha1"){
+    if(["aiw.dev/msi-machine-x86-capture-review/v0alpha1","aiw.dev/msi-current-user-x86-capture-review/v0alpha1"].includes(recipe?.schemaVersion)){
+      const userX86=recipe.schemaVersion==="aiw.dev/msi-current-user-x86-capture-review/v0alpha1";
       const {capture,installerSha256,guestAgentSha256,maxEntries,maxBytes,installTimeoutSeconds}=recipe;
-      if(!approval.trustDeltas.length||capture?.installerArchitecture!=="x86"||!validMachineX86MsiTemplate(capture.packageTemplate)||!capture.rootRelativePath||![/^[a-f0-9]{64}$/i.test(installerSha256),/^[a-f0-9]{64}$/i.test(guestAgentSha256)].every(Boolean)||![maxEntries,maxBytes,installTimeoutSeconds].every(Number.isSafeInteger))return null;
-      return {execution:["MSI package declares x86 (Intel): "+capture.packageTemplate+" (read-only package metadata, not the actual Windows Installer client or captured executable architecture). Installer SHA-256: "+installerSha256+".","Run the fixed elevated x64 Windows Installer machine client quietly in a new disposable offline Sandbox; timeout "+installTimeoutSeconds+" seconds. Require matching package declaration from the staged bytes, fresh machine ProductCode registration, normal exit and empty owned client job.","Capture only the initially absent Program Files (x86)\\"+capture.rootRelativePath+"; maximum "+maxEntries+" entries and "+maxBytes+" bytes. Independently measure eligible x86 and x64 executable candidates; AIW does not separately launch a captured app.","Capture only. The installer service/custom actions outside its owned client job, registry, drivers, other files and dependencies remain unmeasured."].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. Reopen the verified captured archive and select an executable for separate portable assessment. No installed-app test, conversion, or isolation verdict."};
+      if(!approval.trustDeltas.length||capture?.installerArchitecture!=="x86"||!validIntelMsiTemplate(capture.packageTemplate)||!capture.rootRelativePath||![/^[a-f0-9]{64}$/i.test(installerSha256),/^[a-f0-9]{64}$/i.test(guestAgentSha256)].every(Boolean)||![maxEntries,maxBytes,installTimeoutSeconds].every(Number.isSafeInteger))return null;
+      return {execution:["MSI package declares x86 (Intel): "+capture.packageTemplate+" (read-only package metadata, not the actual Windows Installer client or captured executable architecture). Installer SHA-256: "+installerSha256+".",(userX86?"Run the fixed native x64 Windows Installer client as a fresh ordinary user, without AIW elevation or machine fallback, in a disposable offline Sandbox; timeout ":"Run the fixed elevated x64 Windows Installer machine client quietly in a new disposable offline Sandbox; timeout ")+installTimeoutSeconds+" seconds. Require matching package declaration from the staged bytes, "+(userX86?"fresh same-user unmanaged ProductCode registration, no machine registration, and verified environment/profile/account cleanup":"fresh machine ProductCode registration")+", normal exit and empty owned client job.","Capture only the initially absent "+(userX86?"LocalAppData\\Programs\\":"Program Files (x86)\\")+capture.rootRelativePath+"; maximum "+maxEntries+" entries and "+maxBytes+" bytes. Independently measure eligible x86 and x64 executable candidates; AIW does not separately launch a captured app.","Capture only. The installer service/custom actions outside its owned client job, registry, drivers, other files and dependencies remain unmeasured."].join("\n"),changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary. Reopen the verified captured archive and select an executable for separate portable assessment. No installed-app test, conversion, or isolation verdict."};
     }
     if (recipe?.schemaVersion === "aiw.dev/msi-current-user-capture-review/v0alpha1") {
       const {installerSha256,captureRoot,installTimeoutSeconds,maxEntries,maxBytes}=recipe;

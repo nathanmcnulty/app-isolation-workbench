@@ -183,14 +183,16 @@ enum MsiPreparationKind {
     Capture,
     CurrentUserCapture,
     MachineX86Capture,
+    CurrentUserX86Capture,
 }
 
 impl MsiPreparationKind {
     fn project_leaf(self) -> Option<&'static str> {
         match self {
-            Self::NewInstall | Self::CurrentUserCapture | Self::MachineX86Capture => {
-                Some(INSTALL_PROJECT)
-            }
+            Self::NewInstall
+            | Self::CurrentUserCapture
+            | Self::MachineX86Capture
+            | Self::CurrentUserX86Capture => Some(INSTALL_PROJECT),
             Self::Replay => None,
             Self::GuidedLaunch | Self::Capture => Some(LAUNCH_PROJECT),
         }
@@ -223,7 +225,8 @@ fn incomplete_preparation(
         ),
         MsiPreparationKind::Capture
         | MsiPreparationKind::CurrentUserCapture
-        | MsiPreparationKind::MachineX86Capture => (
+        | MsiPreparationKind::MachineX86Capture
+        | MsiPreparationKind::CurrentUserX86Capture => (
             "AIW_MSI_CAPTURE_PREPARATION_INCOMPLETE",
             "MSI capture preparation did not complete",
             "msiCapturePreparation",
@@ -289,6 +292,7 @@ pub enum InstallScope {
     Machine,
     CurrentUser,
     MachineX86Capture,
+    CurrentUserX86Capture,
 }
 
 fn install_project(
@@ -315,11 +319,22 @@ fn install_project(
         return Ok(project);
     }
     let standard = compile_generic_msi_install(&project, "install", None, true)?;
-    if matches!(scope, InstallScope::CurrentUser) {
+    if matches!(
+        scope,
+        InstallScope::CurrentUser | InstallScope::CurrentUserX86Capture
+    ) {
         project.scenarios[0].steps = vec![aiw_schema::ScenarioStep::InstallMsiForCurrentUser {
             timeout_seconds: standard.install_timeout_seconds,
         }];
-        aiw_provider_wsb::compile_current_user_msi_install(&project, "install")?;
+        if matches!(scope, InstallScope::CurrentUserX86Capture) {
+            let aiw_schema::ApplicationSource::Msi(application) = &mut project.application else {
+                unreachable!("authored MSI source");
+            };
+            application.architecture = aiw_schema::ApplicationArchitecture::X86;
+            project.scenarios[0].description = "Capture one new LocalAppData Programs directory after a reviewed ordinary-user Intel MSI install without launching an installed app.".into();
+        } else {
+            aiw_provider_wsb::compile_current_user_msi_install(&project, "install")?;
+        }
     }
     Ok(project)
 }
@@ -371,6 +386,23 @@ pub fn prepare_new_machine_x86_capture(
         Some(root_relative_path),
     )
 }
+/// Explicit current-user Intel package capture, with no elevation fallback.
+pub fn prepare_new_current_user_x86_capture(
+    source: &Path,
+    root_relative_path: &str,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
+    prepare_new_install_inner(
+        source,
+        InstallScope::CurrentUserX86Capture,
+        agent,
+        pin,
+        parent,
+        Some(root_relative_path),
+    )
+}
 fn prepare_new_install_inner(
     source: &Path,
     scope: InstallScope,
@@ -392,9 +424,12 @@ fn prepare_new_install_inner(
         HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
     validate_installer_size(installer.observation().size_bytes)?;
     let hash = installer.observation().sha256.clone();
-    let package_template = if matches!(scope, InstallScope::MachineX86Capture) {
+    let package_template = if matches!(
+        scope,
+        InstallScope::MachineX86Capture | InstallScope::CurrentUserX86Capture
+    ) {
         if capture_root.is_none() {
-            bail!("Choose one new directory under Program Files (x86).");
+            bail!("Choose one new directory under the explicit reviewed capture scope.");
         }
         Some(aiw_windows_platform::read_msi_template(&installer).map_err(anyhow::Error::msg)?)
     } else {
@@ -411,21 +446,31 @@ fn prepare_new_install_inner(
         scope,
     )?;
     let (id, kind) = if let Some(root) = capture_root {
-        if matches!(scope, InstallScope::MachineX86Capture) {
-            aiw_provider_wsb::compile_machine_x86_msi_capture(
-                &project,
-                "install",
-                &aiw_provider_wsb::MachineX86MsiCaptureContract {
-                    root_relative_path: root.into(),
-                    installer_architecture: aiw_schema::ApplicationArchitecture::X86,
-                    package_template: package_template
-                        .ok_or_else(|| anyhow!("MSI template was not measured."))?,
-                },
-            )?;
-            (
-                format!("msi-machine-x86-capture-{}", nonce()),
-                MsiPreparationKind::MachineX86Capture,
-            )
+        if matches!(
+            scope,
+            InstallScope::MachineX86Capture | InstallScope::CurrentUserX86Capture
+        ) {
+            let contract = aiw_provider_wsb::IntelMsiCaptureContract {
+                root_relative_path: root.into(),
+                installer_architecture: aiw_schema::ApplicationArchitecture::X86,
+                package_template: package_template
+                    .ok_or_else(|| anyhow!("MSI template was not measured."))?,
+            };
+            if matches!(scope, InstallScope::CurrentUserX86Capture) {
+                aiw_provider_wsb::compile_current_user_x86_msi_capture(
+                    &project, "install", &contract,
+                )?;
+                (
+                    format!("msi-user-x86-capture-{}", nonce()),
+                    MsiPreparationKind::CurrentUserX86Capture,
+                )
+            } else {
+                aiw_provider_wsb::compile_machine_x86_msi_capture(&project, "install", &contract)?;
+                (
+                    format!("msi-machine-x86-capture-{}", nonce()),
+                    MsiPreparationKind::MachineX86Capture,
+                )
+            }
         } else {
             aiw_provider_wsb::compile_current_user_msi_capture(&project, "install", root)?;
             (
@@ -523,6 +568,7 @@ fn stage_install(
             MsiPreparationKind::NewInstall
                 | MsiPreparationKind::CurrentUserCapture
                 | MsiPreparationKind::MachineX86Capture
+                | MsiPreparationKind::CurrentUserX86Capture
         ),
     )
     .map_err(|error| {
@@ -531,7 +577,9 @@ fn stage_install(
             &error.to_string(),
         )
     })?;
-    let prepared = if matches!(kind, MsiPreparationKind::MachineX86Capture) {
+    let prepared = if matches!(kind, MsiPreparationKind::CurrentUserX86Capture) {
+        aiw_runner::prepare_windows_sandbox_current_user_x86_msi_capture(run_id,project,guest_agent,guest_agent_sha256,evidence_parent,&now_rfc3339(),aiw_runner::WsbCurrentUserX86MsiCapturePreparationInput { import_receipt:&intake,scenario_id,capture_root_relative_path:capture_root.ok_or_else(|| anyhow!("Current-user x86 capture requires a relative root."))? })
+    } else if matches!(kind, MsiPreparationKind::MachineX86Capture) {
         aiw_runner::prepare_windows_sandbox_machine_x86_msi_capture(run_id,project,guest_agent,guest_agent_sha256,evidence_parent,&now_rfc3339(),aiw_runner::WsbMachineX86MsiCapturePreparationInput { import_receipt:&intake,scenario_id,capture_root_relative_path:capture_root.ok_or_else(|| anyhow!("Machine x86 capture requires a relative root."))? })
     } else if matches!(kind, MsiPreparationKind::CurrentUserCapture) {
         aiw_runner::prepare_windows_sandbox_current_user_msi_capture(

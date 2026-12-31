@@ -44,6 +44,8 @@ pub struct MsiCaptureExportInputs {
     entry_point: Option<String>,
     #[serde(default)]
     machine_x86_capture: bool,
+    #[serde(default)]
+    current_user_x86_capture: bool,
 }
 
 pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result<Value> {
@@ -76,6 +78,11 @@ pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result
             value["reportKind"] = json!("completedMachineX86Capture");
             Ok(value)
         }
+        WsbMsiCaptureRunReport::CompletedCurrentUserX86Capture(report) => {
+            let mut value = serde_json::to_value(report)?;
+            value["reportKind"] = json!("completedCurrentUserX86Capture");
+            Ok(value)
+        }
         WsbMsiCaptureRunReport::UnsuccessfulAttempt(report) => {
             let mut value = json!({
                 "reportKind": "unsuccessfulAttempt",
@@ -89,6 +96,9 @@ pub fn load(workspace: &Path, run_id: &str, project: &Path, pin: &str) -> Result
             }
             if let Some(contract) = &report.machine_x86_capture_contract {
                 value["machineX86CaptureContract"] = json!(contract);
+            }
+            if let Some(contract) = &report.current_user_x86_capture_contract {
+                value["currentUserX86CaptureContract"] = json!(contract);
             }
             Ok(value)
         }
@@ -107,7 +117,25 @@ pub fn export(inputs: MsiCaptureExportInputs) -> Result<Value> {
         LocalLocationKind::File,
     )?;
     let project = application_assessment::read_assessment_project(project.resolved_path())?;
-    let source = if inputs.machine_x86_capture {
+    if inputs.machine_x86_capture && inputs.current_user_x86_capture {
+        bail!("Choose exactly one reviewed MSI capture profile.");
+    }
+    let source = if inputs.current_user_x86_capture {
+        let entry = inputs.entry_point.as_deref().ok_or_else(|| {
+            anyhow!("Select a measured executable from the current-user x86 MSI capture.")
+        })?;
+        aiw_runner::export_verified_current_user_x86_msi_captured_payload(
+            workspace.resolved_path(),
+            &inputs.run_id,
+            &project,
+            &inputs.guest_agent_sha256.to_ascii_lowercase(),
+            &inputs.receipt_sha256,
+            &inputs.evidence_root_hash,
+            entry,
+            &inputs.destination_parent,
+            &inputs.destination_leaf,
+        )?
+    } else if inputs.machine_x86_capture {
         let entry = inputs.entry_point.as_deref().ok_or_else(|| {
             anyhow!("Select a measured executable from the machine x86 MSI capture.")
         })?;
@@ -237,6 +265,35 @@ pub fn run_new_machine_x86(
     };
     run_prepared_capture(prepared, &project_path, &pin, operator, gate)
 }
+#[allow(clippy::too_many_arguments)]
+pub fn run_new_current_user_x86(
+    source: &Path,
+    root: &str,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    if operator.trim().is_empty() {
+        bail!("Enter the operator identity.");
+    }
+    let pin = pin.to_ascii_lowercase();
+    let parent = hold("evidence folder", parent, LocalLocationKind::Directory)?;
+    let agent = hold("enrolled guest agent", agent, LocalLocationKind::File)?;
+    gate.progress("Reading the held MSI package declaration and preparing one new ordinary-user LocalAppData Programs capture. Nothing has started.");
+    let (prepared, project_path, _) = {
+        let source = hold("selected MSI", source, LocalLocationKind::File)?;
+        aiw_admin_workflow::msi_replay_package::prepare_new_current_user_x86_capture(
+            source.resolved_path(),
+            root,
+            agent.resolved_path(),
+            &pin,
+            parent.resolved_path(),
+        )?
+    };
+    run_prepared_capture(prepared, &project_path, &pin, operator, gate)
+}
 fn run_prepared_capture(
     prepared: aiw_runner::PreparedWsbArtifacts,
     project_path: &Path,
@@ -263,8 +320,18 @@ fn run_prepared_capture(
         .scenario;
     let current_user = scenario.is_current_user_capture();
     let machine_x86 = scenario.machine_x86_capture.is_some();
-    let recipe = if let Some(contract) = &scenario.machine_x86_capture {
-        json!({"schemaVersion":"aiw.dev/msi-machine-x86-capture-review/v0alpha1","capture":contract,"installerSha256":scenario.application_sha256,"guestAgentSha256":pin,"mappings":prepared.wsb_plan.mappings,"installTimeoutSeconds":scenario.install_timeout_seconds,"maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,"maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES})
+    let current_user_x86 = scenario.current_user_x86_capture.is_some();
+    let recipe = if let Some(contract) = scenario
+        .current_user_x86_capture
+        .as_ref()
+        .or(scenario.machine_x86_capture.as_ref())
+    {
+        let schema_version = if current_user_x86 {
+            "aiw.dev/msi-current-user-x86-capture-review/v0alpha1"
+        } else {
+            "aiw.dev/msi-machine-x86-capture-review/v0alpha1"
+        };
+        json!({"schemaVersion":schema_version,"capture":contract,"installerSha256":scenario.application_sha256,"guestAgentSha256":pin,"mappings":prepared.wsb_plan.mappings,"installTimeoutSeconds":scenario.install_timeout_seconds,"maxEntries":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_ENTRIES,"maxBytes":aiw_admin_workflow::msi_replay_package::MAX_MSI_CAPTURE_BYTES})
     } else if current_user {
         json!({
             "schemaVersion":"aiw.dev/msi-current-user-capture-review/v0alpha1",
@@ -310,7 +377,9 @@ fn run_prepared_capture(
         plan: prepared.run_plan,
     };
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress(if machine_x86 {
+        gate.progress(if current_user_x86 {
+            "Starting the reviewed fixed native MSI client as a fresh ordinary user with no AIW elevation or machine fallback. Capture only the approved LocalAppData Programs folder after normal exit, same-user unmanaged registration and empty owned client job; AIW does not independently launch an installed app."
+        } else if machine_x86 {
             "Starting the reviewed fixed machine MSI client quietly in a fresh offline Sandbox. Capture only the reviewed new Program Files (x86) directory after normal exit, fresh machine registration and empty client job; AIW does not separately launch the captured application."
         } else if current_user {
             "Starting the MSI client as a fresh ordinary user without an AIW elevation fallback and capturing the reviewed LocalAppData Programs directory. AIW does not independently launch an installed application; installer service and custom-action behavior beyond the owned client job remains unmeasured."
@@ -355,14 +424,14 @@ fn run_prepared_capture(
                 pin,
             );
             match (start,report) {
-                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCapture(report))) if !current_user && !machine_x86 && report.recorded_cleanup_verified=>{
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCapture(report))) if !current_user && !machine_x86 && !current_user_x86 && report.recorded_cleanup_verified=>{
                     let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
                         receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
                     (Phase::Completed,ResultOutcome::Verified,"Installed files captured and cleanup verified. No application launched.".into(),
                     format!("Captured directory: {}. Selected executable: {}. Verified archive SHA-256: {}.\n\n{}",
                         report.captured_payload.root_relative_path,report.entrypoint_relative_path,report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
                 }
-                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report))) if current_user && report.recorded_cleanup_verified=>{
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCurrentUserCapture(report))) if current_user && !current_user_x86 && report.recorded_cleanup_verified=>{
                     let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),
                         receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
                     (Phase::Completed,ResultOutcome::Verified,"Current-user MSI installation, captured files and cleanup verified. AIW did not independently launch an installed application.".into(),
@@ -373,6 +442,11 @@ fn run_prepared_capture(
                     let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
                     (Phase::Completed,ResultOutcome::Verified,"Machine x86 MSI registration, captured files and cleanup verified. AIW did not separately launch a captured app.".into(),
                     format!("Captured Program Files (x86) directory: {}. {} measured x86/x64 executable candidate(s); choose one in Results. Verified archive SHA-256: {}.\n\n{}",report.captured_payload.root_relative_path,report.machine_x86_capture.candidates.len(),report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
+                }
+                (Ok(()),Ok(WsbMsiCaptureRunReport::CompletedCurrentUserX86Capture(report))) if current_user_x86 && report.recorded_cleanup_verified=>{
+                    let locator=MsiDiscoveryLocator {project:held_project.resolved_path().to_path_buf(),guest_agent_sha256:pin.to_owned(),receipt_sha256:report.receipt_sha256.clone(),evidence_root_hash:report.evidence_root_hash.clone()};
+                    (Phase::Completed,ResultOutcome::Verified,"Current-user x86 MSI registration, captured files and cleanup verified. AIW did not independently launch an installed application.".into(),
+                    format!("Captured LocalAppData Programs directory: {}. {} measured x86/x64 executable candidate(s); choose one in Results. Verified archive SHA-256: {}.\n\n{}",report.captured_payload.root_relative_path,report.current_user_x86_capture.capture.candidates.len(),report.captured_payload.archive_sha256,report.limitations.join("\n")),Some(locator))
                 }
                 (start, Ok(WsbMsiCaptureRunReport::UnsuccessfulAttempt(report))) => {
                     let diagnostic = crate::retained_assessments::reviewed_msi_diagnostic(&report)

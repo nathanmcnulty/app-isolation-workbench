@@ -602,6 +602,7 @@ mod tests {
             current_user_capture: None,
             current_user_installed_operator: None,
             machine_x86_capture: None,
+            current_user_x86_capture: None,
         };
         VerifiedTrial {
             id: id.into(),
