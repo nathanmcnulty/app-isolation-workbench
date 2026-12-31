@@ -1834,6 +1834,72 @@ test("settled portable operator Results export only the retained locator and ope
   assert.ok(!calls.some(c=>/approve|start|prepare_|build_|review_portable_msix/.test(c.name)));
 });
 
+test("verified portable saved-file task is offered explicitly for matching signed Test Package without reselecting files",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),sourcePin="d".repeat(64),planPin="e".repeat(64),unsignedPin="1".repeat(64),contentPin="2".repeat(64),signedPin="3".repeat(64),requestPin="4".repeat(64);
+  const workspace="C:\evidence\prior\run",runId="prior-saved-task",source="C:\packages\candidate",output="C:\packages\control.msix",signed="C:\packages\signed.msix",worker="12345678-1234-4321-8765-012345abcdef";
+  const file={leaf:"sample.txt",sha256:"5".repeat(64),sizeBytes:7},expected={leaf:"result.txt",sha256:"6".repeat(64),sizeBytes:11};
+  const operatorUse={task:"Open the sample and save the edited file",timeoutSeconds:120};
+  const locator={workspace,runId,receiptSha256:receipt,evidenceRootHash:evidence};
+  let snapshot={phase:"idle"},selection=output,signedPair=null,wrong=null,priorInput=file;
+  const report=()=>({schemaVersion:"aiw.dev/wsb-portable-operator-session-report/v3",runId,evidenceStatus:"receiptBound",recordedCleanupVerified:true,recordedOutcome:"insufficientEvidence",receiptSha256:receipt,evidenceRootHash:wrong==="priorMissing"?null:evidence,
+    sourceManifestSha256:sourcePin,requestedTask:operatorUse.task,requestedUseSeconds:operatorUse.timeoutSeconds,requestedWindowWaitSeconds:45,requestedArtifact:{input:priorInput,output:expected}});
+  const prior=()=>({phase:"completed",workflowId:"retained",result:{outcome:"verified",runId,workspace,liveGenericAssessment:true,portableOperatorMode:"ordinary",reportMarkdown:JSON.stringify(report())}});
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return args.kind==="package-output"?"C:\packages":selection;
+    if(name==="export_operator_packaging_source"){assert.deepEqual({...args},{workspace,runId,outputParent:"C:\packages",packageId:"candidate"});return {package:source,packageManifestSha256:pin};}
+    if(name==="review_replay_packages")return {packageManifestSha256:pin,scenarioId:"basic",mode:"ordinary",steps:[{type:"launch",relativePath:"control.exe",argumentCount:0}]};
+    if(name==="review_portable_msix")return {status:"review",planSha256:planPin,makeAppxVersion:"10.0.28000.3231",plan:{...args.request,sourcePackage:source,sourcePackageSha256:wrong==="differentSource"?"7".repeat(64):pin,fullTrust:true,payload:[{}]}};
+    if(name==="build_portable_msix")return {status:"pre-sign candidate",planSha256:planPin,signed:false,path:output,sha256:unsignedPin,contentSha256:contentPin};
+    if(name==="save_portable_msix_receipts"){signedPair=args.receipts;return "C:\packages\receipts.json";}
+    if(name==="load_portable_msix_receipts")return signedPair;
+    if(name==="verify_signed_portable_msix")return {status:"verified signed candidate",verified:true,planSha256:planPin,unsignedSha256:unsignedPin,contentSha256:contentPin,signedSha256:signedPin,packageName:"Example.Control",version:"1.0.0.0",publisher:"CN=Lab"};
+    if(name==="export_signed_msix_test"){
+      assert.equal(args.workerId,worker);assert.equal(args.expectedSignedSha256,signedPin);
+      if(!args.retainedTask){assert.equal(args.operatorUse?.task,"My locally entered task");return {folder:"C:\packages\manual-test",requestSha256:requestPin,signedSha256:signedPin,workerId:worker,packageName:"Example.Control",fullTrust:true,operatorUse:args.operatorUse};}
+      assert.deepEqual(JSON.parse(JSON.stringify(args.retainedTask)),locator);assert.equal(args.operatorUse,null);assert.equal(args.artifact,undefined);
+      if(wrong==="backendRefusal")throw new Error("retained task or package source changed");
+      return {folder:"C:\packages\new-test",requestSha256:requestPin,signedSha256:signedPin,workerId:worker,packageName:"Example.Control",fullTrust:true,operatorUse,
+        operatorArtifact:{input:priorInput,output:wrong==="returnedHash"?{...expected,sha256:pin}:expected},operatorArtifactDataSubpath:"LocalState\\AIW\\Scenario",
+        ...(wrong==="returnedLocator"?{}:{retainedTask:{runId,receiptSha256:receipt,evidenceRootHash:evidence,sourceManifestSha256:sourcePin,priorWindowWaitSeconds:45}})};
+    }
+    throw new Error("Unexpected "+name);
+  },true);
+  const click=id=>element(id).handlers.click();
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  const optIn=checked=>{element("msixReuseRetainedTask").checked=checked;element("msixReuseRetainedTask").handlers.input();};
+  async function verifyExport(){
+    snapshot=prior();await poll();set("portableOperatorPackageId","candidate");await click("exportOperatorPackagingSource");
+    assert.equal(element("msixBridge").open,true);assert.equal(element("msixRetainedTaskPanel").hidden,true);
+    set("msixExecutable","control.exe");set("msixName","Example.Control");set("msixPublisher","CN=Lab");selection=output;await click("chooseMsixOutput");
+    await click("reviewMsix");await click("buildMsix");await click("saveBuiltMsixReceipts");selection=signed;await click("chooseSignedMsixCopy");await click("verifySignedMsix");
+  }
+  await verifyExport();
+  assert.equal(element("msixRetainedTaskPanel").hidden,false);assert.equal(element("msixReuseRetainedTask").checked,false);
+  assert.match(element("msixRetainedTaskPreview").textContent,/Prior window wait: 45s; signed worker window wait: 30s/);
+  assert.match(element("msixRetainedTaskPreview").textContent,/sample.txt \(7 bytes, SHA-256/);assert.match(element("msixRetainedTaskPreview").textContent,/result.txt \(11 bytes, SHA-256/);
+  set("msixTestMode","operator","change");set("msixTestOperatorSeconds","90");set("msixTestOperatorTask","My locally entered task");
+  const count=calls.length;optIn(true);assert.equal(calls.length,count);assert.equal(element("prepareMsixTestPackage").disabled,true);assert.equal(element("msixTestOperatorFields").hidden,true);
+  optIn(false);assert.equal(element("msixTestOperatorTask").value,"My locally entered task");assert.equal(element("msixTestOperatorSeconds").value,"90");assert.equal(element("msixTestOperatorFields").hidden,false);
+  set("msixTestWorkerId",worker);assert.equal(element("prepareMsixTestPackage").disabled,false);
+  await click("prepareMsixTestPackage");assert.match(element("msixTestPackageTask").textContent,/My locally entered task/);
+  optIn(true);const picks=calls.filter(c=>c.name==="choose_input").length;await click("prepareMsixTestPackage");
+  assert.equal(calls.filter(c=>c.name==="choose_input").length,picks);
+  assert.match(element("msixTestPackageTask").textContent,/verified matching application source lineage/);assert.match(element("msixTestPackageTask").textContent,/Different execution context; no compatibility or isolation equivalence/);
+  assert.match(element("msixTestPackageTask").textContent,/Save result.txt/);assert.match(element("msixTestPackageStatus").textContent,/No installation or execution/);
+  for(const invalid of ["returnedHash","returnedLocator","backendRefusal"]){wrong=invalid;await click("prepareMsixTestPackage");assert.equal(element("msixTestPackageHandoff").hidden,true);}
+  wrong=null;selection=signed;await click("chooseSignedMsixCopy");assert.equal(element("msixReuseRetainedTask").checked,false);await click("verifySignedMsix");
+  assert.equal(element("msixRetainedTaskPanel").hidden,false);assert.equal(element("msixReuseRetainedTask").checked,false);
+  optIn(true);set("replayExpectedHash",pin);assert.equal(element("msixRetainedTaskPanel").hidden,true);assert.equal(element("msixReuseRetainedTask").checked,false);
+  const requestsBeforeStale=calls.filter(c=>c.name==="export_signed_msix_test").length;element("msixReuseRetainedTask").checked=true;await click("prepareMsixTestPackage");
+  assert.equal(calls.filter(c=>c.name==="export_signed_msix_test").length,requestsBeforeStale);assert.match(element("msixTestPackageStatus").textContent,/no longer matches/);
+  priorInput=null;await verifyExport();assert.match(element("msixRetainedTaskPreview").textContent,/No input file/);optIn(true);await click("prepareMsixTestPackage");assert.match(element("msixTestPackageTask").textContent,/Save result.txt/);
+  selection="C:\packages\receipts.json";await click("loadMsixReceipts");assert.equal(element("msixRetainedTaskPanel").hidden,true);assert.equal(element("msixReuseRetainedTask").checked,false);
+  wrong="differentSource";await verifyExport();assert.equal(element("msixRetainedTaskPanel").hidden,true);
+  wrong="priorMissing";await verifyExport();assert.equal(element("msixRetainedTaskPanel").hidden,true);
+  assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow","prepare_portable_replay"].includes(c.name)));
+});
+
 test("MSI capture chooses a reviewed ancestor, verifies retained output, exports and hands off to ordinary portable intake", async () => {
   const pin="a".repeat(64), receipt="b".repeat(64), evidence="c".repeat(64), manifest="d".repeat(64);
   const candidate={relativePath:"Vendor\\Tools\\app.exe",componentCode:"{GUID}",sizeBytes:3,sha256:pin};

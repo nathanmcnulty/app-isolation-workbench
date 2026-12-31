@@ -513,6 +513,11 @@
           <h3>Prepare test package</h3>
           <p>Use a separate disposable Windows test PC. Copy the matching trusted worker from your AIW distribution to that PC, then run <code>.\aiw-msix-worker.exe worker-id</code> in PowerShell and copy the ID below. Workbench creates a fresh folder for transfer; it does not install or start the package.</p>
           <label class="field"><span>Test PC ID</span><input id="msixTestWorkerId" autocomplete="off" placeholder="Paste the ID reported by the test PC"></label>
+          <div id="msixRetainedTaskPanel" class="notice hidden">
+            <label class="field"><span><input id="msixReuseRetainedTask" type="checkbox"> Reuse reviewed saved-file task</span></label>
+            <p id="msixRetainedTaskPreview"></p>
+            <p class="helper">This uses the exact prior reviewed task and file checks, not a previous result or approval. Only the retained reviewed input (if any) and expected output size and hash are used for the new test. The signed package and test PC are reviewed separately; this does not establish equivalent runtime or isolation.</p>
+          </div>
           <label class="field"><span>How do you want to test it?</span><select id="msixTestMode"><option value="basic">Basic open and close</option><option value="operator">Use it myself</option></select></label>
           <div id="msixTestOperatorFields" class="field-grid hidden">
             <label class="field"><span>Time to use the app (seconds)</span><input id="msixTestOperatorSeconds" type="number" min="30" max="600" step="1" value="120"></label>

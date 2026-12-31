@@ -59,6 +59,19 @@ just because the required SID was present.
    exact size and SHA-256 before accepting a saved-file result. This does not
    independently measure other task actions, descendants, all package data
    deletion, or broader isolation.
+   When you exported a packaging source from a verified portable saved-file
+   test, the matching signed candidate can offer **Reuse reviewed saved-file
+   task**. This is optional and never starts a test. The prior task and use
+   time, optional staged input leaf and expected output size/hash are shown
+   before preparing the new test. The prior reference file path is not reused
+   or retained. Workbench reopens the exact receipt-bound prior evidence,
+   verifies its held input and matches the independently verified package
+   source lineage. The selected signed package, worker ID, new protected
+   folder and request pin are still reviewed separately. The worker retains
+   its own 30-second admission wait, even if the original Sandbox wait was
+   different. Changing source or receipts clears the selection. The new test
+   runs in a different execution context; no compatibility or isolation
+   equivalence is asserted, and the earlier result is not reused as a verdict.
    Keep this controller folder
    and copy it to the disposable test PC. No installation or start occurs
    during preparation.

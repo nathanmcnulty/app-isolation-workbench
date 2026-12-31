@@ -85,6 +85,20 @@ pub struct WsbPortableOperatorPackageSource {
     pub receipt_sha256: Option<String>,
 }
 
+/// Verified retained saved-file task. The only transferable file is the
+/// explicitly reviewed staged input, held by the original report verifier.
+/// Reference and matched output files are never supplied to the callback.
+#[cfg(windows)]
+pub struct WsbPortableSavedTask<'a> {
+    pub source: WsbPortableOperatorPackageSource,
+    pub evidence_root_hash: String,
+    pub task: String,
+    pub timeout_seconds: u32,
+    pub window_wait_seconds: u32,
+    pub artifact: aiw_schema::OperatorArtifactContract,
+    pub input: Option<&'a aiw_windows_platform::HeldApplicationFile>,
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WsbPortableOperatorComparison {
@@ -216,7 +230,7 @@ pub fn report_windows_sandbox_portable_operator_session(
         project,
         expected_agent,
         false,
-        |report, _, _, _| report,
+        |report, _, _, _, _| report,
     )
 }
 
@@ -235,6 +249,7 @@ fn with_bound_operator_report<T>(
         &WsbPortableOperatorSession,
         &Path,
         &WsbPreparationReceipt,
+        Option<&aiw_windows_platform::HeldApplicationFile>,
     ) -> T,
 ) -> Result<T, RunnerError> {
     let retained = crate::retained_interactive::RetainedInteractiveRun::open(
@@ -364,6 +379,7 @@ fn with_bound_operator_report<T>(
         operator,
         retained.agent_file.final_path(),
         &artifacts.receipt,
+        artifact_input.as_ref().map(|(_, file)| file),
     );
     if revalidate_after_use {
         revalidate()?;
@@ -421,6 +437,39 @@ fn retained_operator_source(operator: &WsbPortableOperatorSession) -> PathBuf {
     })
 }
 
+/// One projection for the verified packaging source and saved-task handoff.
+/// The selected executable remains a no-argument x64/x86 package entry.
+#[cfg(windows)]
+fn retained_operator_package_source(
+    report: &WsbPortableOperatorSessionReport,
+    operator: &WsbPortableOperatorSession,
+) -> Result<WsbPortableOperatorPackageSource, RunnerError> {
+    if !matches!(
+        operator.compiled.architecture,
+        aiw_schema::ApplicationArchitecture::X64 | aiw_schema::ApplicationArchitecture::X86
+    ) {
+        return Err(RunnerError::Preparation(
+            "Unsigned MSIX packaging requires a supported reviewed x64 or x86 executable".into(),
+        ));
+    }
+    if !operator.compiled.arguments.is_empty() {
+        return Err(RunnerError::Preparation(
+            "Unsigned MSIX currently supports a reviewed no-argument executable; this session used arguments".into(),
+        ));
+    }
+    Ok(WsbPortableOperatorPackageSource {
+        source: retained_operator_source(operator),
+        manifest: retained_operator_manifest(operator),
+        standalone_exe: operator.compiled.standalone_exe,
+        executable: operator.compiled.path.clone(),
+        architecture: operator.compiled.architecture,
+        mode: operator.compiled.mode,
+        run_id: report.run_id.clone(),
+        project_revision_sha256: report.project_revision_sha256.clone(),
+        receipt_sha256: report.receipt_sha256.clone(),
+    })
+}
+
 /// Open an existing settled result and expose only its held application
 /// input while the exact retained source/plan/agent/report leases remain live.
 /// Its requested mode is a packaging suggestion, not proof of package
@@ -439,7 +488,7 @@ pub fn with_verified_portable_operator_package_source<T>(
         project,
         expected_agent,
         true,
-        |report, operator, _, _| {
+        |report, operator, _, _, _| {
             if report.recorded_outcome.is_none()
                 || report.recorded_cleanup_verified != Some(true)
                 || report.evidence_status == "notRun"
@@ -448,33 +497,108 @@ pub fn with_verified_portable_operator_package_source<T>(
                     "Packaging requires a settled retained attempt with verified historical Sandbox cleanup".into(),
                 ));
             }
-            if !matches!(
-                operator.compiled.architecture,
-                aiw_schema::ApplicationArchitecture::X64 | aiw_schema::ApplicationArchitecture::X86
+            Ok(use_source(retained_operator_package_source(
+                &report, operator,
+            )?))
+        },
+    )?
+}
+
+/// Reuse one settled, verified saved-file task in a separate signed-package
+/// review. Neither the prior output nor the reference is copied, and the
+/// callback receives no authority to start the new test.
+#[cfg(windows)]
+pub fn with_verified_portable_saved_task<T>(
+    root: &Path,
+    run_id: &str,
+    project: &Project,
+    expected_agent: &str,
+    expected_receipt: &str,
+    expected_evidence_root: &str,
+    use_task: impl FnOnce(WsbPortableSavedTask<'_>) -> T,
+) -> Result<T, RunnerError> {
+    with_bound_operator_report(
+        root,
+        run_id,
+        project,
+        expected_agent,
+        true,
+        |report, operator, _, _, input| {
+            let artifact =
+                verified_saved_task_contract(&report, expected_receipt, expected_evidence_root)?
+                    .clone();
+            if operator.compiled.operator_artifact.as_ref() != Some(&artifact) {
+                return Err(RunnerError::ApprovalBinding);
+            }
+            if !saved_task_input_matches(
+                &artifact,
+                input.map(|file| {
+                    (
+                        file.observation().sha256.as_str(),
+                        file.observation().size_bytes,
+                    )
+                }),
             ) {
-                return Err(RunnerError::Preparation(
-                    "Unsigned MSIX packaging requires a supported reviewed x64 or x86 executable"
-                        .into(),
-                ));
+                return Err(RunnerError::Drift);
             }
-            if !operator.compiled.arguments.is_empty() {
-                return Err(RunnerError::Preparation(
-                    "Unsigned MSIX currently supports a reviewed no-argument executable; this session used arguments".into(),
-                ));
-            }
-            Ok(use_source(WsbPortableOperatorPackageSource {
-                source: retained_operator_source(operator),
-                manifest: retained_operator_manifest(operator),
-                standalone_exe: operator.compiled.standalone_exe,
-                executable: operator.compiled.path.clone(),
-                architecture: operator.compiled.architecture,
-                mode: operator.compiled.mode,
-                run_id: report.run_id,
-                project_revision_sha256: report.project_revision_sha256,
-                receipt_sha256: report.receipt_sha256,
+            Ok(use_task(WsbPortableSavedTask {
+                source: retained_operator_package_source(&report, operator)?,
+                evidence_root_hash: report
+                    .evidence_root_hash
+                    .ok_or(RunnerError::ApprovalBinding)?,
+                task: report.requested_task,
+                timeout_seconds: report.requested_use_seconds,
+                window_wait_seconds: report.requested_window_wait_seconds,
+                artifact,
+                input,
             }))
         },
     )?
+}
+
+#[cfg(any(windows, test))]
+fn saved_task_input_matches(
+    contract: &aiw_schema::OperatorArtifactContract,
+    observed: Option<(&str, u64)>,
+) -> bool {
+    match (&contract.input, observed) {
+        (None, None) => true,
+        (Some(expected), Some((sha256, size_bytes))) => {
+            expected.sha256 == sha256 && expected.size_bytes == size_bytes
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn verified_saved_task_contract<'a>(
+    report: &'a WsbPortableOperatorSessionReport,
+    expected_receipt: &str,
+    expected_evidence_root: &str,
+) -> Result<&'a aiw_schema::OperatorArtifactContract, RunnerError> {
+    if !complete_operator_observation(report)
+        || report.recorded_outcome != Some(RunOutcome::InsufficientEvidence)
+        || report.receipt_sha256.as_deref() != Some(expected_receipt)
+        || report.evidence_root_hash.as_deref() != Some(expected_evidence_root)
+    {
+        return Err(RunnerError::ApprovalBinding);
+    }
+    let contract = report
+        .requested_artifact
+        .as_ref()
+        .filter(|contract| contract.valid())
+        .ok_or_else(|| {
+            RunnerError::Receipt("The retained result has no verified saved-file contract.".into())
+        })?;
+    if report
+        .observation
+        .as_ref()
+        .and_then(|observed| observed.operator_artifact.as_ref())
+        != Some(contract)
+    {
+        return Err(RunnerError::ApprovalBinding);
+    }
+    Ok(contract)
 }
 
 /// Prepare the other mode from the exact retained source and agent, not from
@@ -494,7 +618,7 @@ pub fn with_verified_portable_operator_repeat<T>(
         project,
         expected_agent,
         true,
-        |report, operator, agent, _| {
+        |report, operator, agent, _, _| {
             if report.recorded_outcome.is_none() || report.recorded_cleanup_verified != Some(true) {
                 return Err(RunnerError::Receipt(
                 "Repeat requires a settled retained attempt and verified historical Sandbox cleanup".into(),
@@ -616,14 +740,14 @@ pub fn compare_windows_sandbox_portable_operator_sessions(
         left.project,
         left.expected_agent,
         true,
-        |left_report, left_operator, _, left_receipt| {
+        |left_report, left_operator, _, left_receipt, _| {
             with_bound_operator_report(
                 right.root,
                 right.run_id,
                 right.project,
                 right.expected_agent,
                 false,
-                |right_report, right_operator, _, right_receipt| {
+                |right_report, right_operator, _, right_receipt, _| {
                     let opposite =
                         opposite_operator_project(left.project, left_operator.compiled.mode)?;
                     let alternate = aiw_provider_wsb::operator_session::compile_operator_session(
@@ -812,6 +936,98 @@ pub(crate) mod comparison_tests {
             evidence_root_hash: Some("1".repeat(64)),
             observation: Some(observation),
             gaps: vec![],
+        }
+    }
+
+    #[test]
+    fn retained_saved_task_requires_exact_settled_receipt_and_reviewed_input_only() {
+        use aiw_provider_wsb::operator_execution::{
+            OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA,
+            RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA,
+        };
+        use aiw_schema::{OperatorArtifactContract, OperatorArtifactFile};
+        let input = OperatorArtifactFile {
+            leaf: "input.txt".into(),
+            sha256: "2".repeat(64),
+            size_bytes: 3,
+        };
+        let output = OperatorArtifactFile {
+            leaf: "saved.txt".into(),
+            sha256: "3".repeat(64),
+            size_bytes: 4,
+        };
+        for mode in [
+            AssessmentMode::Ordinary,
+            AssessmentMode::ClassicAppContainer,
+        ] {
+            for input_file in [None, Some(input.clone())] {
+                let contract = OperatorArtifactContract {
+                    input: input_file.clone(),
+                    output: output.clone(),
+                };
+                let mut report = retained(mode);
+                let receipt = report.receipt_sha256.clone().unwrap();
+                let evidence = report.evidence_root_hash.clone().unwrap();
+                assert!(verified_saved_task_contract(&report, &receipt, &evidence).is_err());
+                report.requested_artifact = Some(contract.clone());
+                let observed = report.observation.as_mut().unwrap();
+                observed.schema_version = if mode == AssessmentMode::Ordinary {
+                    OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA
+                } else {
+                    RESTRICTED_OPERATOR_ARTIFACT_SESSION_OBSERVATION_SCHEMA
+                }
+                .into();
+                observed.operator_artifact = Some(contract.clone());
+                assert_eq!(
+                    verified_saved_task_contract(&report, &receipt, &evidence).unwrap(),
+                    &contract
+                );
+                assert!(verified_saved_task_contract(&report, &"0".repeat(64), &evidence).is_err());
+                assert!(verified_saved_task_contract(&report, &receipt, &"0".repeat(64)).is_err());
+                let mut wrong = report.clone();
+                wrong.recorded_cleanup_verified = Some(false);
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                let mut wrong = report.clone();
+                wrong.evidence_status = "incompletePublication".into();
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                let mut wrong = report.clone();
+                wrong.recorded_outcome = Some(RunOutcome::Failed);
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                let mut wrong = report.clone();
+                wrong
+                    .observation
+                    .as_mut()
+                    .unwrap()
+                    .operator_artifact
+                    .as_mut()
+                    .unwrap()
+                    .output
+                    .sha256 = "f".repeat(64);
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                let mut wrong = report.clone();
+                wrong.requested_artifact.as_mut().unwrap().output.size_bytes =
+                    aiw_schema::MAX_OPERATOR_ARTIFACT_BYTES + 1;
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                let mut wrong = report.clone();
+                wrong.observation.as_mut().unwrap().error = Some("No accepted file".into());
+                assert!(verified_saved_task_contract(&wrong, &receipt, &evidence).is_err());
+                assert_eq!(
+                    saved_task_input_matches(&contract, None),
+                    input_file.is_none()
+                );
+                assert_eq!(
+                    saved_task_input_matches(&contract, Some((&input.sha256, input.size_bytes))),
+                    input_file.is_some()
+                );
+                assert!(!saved_task_input_matches(
+                    &contract,
+                    Some((&output.sha256, output.size_bytes))
+                ));
+                assert!(!saved_task_input_matches(
+                    &contract,
+                    Some((&input.sha256, input.size_bytes + 1))
+                ));
+            }
         }
     }
 

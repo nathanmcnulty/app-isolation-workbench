@@ -240,6 +240,32 @@ pub fn prepare_lifecycle_for_worker(
     request: SignedCopyRequest,
     worker_id: &str,
 ) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    prepare_verified_lifecycle_for_worker(request, worker_id).map(|(request, _)| request)
+}
+
+/// Explicit reuse only. Authenticate the exact candidate once with the existing
+/// verifier, then hold its independently verified source package and corroborate
+/// the receipt-bound prior task lineage. No signing, activation or worker RPC.
+pub fn prepare_lifecycle_for_worker_with_saved_task(
+    request: SignedCopyRequest,
+    worker_id: &str,
+    prior: &aiw_runner::WsbPortableOperatorPackageSource,
+) -> Result<(
+    aiw_probe::SignedMsixLifecycleRequest,
+    crate::application_package::VerifiedApplicationReplayPackage,
+)> {
+    let (request, plan) = prepare_verified_lifecycle_for_worker(request, worker_id)?;
+    let source = crate::application_package::verify_saved_task_source(&plan, prior)?;
+    Ok((request, source))
+}
+
+fn prepare_verified_lifecycle_for_worker(
+    request: SignedCopyRequest,
+    worker_id: &str,
+) -> Result<(
+    aiw_probe::SignedMsixLifecycleRequest,
+    aiw_probe::PortableMsixV1Plan,
+)> {
     let worker_uuid = aiw_probe::normalize_msix_worker_id(worker_id).map_err(anyhow::Error::msg)?;
     let controller = aiw_windows_platform::observe_msix_worker_id()
         .map_err(|error| anyhow::anyhow!("Cannot identify this PC: {error}"))?;
@@ -258,7 +284,9 @@ pub fn prepare_lifecycle_for_worker(
         .context("Missing verified V1 plan fields")?;
     let certificates = aiw_probe::SignedMsixCertificateProof::deserialize(&raw)
         .context("Missing verified signing certificate fields")?;
-    project_verified_lifecycle(worker_uuid, review.plan, binding, certificates)
+    let lifecycle =
+        project_verified_lifecycle(worker_uuid, review.plan.clone(), binding, certificates)?;
+    Ok((lifecycle, review.plan))
 }
 
 fn project_verified_lifecycle(
