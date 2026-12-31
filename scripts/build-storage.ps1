@@ -97,7 +97,19 @@ function Assert-AiwBuildCargoConfigs([string]$WorkingDirectory) {
     }
 }
 
-function Get-AiwBuildCacheBytes([string]$Target) {
+# A larger local cache is an explicit, bounded maintainer choice, not a second
+# target or permission to drop the independent free-space floor. CI keeps its
+# historical 8 GiB default unless an operator deliberately selects another cap.
+function Get-AiwBuildMaximumCacheBytes {
+    $value = [Environment]::GetEnvironmentVariable('AIW_BUILD_CACHE_MAX_GIB', 'Process')
+    if ($null -eq $value) { return 8GB }
+    if ($value -cnotmatch '\A(?:8|9|10|11|12)\z') {
+        throw 'AIW_BUILD_CACHE_MAX_GIB must be an integer from 8 through 12 (value omitted)'
+    }
+    return [long]$value * 1GB
+}
+
+function Get-AiwBuildCacheBytes([string]$Target, [long]$MaximumBytes) {
     $total = 0L
     $queue = [Collections.Generic.Queue[string]]::new(); $queue.Enqueue($Target)
     while ($queue.Count) {
@@ -110,7 +122,7 @@ function Get-AiwBuildCacheBytes([string]$Target) {
             if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Build cache contains a redirect' }
             if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) { $queue.Enqueue($path) }
             else { $total += [IO.FileInfo]::new($path).Length }
-            if ($total -gt 8GB) { throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run.' }
+            if ($total -gt $MaximumBytes) { throw "Build not started: cache exceeds the $($MaximumBytes / 1GB) GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run." }
         }
     }
     return $total
@@ -170,11 +182,12 @@ function Assert-AiwBuildStoragePolicy {
     $configFiles=@(Assert-AiwBuildCargoConfigs $working)
     $available = Get-AiwBuildAvailableBytes $target
     if ($available -lt 10GB) { throw 'Build not started: 10 GiB free required; no cleanup or retry is performed' }
-    $cacheBytes = Get-AiwBuildCacheBytes $target
-    if ($cacheBytes -lt 0 -or $cacheBytes -gt 8GB) {
-        throw 'Build not started: cache exceeds the 8 GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run.'
+    $maximumCacheBytes = Get-AiwBuildMaximumCacheBytes
+    $cacheBytes = Get-AiwBuildCacheBytes $target $maximumCacheBytes
+    if ($cacheBytes -lt 0 -or $cacheBytes -gt $maximumCacheBytes) {
+        throw "Build not started: cache exceeds the $($maximumCacheBytes / 1GB) GiB pre-build budget; no automatic cleanup. When the shared cache is idle, run scripts/prune-build-cache.ps1 for a dry run."
     }
-    [pscustomobject]@{targetDirectory=$target;cacheBytes=$cacheBytes;availableBytes=$available;maximumCacheBytes=8GB;minimumFreeBytes=10GB;configFiles=$configFiles}
+    [pscustomobject]@{targetDirectory=$target;cacheBytes=$cacheBytes;availableBytes=$available;maximumCacheBytes=$maximumCacheBytes;minimumFreeBytes=10GB;configFiles=$configFiles}
 }
 
 # Explicit maintainer-only cleanup. Never called by preflight or normal builds.
