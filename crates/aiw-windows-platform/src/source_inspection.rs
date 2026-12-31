@@ -56,6 +56,20 @@ const SMARTSCREEN_STREAM: &str = "SmartScreen";
 const MAX_PORTABLE_ENTRIES: usize = 10_000;
 const MAX_PORTABLE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_PORTABLE_DEPTH: usize = 64;
+// Custody roster for the current flat AIW-only desktop distribution. The
+// existing embedded verifier remains authoritative for its receipt contract.
+const DESKTOP_DISTRIBUTION_FILES: [&str; 9] = [
+    "LICENSE",
+    "README.txt",
+    "THIRD-PARTY-NOTICES.txt",
+    "aiw-desktop.exe",
+    "aiw-guest-agent.exe",
+    "aiw-msix-worker.exe",
+    "aiw.exe",
+    "receipt.json",
+    "verify-desktop-package.ps1",
+];
+const MAX_DESKTOP_DISTRIBUTION_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RELATIVE_PATH_BYTES: usize = 1024;
 const FORBIDDEN_SOURCE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_REPARSE_POINT.0
     | FILE_ATTRIBUTE_DIRECTORY.0
@@ -159,6 +173,7 @@ enum DirectoryInspectionPolicy {
     PortableInput,
     InstalledPayload,
     ReplayPackage,
+    DesktopDistribution,
     Evidence,
 }
 
@@ -735,6 +750,12 @@ impl HeldPortableDirectory {
         Self::open_for_policy(path, DirectoryInspectionPolicy::ReplayPackage)
     }
 
+    /// Hold the exact current flat AIW-only distribution, rejecting a loose
+    /// build or unexpected tree before opening any child or hashing its bytes.
+    pub(crate) fn open_desktop_distribution(path: &Path) -> Result<Self, SourceInspectionError> {
+        Self::open_for_policy(path, DirectoryInspectionPolicy::DesktopDistribution)
+    }
+
     fn open_for_policy(
         path: &Path,
         policy: DirectoryInspectionPolicy,
@@ -755,6 +776,20 @@ impl HeldPortableDirectory {
         let root = location.duplicate_root().map_err(native)?;
         let root_path = location.path().to_owned();
         let root_observation = observe_portable_object(&root, true, policy)?;
+        if policy == DirectoryInspectionPolicy::DesktopDistribution
+            && (root_observation.children.len() != DESKTOP_DISTRIBUTION_FILES.len()
+                || root_observation.children.iter().any(|entry| {
+                    !DESKTOP_DISTRIBUTION_FILES.contains(&entry.name.as_str())
+                        || entry.attributes
+                            & (FILE_ATTRIBUTE_DIRECTORY.0 | FORBIDDEN_PORTABLE_ATTRIBUTES)
+                            != 0
+                }))
+        {
+            return Err(SourceInspectionError::PolicyRejected(
+                "Expected the exact nine ordinary files of the current AIW desktop distribution."
+                    .into(),
+            ));
+        }
         let root_id = root_observation.id.clone();
         let mut objects = vec![HeldPortableObject {
             relative_path: String::new(),
@@ -771,9 +806,11 @@ impl HeldPortableDirectory {
                 DirectoryInspectionPolicy::PortableInput
                 | DirectoryInspectionPolicy::InstalledPayload => MAX_PORTABLE_DEPTH,
                 DirectoryInspectionPolicy::ReplayPackage => MAX_PORTABLE_DEPTH + 1,
+                DirectoryInspectionPolicy::DesktopDistribution => 1,
             };
             let maximum_entries = match policy {
                 DirectoryInspectionPolicy::Evidence => 512,
+                DirectoryInspectionPolicy::DesktopDistribution => DESKTOP_DISTRIBUTION_FILES.len(),
                 DirectoryInspectionPolicy::InstalledPayload => {
                     aiw_provider_wsb::MAX_MSI_CAPTURE_ENTRIES
                 }
@@ -781,6 +818,7 @@ impl HeldPortableDirectory {
             };
             let maximum_bytes = match policy {
                 DirectoryInspectionPolicy::Evidence => 16 * 1024 * 1024,
+                DirectoryInspectionPolicy::DesktopDistribution => MAX_DESKTOP_DISTRIBUTION_BYTES,
                 DirectoryInspectionPolicy::InstalledPayload => {
                     aiw_provider_wsb::MAX_MSI_CAPTURE_BYTES
                 }
@@ -817,6 +855,14 @@ impl HeldPortableDirectory {
                     ) && opened_path.file_name() != Some(OsStr::new(&child.name)))
                 {
                     return Err(SourceInspectionError::Drift);
+                }
+                if policy == DirectoryInspectionPolicy::DesktopDistribution {
+                    let size = file_size(&file).map_err(exact)?;
+                    if size > MAX_DESKTOP_DISTRIBUTION_BYTES.saturating_sub(total_size_bytes)
+                        || (relative_path == "receipt.json" && size > 1024 * 1024)
+                    {
+                        return Err(SourceInspectionError::BoundsExceeded);
+                    }
                 }
                 let observation = observe_portable_object(&file, directory, policy)?;
                 if observation.id.volume_serial_number != root_id.volume_serial_number
@@ -1020,7 +1066,8 @@ fn observe_portable_object(
             | DirectoryInspectionPolicy::InstalledPayload => {
                 portable_input_directory_entries(file).map_err(exact)?
             }
-            DirectoryInspectionPolicy::ReplayPackage => {
+            DirectoryInspectionPolicy::ReplayPackage
+            | DirectoryInspectionPolicy::DesktopDistribution => {
                 source_directory_entries(file).map_err(exact)?
             }
             DirectoryInspectionPolicy::Evidence => {
@@ -1061,6 +1108,7 @@ fn observe_portable_object(
         let size_bytes = file_size(file).map_err(exact)?;
         let maximum_file_bytes = match policy {
             DirectoryInspectionPolicy::Evidence => 4 * 1024 * 1024,
+            DirectoryInspectionPolicy::DesktopDistribution => MAX_DESKTOP_DISTRIBUTION_BYTES,
             DirectoryInspectionPolicy::InstalledPayload => aiw_provider_wsb::MAX_MSI_CAPTURE_BYTES,
             _ => MAX_PORTABLE_BYTES,
         };

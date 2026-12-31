@@ -27,8 +27,9 @@
     try { return await invoke(name, args); } catch (error) { throw new Error(errorText(error)); }
   }
 
-  // An explicit, in-memory convenience only: reuse admin-supplied inputs,
-  // never discover an agent hash or create authority. Each preparation still
+  // An explicit, in-memory convenience only: reuse admin-supplied inputs or
+  // independently pinned distribution verification; never trust adjacent bytes
+  // alone or create execution authority. Each preparation still
   // independently holds and validates these inputs at its existing backend.
   function setupAssessmentSession() {
     const groups = {agent:["guestAgent","guestAgentSha256"],evidence:["evidenceParent"],operator:["operator"]};
@@ -41,9 +42,10 @@
     const same = (a,b,keys) => keys.every(key => (a[key]??"")===(b[key]??""));
     function update() {
       const disabled=!!locked();
-      for(const id of ["chooseSessionGuestAgent","sessionGuestAgentSha256","chooseSessionEvidenceParent","sessionOperator"]) $(id).disabled=disabled;
+      for(const id of ["chooseSessionGuestAgent","sessionGuestAgentSha256","chooseSessionEvidenceParent","sessionOperator","sessionDistributionReceiptSha256"]) $(id).disabled=disabled;
+      $("useBundledGuestAgent").disabled=disabled||!/^(?!0{64}$)[a-f0-9]{64}$/i.test(value("sessionDistributionReceiptSha256"));
       $("applyAssessmentSessionSetup").disabled=disabled||!draft.guestAgent||!/^(?!0{64}$)[a-f0-9]{64}$/i.test(value("sessionGuestAgentSha256"))||!draft.evidenceParent||!value("sessionOperator");
-      $("clearAssessmentSessionSetup").disabled=disabled||!(Object.values(draft).some(Boolean)||value("sessionGuestAgentSha256")||value("sessionOperator")||Object.values(active).some(Boolean));
+      $("clearAssessmentSessionSetup").disabled=disabled||!(Object.values(draft).some(Boolean)||value("sessionGuestAgentSha256")||value("sessionOperator")||value("sessionDistributionReceiptSha256")||Object.values(active).some(Boolean));
     }
     function distribute(next, selected=Object.keys(groups), fillBlanks=true, targets=adapters) {
       for (const adapter of targets) {
@@ -81,6 +83,32 @@
       }catch(error){text("assessmentSessionSetupStatus",errorText(error));}
       finally{picking=false;update();}
     }
+    $("sessionDistributionReceiptSha256").addEventListener("input",update);
+    $("useBundledGuestAgent").addEventListener("click",async()=>{
+      update();if($("useBundledGuestAgent").disabled)return;
+      const receiptSha256=value("sessionDistributionReceiptSha256").toLowerCase();
+      const previous={...draft}, previousActive={...active}, workflowId=state.current?.workflowId;
+      picking=true;update();
+      try {
+        const verified=await call("verify_bundled_guest_agent",{receiptSha256});
+        if(locked(true)||state.current?.workflowId!==workflowId||
+          value("sessionDistributionReceiptSha256").toLowerCase()!==receiptSha256||
+          !same(previous,draft,Object.keys(blank))||!same(previousActive,active,Object.keys(blank)))return;
+        if(!verified||verified.receiptSha256!==receiptSha256||typeof verified.guestAgent!=="string"||!verified.guestAgent||
+          !/^(?!0{64}$)[a-f0-9]{64}$/.test(verified.guestAgentSha256)||
+          !/^(?!0{40}$)[a-f0-9]{40}$/.test(verified.sourceRevision)||
+          !Number.isSafeInteger(verified.guestAgentSizeBytes)||verified.guestAgentSizeBytes<=0)
+          throw new Error("The verified bundled-agent response did not match the selected distribution.");
+        draft.guestAgent=verified.guestAgent;draft.guestAgentSha256=verified.guestAgentSha256;
+        $("sessionGuestAgent").value=clean(draft.guestAgent);
+        $("sessionGuestAgentSha256").value=draft.guestAgentSha256;
+        distribute({...active,guestAgent:draft.guestAgent,guestAgentSha256:draft.guestAgentSha256},["agent"]);
+        text("assessmentSessionSetupStatus","Bundled guest agent verified from source "+verified.sourceRevision+". Blank and unchanged setup-derived agent fields are filled. Independent choices, evidence folder and operator are unchanged. Nothing was prepared or started.");
+      }catch(error){
+        if(!locked(true)&&state.current?.workflowId===workflowId&&value("sessionDistributionReceiptSha256").toLowerCase()===receiptSha256)
+          text("assessmentSessionSetupStatus",errorText(error));
+      }finally{picking=false;update();}
+    });
     $("chooseSessionGuestAgent").addEventListener("click",()=>pick("guestAgent","assessment-agent","sessionGuestAgent"));
     $("chooseSessionEvidenceParent").addEventListener("click",()=>pick("evidenceParent","workspace","sessionEvidenceParent"));
     $("sessionGuestAgentSha256").addEventListener("input",()=>{
@@ -100,7 +128,7 @@
       if(locked())return;
       distribute(blank,Object.keys(groups),false);
       Object.assign(draft,blank);
-      for(const id of ["sessionGuestAgent","sessionGuestAgentSha256","sessionEvidenceParent","sessionOperator"])$(id).value="";
+      for(const id of ["sessionGuestAgent","sessionGuestAgentSha256","sessionEvidenceParent","sessionOperator","sessionDistributionReceiptSha256"])$(id).value="";
       text("assessmentSessionSetupStatus","Session setup cleared. Independent per-workflow choices and retained results are unchanged.");
       update();
     });

@@ -763,6 +763,17 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn verify_bundled_guest_agent(
+        receipt_sha256: String,
+    ) -> std::result::Result<aiw_windows_platform::VerifiedBundledGuestAgent, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_windows_platform::verify_current_desktop_bundled_agent(&receipt_sha256)
+        })
+        .await
+        .map_err(|_| "The desktop could not verify its bundled guest agent.".to_owned())?
+    }
+
+    #[tauri::command]
     async fn load_generic_installer_report(
         workspace: PathBuf,
         run_id: String,
@@ -2096,6 +2107,7 @@ mod desktop {
                 load_exe_install_capture,
                 export_exe_install_capture,
                 prepare_reviewed_msi_capture,
+                verify_bundled_guest_agent,
                 load_generic_installer_report,
                 load_msi_capture,
                 export_msi_capture,

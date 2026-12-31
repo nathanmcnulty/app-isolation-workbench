@@ -15,11 +15,12 @@ const COMMON_FRAGMENTS: [&str; 5] = [
 ];
 
 /// Package operations already authenticated by the admin workflow. This enum
-/// selects only the fixed embedded assembler or signed-copy verifier.
+/// selects only fixed embedded assemblers or verifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackagePowerShellOperation {
     Assemble,
     VerifySignedCopy,
+    VerifyDesktopDistribution,
 }
 
 impl PackagePowerShellOperation {
@@ -27,10 +28,31 @@ impl PackagePowerShellOperation {
         match self {
             Self::Assemble => "Package assembly",
             Self::VerifySignedCopy => "Signed-copy verification",
+            Self::VerifyDesktopDistribution => "Desktop distribution verification",
         }
     }
 
     fn program(self) -> String {
+        if self == Self::VerifyDesktopDistribution {
+            // The standalone verifier is already self-contained. Keep its
+            // original param block and body in a fixed literal scriptblock;
+            // only the caller's JSON data is supplied as arguments.
+            let mut program = String::from(
+                "$ErrorActionPreference='Stop'\n$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')\n$global:PSModuleAutoLoadingPreference='None'\nforeach($module in @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security','Microsoft.PowerShell.Archive')){Microsoft.PowerShell.Core\\Import-Module ([IO.Path]::Combine($PSHOME,'Modules',$module,($module+'.psd1'))) -SkipEditionCheck -ErrorAction Stop}\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n$request=[Console]::In.ReadToEnd() | ConvertFrom-Json\n& {\n",
+            );
+            for line in include_str!("../../../../scripts/verify-desktop-package.ps1").lines() {
+                if !line
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("#requires ")
+                {
+                    program.push_str(line);
+                    program.push('\n');
+                }
+            }
+            program.push_str("} -PackageRoot $request.packageRoot -ReceiptSha256 $request.receiptSha256 -SourceRevision $request.sourceRevision\n");
+            return program;
+        }
         let (last, trailer) = match self {
             Self::Assemble => (
                 include_str!("../../../../scripts/portable-msix-candidate.ps1"),
@@ -40,6 +62,7 @@ impl PackagePowerShellOperation {
                 include_str!("../../../../scripts/signed-portable-msix-verification.ps1"),
                 VERIFIER_TRAILER,
             ),
+            Self::VerifyDesktopDistribution => unreachable!("handled self-contained verifier"),
         };
         let mut program =
             String::from("$ErrorActionPreference='Stop'; Set-StrictMode -Version Latest\n");
@@ -77,7 +100,11 @@ impl HeldPowerShell {
         let outcome = capture_process(
             &mut command,
             Some(framed_input),
-            CaptureProfile::ControllerPackage.policy(),
+            if operation == PackagePowerShellOperation::VerifyDesktopDistribution {
+                CaptureProfile::RuntimeObservation.policy()
+            } else {
+                CaptureProfile::ControllerPackage.policy()
+            },
         )
         .map_err(|error| format!("{} capture failed: {error}", operation.label()))?;
         if !outcome.status.success() {
@@ -189,7 +216,14 @@ mod tests {
         assert!(!assemble.contains("Test-AiwSignedCopy $request.receipts.review"));
         assert!(!assemble.contains("$(literal)"));
         assert!(!verify.contains("$(literal)"));
-        for program in [&assemble, &verify] {
+        let distribution = PackagePowerShellOperation::VerifyDesktopDistribution.program();
+        assert!(
+            distribution
+                .contains("Package receipt identity differs from the independently supplied hash")
+        );
+        assert!(distribution.contains("} -PackageRoot $request.packageRoot -ReceiptSha256 $request.receiptSha256 -SourceRevision $request.sourceRevision"));
+        assert!(!distribution.contains("Test-AiwSignedCopy $request.receipts.review"));
+        for program in [&assemble, &verify, &distribution] {
             let (bootstrap, frame) = frame_fixed_program(program, b"{}".to_vec()).unwrap();
             assert!(fixed_program_fits(&bootstrap));
             assert_eq!(&frame[..program.len() * 2], hex::encode(program).as_bytes());

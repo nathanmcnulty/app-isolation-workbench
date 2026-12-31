@@ -292,7 +292,12 @@
 
     <details class="card advanced" id="assessmentSessionSetup">
       <summary>Assessment setup (reuse during this session)</summary>
-      <p class="helper">Set the enrolled guest agent, independently recorded SHA-256, existing evidence parent and operator once. Use this setup to fill blank fields in installer, portable and replay workflows. Each still has its own source, Review, approval and Start. This setup is not saved when Workbench closes.</p>
+      <p class="helper">Set the guest agent, existing evidence parent and operator once. Use this setup to fill blank fields in installer, portable and replay workflows. Each still has its own source, Review, approval and Start. This setup is not saved when Workbench closes.</p>
+      <div class="field-grid">
+        <label class="field">Trusted final distribution receipt SHA-256<input id="sessionDistributionReceiptSha256" class="mono" maxlength="64" spellcheck="false" autocomplete="off"></label>
+        <button id="useBundledGuestAgent" class="secondary" type="button" disabled>Use bundled agent from verified distribution</button>
+      </div>
+      <p class="helper">Paste the independently obtained canonical receiptSha256 from the trusted distribution build or archive sidecar, not the raw receipt.json file hash. Workbench verifies its own distribution before reusing the bundled agent. For a loose build or a different enrolled agent, choose it manually below.</p>
       <div class="field-grid">
         <div class="field"><label for="sessionGuestAgent">Enrolled guest agent</label><div class="input-action"><input id="sessionGuestAgent" readonly><button id="chooseSessionGuestAgent" class="secondary" type="button">Choose EXE</button></div></div>
         <label class="field">Independently recorded guest-agent SHA-256<input id="sessionGuestAgentSha256" class="mono" maxlength="64" spellcheck="false" autocomplete="off"></label>

@@ -188,6 +188,53 @@ test("single Results opening dispatches all five existing installer projections 
   assert.ok(calls.every(c=>["get_state","load_generic_installer_report","choose_input","export_msi_capture"].includes(c.name)));
 });
 
+test("verified bundled agent uses one trusted receipt pin, preserves manual overrides, and discards stale verification",async()=>{
+  const receipt="a".repeat(64), agentPin="b".repeat(64), source="c".repeat(40), bundle="C:\\dist\\aiw-guest-agent.exe",manual="C:\\enrolled\\other.exe",manualPin="d".repeat(64);
+  let snapshot={phase:"idle",workflowId:null},deferred=false,resolve,refuse=false;
+  const verified={guestAgent:bundle,guestAgentSha256:agentPin,guestAgentSizeBytes:1024,receiptSha256:receipt,sourceRevision:source};
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input"){assert.equal(args.kind,"assessment-agent");return manual;}
+    if(name==="verify_bundled_guest_agent"){
+      assert.deepEqual({...args},{receiptSha256:receipt});
+      if(refuse)throw new Error("Distribution receipt refused.");
+      if(deferred)return new Promise(r=>{resolve=r;});
+      return verified;
+    }
+    throw new Error("Unexpected command "+name);
+  });
+  const click=id=>element(id).handlers.click(), type=(id,value)=>{element(id).value=value;element(id).handlers.input?.();};
+  assert.equal(element("useBundledGuestAgent").disabled,true);
+  await click("pickNewMsiAgent");type("newMsiPin",manualPin);
+  type("sessionDistributionReceiptSha256",receipt);
+  assert.equal(element("useBundledGuestAgent").disabled,false);
+  await click("useBundledGuestAgent");
+  assert.equal(element("sessionGuestAgent").value,bundle);
+  assert.equal(element("sessionGuestAgentSha256").value,agentPin);
+  assert.equal(element("assessmentAgent").value,bundle);
+  assert.equal(element("assessmentAgentSha256").value,agentPin);
+  assert.equal(element("newMsiAgent").value,manual);
+  assert.equal(element("newMsiPin").value,manualPin);
+  assert.equal(element("sessionEvidenceParent").value,"");
+  assert.equal(element("sessionOperator").value,"");
+  assert.match(element("assessmentSessionSetupStatus").textContent,/Bundled guest agent verified from source/);
+  refuse=true;await click("useBundledGuestAgent");
+  assert.equal(element("sessionGuestAgentSha256").value,agentPin);
+  assert.match(element("assessmentSessionSetupStatus").textContent,/receipt refused/);
+  refuse=false;
+  await click("clearAssessmentSessionSetup");
+  assert.equal(element("assessmentAgentSha256").value,"");
+  assert.equal(element("newMsiPin").value,manualPin);
+  type("sessionDistributionReceiptSha256",receipt);deferred=true;
+  const pending=click("useBundledGuestAgent");await new Promise(setImmediate);
+  snapshot={phase:"running",workflowId:"another"};await poll();
+  resolve(verified);await pending;
+  assert.equal(element("sessionGuestAgentSha256").value,"");
+  assert.equal(element("assessmentAgentSha256").value,"");
+  assert.equal(element("newMsiPin").value,manualPin);
+  assert.ok(calls.every(c=>["get_state","choose_input","verify_bundled_guest_agent"].includes(c.name)));
+});
+
 test("one explicit assessment session setup reuses blank MSI, EXE, portable and replay inputs without new execution authority", async()=>{
   const agentA="C:\\tools\\agent-a.exe",agentB="C:\\tools\\agent-b.exe",agentLocal="C:\\tools\\custom.exe",evidence="C:\\evidence",evidenceLocal="D:\\own-evidence",folder="C:\\apps\\portable",msi="C:\\apps\\control.msi",exe="C:\\apps\\installer.exe",pkg="C:\\replay";
   const pinA="a".repeat(64),pinB="b".repeat(64),localPin="c".repeat(64),manifest="d".repeat(64);

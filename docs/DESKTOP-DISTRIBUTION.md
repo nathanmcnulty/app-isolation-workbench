@@ -100,6 +100,17 @@ Independently retained identities for this exact VM handoff:
 The source revision bound by the package is
 `e08115b50fb0ee37fba1f923b377985dc3f1bc94`. Archive compression can differ between
 .NET runtimes; use the hash of the actual delivered ZIP, not a locally rebuilt ZIP.
+For first-run setup in the current Workbench, copy the independently obtained
+canonical final **receiptSha256** from the verified distribution sidecar or
+trusted build output into **Assessment setup → Use bundled agent from verified
+distribution**. Do not use the raw receipt-file SHA or a hash copied only from
+the adjacent receipt. The in-app fixed embedded verifier validates the exact
+held AIW-only package and the running desktop before enrolling the actual
+bundled AMD64 agent bytes. It does not run the writable sibling script. Use the
+final post-signing receipt pin for a signed distribution. Alternate/manual
+agent enrollment remains supported. The setup action is read-only, not package
+authenticity, application execution, or Start.
+
 The verifier accepts short-form package paths, trailing separators and alternate
 Windows casing of the package root. Inventory paths within the package still
 match the receipt exactly. The packaged historical verifier bytes remain bound
