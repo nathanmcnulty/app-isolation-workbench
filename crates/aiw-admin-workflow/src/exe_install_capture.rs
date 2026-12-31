@@ -309,9 +309,9 @@ pub fn prepare_installed_exe_operator(
         bail!("Choose a settled receipt-bound installer capture with matching evidence.");
     }
     let scope = prior.requested_scope;
-    if scope.allows_mixed_pe() {
+    if !scope.supports_installed_operator() {
         bail!(
-            "This mixed-architecture scope is capture-only. Export a measured candidate for a separate portable assessment."
+            "Choose a verified installer capture eligible for installed-context testing. Current-user mixed-PE captures can be exported for a separate portable assessment."
         );
     }
     let project =

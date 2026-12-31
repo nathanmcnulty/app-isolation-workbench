@@ -136,7 +136,7 @@ current-user context/cleanup when available, candidate executable
 hashes and bounded archive, or the retained unsuccessful observations. The new
 Program Files (x86) and current-user mixed-PE capture scopes independently
 measure both x86 and x64 executable candidates, regardless of installer
-architecture. Both scopes are capture-only and neither offers **Test installed app**. The older capture paths stay x64. The
+architecture. The initial runs remain capture-only; a verified machine Program Files (x86) capture can separately offer **Test installed app**, while current-user mixed-PE capture cannot. The older capture paths stay x64. The
 administrator chooses a measured candidate from the completed result and
 exports the verified closed subtree to a fresh protected directory. From there
 the normal **portable application** Assess, Compare and unsigned MSIX paths
@@ -836,8 +836,8 @@ coverage transfers.
 
 ### Test an application in its installed context
 
-From a verified **machine Program Files or current-user EXE capture** result (not the separate capture-only Program Files (x86) or LocalAppData Programs mixed-PE scopes), select the measured x64
-executable and choose **Test installed app**. Enter the intended task and any
+From a verified **machine Program Files, Program Files (x86), or legacy current-user EXE capture** result, select the measured executable (x86 or x64 for Program Files (x86); x64 for the older scopes). Current-user LocalAppData Programs mixed-PE capture remains export-only. Choose **Test installed app** for the measured
+executable. Enter the intended task and any
 known exact launch arguments; the default window wait and use time are editable.
 The next review binds the retained installer, its installer arguments, the prior
 capture receipt, selected executable hash/path, and the separate application
@@ -854,7 +854,7 @@ Install the application inside the new Sandbox (interact with the installer as
 needed), then close the installer normally. The worker rechecks the selected
 installed executable against the prior measured candidate and launches that
 exact executable in place as a fresh ordinary user, not from a portable export.
-For machine scope, that user is distinct from the installer administrator; for
+For machine Program Files (x86), the worker independently remeasures the installer and chosen installed executable architecture. An x86 installer requires actual I386-on-AMD64 (WOW64) root evidence, and an x86 installed application requires the same actual observation at both process admission and its window; x64 does not require a WOW64 claim. For machine scope, that user is distinct from the installer administrator; for
 current-user scope, both roots use the same measured ordinary user, interactive
 session and logon identity in the new Sandbox, with no elevation fallback.
 The ordinary Medium-integrity broker and installer share that account and

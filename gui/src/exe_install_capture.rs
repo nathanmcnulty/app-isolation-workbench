@@ -343,6 +343,7 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
         "Not verified"
     };
     if let Some(requested) = &report.requested_operator {
+        let mixed_machine = report.requested_scope.is_machine_x86();
         let current_user = report.requested_scope.is_current_user();
         let fact = |value: Option<bool>| match value {
             Some(true) => "verified",
@@ -353,7 +354,63 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
             "Requested installed executable: {}. Task (not independently measured): {}. Historical Sandbox cleanup: {cleanup}.",
             requested.selected.relative_path, requested.task
         )];
+        if mixed_machine {
+            let architecture = |value| match value {
+                aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86 => "x86",
+                aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X64 => "x64",
+                _ => "unrecorded",
+            };
+            lines.push(format!(
+                "Reviewed installer architecture: {}. Selected captured executable architecture: {}.",
+                report.requested_installer_architecture.map_or("unrecorded", architecture),
+                architecture(requested.selected.architecture)
+            ));
+        }
         if let Some(observed) = &report.observation {
+            if mixed_machine {
+                let installer_wow64 = observed
+                    .process
+                    .as_ref()
+                    .and_then(|p| p.wow64_architecture.as_ref())
+                    .is_some_and(|pair| pair.is_i386_on_amd64());
+                let app_wow64 = observed
+                    .operator
+                    .as_ref()
+                    .and_then(|app| app.process.as_ref())
+                    .and_then(|p| p.wow64_architecture.as_ref())
+                    .is_some_and(|pair| pair.is_i386_on_amd64());
+                let window_wow64 = observed
+                    .operator
+                    .as_ref()
+                    .and_then(|app| app.window_wow64_architecture.as_ref())
+                    .is_some_and(|pair| pair.is_i386_on_amd64());
+                let x86 = aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86;
+                if report.requested_installer_architecture == Some(x86) {
+                    lines.push(format!(
+                        "Actual installer root I386-on-AMD64 (WOW64): {}.",
+                        if installer_wow64 {
+                            "observed"
+                        } else {
+                            "unverified or not observed"
+                        }
+                    ));
+                }
+                if requested.selected.architecture == x86 {
+                    lines.push(format!(
+                        "Actual app root I386-on-AMD64 (WOW64): {}; application window WOW64: {}.",
+                        if app_wow64 {
+                            "observed"
+                        } else {
+                            "unverified or not observed"
+                        },
+                        if window_wow64 {
+                            "observed"
+                        } else {
+                            "unverified or not observed"
+                        }
+                    ));
+                }
+            }
             lines.push(format!(
                 "Installer root exit: {}. Installer owned job empty: {}.",
                 observed

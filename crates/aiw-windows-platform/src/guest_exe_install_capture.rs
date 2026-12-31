@@ -9,6 +9,7 @@ use crate::{
     guest_installed_operator::{
         InstalledOperatorContext, execute_installed_operator,
         execute_installed_operator_in_session, hold_reviewed_installed_entry,
+        hold_reviewed_installed_entry_for_architecture,
     },
     guest_installer_discovery::DiscoveryBaseline,
     guest_msi::GuestProcess,
@@ -387,18 +388,31 @@ pub fn execute_exe_install_capture(
                 .into());
             }
             if let Some(contract) = capture.operator.as_ref() {
-                if capture.scope.allows_mixed_pe() {
+                if capture.scope.allows_mixed_pe() && !capture.is_machine_mixed_installed_operator()
+                {
                     return Err(
                         "mixed-PE capture has no installed-context operator authority".into(),
                     );
                 }
                 let root = match user.as_ref() {
                     Some(user) => user.local_app_data().join("Programs"),
+                    None if capture.is_machine_mixed_installed_operator() => {
+                        Path::new(r"C:\Program Files (x86)").to_path_buf()
+                    }
                     None => Path::new(r"C:\Program Files").to_path_buf(),
                 }
                 .join(&capture.root_relative_path);
-                let (entry_parent, selected) =
-                    hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?;
+                let (entry_parent, selected) = if capture.is_machine_mixed_installed_operator() {
+                    hold_reviewed_installed_entry_for_architecture(
+                        &held,
+                        &candidates,
+                        &root,
+                        &contract.selected,
+                        contract.selected.architecture,
+                    )?
+                } else {
+                    hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?
+                };
                 let observation = report
                     .operator
                     .as_mut()
@@ -424,6 +438,7 @@ pub fn execute_exe_install_capture(
                             user,
                             broker: Some((broker, &child)),
                             installer_authentication_id: Some(installer_authentication_id),
+                            machine_mixed: false,
                             agent_session_id,
                             agent_user_sid: &agent.user_sid,
                         },
@@ -437,6 +452,7 @@ pub fn execute_exe_install_capture(
                         observation,
                         &entry_parent,
                         &selected,
+                        capture.is_machine_mixed_installed_operator(),
                         agent_session_id,
                         &agent.user_sid,
                     )?;
@@ -447,6 +463,12 @@ pub fn execute_exe_install_capture(
                 source.verify()?;
                 agent_hold.revalidate()?;
                 staging.revalidate()?;
+                if capture.is_machine_mixed_installed_operator() {
+                    anchor_hold
+                        .as_ref()
+                        .ok_or("missing held machine x86 anchor")?
+                        .revalidate()?;
+                }
                 return Ok(());
             }
             let (payload, held_archive) = finish_installed_capture(
@@ -626,6 +648,48 @@ mod tests {
         // The existing installed-use image helper still refuses a measured
         // x86 executable even if passed the wider capture roster directly.
         assert!(hold_reviewed_installed_entry(&held, &both, &root, &both[1]).is_err());
+        // Only the new V7 caller may choose the independently measured x86
+        // candidate. A self-consistent forged roster cannot substitute PE32+
+        // for the exact reviewed PE32 executable.
+        assert!(
+            hold_reviewed_installed_entry_for_architecture(
+                &held,
+                &both,
+                &root,
+                &both[1],
+                ApplicationArchitecture::X64,
+            )
+            .is_err()
+        );
+        let mut forged = both[0].clone();
+        forged.architecture = ApplicationArchitecture::X86;
+        assert!(
+            hold_reviewed_installed_entry_for_architecture(
+                &held,
+                std::slice::from_ref(&forged),
+                &root,
+                &forged,
+                ApplicationArchitecture::X86,
+            )
+            .is_err()
+        );
+        let (x86_parent, x86_image) = hold_reviewed_installed_entry_for_architecture(
+            &held,
+            &both,
+            &root,
+            &both[1],
+            ApplicationArchitecture::X86,
+        )
+        .unwrap();
+        assert_eq!(
+            x86_image.execution_architecture().unwrap(),
+            ApplicationArchitecture::X86
+        );
+        assert_eq!(x86_image.observation().sha256, both[1].sha256);
+        x86_parent.revalidate().unwrap();
+        x86_image.revalidate().unwrap();
+        drop(x86_image);
+        drop(x86_parent);
         // A selected path is accepted only as an exact measured x64 candidate.
         let mut changed = candidates[0].clone();
         changed.sha256 = "a".repeat(64);
