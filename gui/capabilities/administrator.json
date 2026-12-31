@@ -11,7 +11,7 @@
     "allow-review-replay-packages", "allow-prepare-portable-replay", "allow-prepare-msi-replay", "allow-prepare-new-msi",
     "allow-prepare-reviewed-msi-launch",
     "allow-prepare-exe-install-capture",
-    "allow-prepare-installed-exe-operator",
+    "allow-prepare-discovered-exe-capture", "allow-prepare-installed-exe-operator",
     "allow-load-exe-install-capture",
     "allow-export-exe-install-capture",
     "allow-prepare-reviewed-msi-capture",

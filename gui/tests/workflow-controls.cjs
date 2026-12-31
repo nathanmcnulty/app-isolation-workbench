@@ -1888,6 +1888,46 @@ test("MSI capture chooses a reviewed ancestor, verifies retained output, exports
   assert.ok(!calls.some(c=>c.name.includes("approval")||c.name.startsWith("start_")));
 });
 
+test("unknown machine EXE location discovery prepares without a root and reuses exact retained context in a separate capture review",async()=>{
+  const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),source="C:\\installer.exe",agent="C:\\agent.exe",parent="C:\\runs",root="Vendor\\Control",args=["literal"];
+  let snapshot={phase:"idle"},absence=true,scan=true,duplicate=false,evidenceStatus="receiptBound",arch="x86",rootToken=true;
+  const {element,calls,poll}=await retainedResultsFixture((name,request)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {"assessment-exe":source,"assessment-agent":agent,workspace:parent}[request.kind];
+    if(name==="prepare_exe_install_capture"||name==="prepare_discovered_exe_capture")return null;
+    if(name==="load_exe_install_capture"){
+      const location={rootRelativePath:root,absenceConfirmed:absence,candidateScanComplete:scan,candidates:[{relativePath:"control.exe",architecture:"x86",sha256:pin,sizeBytes:3}],diagnostic:scan?null:"Candidate scan limit"};
+      const roots=[{anchor:"programFiles",preScanComplete:false,postScanComplete:false,diagnostic:"Unrelated blocked directory",locations:[{rootRelativePath:"Unrelated",absenceConfirmed:true,candidateScanComplete:true,candidates:[{relativePath:"x.exe",architecture:"x64",sha256:pin,sizeBytes:3}]}]},{anchor:"programFilesX86",preScanComplete:true,postScanComplete:true,locations:[location,...(duplicate?[location]:[]),{rootRelativePath:"Unconfirmed",absenceConfirmed:false,candidateScanComplete:true,candidates:[{relativePath:"other.exe",architecture:"x86",sha256:pin,sizeBytes:3}]}]}];
+      return {runId:"discovery",requestedScope:"machineProgramFilesDiscovery",requestedInstallerArchitecture:arch,requestedRootRelativePath:"",recordedOutcome:"insufficientEvidence",recordedCleanupVerified:true,evidenceStatus,receiptSha256:receipt,evidenceRootHash:evidence,observation:{scope:"machineProgramFilesDiscovery",sourceStaged:true,exitCode:0,jobEmpty:true,process:{processSessionId:2,tokenSessionId:2,agentSessionId:2,wow64Architecture:{processMachine:332,nativeMachine:34404},token:{isElevated:rootToken,isAppContainer:false}},locationDiscovery:{locationsComplete:false,roots}}};
+    }
+    throw new Error("Unexpected "+name);
+  });
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};const click=id=>element(id).handlers.click();
+  await click("chooseSessionGuestAgent");await click("chooseSessionEvidenceParent");set("sessionGuestAgentSha256",pin);set("sessionOperator","Operator");await click("applyAssessmentSessionSetup");
+  set("assessmentIntakeMode","exeInstaller","change");await click("pickNewMsi");set("exeInstallerArguments",JSON.stringify(args));set("exeInstallerTimeout","300");
+  set("exeInstallerScope","machineProgramFiles","change");assert.equal(element("prepareNewMsi").disabled,true);
+  set("exeInstallerRoot","not-a-discovery-root");set("exeInstallerScope","machineProgramFilesDiscovery","change");
+  assert.equal(element("exeInstallerRootField").hidden,true);assert.equal(element("prepareNewMsi").disabled,false);
+  await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_exe_install_capture").args.inputs)),{source,arguments:args,rootRelativePath:"",timeoutSeconds:300,scope:"machineProgramFilesDiscovery",guestAgent:agent,guestAgentSha256:pin,evidenceParent:parent,operator:"Operator"});
+  snapshot={phase:"review",workflowId:"discovery",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-installer-location-discovery-review/v0alpha1",capture:{scope:"machineProgramFilesDiscovery",rootRelativePath:"",installerArchitecture:"x86",installerSha256:pin,arguments:args,timeoutSeconds:300},guestAgentSha256:pin,maxDepth:8,maxDirectories:4096,maxLocations:64,maxCandidates:128}),approvalJson:JSON.stringify({trustDeltas:["Bounded directory inventory"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Program Files and Program Files \(x86\).*maximum 8 levels/);assert.match(element("reviewExecution").textContent,/No selected root, file archive/);
+  snapshot={phase:"completed",workflowId:"discovery",result:{outcome:"verified",runId:"discovery",workspace:"C:\\discovery",exeInstallCapture:{project:"C:\\discovery.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  for(const bad of ["absence","scan","duplicate","evidence","token"]){
+    absence=bad!=="absence";scan=bad!=="scan";duplicate=bad==="duplicate";evidenceStatus=bad==="evidence"?"unverified":"receiptBound";rootToken=bad!=="token";
+    await click("viewExeCaptureResults");assert.equal(element("msiCaptureExportPanel").hidden,true);assert.equal(element("exeInstalledOperatorPanel").hidden,true);assert.equal(element("prepareDiscoveredExeCapture").disabled,true);
+    assert.equal(element("exeLocationChoice").children.length,1);
+  }
+  absence=true;scan=true;duplicate=false;evidenceStatus="receiptBound";rootToken=true;
+  await click("viewExeCaptureResults");assert.equal(element("exeLocationDiscoveryPanel").hidden,false);assert.equal(element("exeLocationChoice").children.length,2);assert.match(element("msiCaptureSummary").textContent,/partial/);assert.match(element("exeLocationDiscoveryRows").children.map(c=>c.textContent).join(" "),/Unrelated blocked directory.*control.exe \(x86\)/);
+  assert.equal(element("exeInstalledOperatorPanel").hidden,true);assert.equal(element("msiCaptureExportPanel").hidden,true);assert.equal(element("exeInstalledOperator").value,"Operator");
+  assert.equal(element("prepareDiscoveredExeCapture").disabled,true);set("exeLocationChoice","1","change");assert.equal(element("prepareDiscoveredExeCapture").disabled,false);
+  const pickCount=calls.filter(c=>c.name==="choose_input").length;await click("prepareDiscoveredExeCapture");assert.equal(calls.filter(c=>c.name==="choose_input").length,pickCount);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_discovered_exe_capture").args.inputs)),{workspace:"C:\\discovery",runId:"discovery",project:"C:\\discovery.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence,anchor:"programFilesX86",rootRelativePath:root,operator:"Operator"});
+  snapshot={phase:"review",workflowId:"new-capture",review:{challengeId:"new",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-install-capture-review/v0alpha1",capture:{scope:"machineProgramFilesX86",rootRelativePath:root,installerArchitecture:"x86",installerSha256:pin,installerSizeBytes:300,args,arguments:args,timeoutSeconds:300},guestAgentSha256:pin,sourceDiscovery:{runId:"discovery",receiptSha256:receipt,evidenceRootHash:evidence,anchor:"programFilesX86",rootRelativePath:root},maxBytes:268435456,maxEntries:2048}),approvalJson:JSON.stringify({trustDeltas:["Fresh capture"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Fresh capture derived from verified prior discovery discovery/);assert.match(element("reviewExecution").textContent,/new Review and Start/);
+  assert.ok(!calls.some(c=>/^(start_|submit_approval|export_exe_install_capture|prepare_installed_exe_operator)/.test(c.name)));
+});
 test("EXE installer uses the existing Assess card and exact argv, then reopens, selects and exports a measured candidate",async()=>{
   const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64);
   const source="C:\\setup.exe",agent="C:\\agent.exe",parent="C:\\evidence",output="C:\\export";

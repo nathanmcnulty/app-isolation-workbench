@@ -66,6 +66,56 @@ pub struct InstalledExeOperatorInputs {
     pub(crate) operator: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscoveredExeCaptureInputs {
+    workspace: PathBuf,
+    run_id: String,
+    project: PathBuf,
+    guest_agent_sha256: String,
+    receipt_sha256: String,
+    evidence_root_hash: String,
+    anchor: aiw_admin_workflow::exe_install_capture::InstalledLocationAnchor,
+    root_relative_path: String,
+    operator: String,
+}
+
+pub fn run_discovered_capture(
+    inputs: DiscoveredExeCaptureInputs,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    use aiw_admin_workflow::exe_install_capture::{
+        DiscoveredExeCapturePrepareInput, prepare_discovered_exe_capture,
+    };
+    let pin = inputs.guest_agent_sha256.to_ascii_lowercase();
+    gate.progress("Rechecking the retained installer location and preparing a fresh capture for review. Nothing has started.");
+    let prepared = {
+        let workspace = hold("retained discovery workspace", &inputs.workspace, Directory)?;
+        let project = hold("retained discovery project", &inputs.project, File)?;
+        let project = application_assessment::read_assessment_project(project.resolved_path())?;
+        let parent = workspace
+            .resolved_path()
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("The retained workspace has no evidence parent."))?;
+        let parent = hold("evidence parent for fresh capture", parent, Directory)?;
+        prepare_discovered_exe_capture(DiscoveredExeCapturePrepareInput {
+            workspace: workspace.resolved_path(),
+            run_id: &inputs.run_id,
+            project: &project,
+            guest_agent_sha256: &pin,
+            receipt_sha256: &inputs.receipt_sha256,
+            evidence_root_hash: &inputs.evidence_root_hash,
+            anchor: inputs.anchor,
+            root_relative_path: &inputs.root_relative_path,
+            evidence_parent: parent.resolved_path(),
+            operator: &inputs.operator,
+        })?
+    };
+    let scope = prepared.scope;
+    run_prepared(prepared, &pin, scope, false, gate)
+}
+
 pub fn run_installed_operator(
     inputs: InstalledExeOperatorInputs,
     gate: &dyn ApprovalGate,
@@ -134,9 +184,11 @@ pub fn run(
 ) -> Result<(Phase, ResultView)> {
     use LocalLocationKind::{Directory, File};
     let pin = inputs.guest_agent_sha256.to_ascii_lowercase();
-    gate.progress(
-        "Measuring EXE installer and preparing the offline capture plan. Nothing has started.",
-    );
+    gate.progress(if inputs.scope==ExeInstallCaptureScope::MachineProgramFilesDiscovery {
+        "Measuring the installer and preparing bounded offline location discovery. Nothing has started."
+    } else {
+        "Measuring EXE installer and preparing the offline capture plan. Nothing has started."
+    });
     let prepared = {
         let source = hold("EXE installer", &inputs.source, File)?;
         let agent = hold("enrolled guest agent", &inputs.guest_agent, File)?;
@@ -173,8 +225,11 @@ fn run_prepared(
     if aiw_orchestrator::project_revision_hash(&project)? != review.plan.project_revision_hash {
         bail!("The generated installer test project changed before approval.");
     }
+    let discovery = scope == ExeInstallCaptureScope::MachineProgramFilesDiscovery;
     let dispatch = dispatch_with_gate(gate, &review, || {
-        gate.progress(if installed_operator && scope.is_current_user() {
+        gate.progress(if discovery {
+            "Run the reviewed machine EXE in the disposable offline Sandbox. Use the installer as needed and close it normally. AIW inventories newly created bounded Program Files subtrees without separately launching an installed app."
+        } else if installed_operator && scope.is_current_user() {
             "Reinstall the reviewed current-user EXE as a fresh ordinary user in the offline Sandbox. Close the installer normally, then use the verified installed app in the same ordinary-user logon and close the app normally. Do not elevate."
         } else if installed_operator {
             "Reinstall the reviewed machine EXE in the fresh offline Sandbox. Close the installer normally; AIW then opens the verified installed executable as a fresh ordinary user. Perform the requested task and close the app normally."
@@ -212,7 +267,9 @@ fn run_prepared(
                     };
                     let observed = capture_summary(&report);
                     if verified && locator.is_some(){
-                        let summary = if installed_operator {
+                        let summary = if discovery {
+                            "Installer location discovery and cleanup recorded. Select a verified new directory for a separate capture Review; no archive was created."
+                        } else if installed_operator {
                             "Installer and ordinary installed-app window, natural exit and cleanup observed. The requested manual task is not independently measured."
                         } else {
                             "Installed files captured and cleanup verified. Choose a measured executable to export the portable candidate."
@@ -220,12 +277,14 @@ fn run_prepared(
                         (Phase::Completed,ResultOutcome::Verified,summary.into(),observed,locator)
                     }else {
                         let phase=if report.recorded_outcome==Some(aiw_orchestrator::RunOutcome::Cancelled){Phase::Cancelled}else{Phase::Failed};
-                        let summary = if installed_operator {
+                        let summary = if discovery {
+                            "Installer location discovery did not complete with fully verified evidence. Inspect the retained observations and limitations; no capture archive was created."
+                        } else if installed_operator {
                             "Installed-app test did not produce fully verified installer, application and cleanup observations. Review the retained facts and diagnostic."
                         } else {
                             "Installer capture did not complete with verified cleanup. No exportable capture accepted."
                         };
-                        (phase,ResultOutcome::Incomplete,summary.into(),observed,if installed_operator {locator} else {None})
+                        (phase,ResultOutcome::Incomplete,summary.into(),observed,if installed_operator || (discovery && report.evidence_status=="receiptBound") {locator} else {None})
                     }
                 }
                 Err(error)=>(Phase::Failed,ResultOutcome::Incomplete,"No completed reviewed installer workflow with verified cleanup was accepted. Inspect the retained run.".into(),
@@ -233,12 +292,16 @@ fn run_prepared(
             }
         }
     };
-    let heading = if installed_operator {
+    let heading = if discovery {
+        "EXE installer location discovery"
+    } else if installed_operator {
         "EXE installed application test"
     } else {
         "EXE installed-file capture"
     };
-    let limits = if installed_operator {
+    let limits = if discovery {
+        "The reviewed operation only observes newly created Program Files subtrees and candidate executable metadata; incomplete scans and other installer effects are not compatibility, isolation, or capture findings."
+    } else if installed_operator {
         "The review intends an in-place installed application test; manual task functionality, installer and app behavior beyond their owned jobs, dependencies outside the observed scope, and effective isolation were not established. No new portable export is produced."
     } else {
         "AIW does not separately launch installed applications; installer child behavior beyond owned-job completion and compatibility/isolation are unmeasured."
@@ -352,6 +415,51 @@ fn capture_summary(report: &aiw_runner::WsbExeInstallCaptureReport) -> String {
                 "No accepted installer or application observation. Evidence: {}.",
                 report.evidence_status
             ));
+        }
+        lines.extend(report.limitations.iter().cloned());
+        return lines.join("\n\n");
+    }
+    if report.requested_scope == ExeInstallCaptureScope::MachineProgramFilesDiscovery {
+        let mut lines = vec![format!(
+            "Requested: bounded machine installer location discovery. Historical cleanup: {cleanup}. Evidence: {}.",
+            report.evidence_status
+        )];
+        if let Some(observed) = &report.observation {
+            lines.push(format!(
+                "Installer exit: {:?}. Owned job empty: {:?}.",
+                observed.exit_code, observed.job_empty
+            ));
+            if let Some(discovery) = &observed.location_discovery {
+                lines.push(format!(
+                    "Location roster complete: {}.",
+                    discovery.locations_complete
+                ));
+                for root in &discovery.roots {
+                    lines.push(format!(
+                        "{:?}: before complete {}, after complete {}. {}",
+                        root.anchor,
+                        root.pre_scan_complete,
+                        root.post_scan_complete,
+                        root.diagnostic.as_deref().unwrap_or("")
+                    ));
+                    for location in &root.locations {
+                        let candidates = location
+                            .candidates
+                            .iter()
+                            .map(|entry| {
+                                format!("{} ({:?})", entry.relative_path, entry.architecture)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        lines.push(format!("{}: absence confirmed {}, candidate scan complete {}, measured candidates: {}. {}",location.root_relative_path,location.absence_confirmed,location.candidate_scan_complete,candidates,location.diagnostic.as_deref().unwrap_or("")));
+                    }
+                }
+            } else {
+                lines.push("No accepted location discovery. No archive.".into());
+            }
+            if let Some(error) = &observed.error {
+                lines.push(error.clone());
+            }
         }
         lines.extend(report.limitations.iter().cloned());
         return lines.join("\n\n");

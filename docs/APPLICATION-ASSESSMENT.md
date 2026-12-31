@@ -151,6 +151,34 @@ registry and services, drivers, external dependencies and actual application
 behavior are not inferred. Output evidence is receipt-correlated rather than
 the authenticated signed collector used by the generic noninteractive CLI.
 
+### Discover an unknown machine EXE installation location
+
+If you do not know where an offline machine EXE installer creates its files,
+select **Discover installed files (machine, both Program Files folders)** in the same Assess card. Do not
+enter or guess a directory. AIW measures the held x86 or x64 installer, reviews
+the exact arguments and timeout, then requires the usual separate approval and
+Start. In a fresh disposable Sandbox, AIW compares bounded directory metadata
+before and after the installation under Program Files and Program Files (x86).
+It scans up to eight relative levels, 4,096 directory listings and 32,768
+directory entries per root and snapshot, with a 30-second observation budget.
+It reports up to 64 newly created locations and 128 measured PE candidates,
+subject to the existing bounded file scan. Previously observed, moved,
+replaced or reparse-point directories are not treated as newly created.
+Inaccessible or incomplete branches remain explicit; no existing file content
+is read for the directory inventory.
+
+Discovery does not create a capture archive, export files or independently
+launch an installed app. Results show measured candidate architecture and which
+new subtree was independently confirmed absent before installation and fully
+scanned. An unrelated incomplete branch does not invalidate that independent
+proof. A location under Program Files requires an x64 installer and at least one
+x64 candidate for the existing x64 capture path; Program Files (x86) uses the
+existing mixed-PE capture path. Select an eligible location explicitly and
+prepare a **fresh capture Review**. This reuses the verified retained installer,
+arguments, timeout and enrolled guest agent, with a separate approval and Start
+in another disposable Sandbox. Discovery alone is not a compatibility,
+isolation, capture or dependency verdict.
+
 ## Review a machine MSI install
 
 On Windows, use the existing `application import --kind msi` command to create

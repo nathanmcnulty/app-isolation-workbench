@@ -790,6 +790,25 @@ mod desktop {
         Ok(())
     }
     #[tauri::command]
+    fn prepare_discovered_exe_capture(
+        app: tauri::AppHandle,
+        c: State<'_, Controller>,
+        inputs: aiw_desktop::exe_install_capture::DiscoveredExeCaptureInputs,
+    ) -> std::result::Result<(), String> {
+        let c = c.inner().clone();
+        let id = c.begin()?;
+        let gate = GuiGate {
+            controller: c.clone(),
+            id: id.clone(),
+            workflow_name: "EXE selected-location capture".into(),
+        };
+        spawn_work(app, c, id, move || {
+            aiw_desktop::exe_install_capture::run_discovered_capture(inputs, &gate)
+        });
+        Ok(())
+    }
+
+    #[tauri::command]
     fn prepare_installed_exe_operator(
         app: tauri::AppHandle,
         c: State<'_, Controller>,
@@ -2035,6 +2054,7 @@ mod desktop {
                 prepare_new_msi,
                 prepare_reviewed_msi_launch,
                 prepare_exe_install_capture,
+                prepare_discovered_exe_capture,
                 prepare_installed_exe_operator,
                 prepare_installed_current_user_msi_operator,
                 load_installed_current_user_msi_operator,

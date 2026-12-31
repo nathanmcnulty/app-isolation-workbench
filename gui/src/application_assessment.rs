@@ -2467,6 +2467,182 @@ mod tests {
         operator_session_seconds: u32,
     }
 
+    /// One real discovery, then an exact retained-location capture Review with
+    /// approval declined. No second provider, archive, export or app execution.
+    #[test]
+    #[ignore = "requires enrolled guest agent and exact first-party install control in a disposable Sandbox"]
+    fn native_exe_installer_location_discovery_to_fresh_capture_review() {
+        let fixture: NativeExeInstallCaptureFixture = serde_json::from_slice(
+            &fs::read(PathBuf::from(
+                std::env::var_os("AIW_DESKTOP_EXE_LOCATION_DISCOVERY_FIXTURE")
+                    .expect("fixture JSON path"),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            fixture.retained_capture.is_none()
+                && fixture.installed_operator.is_none()
+                && !fixture.build_msix
+        );
+        assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
+        let installer = aiw_runner::hold_exe_install_capture_source(&fixture.installer).unwrap();
+        assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        assert_eq!(
+            installer.execution_architecture().unwrap(),
+            aiw_admin_workflow::guided_assessment::ApplicationArchitecture::X86
+        );
+        drop(installer);
+        let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
+            "source":fixture.installer,"arguments":fixture.arguments,"rootRelativePath":"","timeoutSeconds":fixture.timeout_seconds,"scope":"machineProgramFilesDiscovery",
+            "guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,"evidenceParent":fixture.evidence_parent,"operator":fixture.operator
+        })).unwrap();
+        let gate = TestGate {
+            approve: true,
+            start: true,
+            offered_start: Cell::new(false),
+        };
+        let (phase, discovered) = crate::exe_install_capture::run(inputs, &gate).unwrap();
+        assert!(gate.offered_start.get());
+        assert_eq!(phase, Phase::Completed, "{}", discovered.report_markdown);
+        let locator = discovered
+            .exe_install_capture
+            .as_ref()
+            .expect("receipt-bound discovery locator");
+        let workspace = Path::new(&discovered.workspace);
+        let report = crate::exe_install_capture::load(
+            workspace,
+            &discovered.run_id,
+            &locator.project,
+            &locator.guest_agent_sha256,
+        )
+        .unwrap();
+        assert_eq!(report["requestedScope"], "machineProgramFilesDiscovery");
+        assert_eq!(report["requestedRootRelativePath"], "");
+        assert_eq!(report["installerSha256"], fixture.installer_sha256);
+        assert_eq!(report["requestedArguments"], json!(fixture.arguments));
+        assert_eq!(report["requestedTimeoutSeconds"], fixture.timeout_seconds);
+        assert_eq!(report["recordedCleanupVerified"], true);
+        assert_eq!(report["evidenceStatus"], "receiptBound");
+        assert_eq!(report["receiptSha256"], locator.receipt_sha256);
+        assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
+        let observed = &report["observation"];
+        assert!(observed["capturedPayload"].is_null());
+        assert!(observed["operator"].is_null());
+        assert_eq!(observed["exitCode"], 0);
+        assert_eq!(observed["jobEmpty"], true);
+        assert_eq!(
+            observed["process"]["wow64Architecture"]["processMachine"],
+            332
+        );
+        assert_eq!(
+            observed["process"]["wow64Architecture"]["nativeMachine"],
+            34404
+        );
+        let roots = observed["locationDiscovery"]["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 2);
+        let root = roots
+            .iter()
+            .find(|r| r["anchor"] == "programFilesX86")
+            .unwrap();
+        let location = root["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["rootRelativePath"] == fixture.root_relative_path)
+            .expect("fixture's actual discovered location");
+        assert_eq!(location["absenceConfirmed"], true);
+        assert_eq!(location["candidateScanComplete"], true);
+        let candidate = location["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["relativePath"] == fixture.entry_point)
+            .unwrap();
+        assert_eq!(candidate["sha256"], fixture.entry_point_sha256);
+        assert_eq!(candidate["architecture"], "x86");
+        let followup=serde_json::from_value::<crate::exe_install_capture::DiscoveredExeCaptureInputs>(json!({
+            "workspace":workspace,"runId":discovered.run_id,"project":locator.project,"guestAgentSha256":locator.guest_agent_sha256,"receiptSha256":locator.receipt_sha256,"evidenceRootHash":locator.evidence_root_hash,
+            "anchor":"programFilesX86","rootRelativePath":fixture.root_relative_path,"operator":fixture.operator
+        })).unwrap();
+        struct ReviewOnly<'a> {
+            fixture: &'a NativeExeInstallCaptureFixture,
+            locator: &'a crate::RetainedInstallerLocator,
+            run_id: &'a str,
+            seen: Cell<bool>,
+        }
+        impl ApprovalGate for ReviewOnly<'_> {
+            fn review(&self, review: &ApprovalReview) -> Result<Option<String>> {
+                assert!(!self.seen.replace(true));
+                assert_ne!(review.run_id, self.run_id);
+                assert_not_started(&RunLayout::new(&review.workspace, &review.run_id)?);
+                assert_eq!(
+                    review.recipe["schemaVersion"],
+                    "aiw.dev/exe-install-capture-review/v0alpha1"
+                );
+                assert_eq!(review.recipe["capture"]["scope"], "machineProgramFilesX86");
+                assert_eq!(
+                    review.recipe["capture"]["rootRelativePath"],
+                    self.fixture.root_relative_path
+                );
+                assert_eq!(
+                    review.recipe["capture"]["installerSha256"],
+                    self.fixture.installer_sha256
+                );
+                assert_eq!(
+                    review.recipe["capture"]["arguments"],
+                    json!(self.fixture.arguments)
+                );
+                assert_eq!(
+                    review.recipe["capture"]["timeoutSeconds"],
+                    self.fixture.timeout_seconds
+                );
+                assert_eq!(
+                    review.recipe["guestAgentSha256"],
+                    self.locator.guest_agent_sha256
+                );
+                assert_eq!(review.recipe["sourceDiscovery"]["runId"], self.run_id);
+                assert_eq!(
+                    review.recipe["sourceDiscovery"]["receiptSha256"],
+                    self.locator.receipt_sha256
+                );
+                assert_eq!(
+                    review.recipe["sourceDiscovery"]["evidenceRootHash"],
+                    self.locator.evidence_root_hash
+                );
+                Ok(None)
+            }
+            fn wait_for_start(&self, _: &ApprovalReview) -> Result<bool> {
+                bail!("Discovery follow-up must not offer Start in this control")
+            }
+        }
+        let review = ReviewOnly {
+            fixture: &fixture,
+            locator,
+            run_id: &discovered.run_id,
+            seen: Cell::new(false),
+        };
+        let (phase, result) =
+            crate::exe_install_capture::run_discovered_capture(followup, &review).unwrap();
+        assert!(review.seen.get());
+        assert_eq!(phase, Phase::Cancelled);
+        assert_eq!(result.outcome, ResultOutcome::NotRun);
+        assert!(result.exe_install_capture.is_none());
+        assert_eq!(
+            crate::exe_install_capture::load(
+                workspace,
+                &discovered.run_id,
+                &locator.project,
+                &locator.guest_agent_sha256
+            )
+            .unwrap(),
+            report
+        );
+        println!(
+            "Discovery report: {}",
+            serde_json::to_string_pretty(&report).unwrap()
+        );
+    }
     /// Real disposable worker control: one explicit installer capture, then
     /// receipt-bound export and ordinary portable replay authoring without
     /// carrying approval or running the captured application.
