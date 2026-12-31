@@ -24,7 +24,7 @@
       <h2 id="resultsHeading" tabindex="-1">Results Explorer</h2>
       <section aria-labelledby="retained-title">
         <h3 id="retained-title">Open application results</h3>
-        <p>Choose a retained assessment workspace and enter its run ID. Opening evidence is read-only; it never starts a run.</p>
+        <p>Choose a retained assessment workspace and enter its run ID. Workbench selects the recorded portable or installer operation and reopens its evidence without starting a run.</p>
         <div class="retained-grid">
           <label class="field"><span>Report kind</span><select id="retainedKind"><option value="genericAssessment">Generic application assessment</option><optgroup label="Historical report readers"><option value="assessment">Legacy MSI assessment</option><option value="interactive">Interactive</option><option value="bambu">Bambu Studio export</option><option value="msix">Signed MSIX VM107</option><option value="paired">Fixed paired controls</option><option value="sevenzip">7-Zip archive assessment</option></optgroup></select></label>
           <label class="field"><span>Workspace</span><div class="input-action"><input id="retainedWorkspace" type="text" placeholder="Retained workspace path"><button id="chooseWorkspace" class="secondary" type="button">Choose folder</button></div></label>
@@ -94,7 +94,10 @@
         <details class="advanced"><summary>Retained report</summary><pre id="reportMarkdown"></pre></details>
       </section>
       <section aria-labelledby="reviewed-msi-title">
-        <h3 id="reviewed-msi-title">Open a retained installer report</h3>
+        <h3 id="reviewed-msi-title">Installer results</h3>
+        <details class="advanced">
+          <summary>Advanced installer report inputs</summary>
+          <p>For externally authored or older workspaces, choose the original project and independently enrolled guest-agent pin. Select the corresponding existing reader explicitly.</p>
         <div class="field-grid">
           <div class="field"><label for="reviewedMsiWorkspace">Retained workspace</label><div class="input-action"><input id="reviewedMsiWorkspace" type="text" readonly><button id="chooseReviewedMsiWorkspace" class="secondary" type="button" disabled>Choose folder</button></div></div>
           <label class="field">Run ID<input id="reviewedMsiRunId" type="text" spellcheck="false" autocomplete="off"></label>
@@ -106,7 +109,8 @@
         <button id="openMsiCapture" class="secondary" type="button" disabled>Open MSI capture</button>
         <button id="openMsiInstalledOperator" class="secondary" type="button" disabled>Open installed MSI app test</button>
         <button id="openExeCapture" class="secondary" type="button" disabled>Open EXE installer results</button>
-        <p id="reviewedMsiStatus" role="status"></p>
+        </details>
+        <p id="reviewedMsiStatus" tabindex="-1" role="status"></p>
         <div id="msiDiscoveryResult" class="hidden">
           <div class="result-grid">
             <div class="result-fact"><span>Product code</span><strong id="msiDiscoveryProduct" class="mono"></strong></div>

@@ -23,6 +23,21 @@ From the verified machine install Results, select **Test installed application**
 
 In **Use it myself**, optionally choose **Verify a file I produce**. Select an optional local input, a local reference file whose exact bytes are the expected output, and a distinct output filename. AIW hashes the reference locally; it is not separately sent to the worker. Each selected file is bounded below 16 MiB by the existing guest publication limit. Review shows the exact approved hashes, guest-local filenames and target folder. After separate Start, open the optional input manually from the displayed scratch folder, perform the task, save the expected output under the distinct reviewed name, and close the app. AIW verifies that output was absent before launch and reopens only its held ordinary file after natural exit and owned-job cleanup. A matching digest and size are independently checked again against the host evidence artifact. Missing, changed, oversized or mismatching output cannot satisfy the declared contract; a failure is not a general isolation verdict. Matching output bytes are retained only in the run evidence, not automatically exported. The reference stays local. Other operator actions, general compatibility and effective isolation are unmeasured.
 
+### Reopen a retained installer result
+
+In **Results → Open application results**, choose the retained workspace and run
+ID, then **Load report**. The generic application reader resolves the recorded
+MSI or EXE action and its typed preparation profile, holds the sibling generated
+project, and reuses the original plan-bound guest-agent pin in the existing
+independent report verifier. Install discovery, reviewed MSI launch, MSI capture,
+current-user MSI installed-context use and EXE installer reports share this
+entry point. Opening does not start, recover, reinstall or export anything.
+A missing or mismatched installer plan, project, profile or pin is a refusal,
+not permission to try another report kind. For externally authored or older
+workspaces, expand **Advanced installer report inputs**, supply the original
+project and independent guest-agent pin, and choose the appropriate reader.
+Keep the original workspace and generated project together.
+
 ### Capture installed files for packaging
 
 From verified **machine** MSI install Results, select a measured executable and choose **Capture installed files for packaging**. Select one of the executable's containing folders below Program Files. The folder, original MSI and selected executable are part of the reviewed plan. AIW prepares a fresh machine install using the original staged inputs; review and approval are separate from Start. No application is launched. Older results using a guest agent that predates capture should be replaced by a fresh install assessment using the current Workbench's measured guest agent.
