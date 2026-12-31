@@ -231,6 +231,9 @@ mod desktop {
         tauri::async_runtime::spawn_blocking(move || {
             let builder = app.dialog().file();
             let path = match kind.as_str() {
+                "installer" => builder
+                    .add_filter("MSI installer", &["msi"])
+                    .blocking_pick_file(),
                 "assessment-project" => builder
                     .add_filter("Assessment project", &["yaml", "yml", "json", "jsn"])
                     .blocking_pick_file(),
