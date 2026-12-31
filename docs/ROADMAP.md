@@ -6,10 +6,10 @@ records the original application-neutral recovery plan and is closed. The
 delivery gates below track the outstanding scope. [Repository scope](REPOSITORY-SCOPE.md)
 sets publication and licensing boundaries.
 
-The shipped slices cover portable CLI assessment and replay, reviewed standalone
-EXE assessment, offline MSI install discovery and reviewed launch, and desktop
-replay review with a pinned PowerShell handoff. The status below records the
-sampled evidence and the remaining gates.
+The current desktop supports generic MSI, EXE and portable application assessment,
+retained results, optional capture, replay, MSIX packaging and signed-package
+testing. The status below distinguishes implemented workflows, sampled evidence
+and the remaining capability gaps.
 
 ## Product decision
 
@@ -79,63 +79,121 @@ This is the target journey, not a claim that today's desktop implements it.
 
 ## Current implementation and evidence
 
-The [shipped architecture](ARCHITECTURE.md#shipped-workflows) traces the
-implemented entry points and their trust boundaries.
+The [application assessment guide](APPLICATION-ASSESSMENT.md) explains the
+current administrator workflows; the [architecture](ARCHITECTURE.md#shipped-workflows)
+describes their execution and trust boundaries. These are implemented paths with
+sampled controls, not a supported-app list or universal compatibility result.
 
-- The public Windows intake commands import and re-verify protected MSI, EXE
-  and portable-directory sources. The native three-fixture trial verified
-  receipt custody with bounded process and provider observations.
-  [Intake acceptance](IMMUTABLE-SOURCE-INTAKE.md#native-result).
-- Four authenticated portable CLI runs used the same pinned engine with two
-  external workflows in fresh workers, once under Ordinary and once under
-  Classic AppContainer for each workflow. Retained comparisons found matching
-  declared results and preserve unmeasured coverage. The earlier failed
-  database input condition remains in the record.
-  [Portable evidence](APPLICATION-ASSESSMENT.md#sampled-native-evidence).
-- A project-owned standalone EXE completed the declared workflow in fresh
-  Ordinary and Classic AppContainer Sandboxes. The retained reports cover
-  staging, root policy, exit, captures and cleanup for these controls.
-  [Standalone EXE contract and evidence](APPLICATION-ASSESSMENT.md#review-a-standalone-exe).
-- Authenticated completed launch evidence can include the cumulative association
-  count from the owned job's empty-job cleanup query. Root-only, acknowledged
-  child and timeout controls sampled this field. Descendant identity and policy
-  remain unmeasured. [Owned job accounting](ASSESSMENT-EVIDENCE-CHANNEL.md#owned-job-accounting).
-- Generic MSI planning, install discovery and reviewed launch use the exact MSI
-  and retained executable selection. The bounded operator window is implemented.
-  Sampled installation, replay and window-close observations establish specific
-  MSI behavior. Broader normal-use workflows and effective policy measurements
-  remain open.
-  [MSI workflow and evidence](APPLICATION-ASSESSMENT.md#review-a-machine-msi-install).
-- Desktop Workflow verifies portable and MSI replay packages and produces a
-  pinned manual PowerShell handoff. Preparation, approval and Start remain
-  separate. The VLC trial samples native desktop MSI replay review and handoff.
-  [Desktop MSI replay trial](APPLICATION-ASSESSMENT.md#vm107-desktop-replay-trial).
-- Retained Notepad++/Bambu workflow and MSIX records, project-owned paired controls,
-  and the fixed 7-Zip comparison are useful scoped regression evidence. The
-  [7-Zip record](SEVENZIP-NATIVE-ACCEPTANCE.md) includes a successful exact run
-  and an earlier incomplete attempt; neither certifies an arbitrary app.
-- The [Results Explorer](RESULTS-EXPLORER.md) verifies retained inputs and exports
-  bounded summaries. It is not a generic live assessment or a second verdict engine.
-- MXC remains planning-only at the checked-in pin. Classic AppContainer has
-  scoped controls, a fixed app comparison and the sampled generic portable
-  comparisons. General descendant, policy and repeatability coverage remain
-  open. MSIX delivery does not establish an isolation boundary.
-- Third-party application publication is retired/paused as described in
-  [scope](REPOSITORY-SCOPE.md). Existing desktop assets/builders still need an
-  application-neutral replacement. Prior releases and native evidence are unchanged.
+- **Intake and assessment.** Protected local MSI, standalone EXE and portable
+  directory intake, held source/entry identity, exact reviewed plans and separate
+  Start remain shared foundations. The earlier x64 CLI assessment and replay
+  [native controls](APPLICATION-ASSESSMENT.md#sampled-native-evidence) remain
+  valid within their original scope. The desktop runs bounded, interactive ordinary
+  and Classic AppContainer portable assessments; actual x86 and x64 executables
+  are supported on x64 Windows. A retained run can be repeated and compared when
+  the measured source, task and environment are comparable. Saved-file tasks,
+  scoped user filesystem/registry changes and sampled owned-job member facts
+  supplement root token/window/exit/cleanup evidence. They are not exhaustive
+  process tracing, dependency inference or proof of effective containment.
+  [#273](https://github.com/nathanmcnulty/app-isolation-workbench/pull/273),
+  [#280](https://github.com/nathanmcnulty/app-isolation-workbench/pull/280),
+  [#283](https://github.com/nathanmcnulty/app-isolation-workbench/pull/283),
+  [#285](https://github.com/nathanmcnulty/app-isolation-workbench/pull/285).
+- **Installer capture and installed-context use.** MSI and reviewed offline EXE
+  installers have explicit machine and current-user paths. An approved fresh
+  application subtree can be captured and its independently measured executable
+  exported into the same portable workflow. The explicit Intel MSI and mixed-PE
+  EXE capture profiles cover Program Files (x86) and the fresh ordinary user's
+  LocalAppData\Programs. MSI declared architecture is separate from the actual
+  native Installer client and captured executable architecture. Separate fresh
+  installed-context tests are implemented from eligible x64 machine MSI discovery
+  results, machine EXE captures (including mixed-PE machine EXE), and x64
+  current-user MSI and EXE captures with measured same-logon evidence. Mixed
+  current-user EXE and both explicit Intel MSI capture scopes are capture/export
+  paths, not installed-context tests.
+  These are scoped observations; registry dependencies, services, drivers,
+  installer service actions and effects outside measured boundaries are not
+  reconstructed from captured files.
+  [#284](https://github.com/nathanmcnulty/app-isolation-workbench/pull/284),
+  [#286](https://github.com/nathanmcnulty/app-isolation-workbench/pull/286),
+  [#292](https://github.com/nathanmcnulty/app-isolation-workbench/pull/292),
+  [#293](https://github.com/nathanmcnulty/app-isolation-workbench/pull/293),
+  [#294](https://github.com/nathanmcnulty/app-isolation-workbench/pull/294),
+  [#295](https://github.com/nathanmcnulty/app-isolation-workbench/pull/295),
+  [#298](https://github.com/nathanmcnulty/app-isolation-workbench/pull/298),
+  [#304](https://github.com/nathanmcnulty/app-isolation-workbench/pull/304).
+- **Unknown installation locations.** A separate machine EXE discovery profile
+  inventories bounded new subtrees under both Program Files roots and measures
+  executable candidates. An eligible observed location can seed a fresh capture
+  Review with the original installer and arguments. Discovery does not capture
+  files, authorize a second run, prove application use or assess every filesystem
+  location; partial coverage stays visible.
+  [#303](https://github.com/nathanmcnulty/app-isolation-workbench/pull/303).
+- **Package or test without unnecessary setup.** A portable source (including
+  exported installer files) can be assessed interactively or used to prepare a
+  data-only x86/x64 MSIX source without running it. Native Package Review and
+  unsigned Build are distinct from external signing, signed-copy verification and
+  Test Package. Explicit session setup and retained handoffs carry known inputs
+  forward; switching purpose preserves deliberate assessment inputs without
+  silently inheriting approval. An eligible retained portable saved-file task
+  and exact verified source lineage can be reused for a new signed-package
+  Review, without re-entering its file contract. The handoff has host/contract
+  and UI regression coverage; it does not assert that the new signed task has
+  already executed or that Sandbox and MSIX observations are equivalent.
+  [#296](https://github.com/nathanmcnulty/app-isolation-workbench/pull/296),
+  [#297](https://github.com/nathanmcnulty/app-isolation-workbench/pull/297),
+  [#302](https://github.com/nathanmcnulty/app-isolation-workbench/pull/302),
+  [#308](https://github.com/nathanmcnulty/app-isolation-workbench/pull/308),
+  [#309](https://github.com/nathanmcnulty/app-isolation-workbench/pull/309).
+- **Signed MSIX testing.** AIW verifies a separately signed copy against the
+  reviewed package content and signature, then prepares a separate worker test.
+  Native controls exercised restricted AppContainer registration, actual
+  activation/root token, operator use, cleanup and measured x86 WOW64 lifecycle;
+  full-trust packaging remains delivery rather than isolation. The optional
+  restricted Internet client policy is explicit and default off. One actual
+  signed Internet-client fixture observed the required enabled capability SID
+  but two additional unexpected, unattributed capabilities; its runtime profile
+  failed closed and registration cleanup was verified. It did not reach the
+  operator task or measure network reachability. The mismatch remains visible
+  instead of accepting a generalized capability allowlist.
+  [#268](https://github.com/nathanmcnulty/app-isolation-workbench/pull/268),
+  [#277](https://github.com/nathanmcnulty/app-isolation-workbench/pull/277),
+  [#291](https://github.com/nathanmcnulty/app-isolation-workbench/pull/291),
+  [#305](https://github.com/nathanmcnulty/app-isolation-workbench/pull/305).
+- **Retained evidence and distribution.** Reopen verified Results without
+  execution; export only selected, receipt-bound data. Historical product
+  controls and [Results Explorer](RESULTS-EXPLORER.md) remain scoped evidence,
+  not generic authorization. The application-neutral desktop distribution
+  replaced the earlier product-specific release builders and was measured as
+  an unsigned AIW-only development package
+  ([#258](https://github.com/nathanmcnulty/app-isolation-workbench/pull/258),
+  [#266](https://github.com/nathanmcnulty/app-isolation-workbench/pull/266)).
+  Third-party app publication remains retired/paused. Private development
+  previews and CI artifacts are not formal public releases.
 
 ## Current delivery sequence
 
-Milestones are ordered by dependency and useful outcome, not dates or app count.
-Small completed slices may ship with explicit limits. The generic release gate
-requires R1-R5; R6 is optional later work. R0's source/distribution safeguards also
-apply throughout. A candidate that truthfully fails is a valid assessment result.
+Milestones are ordered by dependency and useful outcome, not dates or app
+count. R0 source/distribution safeguards apply throughout. A candidate that
+truthfully fails is a valid assessment result; a private development preview
+can be useful now without claiming R1-R5 are complete.
 
-The shipped portable, MSI and desktop slices contribute to R1–R4 within their
-recorded limits. R5 still requires the broad fixture matrix, independent holdout
-and removal of superseded fixed execution. The
-[migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition)
-links the current replacement paths and retirement conditions.
+The shipped generic workflows substantially advance R1-R4 and already provide
+some optional R6 packaging, replay and lifecycle capabilities. Continue improving
+the existing administrator path and its common contracts. Prioritize useful
+diagnosis of unsupported or differently behaving applications: installer effects
+and dependencies outside captured subtrees, package-local settings observations,
+broader supported installer operations, and claim-specific process/resource
+evidence where needed. MXC remains planning-only at the checked-in pin; add other
+providers only when a real administrator workflow justifies them.
+
+R5 remains the longer-term generality and fixed-execution retirement goal:
+exercise diverse independently selected apps, including a holdout, and remove
+superseded product execution when equivalent generic paths and regressions exist.
+The [migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition)
+tracks disposition rather than a new recipe backlog. The formal generic release
+criteria remain R1-R5; R6 is optional. They do not require every provider or
+universal app compatibility before delivering useful scoped improvements.
 
 ### R0 - Establish the recovery boundary
 
