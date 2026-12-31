@@ -162,6 +162,8 @@ mod tests {
             source: PathBuf,
             source_sha256: String,
             output_parent: PathBuf,
+            #[serde(default)]
+            internet_client: bool,
         }
         let path = PathBuf::from(
             std::env::var_os("AIW_DIRECT_PACKAGE_CONTROL_FIXTURE").expect("fixture path"),
@@ -202,7 +204,11 @@ mod tests {
         let request = CandidateRequest {
             package,
             manifest_sha256,
-            package_mode: PackageMode::AppContainer,
+            package_mode: if fixture.internet_client {
+                PackageMode::AppContainerInternetClient
+            } else {
+                PackageMode::AppContainer
+            },
             executable: entry.into(),
             name: "AIW.DirectPackaging.Control".into(),
             publisher: "CN=AIW Direct Packaging Lab".into(),
@@ -213,6 +219,15 @@ mod tests {
         assert_eq!(reviewed["status"], "review");
         assert_eq!(reviewed["plan"]["architecture"], "x64");
         assert_eq!(reviewed["plan"]["fullTrust"], false);
+        if fixture.internet_client {
+            assert_eq!(reviewed["plan"]["internetClient"], true);
+            assert_eq!(
+                reviewed["plan"]["schema"],
+                "aiw.dev/portable-msix-candidate/v2"
+            );
+        } else {
+            assert!(reviewed["plan"].get("internetClient").is_none());
+        }
         assert_eq!(reviewed["plan"]["payload"].as_array().unwrap().len(), 1);
         assert_eq!(
             reviewed["plan"]["payload"][0]["sha256"].as_str().unwrap(),
@@ -224,6 +239,11 @@ mod tests {
         assert_eq!(built["status"], "pre-sign candidate");
         assert_eq!(built["planSha256"], approval);
         assert_eq!(built["signed"], false);
+        if fixture.internet_client {
+            assert_eq!(built["internetClient"], true);
+        } else {
+            assert!(built.get("internetClient").is_none());
+        }
         assert_eq!(built["installationTested"], false);
         assert_eq!(built["isolationTested"], false);
         let archive = aiw_windows_platform::HeldApplicationFile::open_bounded(
