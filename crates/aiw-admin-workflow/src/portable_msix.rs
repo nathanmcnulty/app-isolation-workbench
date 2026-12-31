@@ -140,4 +140,106 @@ mod tests {
         hostile["script"] = json!("arbitrary program");
         assert!(serde_json::from_value::<CandidateRequest>(hostile).is_err());
     }
+
+    #[test]
+    #[ignore = "requires a pinned local first-party x64 GUI control and supported native MakeAppx; never executes the application"]
+    fn native_direct_packaging_source_to_unsigned_msix() {
+        use crate::guided_assessment::{
+            ApplicationArchitecture, AssessmentMode, PortableKind, export_direct_packaging_source,
+            inspect_executables,
+        };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fixture {
+            source: PathBuf,
+            source_sha256: String,
+            output_parent: PathBuf,
+        }
+        let path = PathBuf::from(
+            std::env::var_os("AIW_DIRECT_PACKAGE_CONTROL_FIXTURE").expect("fixture path"),
+        );
+        let fixture: Fixture = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let held = aiw_windows_platform::HeldApplicationFile::open(&fixture.source).unwrap();
+        assert_eq!(held.observation().sha256, fixture.source_sha256);
+        assert_eq!(
+            held.execution_architecture().unwrap(),
+            ApplicationArchitecture::X64
+        );
+        let choices = inspect_executables(&fixture.source, PortableKind::Exe).unwrap();
+        let entry = "payload.exe";
+        assert_eq!(choices.architectures[entry], ApplicationArchitecture::X64);
+        let (package, manifest_sha256) = export_direct_packaging_source(
+            &fixture.source,
+            PortableKind::Exe,
+            &choices.manifest_sha256,
+            entry,
+            AssessmentMode::ClassicAppContainer,
+            &fixture.output_parent,
+            "packaging-source",
+        )
+        .unwrap();
+        let verified = crate::application_package::verify_package_with_manifest_sha256(
+            &package,
+            Some(&manifest_sha256),
+        )
+        .unwrap();
+        assert!(verified.package.is_packaging_only());
+        assert!(verified.package.compiled.validate().is_err());
+        assert!(verified.package.project.metadata.labels.is_empty());
+        assert_eq!(
+            verified.package.compiled.schema_version,
+            aiw_provider_wsb::assessment::COMPILED_X64_PACKAGING_SOURCE_SCHEMA
+        );
+        drop(verified);
+        let request = CandidateRequest {
+            package,
+            manifest_sha256,
+            package_mode: PackageMode::AppContainer,
+            executable: entry.into(),
+            name: "AIW.DirectPackaging.Control".into(),
+            publisher: "CN=AIW Direct Packaging Lab".into(),
+            version: "1.0.0.0".into(),
+            output: fixture.output_parent.join("candidate.msix"),
+        };
+        let reviewed = review(request.clone()).unwrap();
+        assert_eq!(reviewed["status"], "review");
+        assert_eq!(reviewed["plan"]["architecture"], "x64");
+        assert_eq!(reviewed["plan"]["fullTrust"], false);
+        assert_eq!(reviewed["plan"]["payload"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            reviewed["plan"]["payload"][0]["sha256"].as_str().unwrap(),
+            fixture.source_sha256
+        );
+        assert!(!request.output.exists());
+        let approval = reviewed["planSha256"].as_str().unwrap().to_owned();
+        let built = build(request, approval.clone()).unwrap();
+        assert_eq!(built["status"], "pre-sign candidate");
+        assert_eq!(built["planSha256"], approval);
+        assert_eq!(built["signed"], false);
+        assert_eq!(built["installationTested"], false);
+        assert_eq!(built["isolationTested"], false);
+        let archive = aiw_windows_platform::HeldApplicationFile::open_bounded(
+            &PathBuf::from(built["path"].as_str().unwrap()),
+            512 * 1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!(
+            archive.observation().sha256,
+            built["sha256"].as_str().unwrap()
+        );
+        archive.revalidate().unwrap();
+        held.revalidate().unwrap();
+        let proof = json!({
+            "sourceSha256": fixture.source_sha256,
+            "sourceManifestSha256": choices.manifest_sha256,
+            "review": reviewed,
+            "build": built,
+        });
+        std::fs::write(
+            fixture.output_parent.join("qualification.json"),
+            serde_json::to_vec_pretty(&proof).unwrap(),
+        )
+        .unwrap();
+        println!("{}", serde_json::to_string_pretty(&proof).unwrap());
+    }
 }

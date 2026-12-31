@@ -574,6 +574,37 @@ pub fn run_repeat_portable_operator(
     run_prepared_portable_operator(prepared, gate)
 }
 
+/// Package-first authoring is data-only. The exact selected source and existing
+/// output parent are held and the shared exporter remeasures the content and PE.
+pub fn export_direct_packaging_source(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
+    output_parent: &Path,
+    package_id: &str,
+) -> Result<(PathBuf, String)> {
+    let source = hold_guided_source(source, kind)?;
+    let output_parent = hold_location(
+        "packaging source destination",
+        output_parent,
+        LocalLocationKind::Directory,
+    )?;
+    if contains_path(source.resolved_path(), output_parent.resolved_path()) {
+        bail!("Choose a packaging source destination outside the application source.");
+    }
+    aiw_admin_workflow::guided_assessment::export_direct_packaging_source(
+        source.resolved_path(),
+        kind,
+        manifest_sha256,
+        entry,
+        mode,
+        output_parent.resolved_path(),
+        package_id,
+    )
+}
+
 /// Prepare only a new data-only package source from a verified retained
 /// operator result. Never revisit the original app path, execute a check,
 /// include task files or carry forward a prior approval.
@@ -1163,6 +1194,125 @@ mod tests {
         }
     }
 
+    // Header-only, never executed: bounded PE32 and PE32+ facts.
+    fn inert_pe_header(machine: u16, magic: u16, size: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 200];
+        b[0..2].copy_from_slice(b"MZ");
+        b[60..64].copy_from_slice(&64u32.to_le_bytes());
+        b[64..68].copy_from_slice(b"PE\0\0");
+        b[68..70].copy_from_slice(&machine.to_le_bytes());
+        b[84..86].copy_from_slice(&size.to_le_bytes());
+        b[86..88].copy_from_slice(&2u16.to_le_bytes());
+        b[88..90].copy_from_slice(&magic.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn direct_packaging_desktop_wrapper_reopens_exact_measured_source_without_run() {
+        use aiw_admin_workflow::{
+            application_package::review_package_with_manifest_sha256,
+            guided_assessment::{AssessmentMode, PortableKind},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "aiw-desktop-package-first-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&root).unwrap();
+        let fixture = OwnedFixture(root);
+        let source = fixture.0.join("source");
+        let output = fixture.0.join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        let x86 = inert_pe_header(0x014c, 0x10b, 96);
+        let x64 = inert_pe_header(0x8664, 0x20b, 112);
+        fs::write(source.join("legacy.exe"), &x86).unwrap();
+        fs::write(source.join("companion.txt"), b"data only").unwrap();
+        let modern = fixture.0.join("modern.exe");
+        fs::write(&modern, &x64).unwrap();
+        let choices = inspect_executables(&source, PortableKind::Folder).unwrap();
+        assert!(
+            export_direct_packaging_source(
+                &source,
+                PortableKind::Folder,
+                &choices.manifest_sha256,
+                "legacy.exe",
+                AssessmentMode::Ordinary,
+                &source,
+                "nested"
+            )
+            .is_err()
+        );
+        assert!(
+            export_direct_packaging_source(
+                &source,
+                PortableKind::Folder,
+                &"0".repeat(64),
+                "legacy.exe",
+                AssessmentMode::Ordinary,
+                &output,
+                "drift"
+            )
+            .is_err()
+        );
+        assert!(!output.join("drift").exists());
+        for (kind, path, entry, architecture, bytes, mode, leaf) in [
+            (
+                PortableKind::Folder,
+                source.as_path(),
+                "legacy.exe",
+                "x86",
+                &x86,
+                AssessmentMode::ClassicAppContainer,
+                "x86-source",
+            ),
+            (
+                PortableKind::Exe,
+                modern.as_path(),
+                "payload.exe",
+                "x64",
+                &x64,
+                AssessmentMode::Ordinary,
+                "x64-source",
+            ),
+        ] {
+            let selected = inspect_executables(path, kind).unwrap();
+            let (package, pin) = export_direct_packaging_source(
+                path,
+                kind,
+                &selected.manifest_sha256,
+                entry,
+                mode,
+                &output,
+                leaf,
+            )
+            .unwrap();
+            let review = review_package_with_manifest_sha256(&package, Some(&pin)).unwrap();
+            let review = serde_json::to_value(review).unwrap();
+            assert_eq!(review["packageManifestSha256"], pin);
+            assert_eq!(review["packagingOnly"], true);
+            assert_eq!(review["architecture"], architecture);
+            assert_eq!(review["mode"], serde_json::to_value(mode).unwrap());
+            assert_eq!(review["steps"][1]["relativePath"], entry);
+            assert_eq!(
+                fs::read(package.join("payload").join(entry)).unwrap(),
+                *bytes
+            );
+            assert!(
+                export_direct_packaging_source(
+                    path,
+                    kind,
+                    &selected.manifest_sha256,
+                    entry,
+                    mode,
+                    &output,
+                    leaf
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+    }
+
     #[test]
     fn guided_operator_architecture_is_measured_from_held_pe_and_x86_basic_is_refused() {
         use aiw_admin_workflow::guided_assessment::{
@@ -1176,21 +1326,13 @@ mod tests {
         let output = fixture.0.join("output");
         fs::create_dir(&source).unwrap();
         fs::create_dir(&output).unwrap();
-        // Header-only, never executed: valid bounded PE32 and PE32+ facts.
-        let header = |machine: u16, magic: u16, size: u16| {
-            let mut b = vec![0u8; 200];
-            b[0..2].copy_from_slice(b"MZ");
-            b[60..64].copy_from_slice(&64u32.to_le_bytes());
-            b[64..68].copy_from_slice(b"PE\0\0");
-            b[68..70].copy_from_slice(&machine.to_le_bytes());
-            b[84..86].copy_from_slice(&size.to_le_bytes());
-            b[86..88].copy_from_slice(&2u16.to_le_bytes());
-            b[88..90].copy_from_slice(&magic.to_le_bytes());
-            b
-        };
         let old = source.join("legacy.exe");
-        fs::write(&old, header(0x014c, 0x10b, 96)).unwrap();
-        fs::write(source.join("modern.exe"), header(0x8664, 0x20b, 112)).unwrap();
+        fs::write(&old, inert_pe_header(0x014c, 0x10b, 96)).unwrap();
+        fs::write(
+            source.join("modern.exe"),
+            inert_pe_header(0x8664, 0x20b, 112),
+        )
+        .unwrap();
         fs::write(source.join("unrecognized.exe"), b"not a PE").unwrap();
         let choices = inspect_executables(&source, PortableKind::Folder).unwrap();
         assert_eq!(

@@ -47,6 +47,26 @@ do not allocate per-commit or per-package compiled trees. Desktop packaging keep
 only its small assembly staging temporary; the shared build directory is outside
 that staging and is never removed by packaging cleanup. Formatting/governance
 still work under storage pressure. Direct Cargo commands also need this preflight.
+When the dedicated local shared cache is idle, first inspect the exact stale
+AIW debug library deletion plan:
+
+```powershell
+./scripts/prune-build-cache.ps1
+./scripts/prune-build-cache.ps1 -Apply  # only after inspecting the plan
+```
+
+This explicit maintainer action uses the configured `CARGO_TARGET_DIR` (relative
+paths resolve from the checkout), requires ordinary existing local debug/deps
+and an exclusively held existing Cargo debug lock, and refuses active build
+processes. It inventories only exact known local `libaiw_<crate>-<16hex>.rlib`
+and `.rmeta` files immediately inside debug/deps, keeps the newest three per
+crate and extension, and reports logical before/after and candidate bytes. Apply holds the directory
+ancestry without delete sharing and uses matching native file IDs and exact
+file handles for deletion, refusing replacements or redirects.
+Third-party dependencies, EXEs, PDBs, release/target-specific output, subfolders,
+and retained proof are not removed. A dry run deletes nothing; use Apply only
+when you own the idle shared cache. No normal build or CI invocation
+automatically cleans a cache, and the 8 GiB preflight remains unchanged.
 
 `build-assessment-tools.ps1 -SourceRevision <clean-head> -ReportDirectory <fresh-small-report>`
 runs two identical dev builds for the CLI, guest agent and project-owned control

@@ -708,6 +708,49 @@ fn historical_preparations_keep_their_original_plan_without_channel_authority() 
 }
 
 #[test]
+fn data_only_portable_packaging_sources_cannot_prepare_or_replace_an_assessment() {
+    use aiw_schema::{
+        ApplicationArchitecture::{X64, X86},
+        ApplicationSource, ScenarioStep,
+    };
+    let (project, assessment, identity) = fixture();
+    let valid = build(&project, assessment.clone(), &identity).unwrap();
+    for architecture in [X64, X86] {
+        let mut data_project = project.clone();
+        let ApplicationSource::PortableDirectory(source) = &mut data_project.application else {
+            unreachable!()
+        };
+        source.architecture = architecture;
+        data_project.candidates.truncate(1);
+        data_project.scenarios[0].steps = vec![
+            ScenarioStep::Install,
+            ScenarioStep::Launch {
+                entrypoint: "main".into(),
+                arguments: vec![],
+            },
+        ];
+        let mut packaged = assessment.clone();
+        let manifest = portable_intake(&mut packaged).source_manifest.clone();
+        let mut settings = packaged.compiled.settings.clone();
+        settings.working_directory = ".".into();
+        settings.inputs.clear();
+        settings.assertions.clear();
+        packaged.compiled =
+            compile_portable_packaging_source(&data_project, &settings, &manifest).unwrap();
+        assert!(packaged.validate_project(&data_project).is_err());
+        assert!(build(&data_project, packaged.clone(), &identity).is_err());
+        let mut existing = valid.clone();
+        existing
+            .receipt
+            .application_assessment
+            .as_mut()
+            .unwrap()
+            .compiled = packaged.compiled;
+        assert!(existing.validate().is_err());
+    }
+}
+
+#[test]
 fn unlisted_portable_plan_is_closed_offline_and_does_not_approve_or_dispatch() {
     let (mut project, assessment, identity) = fixture();
     let first = build(&project, assessment.clone(), &identity).unwrap();

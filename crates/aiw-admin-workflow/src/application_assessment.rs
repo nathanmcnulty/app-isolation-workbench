@@ -744,9 +744,7 @@ pub fn prepare_package_for_review_with_manifest_sha256(
         expected_manifest_sha256,
     )?;
     if package.package.is_packaging_only() {
-        bail!(
-            "This x86 source is for unsigned MSIX packaging only; it cannot prepare an unattended replay."
-        );
+        bail!("This source is for MSIX packaging only; it cannot prepare an unattended replay.");
     }
     let prepared = prepare_for_review(
         &package.package.project,

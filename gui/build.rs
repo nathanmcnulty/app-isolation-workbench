@@ -12,6 +12,7 @@ fn main() {
             "preview_application_assessment",
             "export_portable_replay",
             "export_operator_packaging_source",
+            "export_direct_packaging_source",
             "prepare_application_assessment",
             "prepare_portable_operator_session",
             "repeat_portable_operator",
