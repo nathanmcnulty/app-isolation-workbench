@@ -60,7 +60,9 @@ paths resolve from the checkout), requires ordinary existing local debug/deps
 and an exclusively held existing Cargo debug lock, and refuses active build
 processes. It inventories only exact known local `libaiw_<crate>-<16hex>.rlib`
 and `.rmeta` files immediately inside debug/deps, keeps the newest three per
-crate and extension, and reports logical before/after and candidate bytes.
+crate and extension, and reports logical before/after and candidate bytes. Apply holds the directory
+ancestry without delete sharing and uses matching native file IDs and exact
+file handles for deletion, refusing replacements or redirects.
 Third-party dependencies, EXEs, PDBs, release/target-specific output, subfolders,
 and retained proof are not removed. A dry run deletes nothing; use Apply only
 when you own the idle shared cache. No normal build or CI invocation

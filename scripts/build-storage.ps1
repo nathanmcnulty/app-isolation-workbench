@@ -196,11 +196,13 @@ function Get-AiwLocalLibraryInventory([string]$Deps) {
         if (($entry.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0) {
             throw 'A matching generated library is a redirect or not an ordinary file; cleanup refused'
         }
+        $measured=[AiwBuildPruneNative]::InspectLibrary($entry.FullName)
         [pscustomobject]@{
             name=$entry.Name
             group=($match.Groups[1].Value + '.' + $match.Groups[2].Value)
-            bytes=$entry.Length
-            ticks=$entry.LastWriteTimeUtc.Ticks
+            bytes=$measured.Bytes
+            ticks=$measured.Ticks
+            identity=$measured.Identity
         }
     }
 }
@@ -209,9 +211,8 @@ function Assert-AiwLocalLibraryUnchanged([string]$Deps, $Entry) {
     Assert-AiwBuildLocalDirectory $Deps -Existing
     $path = [IO.Path]::Combine($Deps,$Entry.name)
     if ([IO.Path]::GetDirectoryName($path) -cne $Deps) { throw 'Generated library escaped the exact deps directory' }
-    $file = [IO.FileInfo]::new($path)
-    if (-not $file.Exists -or ($file.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0 -or
-        $file.Length -ne $Entry.bytes -or $file.LastWriteTimeUtc.Ticks -ne $Entry.ticks) {
+    $file = [AiwBuildPruneNative]::InspectLibrary($path)
+    if ($file.Identity -cne $Entry.identity -or $file.Bytes -ne $Entry.bytes -or $file.Ticks -ne $Entry.ticks) {
         throw 'A selected generated library changed after inspection; cleanup stopped'
     }
     return $path
@@ -235,13 +236,20 @@ function Invoke-AiwBuildLibraryPrune {
     # The real Cargo debug lock must already exist. Never create a marker in
     # an arbitrary directory. Holding it exclusively avoids concurrent Cargo
     # output writers while we inspect and remove the stale entries.
-    $lockPath = Join-Path $debug '.cargo-lock'
-    $attributes = [IO.File]::GetAttributes($lockPath)
-    if (($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0) {
-        throw 'Expected an ordinary existing Cargo debug lock; cleanup refused'
-    }
-    $lock = [IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    . (Join-Path $PSScriptRoot 'build-storage-native.ps1')
+    Initialize-AiwBuildPruneNative
+    $directories=[Collections.Generic.List[IDisposable]]::new()
+    $lock=$null
     try {
+        $location=Get-AiwLocalDirectoryParts $deps
+        $current=$location.root
+        # Ordinary ancestor handles remain open without delete sharing until
+        # the last leaf disposition completes; siblings cannot swap in a junction.
+        foreach($part in @('')+@($location.parts)) {
+            if($part){$current=[IO.Path]::Combine($current,$part)}
+            $directories.Add([AiwBuildPruneNative]::HoldDirectory($current))
+        }
+        $lock=[AiwBuildPruneNative]::HoldCargoLock((Join-Path $debug '.cargo-lock'))
         Assert-AiwBuildIdle
         $before = @(Get-AiwLocalLibraryInventory $deps)
         $keepNewest = 3
@@ -262,8 +270,13 @@ function Invoke-AiwBuildLibraryPrune {
                     Assert-AiwBuildIdle
                     foreach ($entry in $group.Group) {
                         $path = Assert-AiwLocalLibraryUnchanged $deps $entry
-                        [IO.File]::Delete($path)
-                        if ([IO.File]::Exists($path)) { throw 'Generated file deletion could not be verified' }
+                        [AiwBuildPruneNative]::DeleteMatchingLibrary($path,$entry.identity,$entry.bytes,$entry.ticks)
+                        try {
+                            $null=[IO.File]::GetAttributes($path)
+                            throw 'Generated file deletion could not be verified'
+                        } catch [IO.FileNotFoundException] {
+                            # The held ancestor chain excludes a changed parent.
+                        }
                         $removedCount++; $removedBytes += $entry.bytes
                     }
                 }
@@ -281,5 +294,8 @@ function Invoke-AiwBuildLibraryPrune {
             eligibleAfterCount=$after.Count; eligibleAfterBytes=$afterBytes
             candidates=@($planned | Select-Object name,bytes)
         }
-    } finally { $lock.Dispose() }
+    } finally {
+        if($null-ne $lock){$lock.Dispose()}
+        for($i=$directories.Count-1;$i-ge 0;$i--){$directories[$i].Dispose()}
+    }
 }

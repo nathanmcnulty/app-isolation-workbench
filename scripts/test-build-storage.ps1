@@ -21,7 +21,7 @@ function Refuses([scriptblock]$Operation) {
         if ($_.Exception.Message.Contains('DO_NOT_LOG')) { throw 'Policy exposed override contents' }
         $script:passed++; return
     }
-    throw 'Policy unexpectedly accepted an unsafe case'
+    throw ('Policy unexpectedly accepted an unsafe case at line '+$Operation.Ast.Extent.StartLineNumber)
 }
 try {
     foreach ($item in Get-ChildItem Env: | Where-Object Name -Match $pattern) { Remove-Item -LiteralPath ('Env:'+$item.Name) }
@@ -139,6 +139,28 @@ try {
         Assert-Case (-not $dry.applied -and $dry.eligibleBeforeCount -eq 12 -and $dry.eligibleBeforeBytes -eq 31)
         Assert-Case ($dry.plannedCount -eq 3 -and $dry.plannedBytes -eq 4 -and $dry.removedCount -eq 0 -and $dry.eligibleAfterBytes -eq 31)
         Assert-Case (($dry.candidates.name | Sort-Object) -join ',' -ceq 'libaiw_core-0000000000000001.rlib,libaiw_core-0000000000000001.rmeta,libaiw_core-0000000000000002.rlib')
+        # The no-delete directory handle prevents a rename-and-junction swap.
+        $depsHold=[AiwBuildPruneNative]::HoldDirectory($deps)
+        $swap=Join-Path $debug 'deps-swapped'
+        try { Refuses { [IO.Directory]::Move($deps,$swap) } } finally { $depsHold.Dispose() }
+        Assert-Case ((Test-Path -LiteralPath $deps) -and -not (Test-Path -LiteralPath $swap))
+        # A same-size/same-time replacement must not be removed through the
+        # stale plan: stable file identity, not path metadata, controls deletion.
+        $leaf=Join-Path $deps 'libaiw_core-0000000000000001.rlib'
+        $old=Join-Path $deps 'synthetic-retained-original.bin'
+        $expected=[AiwBuildPruneNative]::InspectLibrary($leaf)
+        [IO.File]::Move($leaf,$old)
+        [IO.File]::WriteAllBytes($leaf,[byte[]]@(0))
+        [IO.File]::SetLastWriteTimeUtc($leaf,[datetime]::new($expected.Ticks,[DateTimeKind]::Utc))
+        try {
+            $replacement=[AiwBuildPruneNative]::InspectLibrary($leaf)
+            Assert-Case ($replacement.Bytes-eq $expected.Bytes -and $replacement.Ticks-eq $expected.Ticks -and $replacement.Identity-cne $expected.Identity)
+            Refuses { [AiwBuildPruneNative]::DeleteMatchingLibrary($leaf,$expected.Identity,$expected.Bytes,$expected.Ticks) }
+            Assert-Case ((Test-Path -LiteralPath $leaf) -and (Test-Path -LiteralPath $old))
+        } finally {
+            [IO.File]::Delete($leaf)
+            [IO.File]::Move($old,$leaf)
+        }
         $script:compilerActive=$true
         Refuses { Invoke-AiwBuildLibraryPrune -RepositoryRoot $repo -Apply }
         $script:compilerActive=$false
