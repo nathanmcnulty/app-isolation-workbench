@@ -268,7 +268,7 @@ fn run_prepared(
                     let observed = capture_summary(&report);
                     if verified && locator.is_some(){
                         let summary = if discovery {
-                            "Installer location discovery and cleanup recorded. Select a verified new directory for a separate capture Review; no archive was created."
+                            "Installer location discovery and cleanup recorded. Inspect measured locations and any partial search. If a location is eligible, prepare a separate capture Review. No archive was created."
                         } else if installed_operator {
                             "Installer and ordinary installed-app window, natural exit and cleanup observed. The requested manual task is not independently measured."
                         } else {
