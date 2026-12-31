@@ -618,14 +618,12 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   assert.equal(element("replayReviewStatus").textContent, "MSI replay package payload or project differs");
 });
 
-test("legacy fixture controls are separate from the default generic Workflow", () => {
+test("legacy new-authoring is absent while generic workflow and historical report selection remain", () => {
   const html = fs.readFileSync(require.resolve("../ui/index.html"), "utf8");
-  const legacy = html.match(/<details>\s*<summary id="legacy-workflows-title">Legacy lab workflows<\/summary>([\s\S]*?)\n      <\/details>/);
-  assert.ok(legacy, "legacy fixtures must be inside a collapsed-by-default details section");
-  assert.match(legacy[1], /id="packageProduct"/);
-  assert.match(legacy[1], /id="setup-title"/);
-  assert.ok(html.indexOf('id="preparePortableReplay"') < legacy.index);
-  assert.doesNotMatch(legacy[1], /id="reviewCard"/);
+  assert.doesNotMatch(html, /id="legacy-workflows-title"|id="packageProduct"|name="workflowKind"/);
+  assert.match(html, /id="preparePortableReplay"/);
+  assert.match(html, /Historical report readers/);
+  assert.match(html, /id="reviewCard"/);
 });
 
 test("the desktop registers pinned replay preparation for the administrator window", () => {
