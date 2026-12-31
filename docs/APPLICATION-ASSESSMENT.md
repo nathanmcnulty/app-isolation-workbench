@@ -27,8 +27,9 @@ In **Use it myself**, optionally choose **Verify a file I produce**. Select an o
 
 In **Results → Open application results**, choose the retained workspace and run
 ID, then **Load report**. The generic application reader resolves the recorded
-MSI or EXE action and its typed preparation profile, holds the sibling generated
-project, and reuses the original plan-bound guest-agent pin in the existing
+MSI or EXE action and its typed preparation profile, holds the exact generated
+project (in the run's sibling inputs directory or sibling project.json), and
+reuses the original plan-bound guest-agent pin in the existing
 independent report verifier. Install discovery, reviewed MSI launch, MSI capture,
 current-user MSI installed-context use and EXE installer reports share this
 entry point. Opening does not start, recover, reinstall or export anything.
@@ -36,7 +37,7 @@ A missing or mismatched installer plan, project, profile or pin is a refusal,
 not permission to try another report kind. For externally authored or older
 workspaces, expand **Advanced installer report inputs**, supply the original
 project and independent guest-agent pin, and choose the appropriate reader.
-Keep the original workspace and generated project together.
+Keep the original workspace and generated project inputs in their original relative locations.
 
 ### Capture installed files for packaging
 

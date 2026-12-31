@@ -123,9 +123,17 @@ pub fn load_generic_installer_report(
         .resolved_path()
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Retained workspace parent missing."))?;
+    let project_path = match receipt.msi.as_ref() {
+        Some(msi) => aiw_admin_workflow::msi_replay_package::retained_desktop_msi_project_path(
+            root.resolved_path(),
+            run_id,
+            &msi.scenario,
+        )?,
+        None => parent.join("project.json"),
+    };
     let project = hold_location(
-        "sibling project.json (advanced installer inputs are available for externally authored workspaces)",
-        &parent.join("project.json"),
+        "generated installer project (advanced installer inputs are available for externally authored workspaces)",
+        &project_path,
         LocalLocationKind::File,
     )?;
     let root_path = root.resolved_path();

@@ -199,6 +199,43 @@ impl MsiPreparationKind {
     }
 }
 
+/// Resolve the deterministic generated desktop MSI project location from the
+/// typed retained preparation profile. This is a locator only: the caller must
+/// hold the exact file and independently verify the report/project/agent.
+pub fn retained_desktop_msi_project_path(
+    workspace: &Path,
+    run_id: &str,
+    scenario: &aiw_provider_wsb::CompiledMsiScenario,
+) -> Result<PathBuf> {
+    // Reuse the existing run-ID validator before constructing a path component.
+    let _layout = aiw_orchestrator::RunLayout::new(workspace, run_id)?;
+    let parent = workspace
+        .parent()
+        .ok_or_else(|| anyhow!("Retained MSI workspace parent missing."))?;
+    if scenario.is_current_user_installed_operator() {
+        return Ok(parent.join("project.json"));
+    }
+    let kind = if scenario.is_generic_install_only() {
+        MsiPreparationKind::NewInstall
+    } else if scenario.is_reviewed_launch() {
+        MsiPreparationKind::GuidedLaunch
+    } else if scenario.is_reviewed_capture() {
+        MsiPreparationKind::Capture
+    } else if scenario.is_current_user_capture() {
+        MsiPreparationKind::CurrentUserCapture
+    } else if scenario.is_machine_x86_capture() {
+        MsiPreparationKind::MachineX86Capture
+    } else if scenario.is_current_user_x86_capture() {
+        MsiPreparationKind::CurrentUserX86Capture
+    } else {
+        bail!("This retained MSI profile has no generated desktop project locator.");
+    };
+    let leaf = kind
+        .project_leaf()
+        .ok_or_else(|| anyhow!("Missing generated MSI project leaf."))?;
+    Ok(parent.join(format!("{run_id}-inputs")).join(leaf))
+}
+
 fn incomplete_preparation(
     kind: MsiPreparationKind,
     run_id: &str,
