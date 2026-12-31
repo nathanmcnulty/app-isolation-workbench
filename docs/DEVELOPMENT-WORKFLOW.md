@@ -41,7 +41,12 @@ a separate development operation with an explicit storage budget, not a normal
 validation default. Changing profiles/targets/flags creates compiled variants.
 
 The shared `scripts/build-storage.ps1` policy refuses normal compilation when the
-target volume has less than 10 GiB free or the cache exceeds 8 GiB. Verification,
+target volume has less than 10 GiB free or the cache exceeds the default 8 GiB.
+For a local release build using the same shared target, explicitly select an
+integer cache budget from 8 through 12 GiB when the actual disk has sufficient
+space (for example, `$env:AIW_BUILD_CACHE_MAX_GIB = '12'`). The separate
+minimum free-space check still applies. Remove the variable after the build to
+restore the default; do not set it in normal CI. Verification,
 guest/control builders and package builders use it, honor `CARGO_TARGET_DIR`, and
 do not allocate per-commit or per-package compiled trees. Desktop packaging keeps
 only its small assembly staging temporary; the shared build directory is outside
@@ -66,13 +71,13 @@ file handles for deletion, refusing replacements or redirects.
 Third-party dependencies, EXEs, PDBs, release/target-specific output, subfolders,
 and retained proof are not removed. A dry run deletes nothing; use Apply only
 when you own the idle shared cache. No normal build or CI invocation
-automatically cleans a cache, and the 8 GiB preflight remains unchanged.
+automatically cleans a cache, and the selected preflight budget is still enforced.
 
 `build-assessment-tools.ps1 -SourceRevision <clean-head> -ReportDirectory <fresh-small-report>`
 runs two identical dev builds for the CLI, guest agent and project-owned control
 in one selected cache, followed by a release-artifact refresh in that same cache.
 It records source/toolchain identities, effective verbose
-compiler arguments, before/after bytes and hashes. A watchdog checks the 8 GiB
+compiler arguments, before/after bytes and hashes. A watchdog checks the resolved (default 8 GiB)
 cache budget, a 2 GiB running free-space floor, 20-minute deadline and 8 MiB log
 bounds. These are sampled limits, not filesystem quotas. The same bounds are
 checked after exit. Failure records retain root exit/termination facts and keep

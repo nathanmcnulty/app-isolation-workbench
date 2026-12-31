@@ -9,7 +9,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('aiw-build-policy-' + [guid]::NewG
 $repo = Join-Path $root 'repo'; $cargoHome = Join-Path $root 'cargo-home'
 [void][IO.Directory]::CreateDirectory($repo); [void][IO.Directory]::CreateDirectory($cargoHome)
 $saved = @{}
-$pattern = '^(CARGO_(PROFILE|INCREMENTAL|BUILD|TARGET|ENCODED|HOME)|RUSTFLAGS$|RUSTDOCFLAGS$|RUSTC($|_))'
+$pattern = '^(CARGO_(PROFILE|INCREMENTAL|BUILD|TARGET|ENCODED|HOME)|RUSTFLAGS$|RUSTDOCFLAGS$|RUSTC($|_)|AIW_BUILD_CACHE_MAX_GIB$)'
 foreach ($item in Get-ChildItem Env: | Where-Object Name -Match $pattern) { $saved[$item.Name] = $item.Value }
 $originalFree = ${function:Get-AiwBuildAvailableBytes}
 $originalCache = ${function:Get-AiwBuildCacheBytes}
@@ -33,6 +33,7 @@ try {
     $env:CARGO_TARGET_DIR = 'cache'
     $policy = Assert-AiwBuildStoragePolicy -RepositoryRoot $repo -WorkingDirectory $repo
     Assert-Case ($policy.targetDirectory -ceq (Join-Path $repo 'cache'))
+    Assert-Case ($policy.maximumCacheBytes -eq 8GB -and $policy.minimumFreeBytes -eq 10GB)
     Assert-Case (-not (Test-Path -LiteralPath $policy.targetDirectory))
     [void][IO.Directory]::CreateDirectory($policy.targetDirectory)
     [IO.File]::WriteAllBytes((Join-Path $policy.targetDirectory 'inert.bin'), [byte[]]@(1,2,3))
@@ -41,11 +42,35 @@ try {
     Refuses { Assert-AiwBuildStoragePolicy -RepositoryRoot $repo }
     $script:freeBytes = 10GB
     Assert-Case ((Assert-AiwBuildStoragePolicy -RepositoryRoot $repo).availableBytes -eq 10GB)
-    function Get-AiwBuildCacheBytes([string]$Target) { return 8GB + 1 }
-    # The public policy must enforce the returned budget, not rely only on the
-    # traversal helper throwing early; no multi-GiB fixture is ever allocated.
+    # The actual bounded scan stops before visiting arbitrary additional files.
+    Assert-Case ((Get-AiwBuildCacheBytes $policy.targetDirectory 3) -eq 3)
+    Refuses { Get-AiwBuildCacheBytes $policy.targetDirectory 2 }
+    function Get-AiwBuildCacheBytes([string]$Target, [long]$MaximumBytes) {
+        $script:observedMaximum = $MaximumBytes
+        return $script:stubbedCache
+    }
+    # The public policy must enforce the same resolved budget, not rely only on
+    # the traversal helper throwing early; no multi-GiB fixture is allocated.
+    $script:stubbedCache = 8GB + 1
     Refuses { Assert-AiwBuildStoragePolicy -RepositoryRoot $repo }
+    Assert-Case ($script:observedMaximum -eq 8GB)
+    $env:AIW_BUILD_CACHE_MAX_GIB='12'
+    $expandedPolicy = Assert-AiwBuildStoragePolicy -RepositoryRoot $repo
+    Assert-Case ($expandedPolicy.maximumCacheBytes -eq 12GB -and $script:observedMaximum -eq 12GB -and $expandedPolicy.cacheBytes -eq $script:stubbedCache -and $expandedPolicy.minimumFreeBytes -eq 10GB)
+    $script:stubbedCache = 12GB + 1
+    Refuses { Assert-AiwBuildStoragePolicy -RepositoryRoot $repo }
+    $script:stubbedCache = 12GB
+    Assert-Case ((Assert-AiwBuildStoragePolicy -RepositoryRoot $repo).cacheBytes -eq 12GB)
+    $script:freeBytes = 10GB - 1
+    Refuses { Assert-AiwBuildStoragePolicy -RepositoryRoot $repo }
+    $script:freeBytes = 10GB
+    foreach ($badCap in @('0','7','13','12.0','012','12 ','DO_NOT_LOG')) {
+        $env:AIW_BUILD_CACHE_MAX_GIB=$badCap
+        Refuses { Assert-AiwBuildStoragePolicy -RepositoryRoot $repo }
+    }
+    Remove-Item -LiteralPath Env:AIW_BUILD_CACHE_MAX_GIB
     Set-Item Function:Get-AiwBuildCacheBytes $originalCache
+    Assert-Case ((Assert-AiwBuildStoragePolicy -RepositoryRoot $repo).maximumCacheBytes -eq 8GB)
     foreach ($case in @(
         @('CARGO_INCREMENTAL','1'), @('CARGO_PROFILE_DEV_DEBUG','2'),
         @('CARGO_PROFILE_TEST_INCREMENTAL','true'), @('CARGO_PROFILE_RELEASE_DEBUG','1'),
