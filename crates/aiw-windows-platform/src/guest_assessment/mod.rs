@@ -16,8 +16,7 @@ pub use installed_broker::{
 };
 pub use operator::execute_portable_operator_session;
 pub(crate) use operator::{
-    VisibleOperatorPlan, observe_held_process, observe_operator_process, observe_visible_operator,
-    session_ids,
+    VisibleOperatorPlan, observe_operator_process, observe_visible_operator, session_ids,
 };
 pub use operator_broker::execute_fixed_restricted_operator_launcher;
 pub use process::execution_architecture;
