@@ -35,12 +35,13 @@ and keep those inputs and generated packages outside the repository.
 ## Implementation gap
 
 The current desktop no longer authorizes new named fixed-application trials or
-fixed Sandbox bundle creation. Its historical report readers, verified document
-export and exact recovery remain available with their original scope and required
-assets. The CLI, shared services, guest and old runtime still contain fixed
-application-specific adapters, recipes and package builders as migration code.
-Their retention is not completion of this scope change. No new fixed application
-adapters or product bundles should be added.
+fixed Sandbox bundle creation. The CLI has retired named Notepad++/Bambu authoring
+and the old named preview builder. Historical report readers, verified document
+export and exact recovery remain with their original scope and required assets.
+Remaining shared typed MSI execution, paired/7-Zip controls, service, guest and
+runtime paths still contain fixed logic as migration code. Their retention is
+not completion of this scope change. No new fixed application adapters or product
+bundles should be added.
 
 The decision is to build one generic replacement on the existing intake,
 source/scenario, approval, execution and evidence mechanisms, then retire

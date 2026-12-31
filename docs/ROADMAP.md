@@ -333,9 +333,12 @@ that the product does not need to recognize an app to assess it.
   authorize new execution or publish a product bundle.
 
 The current desktop has retired named fixed-application new trials and fixed
-bundle authoring, including their IPC/permissions. Historical readers, verified
-export and exact recovery remain. Fixed CLI, service and guest execution still
-require migration; the matrix and holdout remain open.
+bundle authoring, including their IPC/permissions. The CLI has retired the named
+Notepad++/Bambu assessment, document launch and Bambu bundle authoring commands
+and the old named preview builder. Historical readers, verified document export
+and exact recovery remain, as do shared MSI and paired/7-Zip developer controls.
+Remaining fixed execution still requires migration; the matrix, holdout and
+specialized automated-workflow parity remain open.
 
 **Exit evidence:** matrix, holdout record, no product-name/hash admission gates,
 architecture/negative tests, reviewed deletion diff and required exact-head checks.
