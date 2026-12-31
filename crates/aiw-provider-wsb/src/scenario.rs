@@ -2396,6 +2396,7 @@ mod tests {
                     wow64_architecture: None,
                 }),
                 window_observed: true,
+                window_wow64_architecture: None,
                 exit_code: Some(0),
                 job_empty: Some(true),
                 account_cleanup: AssessmentAccountCleanup::default(),
@@ -2421,7 +2422,19 @@ mod tests {
         );
         assert!(result.successful() && result.captured_payload.is_none());
         assert!(result.validate_for_request(&prior_request).is_err());
-        for change in 0..11 {
+        assert!(
+            serde_json::to_value(
+                &result
+                    .current_user_installed_operator
+                    .as_ref()
+                    .unwrap()
+                    .operator
+            )
+            .unwrap()
+            .get("windowWow64Architecture")
+            .is_none()
+        );
+        for change in 0..12 {
             let mut wrong = result.clone();
             let obs = wrong.current_user_installed_operator.as_mut().unwrap();
             match change {
@@ -2435,6 +2448,13 @@ mod tests {
                 7 => obs.root_absent_before = false,
                 8 => obs.operator.window_observed = false,
                 9 => obs.operator.selected.as_mut().unwrap().sha256 = "0".repeat(64),
+                10 => {
+                    obs.operator.window_wow64_architecture =
+                        Some(crate::operator_execution::Wow64ArchitectureObservation {
+                            process_machine: 0x014c,
+                            native_machine: 0x8664,
+                        })
+                }
                 _ => obs.installer_image_path = r"C:\temp\msiexec.exe".into(),
             }
             assert!(

@@ -1150,7 +1150,7 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
             task,
             ExeInstallCaptureScope::MachineProgramFilesX86,
         )
-        .is_err()
+        .is_ok()
     );
     let mut x86 = artifacts.clone();
     let mut x86_project = project.clone();
@@ -1189,6 +1189,69 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     let scoped = x86.receipt.exe_install_capture.as_ref().unwrap();
     scoped.validate_project(&x86_project).unwrap();
     assert!(scoped.validate_project(&project).is_err());
+    let mixed_installed_project =
+        crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
+            &x86_project,
+            task,
+            ExeInstallCaptureScope::MachineProgramFilesX86,
+        )
+        .unwrap();
+    let mut mixed_installed = x86.clone();
+    let mut mixed_contract = installed
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .compiled
+        .operator
+        .clone()
+        .unwrap();
+    mixed_contract.selected.architecture = aiw_schema::ApplicationArchitecture::X86;
+    mixed_installed
+        .receipt
+        .exe_install_capture
+        .as_mut()
+        .unwrap()
+        .compiled = compile_exe_install_capture_operation(
+        &mixed_installed_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::MachineProgramFilesX86,
+        Some(mixed_contract),
+    )
+    .unwrap();
+    assert!(
+        mixed_installed.validate().is_err(),
+        "capture-only V5 approval cannot launch installed app"
+    );
+    mixed_installed.receipt.schema_version = mixed_installed
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .preparation_schema()
+        .into();
+    mixed_installed.receipt.project_revision_sha256 =
+        project_revision_hash(&mixed_installed_project).unwrap();
+    mixed_installed.run_plan =
+        expected_exe_install_capture_run_plan(&mixed_installed.receipt).unwrap();
+    mixed_installed.receipt.run_plan_sha256 = mixed_installed.run_plan.hash().unwrap();
+    mixed_installed.validate().unwrap();
+    assert_eq!(
+        mixed_installed.run_plan.schema,
+        aiw_orchestrator::MACHINE_MIXED_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+    );
+    assert_ne!(
+        mixed_installed.run_plan.hash().unwrap(),
+        x86.run_plan.hash().unwrap()
+    );
+    assert_eq!(mixed_installed.wsb_plan, x86.wsb_plan);
+    let action = serde_json::to_value(&mixed_installed.run_plan).unwrap();
+    assert_eq!(action["actions"][2]["machineX86"], true);
+    assert_eq!(action["actions"][2]["installedOperator"], true);
+    assert!(action["actions"][2].get("locationDiscovery").is_none());
     let mut user_mixed = x86.clone();
     let scoped = user_mixed.receipt.exe_install_capture.as_mut().unwrap();
     scoped.compiled = compile_exe_install_capture_with_scope(
