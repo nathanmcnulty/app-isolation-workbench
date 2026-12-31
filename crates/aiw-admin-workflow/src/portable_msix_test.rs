@@ -160,6 +160,11 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
     };
     let status = result["status"].as_str().unwrap_or_default();
     if result["schema"] != request.result_schema()
+        || (if request.internet_client {
+            result["internetClient"] != true
+        } else {
+            result.get("internetClient").is_some()
+        })
         || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
         || result["operatorArtifact"] != serde_json::to_value(&request.operator_artifact)?
         || result["requestSha256"] != pin
@@ -243,6 +248,100 @@ mod tests {
         });
         validate_report(&request, &pin, &report).unwrap();
         assert!(validate_report(&request, &"0".repeat(64), &report).is_err());
+        let mut internet = request.clone();
+        internet.internet_client = true;
+        internet.schema = aiw_probe::SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA.into();
+        let (_, internet_pin) = encode_request(&internet).unwrap();
+        let mut internet_report = report.clone();
+        internet_report["schema"] = json!(internet.result_schema());
+        internet_report["requestSha256"] = json!(internet_pin);
+        internet_report["internetClient"] = json!(true);
+        internet_report["workerScriptCleanup"] = json!("removed");
+        let cap = &mut internet_report["activation"]["restrictedCapabilityEvidence"];
+        cap["expectedInternetClientCapabilitySid"] = json!("S-1-15-3-1");
+        cap["internetClientCapabilityCount"] = json!(1);
+        cap["rawCapabilityCount"] = json!(2);
+        internet_report["activation"]["observation"]["token"]["Capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"Sid":"S-1-15-3-1","Attributes":4}));
+        validate_report(&internet, &internet_pin, &internet_report).unwrap();
+        // The intrinsic package capability is Windows-provided and optional,
+        // distinct from the explicit reviewed Internet client SID.
+        let mut no_intrinsic = internet_report.clone();
+        no_intrinsic["activation"]["observation"]["token"]["Capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        no_intrinsic["activation"]["restrictedCapabilityEvidence"]["rawCapabilityCount"] = json!(1);
+        no_intrinsic["activation"]["restrictedCapabilityEvidence"]["intrinsicPackageCapabilityCount"] =
+            json!(0);
+        validate_report(&internet, &internet_pin, &no_intrinsic).unwrap();
+        for raw in [
+            json!([]),
+            json!([{"Sid":"S-1-15-3-1","Attributes":0}]),
+            json!([{"Sid":"S-1-15-3-1","Attributes":4},{"Sid":"S-1-15-3-1","Attributes":4}]),
+            json!([{"Sid":"S-1-15-3-1","Attributes":4},{"Sid":"S-1-15-3-3","Attributes":4}]),
+        ] {
+            let mut bad = internet_report.clone();
+            bad["activation"]["observation"]["token"]["Capabilities"] = raw;
+            assert!(validate_report(&internet, &internet_pin, &bad).is_err());
+        }
+        let mut bad = internet_report.clone();
+        bad["internetClient"] = Value::Null;
+        assert!(validate_report(&internet, &internet_pin, &bad).is_err());
+        let mut bad = internet_report.clone();
+        bad["activation"]["restrictedCapabilityEvidence"]["internetClientCapabilityCount"] =
+            json!(0);
+        assert!(validate_report(&internet, &internet_pin, &bad).is_err());
+        let mut bad = internet_report.clone();
+        bad["workerScriptCleanup"] = json!("retained");
+        assert!(validate_report(&internet, &internet_pin, &bad).is_err());
+        let internet_operator = internet
+            .clone()
+            .with_operator_use(aiw_probe::SignedMsixOperatorUse {
+                task: "Open and close normally.".into(),
+                timeout_seconds: 120,
+            })
+            .unwrap();
+        let (_, operator_pin) = encode_request(&internet_operator).unwrap();
+        let mut operator_report = internet_report.clone();
+        operator_report["requestSha256"] = json!(operator_pin);
+        operator_report["operatorUse"] =
+            serde_json::to_value(&internet_operator.operator_use).unwrap();
+        let activation = &mut operator_report["activation"];
+        activation["operatorWindowObserved"] = json!(true);
+        activation["windowOwnerProcessId"] = activation["processId"].clone();
+        activation["windowWaitElapsedMilliseconds"] = json!(100);
+        activation["operatorSessionElapsedMilliseconds"] = json!(500);
+        activation["closeRequested"] = json!(false);
+        activation["windowCreationFileTime"] =
+            activation["observation"]["creationFileTime"].clone();
+        activation["windowToken"] = activation["observation"]["token"].clone();
+        activation["windowRestrictedCapabilityEvidence"] =
+            activation["restrictedCapabilityEvidence"].clone();
+        validate_report(&internet_operator, &operator_pin, &operator_report).unwrap();
+        for field in [
+            "windowCreationFileTime",
+            "windowToken",
+            "windowRestrictedCapabilityEvidence",
+        ] {
+            let mut bad = operator_report.clone();
+            bad["activation"][field] = Value::Null;
+            assert!(
+                validate_report(&internet_operator, &operator_pin, &bad).is_err(),
+                "{field}"
+            );
+        }
+        let mut bad = operator_report.clone();
+        bad["activation"]["windowCreationFileTime"] = json!(999999);
+        assert!(validate_report(&internet_operator, &operator_pin, &bad).is_err());
+        let mut bad = operator_report.clone();
+        bad["activation"]["windowToken"]["TokenSessionId"] = json!(9);
+        assert!(validate_report(&internet_operator, &operator_pin, &bad).is_err());
+        let mut bad = operator_report.clone();
+        bad["activation"]["windowToken"]["Capabilities"] = json!([]);
+        assert!(validate_report(&internet_operator, &operator_pin, &bad).is_err());
         // Same existing request/receipt schemas; x86 needs actual held
         // I386-on-AMD64 evidence, never inferred from registration identity.
         let mut x86 = request.clone();

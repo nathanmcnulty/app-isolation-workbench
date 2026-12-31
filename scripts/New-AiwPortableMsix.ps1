@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]{2,49}$')][string]$Name,
     [Parameter(Mandatory)][ValidatePattern('^CN=[A-Za-z0-9][A-Za-z0-9 .-]{0,62}(, ?(?:O|OU|L|S|ST|C)=[A-Za-z0-9][A-Za-z0-9 .-]{0,62})*$')][string]$Publisher,
     [Parameter(Mandatory)][version]$Version,
-    [ValidateSet('FullTrust','AppContainer')][string]$PackageMode='FullTrust',
+    [ValidateSet('FullTrust','AppContainer','AppContainerInternetClient')][string]$PackageMode='FullTrust',
     [Parameter(Mandatory)][string]$Output,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovePlanSha256
 )

@@ -12,6 +12,7 @@ pub enum PackageMode {
     #[default]
     FullTrust,
     AppContainer,
+    AppContainerInternetClient,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -132,6 +133,13 @@ mod tests {
                 .unwrap()
                 .package_mode,
             PackageMode::AppContainer
+        );
+        selected["packageMode"] = json!("AppContainerInternetClient");
+        assert_eq!(
+            serde_json::from_value::<CandidateRequest>(selected.clone())
+                .unwrap()
+                .package_mode,
+            PackageMode::AppContainerInternetClient
         );
         selected["packageMode"] = json!("Unknown");
         assert!(serde_json::from_value::<CandidateRequest>(selected).is_err());

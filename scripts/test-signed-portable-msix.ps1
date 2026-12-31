@@ -68,6 +68,25 @@ function Test-AiwSignedPortableControl([string]$Root,$Review,$Receipt,[string]$A
     $sorted.Remove('extra')
     $sorted.fullTrust='true'
     Expect-Refusal { Get-AiwReviewedMsixPlanDigest $sorted } 'Invalid Boolean'
+    $sorted.fullTrust=$false
+    $offlinePin=Get-AiwReviewedMsixPlanDigest $sorted
+    $sorted.schema='aiw.dev/portable-msix-candidate/v2'
+    $sorted.internetClient=$true
+    $internetPin=Get-AiwReviewedMsixPlanDigest $sorted
+    if($internetPin -ceq $offlinePin){throw 'Explicit Internet client policy did not change plan digest.'}
+    $roundtrip=$sorted|ConvertTo-Json -Depth 12|ConvertFrom-Json
+    if((Get-AiwReviewedMsixPlanDigest $roundtrip) -cne $internetPin){throw 'Retained V2 canonical pin drifted.'}
+    $sorted.fullTrust=$true
+    Expect-Refusal {Get-AiwReviewedMsixPlanDigest $sorted} 'restricted-only'
+    $sorted.fullTrust=$false
+    $sorted.internetClient=$false
+    Expect-Refusal {Get-AiwReviewedMsixPlanDigest $sorted} 'restricted-only'
+    $sorted.internetClient=$true
+    $sorted.schema='aiw.dev/portable-msix-candidate/v1'
+    Expect-Refusal {Get-AiwReviewedMsixPlanDigest $sorted} 'inconsistent'
+    $sorted.schema='aiw.dev/portable-msix-candidate/v2'
+    $sorted.Remove('internetClient')
+    Expect-Refusal {Get-AiwReviewedMsixPlanDigest $sorted} 'inconsistent'
     $a=[IO.File]::OpenRead($Receipt.path); $b=[IO.File]::OpenRead($signed)
     try { Assert-AiwSignedCopyMembers $a $b } finally { $b.Dispose(); $a.Dispose() }
     $sig=Get-AuthenticodeSignature -LiteralPath $signed

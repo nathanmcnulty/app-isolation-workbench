@@ -163,6 +163,12 @@ function Get-AiwReviewedMsixPlanDigest($Plan) {
         publisher='string';version='string';architecture='string';fullTrust='bool';executable='string'
         payload='files';manifestSha256='string';logoSha256='string';verificationEngine='string'
         verificationEngineSha256='string';makeAppxSha256='string';output='string'}
+    $internet=Get-AiwPortableMsixInternetClient $Plan
+    if($Plan.schema -ceq 'aiw.dev/portable-msix-candidate/v2' -and $internet){
+        $schema.Insert(8,'internetClient','bool')
+    }elseif($Plan.schema -cne 'aiw.dev/portable-msix-candidate/v1' -or $internet){
+        throw 'Unsupported or inconsistent reviewed package capability policy.'
+    }
     $ordered=ConvertTo-AiwOrderedMsixRecord $Plan $schema
     Get-AiwMsixDigest ([Text.Encoding]::UTF8.GetBytes(($ordered | ConvertTo-Json -Depth 8 -Compress)))
 }
@@ -170,12 +176,18 @@ function Get-AiwReviewedMsixPlanDigest($Plan) {
 function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$SignedCopy) {
     if ($Review.status -cne 'review' -or $BuildReceipt.status -cne 'pre-sign candidate' -or
         $BuildReceipt.signed -isnot [bool] -or $BuildReceipt.signed -or
-        $Review.plan.schema -cne 'aiw.dev/portable-msix-candidate/v1' -or
+        $Review.plan.schema -cnotin @('aiw.dev/portable-msix-candidate/v1','aiw.dev/portable-msix-candidate/v2') -or
         $Review.planSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $Review.planSha256 -cne $BuildReceipt.planSha256 -or
         $BuildReceipt.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $BuildReceipt.contentSha256 -cnotmatch '\A[a-f0-9]{64}\z') {
         throw 'Use the matching trusted Review and pre-sign Build receipts.'
     }
     $planPin=Get-AiwReviewedMsixPlanDigest $Review.plan
+    $internet=Get-AiwPortableMsixInternetClient $Review.plan
+    $buildKeys=if($BuildReceipt -is [Collections.IDictionary]){@($BuildReceipt.Keys)}else{@($BuildReceipt.PSObject.Properties.Name)}
+    if(($buildKeys -ccontains 'internetClient') -ne $internet -or
+        ($internet -and ($BuildReceipt.internetClient -isnot [bool] -or !$BuildReceipt.internetClient))){
+        throw 'Build receipt capability differs from the reviewed package.'
+    }
     if ($planPin -cne $Review.planSha256) { throw 'Review plan no longer matches its trusted digest.' }
     if ($Review.plan.architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed package architecture.' }
     $u=Get-AiwSignedCopyPath $Unsigned
@@ -198,7 +210,7 @@ function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$Sig
             Assert-AiwMsixSigningPolicy $sig $Review.plan.publisher
             if ($native.exitCode -ne 0) { throw "SignTool could not verify all signatures and timestamps (exit $($native.exitCode)). No verified receipt." }
             Assert-AiwPublishedMsixDigest $s $signedHash
-            [pscustomobject][ordered]@{
+            $proof=[ordered]@{
                 status='verified signed candidate'; verified=$true; planSha256=$BuildReceipt.planSha256
                 unsignedSha256=$originalHash; signedSha256=$signedHash; contentSha256=$content
                 packageName=$Review.plan.name; version=$Review.plan.version; publisher=$sig.SignerCertificate.Subject
@@ -208,6 +220,8 @@ function Test-AiwSignedCopy($Review,$BuildReceipt,[string]$Unsigned,[string]$Sig
                 signatureStatus=[string]$sig.Status; timestampPresent=$true; blockMapDigest='SHA256'
                 installationTested=$false; isolationTested=$false
             }
+            if($internet){$proof.Add('internetClient',$true)}
+            [pscustomobject]$proof
         } finally { $signed.Dispose() }
     } finally { $original.Dispose() }
 }
