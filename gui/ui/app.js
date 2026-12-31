@@ -175,6 +175,9 @@
     const guided = () => value("assessmentIntakeMode") === "portable";
     const selectedArchitecture = () => observed?.architectures?.[value("portableEntry")]??null;
     const operatorMode = () => guided() && value("portableCheckKind") === "operator";
+    const packageMode = () => guided() && value("portableCheckKind") === "package";
+    const basicMode = () => guided() && !operatorMode() && !packageMode();
+    let lastAssessmentPurpose = "basic";
     const operatorSelected = () => operatorMode() && !!observed?.executables.includes(value("portableEntry")) && ["x86","x64"].includes(selectedArchitecture());
     const artifactForm = window.AiwOperatorArtifactForm("portableArtifact", {
       get:$, clean,
@@ -202,11 +205,12 @@
     let observed = null;
     const directSelection = () => {
       const entry=value("portableEntry"), architecture=selectedArchitecture(), mode=value("portableMode"), packageId=value("directPackagingName");
-      return guided()&&paths.source&&observed?.executables.includes(entry)&&["x86","x64"].includes(architecture)&&["ordinary","classicAppContainer"].includes(mode)&&/^[a-f0-9]{64}$/.test(observed.manifestSha256)&&packageId
+      return packageMode()&&paths.source&&observed?.executables.includes(entry)&&["x86","x64"].includes(architecture)&&["ordinary","classicAppContainer"].includes(mode)&&/^[a-f0-9]{64}$/.test(observed.manifestSha256)&&packageId
         ?{source:paths.source,kind:portableSource?"folder":"exe",manifestSha256:observed.manifestSha256,entry,architecture,mode,packageId}:null;
     };
     const clearDirectPackaging = () => text("directPackagingStatus","");
     let previewReady = false;
+    let previewVisible = false;
     let exported = null;
     const clearExport = () => {
       exported = null;
@@ -220,8 +224,8 @@
     const ready = () => Object.values(paths).every(Boolean);
     const locked = () => state.busy || !!state.current?.pairedRecoveryRequired ||
       !["idle", "completed", "cancelled", "failed"].includes(state.current?.phase ?? "idle");
-    const exportReady = () => previewReady && portableSource && /^[a-f0-9]{64}$/.test(previewSemanticSha256) && !!value("assessmentPackageId") && fixtures.every(fixture => fixture.path);
-    const preparationReady = () => (previewReady || operatorReady()) && !!preparation.guestAgent && !!preparation.evidenceParent &&
+    const exportReady = () => !packageMode() && previewReady && portableSource && /^[a-f0-9]{64}$/.test(previewSemanticSha256) && !!value("assessmentPackageId") && fixtures.every(fixture => fixture.path);
+    const preparationReady = () => !packageMode() && (previewReady || operatorReady()) && !!preparation.guestAgent && !!preparation.evidenceParent &&
       /^(?!0{64}$)[a-f\d]{64}$/i.test(value("assessmentAgentSha256")) && !!value("assessmentOperator") &&
       fixtures.every(fixture => fixture.path);
     const readinessMessage = () => preparationReady() ? "Ready to prepare." : "Choose the required files and enter the operator identity.";
@@ -253,35 +257,49 @@
       $("portableEntry").disabled = disabled || !observed;
       $("portableMode").disabled = disabled;
       const architecture=selectedArchitecture();
-      if(architecture==="x86") $("portableCheckKind").value="operator";
-      $("portableCheckKind").disabled = disabled || architecture==="x86";
+      const packaging=packageMode();
+      if(architecture==="x86" && !packaging && !operatorMode()) {
+        $("portableCheckKind").value="operator";
+        lastAssessmentPurpose="operator";
+      }
+      $("portableCheckKind").disabled = disabled;
+      $("portableBasicChoice").disabled = architecture==="x86";
+      show("portableBasicHelp",basicMode());
+      show("portablePackageHelp",packaging);
+      text("portableEntryLabel",packaging?"Executable to package":"Executable to check");
+      text("portableModeLabel",packaging?"Package intent":"Run as");
+      text("portableModeOrdinary",packaging?"Full trust (ordinary desktop app)":"Standard user (baseline)");
+      text("portableModeRestricted",packaging?"Restricted AppContainer (no added capabilities)":"Standard user in an AppContainer");
       text("portableArchitectureFact",observed&&value("portableEntry")?
-        architecture==="x86"?"Measured x86 executable — Use it myself only. Runtime WOW64 evidence will be checked separately; Basic/unattended checks remain unavailable; retained results can prepare an unsigned x86 MSIX packaging source.":
-        architecture==="x64"?"Measured x64 executable.":"The selected file does not have a recognized x86 or x64 Windows executable header. No guided run is available.":"");
-      $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
-      const canPackage = guided()&&observed?.executables.includes(value("portableEntry"))&&["x86","x64"].includes(architecture);
-      show("directPackagingPanel",!!canPackage);
+        architecture==="x86"?packaging?"Measured x86 executable - package source only. No app runs. Signed-package runtime is measured separately.":"Measured x86 executable - Use it myself only for assessment. Runtime WOW64 evidence will be checked separately; Basic/unattended checks remain unavailable. Choose Build an MSIX without running for packaging instead.":
+        architecture==="x64"?packaging?"Measured x64 executable - package source only. No app runs.":"Measured x64 executable.":"The selected file does not have a recognized x86 or x64 Windows executable header. No guided run or package is available.":"");
+      const operator=operatorMode();
+      $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled || !operator;
+      const canPackage = packaging&&observed?.executables.includes(value("portableEntry"))&&["x86","x64"].includes(architecture);
+      show("directPackagingPanel",packaging);
       $("directPackagingName").disabled=disabled||!canPackage;
       $("prepareDirectPackagingSource").disabled=disabled||!!state.stateReadError||!directSelection();
-      $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(value("portableEntry"));
+      $("savePortableCheck").disabled = disabled || !basicMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(value("portableEntry"));
       show("portableRunAs", true);
-      show("portableOperatorFields", operatorMode());
-      artifactForm.update(operatorMode(), disabled);
+      show("portableOperatorFields", operator);
+      artifactForm.update(operator, disabled || !operator);
       show("portableStateFields",stateEnabled());show("portableStateFilePathField",stateEnabled()&&!!value("portableStateFileRoot"));
-      for(const id of stateFields) $(id).disabled=disabled;
-      show("savePortableCheck", guided() && !operatorMode());
-      show("assessmentPreparation", previewReady || operatorSelected());
-      show("assessmentEvidenceField",previewReady||operatorSelected()||(guided()&&!operatorMode()&&selectedArchitecture()==="x64"));
+      for(const id of stateFields) $(id).disabled=disabled||!operator;
+      show("savePortableCheck", basicMode());
+      show("assessmentPreviewResult",!packaging&&previewVisible);
+      show("assessmentPreparation",!packaging&&(previewReady||operatorSelected()));
+      show("assessmentEvidenceField",!packaging&&(previewReady||operatorSelected()||(basicMode()&&selectedArchitecture()==="x64")));
       text("savePortableCheck",preparation.evidenceParent?"Save check and preview":"Choose evidence folder, save check and preview.");
-      for (const [button] of [...choices, ...preparationChoices]) $(button).disabled = disabled;
-      for (const fixture of fixtures) fixture.button.disabled = disabled;
-      $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled;
-      $("previewAssessment").disabled = disabled || !ready();
+      for (const [button] of choices) $(button).disabled = disabled;
+      for (const [button] of preparationChoices) $(button).disabled = disabled || packaging;
+      for (const fixture of fixtures) fixture.button.disabled = disabled || packaging;
+      $("assessmentAgentSha256").disabled = $("assessmentOperator").disabled = disabled || packaging;
+      $("previewAssessment").disabled = disabled || packaging || !ready();
       $("prepareAssessment").disabled = disabled || !preparationReady();
-      $("assessmentPackageId").disabled = disabled;
+      $("assessmentPackageId").disabled = disabled || packaging;
       $("exportAssessmentPackage").disabled = disabled || !exportReady();
-      $("assessmentPackageReview").disabled = disabled || !exported;
-      show("assessmentReplayExport", previewReady && portableSource && !operatorMode());
+      $("assessmentPackageReview").disabled = disabled || packaging || !exported;
+      show("assessmentReplayExport",!packaging&&previewReady&&portableSource&&!operator);
       sessionFields?.update();
     };
     const setList = (id, values) => $(id).replaceChildren(...values.map(value => {
@@ -292,6 +310,7 @@
     const reset = () => {
       preparationStatus = null;
       previewReady = false;
+      previewVisible = false;
       previewSemanticSha256 = "";
       clearExport();
       fixtures = [];
@@ -393,6 +412,7 @@
     }
     for (const [button, kind, key, input] of preparationChoices) {
       $(button).addEventListener("click", () => withControls("assessmentPreparationStatus", async () => {
+        if(packageMode())return;
         const selected = await call("choose_input", { kind });
         if (!selected || selected === preparation[key]) return;
         preparation[key] = selected;
@@ -404,7 +424,7 @@
     }
     for (const id of ["assessmentAgentSha256", "assessmentOperator"]) $(id).addEventListener("input", () => {sessionFields?.edited(id==="assessmentAgentSha256"?"agent":"operator");editPreparation();});
     const previewCurrent = async () => {
-      if (!ready()) return;
+      if (!ready() || packageMode()) return;
       reset();
       text("assessmentPreviewStatus", "Checking the assessment inputs…");
       const preview = await call("preview_application_assessment", { ...paths });
@@ -424,6 +444,7 @@
       show("assessmentPreviewConditions", !!plan);
       show("assessmentPreviewPlan", !!plan);
       show("assessmentPreviewBlockerList", blockers.length > 0);
+      previewVisible = true;
       show("assessmentPreviewResult", true);
       show("assessmentPreparation", previewReady);
       text("assessmentPreviewStatus", plan ? "Preview ready. Select the preparation inputs below." : "This assessment cannot be prepared with the selected inputs.");
@@ -445,20 +466,33 @@
         return option;
       }));
       if (expected) $("portableEntry").value = expected.entrypointRelativePath;
-      text("assessmentPreviewStatus", observed.executables.some(path=>["x86","x64"].includes(observed.architectures[path])) ? "Select the measured executable you intend to assess." : "No supported x86 or x64 executable was found. No check was created.");
+      text("assessmentPreviewStatus", observed.executables.some(path=>["x86","x64"].includes(observed.architectures[path])) ? "Select the measured executable for your chosen purpose." : "No supported x86 or x64 executable was found. No check or package source was created.");
     };
     $("inspectPortable").addEventListener("click", () => withControls("assessmentPreviewStatus", inspectCurrent));
     window.AiwUseCapturedFolder = exported => withControls("assessmentPreviewStatus",async()=>{
-      $("assessmentIntakeMode").value="portable"; visibleIntake();
+      $("assessmentIntakeMode").value="portable";
+      if(packageMode()) $("portableCheckKind").value=lastAssessmentPurpose;
+      visibleIntake();
       forgetDraft(); forgetInspection(); artifactForm.reset(); resetState(); paths.source=exported.sourcePath; portableSource=true;
       $("assessmentSource").value=clean(paths.source);
       $("workflowView").click();
       await inspectCurrent(exported);
     });
-    for (const id of ["portableEntry", "portableMode", "portableCheckKind"]) $(id).addEventListener("change", () => {
+    for (const id of ["portableEntry", "portableMode"]) $(id).addEventListener("change", () => {
       forgetDraft();
       clearDirectPackaging();
-      text("assessmentPreviewStatus", operatorMode() ? "Choose the measured executable and how long you want to use it; then prepare for review." : "Save and preview the selected check before preparing it.");
+      text("assessmentPreviewStatus",packageMode()?"Select the measured executable and package intent. No run is needed.":operatorMode()?"Choose the measured executable and how long you want to use it; then prepare for review.":"Save and preview the selected check before preparing it.");
+      updateControls();
+    });
+    $("portableCheckKind").addEventListener("change", () => {
+      if (!packageMode()) {
+        if (selectedArchitecture()==="x86"&&!operatorMode()) $("portableCheckKind").value="operator";
+        const next=operatorMode()?"operator":"basic";
+        if (next!==lastAssessmentPurpose) forgetDraft();
+        lastAssessmentPurpose=next;
+      }
+      clearDirectPackaging();
+      text("assessmentPreviewStatus",packageMode()?"Select the measured executable and package intent. No run is needed.":operatorMode()?"Choose the measured executable and how long you want to use it; then prepare for review.":"Save and preview the selected check before preparing it.");
       updateControls();
     });
     for (const id of ["portableOperatorSeconds","portableOperatorTask"]) $(id).addEventListener("input", updateControls);
@@ -485,9 +519,9 @@
     });
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
-      if (!guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;
+      if (!basicMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;
       const destination = preparation.evidenceParent || await call("choose_input", { kind: "evidence" });
-      if (!destination || locked() || state.stateReadError) return;
+      if (!destination || locked() || state.stateReadError || !basicMode()) return;
       if (!preparation.evidenceParent) {
         // The fallback picker is an explicit local selection, not inherited
         // setup. Keep it for subsequent drafts even if this save fails.
