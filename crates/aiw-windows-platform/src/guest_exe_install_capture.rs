@@ -288,44 +288,46 @@ pub fn execute_exe_install_capture(
                     None,
                 )
             };
+            // The direct ordinary installer uses a fresh user profile. Job
+            // accounting alone cannot authorize teardown after forced/error
+            // cleanup. The same-account broker separately settles every held
+            // root (and any unknown child) at its outer settlement boundary.
+            let require_held_root_signal = user.is_some() && broker.is_none();
+            let mut settle = |cleanup: Result<(), GuestMsiExecutionError>| {
+                report.job_empty = observed_job_empty(&child, &cleanup);
+                let settled = child.settle_cleanup(cleanup, require_held_root_signal);
+                launch_unsettled = settled.is_err();
+                settled
+            };
             if let Some(token) = standard_token
                 && !report.process.as_ref().is_some_and(|observed| {
                     observed.token == token && observed.process_id == child.process_id()
                 })
             {
-                let cleanup = child.cleanup();
-                report.job_empty = observed_job_empty(&child, &cleanup);
-                launch_unsettled = cleanup.is_err();
-                return Err(
-                    "launched ordinary installer differs from held pre-resume observation".into(),
-                );
+                let cleanup = settle(child.cleanup());
+                return Err(format!(
+                    "launched ordinary installer differs from held pre-resume observation; cleanup={cleanup:?}"
+                ));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let exit = child.wait_for_exit(remaining);
             let code = match exit {
                 Ok(code) if Instant::now() <= deadline => code,
                 Ok(_) => {
-                    let cleanup = child.cleanup();
-                    report.job_empty = observed_job_empty(&child, &cleanup);
-                    launch_unsettled = cleanup.is_err();
+                    let cleanup = settle(child.cleanup());
                     return Err(format!(
                         "installer exited after the reviewed deadline; cleanup={cleanup:?}"
                     ));
                 }
                 Err(error) => {
-                    let cleanup = child.cleanup();
-                    report.job_empty = observed_job_empty(&child, &cleanup);
-                    launch_unsettled = cleanup.is_err();
+                    let cleanup = settle(child.cleanup());
                     return Err(format!(
                         "installer natural exit not observed: {error}; cleanup={cleanup:?}"
                     ));
                 }
             };
             report.exit_code = Some(code);
-            let cleanup = child.verify_empty_after_success();
-            report.job_empty = observed_job_empty(&child, &cleanup);
-            launch_unsettled = cleanup.is_err();
-            cleanup.map_err(|e| e.to_string())?;
+            settle(child.verify_empty_after_success()).map_err(|e| e.to_string())?;
             if code != 0 {
                 return Err(format!("installer naturally exited with code {code}"));
             }

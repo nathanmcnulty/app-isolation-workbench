@@ -674,22 +674,6 @@ fn observe_fixed_msi_client(
     })
 }
 
-/// Intel current-user capture must not tear down the profile until both
-/// the owned job and exact held root have settled. Job accounting may reach
-/// zero before the root object is signaled. This also applies to forced/error
-/// exits and does not turn a cleanup into natural completion.
-fn settle_current_user_msi_cleanup(
-    cleanup: Result<(), GuestMsiExecutionError>,
-    require_held_root_signal: bool,
-    verify_held_root_signal: impl FnOnce() -> Result<(), GuestMsiExecutionError>,
-) -> Result<(), GuestMsiExecutionError> {
-    cleanup?;
-    if require_held_root_signal {
-        verify_held_root_signal()?;
-    }
-    Ok(())
-}
-
 fn execute_current_user_msi_install_in_session(
     operation: &aiw_provider_wsb::CompiledMsiScenario,
     local: &crate::HeldApplicationFile,
@@ -860,10 +844,7 @@ fn execute_current_user_msi_install_in_session(
         && (observed_client.as_ref().map(|client| &client.token) != Some(&installer_token)
             || process.process_id() != installer_token.process_id)
     {
-        let cleanup =
-            settle_current_user_msi_cleanup(process.cleanup(), require_intel_root_signal, || {
-                process.verify_held_root_signaled()
-            });
+        let cleanup = process.settle_cleanup(process.cleanup(), require_intel_root_signal);
         *launch_unsettled = cleanup.is_err();
         return Err(GuestMsiExecutionError::Process(format!(
             "ordinary MSI client changed after suspended observation; cleanup={cleanup:?}"
@@ -882,10 +863,8 @@ fn execute_current_user_msi_install_in_session(
     } else {
         process.cleanup()
     };
-    let cleanup = settle_current_user_msi_cleanup(cleanup, require_intel_root_signal, || {
-        process.verify_held_root_signaled()
-    });
     let job_empty = cleanup.is_ok();
+    let cleanup = process.settle_cleanup(cleanup, require_intel_root_signal);
     *launch_unsettled = cleanup.is_err();
     let code = complete_install_wait(false, exit, cleanup, || None)?;
     if code != 0 {
@@ -2447,48 +2426,6 @@ mod template_tests {
         assert_eq!(held.observation().sha256, expected_sha);
         assert_eq!(read_msi_template(&held).unwrap(), expected_template);
         held.revalidate().unwrap();
-    }
-
-    #[test]
-    fn intel_current_user_msi_cleanup_requires_exact_held_root_signal() {
-        use super::{GuestMsiExecutionError, settle_current_user_msi_cleanup};
-        use std::cell::Cell;
-        let probed = Cell::new(false);
-        let probe_failure = || {
-            probed.set(true);
-            Err(GuestMsiExecutionError::Process(
-                "held root not signaled".into(),
-            ))
-        };
-        // A zero/settled job count alone is insufficient; the caller keeps
-        // account teardown unsettled for a natural, forced or error exit.
-        assert!(settle_current_user_msi_cleanup(Ok(()), true, probe_failure).is_err());
-        assert!(probed.get());
-        probed.set(false);
-        assert!(
-            settle_current_user_msi_cleanup(
-                Err(GuestMsiExecutionError::Process(
-                    "owned job not settled".into()
-                )),
-                true,
-                probe_failure,
-            )
-            .is_err()
-        );
-        assert!(!probed.get());
-        assert!(settle_current_user_msi_cleanup(Ok(()), false, probe_failure).is_ok());
-        assert!(
-            !probed.get(),
-            "legacy profile must not acquire a new cleanup gate"
-        );
-        assert!(
-            settle_current_user_msi_cleanup(Ok(()), true, || {
-                probed.set(true);
-                Ok(())
-            })
-            .is_ok()
-        );
-        assert!(probed.get());
     }
 
     #[test]
