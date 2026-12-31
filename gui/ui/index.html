@@ -441,13 +441,13 @@
         <details class="advanced"><summary>Declared workflow details</summary><pre id="replayReviewDetails"></pre></details>
         <details id="msixBridge" class="advanced hidden">
           <summary>Build an unsigned MSIX</summary>
-          <p>Choose the requested package execution mode. Packaging alone does not prove isolation. The app is not run, installed or signed. Workbench uses its verified source and the reviewed Windows SDK.</p>
+          <p>Choose the requested package execution mode. Restricted mode adds no capabilities unless you explicitly choose Internet client (outbound internet). It does not add inbound/private-network or host access, and does not establish connectivity. Packaging alone does not prove isolation. The app is not run, installed or signed. Workbench uses its verified source and the reviewed Windows SDK.</p>
           <p id="msixArchitecture" class="helper"></p>
           <p class="helper">Choose a local output folder where only trusted operators can write.</p>
           <p>Compare the verified manifest SHA-256 above with your export or trusted record. Select a reviewed executable and enter the identity you intend to sign later.</p>
           <div class="field-grid">
             <label class="field">Reviewed executable (no arguments)<select id="msixExecutable"></select></label>
-            <label class="field">Execution mode<select id="msixPackageMode"><option value="FullTrust">Full trust (ordinary desktop app)</option><option value="AppContainer">Restricted AppContainer (no capabilities)</option></select></label>
+            <label class="field">Execution mode<select id="msixPackageMode"><option value="FullTrust">Full trust (ordinary desktop app)</option><option value="AppContainer">Restricted AppContainer (no added capabilities)</option><option value="AppContainerInternetClient">Restricted AppContainer (Internet client, outbound)</option></select></label>
             <label class="field">Package name<input id="msixName" placeholder="Example.Editor"></label>
             <label class="field">Intended publisher<input id="msixPublisher" placeholder="CN=Example Organization"></label>
             <label class="field">Version<input id="msixVersion" value="1.0.0.0"></label>

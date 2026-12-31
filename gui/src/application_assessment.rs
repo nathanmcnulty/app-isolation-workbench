@@ -3609,6 +3609,8 @@ mod tests {
             workspace: PathBuf,
             run_id: String,
             output_parent: PathBuf,
+            #[serde(default)]
+            internet_client: bool,
         }
         let fixture_path = PathBuf::from(
             std::env::var_os("AIW_DESKTOP_OPERATOR_PACKAGE_FIXTURE").expect("fixture path"),
@@ -3701,7 +3703,9 @@ mod tests {
         let request = CandidateRequest {
             package,
             manifest_sha256,
-            package_mode: if restricted {
+            package_mode: if fixture.internet_client {
+                PackageMode::AppContainerInternetClient
+            } else if restricted {
                 PackageMode::AppContainer
             } else {
                 PackageMode::FullTrust
@@ -3714,7 +3718,23 @@ mod tests {
         };
         let reviewed = review(request.clone()).unwrap();
         assert_eq!(reviewed["status"], "review");
-        assert_eq!(reviewed["plan"]["fullTrust"], !restricted);
+        assert_eq!(
+            reviewed["plan"]["fullTrust"],
+            !restricted && !fixture.internet_client
+        );
+        if fixture.internet_client {
+            assert_eq!(
+                reviewed["plan"]["schema"],
+                "aiw.dev/portable-msix-candidate/v2"
+            );
+            assert_eq!(reviewed["plan"]["internetClient"], true);
+        } else {
+            assert_eq!(
+                reviewed["plan"]["schema"],
+                "aiw.dev/portable-msix-candidate/v1"
+            );
+            assert!(reviewed["plan"].get("internetClient").is_none());
+        }
         assert_eq!(
             reviewed["plan"]["architecture"],
             if x86 { "x86" } else { "x64" }
@@ -3725,6 +3745,11 @@ mod tests {
         assert_eq!(built["status"], "pre-sign candidate");
         assert_eq!(built["planSha256"], approval);
         assert_eq!(built["signed"], false);
+        if fixture.internet_client {
+            assert_eq!(built["internetClient"], true);
+        } else {
+            assert!(built.get("internetClient").is_none());
+        }
         assert_eq!(built["installationTested"], false);
         assert_eq!(built["isolationTested"], false);
         let (_, after) = load_portable_operator_result(&fixture.workspace, &fixture.run_id)

@@ -28,6 +28,8 @@ pub struct TestPackageHandoff {
     pub worker_id: String,
     pub package_name: String,
     pub full_trust: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub internet_client: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub architecture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +233,7 @@ fn write_verified(
         worker_id: request.worker_uuid.clone(),
         package_name: request.package_name.clone(),
         full_trust: request.full_trust,
+        internet_client: request.internet_client,
         architecture: (request.architecture == "x86").then(|| request.architecture.clone()),
         operator_use: request.operator_use.clone(),
         operator_artifact: request.operator_artifact.clone(),

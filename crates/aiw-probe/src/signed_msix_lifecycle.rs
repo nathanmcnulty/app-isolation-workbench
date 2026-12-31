@@ -5,6 +5,22 @@ use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
 pub const SIGNED_MSIX_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v1";
+pub const SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v4";
+pub const SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA: &str =
+    "aiw.dev/signed-msix-lifecycle-result/v4";
+const INTERNET_CLIENT_CAPABILITY_SID: &str = "S-1-15-3-1";
+
+fn deserialize_internet_client_opt_in<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "Internet client must be explicitly true or omitted.",
+        ))
+    }
+}
 pub const SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v2";
 pub const SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v3";
 pub const SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v1";
@@ -50,7 +66,7 @@ pub struct SignedMsixPayload {
     pub sha256: String,
 }
 
-/// Read-only projection of the exact native V1 plan, used only after the
+/// Read-only projection of the exact native V1/V2 plan, used only after the
 /// PowerShell verifier has authenticated the retained record and archive.
 /// Field names/order match the fixed plan contract. Never serialize this
 /// projection to recreate a plan pin or replace retained receipt bytes.
@@ -65,6 +81,8 @@ pub struct PortableMsixV1Plan {
     pub version: String,
     pub architecture: String,
     pub full_trust: bool,
+    #[serde(default, deserialize_with = "deserialize_internet_client_opt_in")]
+    pub internet_client: bool,
     pub executable: String,
     pub payload: Vec<SignedMsixPayload>,
     pub manifest_sha256: String,
@@ -86,6 +104,8 @@ pub struct SignedMsixProofBinding {
     pub unsigned_sha256: String,
     pub signed_sha256: String,
     pub content_sha256: String,
+    #[serde(default, deserialize_with = "deserialize_internet_client_opt_in")]
+    pub internet_client: bool,
 }
 
 /// Additional verified fields consumed only when preparing a worker handoff.
@@ -110,6 +130,12 @@ pub struct SignedMsixLifecycleRequest {
     pub version: String,
     pub architecture: String,
     pub full_trust: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "deserialize_internet_client_opt_in"
+    )]
+    pub internet_client: bool,
     pub executable: String,
     pub manifest_sha256: String,
     pub logo_sha256: String,
@@ -196,7 +222,12 @@ impl SignedMsixLifecycleRequest {
         operator_use: SignedMsixOperatorUse,
     ) -> Result<Self, String> {
         operator_use.validate()?;
-        self.schema = SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA.into();
+        self.schema = if self.internet_client {
+            SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+        } else {
+            SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA
+        }
+        .into();
         self.operator_use = Some(operator_use);
         self.validate()?;
         Ok(self)
@@ -206,14 +237,21 @@ impl SignedMsixLifecycleRequest {
         mut self,
         contract: aiw_schema::OperatorArtifactContract,
     ) -> Result<Self, String> {
-        self.schema = SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA.into();
+        self.schema = if self.internet_client {
+            SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+        } else {
+            SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA
+        }
+        .into();
         self.operator_artifact = Some(contract);
         self.validate()?;
         Ok(self)
     }
 
     pub fn result_schema(&self) -> &'static str {
-        if self.operator_artifact.is_some() {
+        if self.internet_client {
+            SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA
+        } else if self.operator_artifact.is_some() {
             SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA
         } else if self.operator_use.is_some() {
             SIGNED_MSIX_OPERATOR_RESULT_SCHEMA
@@ -225,29 +263,52 @@ impl SignedMsixLifecycleRequest {
     pub fn is_basic(&self) -> bool {
         self.operator_use.is_none()
             && self.operator_artifact.is_none()
-            && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
+            && matches!(
+                self.schema.as_str(),
+                SIGNED_MSIX_LIFECYCLE_SCHEMA | SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+            )
     }
 
     /// Historical omissions apply only to the original fixed x64 basic worker.
     pub fn permits_legacy_fixed_worker(&self) -> bool {
-        self.architecture == "x64" && self.is_basic() && self.worker_uuid == crate::MSIX_WORKER_UUID
+        self.architecture == "x64"
+            && self.is_basic()
+            && self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA
+            && !self.internet_client
+            && self.worker_uuid == crate::MSIX_WORKER_UUID
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        match (self.operator_use.as_ref(), self.operator_artifact.as_ref()) {
-            (None, None) if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
-            (Some(operator), None) if self.schema == SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA => {
-                operator.validate()?
-            }
-            (Some(operator), Some(contract))
-                if self.schema == SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA && contract.valid() =>
+        if self.internet_client {
+            if self.full_trust
+                || self.schema != SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+                || self
+                    .operator_artifact
+                    .as_ref()
+                    .is_some_and(|contract| self.operator_use.is_none() || !contract.valid())
             {
-                operator.validate()?
+                return Err("Internet client is only available in the explicit restricted MSIX V4 lifecycle.".into());
             }
-            _ => {
-                return Err(
-                    "Signed MSIX test mode or reviewed artifact does not match its schema.".into(),
-                );
+            if let Some(operator) = self.operator_use.as_ref() {
+                operator.validate()?;
+            }
+        } else {
+            match (self.operator_use.as_ref(), self.operator_artifact.as_ref()) {
+                (None, None) if self.schema == SIGNED_MSIX_LIFECYCLE_SCHEMA => {}
+                (Some(operator), None) if self.schema == SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA => {
+                    operator.validate()?
+                }
+                (Some(operator), Some(contract))
+                    if self.schema == SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA && contract.valid() =>
+                {
+                    operator.validate()?
+                }
+                _ => {
+                    return Err(
+                        "Signed MSIX test mode or reviewed artifact does not match its schema."
+                            .into(),
+                    );
+                }
             }
         }
         let hashes = [
@@ -428,7 +489,13 @@ pub fn signed_msix_recorded_pass_matches(
         && token["AdministratorsEnabled"] == false
         && token["IsAppContainer"] == !request.full_trust
         && token["IntegritySid"] == expected_integrity
-        && (request.full_trust || recorded_restricted_capabilities(activation, token));
+        && (request.full_trust
+            || recorded_restricted_capabilities(
+                request.internet_client,
+                activation,
+                token,
+                &activation["restrictedCapabilityEvidence"],
+            ));
     worker_matches
         && registration_and_image_match
         && recorded_architecture_matches(request, activation)
@@ -457,7 +524,18 @@ pub fn signed_msix_recorded_pass_matches(
         && recorded_operator_use_matches(request, activation)
         && result["cleanup"]["status"] == "registrationRemoved"
         && result["cleanup"]["registrationAbsent"] == true
-        && ((request.architecture != "x86" && request.operator_artifact.is_none())
+        && (if request.internet_client {
+            result["internetClient"] == true
+                && recorded_internet_client_window(request, activation, token)
+        } else {
+            result["internetClient"].is_null()
+                && activation["windowRestrictedCapabilityEvidence"].is_null()
+                && activation["windowToken"].is_null()
+                && activation["windowCreationFileTime"].is_null()
+        })
+        && ((request.architecture != "x86"
+            && request.operator_artifact.is_none()
+            && !request.internet_client)
             || recorded_runtime_cleanup_matches(request, result))
         && request.operator_artifact.as_ref().is_none_or(|contract| {
             result["artifactError"].is_null()
@@ -527,7 +605,45 @@ fn recorded_operator_use_matches(request: &SignedMsixLifecycleRequest, activatio
         && activation["closeRequested"] == false
 }
 
-fn recorded_restricted_capabilities(activation: &Value, token: &Value) -> bool {
+fn recorded_internet_client_window(
+    request: &SignedMsixLifecycleRequest,
+    activation: &Value,
+    initial: &Value,
+) -> bool {
+    let window = &activation["windowToken"];
+    let evidence = &activation["windowRestrictedCapabilityEvidence"];
+    if request.operator_use.is_none() {
+        return window.is_null()
+            && evidence.is_null()
+            && activation["windowCreationFileTime"].is_null();
+    }
+    // Same retained held root was reobserved at its owned window. No inferred
+    // permission from the package manifest or from an earlier token alone.
+    activation["windowCreationFileTime"]
+        .as_u64()
+        .is_some_and(|value| value > 0)
+        && activation["windowCreationFileTime"] == activation["observation"]["creationFileTime"]
+        && [
+            "UserSid",
+            "TokenSessionId",
+            "PackageFullName",
+            "IsElevated",
+            "AdministratorsEnabled",
+            "IsAppContainer",
+            "IntegritySid",
+            "AppContainerSid",
+            "TokenType",
+        ]
+        .iter()
+        .all(|field| !initial[*field].is_null() && window[*field] == initial[*field])
+        && recorded_restricted_capabilities(true, activation, window, evidence)
+}
+fn recorded_restricted_capabilities(
+    internet_client: bool,
+    activation: &Value,
+    token: &Value,
+    evidence: &Value,
+) -> bool {
     let Some(sid) = activation["expectedAppContainerSid"].as_str() else {
         return false;
     };
@@ -547,14 +663,28 @@ fn recorded_restricted_capabilities(activation: &Value, token: &Value) -> bool {
     let Some(raw) = token["Capabilities"].as_array() else {
         return false;
     };
-    let evidence = &activation["restrictedCapabilityEvidence"];
-    let intrinsic = raw.len();
-    (raw.is_empty()
-        || (raw.len() == 1 && raw[0]["Sid"] == capability_sid && raw[0]["Attributes"] == 4))
+    let intrinsic = raw
+        .iter()
+        .filter(|entry| entry["Sid"] == capability_sid && entry["Attributes"] == 4)
+        .count();
+    let internet = raw
+        .iter()
+        .filter(|entry| entry["Sid"] == INTERNET_CLIENT_CAPABILITY_SID && entry["Attributes"] == 4)
+        .count();
+    intrinsic <= 1
+        && internet == if internet_client { 1 } else { 0 }
+        && raw.len() == intrinsic + internet
+        && (if internet_client {
+            evidence["expectedInternetClientCapabilitySid"] == INTERNET_CLIENT_CAPABILITY_SID
+                && evidence["internetClientCapabilityCount"] == 1
+        } else {
+            evidence["expectedInternetClientCapabilitySid"].is_null()
+                && evidence["internetClientCapabilityCount"].is_null()
+        })
         && evidence["rosterObserved"] == true
         && evidence["matches"] == true
         && evidence["expectedPackageCapabilitySid"] == capability_sid
-        && evidence["rawCapabilityCount"] == intrinsic
+        && evidence["rawCapabilityCount"] == raw.len()
         && evidence["intrinsicPackageCapabilityCount"] == intrinsic
         && evidence["additionalCapabilityCount"] == 0
 }
@@ -575,6 +705,7 @@ mod tests {
             version: "1.0.0.0".into(),
             architecture: "x64".into(),
             full_trust: true,
+            internet_client: false,
             executable: "bin/tool.exe".into(),
             manifest_sha256: "e".repeat(64),
             logo_sha256: "f".repeat(64),
@@ -593,6 +724,45 @@ mod tests {
     #[test]
     fn operator_request_requires_explicit_version_bounded_task_and_unchanged_basic_shape() {
         let basic = request();
+        assert!(
+            serde_json::to_value(&basic)
+                .unwrap()
+                .get("internetClient")
+                .is_none()
+        );
+        for explicit in [serde_json::Value::Bool(false), serde_json::Value::Null] {
+            let mut wire = serde_json::to_value(&basic).unwrap();
+            wire["internetClient"] = explicit;
+            assert!(serde_json::from_value::<SignedMsixLifecycleRequest>(wire).is_err());
+        }
+        let mut internet = basic.clone();
+        internet.internet_client = true;
+        assert!(internet.validate().is_err());
+        internet.schema = SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA.into();
+        assert!(internet.validate().is_err()); // Full trust never implies capability.
+        internet.full_trust = false;
+        internet.validate().unwrap();
+        assert_eq!(
+            internet.result_schema(),
+            SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA
+        );
+        assert!(internet.is_basic() && !internet.permits_legacy_fixed_worker());
+        let internet = internet
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 120,
+                task: "Open and close normally.".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            internet.schema,
+            SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+        );
+        let mut mislabeled = internet.clone();
+        mislabeled.schema = SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA.into();
+        assert!(mislabeled.validate().is_err());
+        let mut unlabeled = internet;
+        unlabeled.internet_client = false;
+        assert!(unlabeled.validate().is_err());
         assert!(
             serde_json::to_value(&basic)
                 .unwrap()

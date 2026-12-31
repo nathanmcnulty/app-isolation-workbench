@@ -125,8 +125,12 @@ function Complete-AiwRegistrationReadback($Result,[int]$RemainingCount,[string]$
 # even when the reviewed manifest requests no capabilities. Derive it only
 # from the independently Windows-derived package-family SID (base RID 2 -> 3,
 # same seven hash subauthorities). Retain raw token entries in the observation.
-function Get-AiwRestrictedCapabilityEvidence($Observed,[string]$ExpectedAppContainerSid){
+function Get-AiwRestrictedCapabilityEvidence($Observed,[string]$ExpectedAppContainerSid,[bool]$InternetClient=$false){
  $evidence=[ordered]@{rosterObserved=$false;expectedPackageCapabilitySid=$null;rawCapabilityCount=$null;intrinsicPackageCapabilityCount=$null;additionalCapabilityCount=$null;matches=$false}
+ if($InternetClient){
+  $evidence.expectedInternetClientCapabilitySid='S-1-15-3-1'
+  $evidence.internetClientCapabilityCount=$null
+ }
  if($ExpectedAppContainerSid -cnotmatch '\AS-1-15-2-(?:[0-9]+-){6}[0-9]+\z'){return $evidence}
  try{
   $packageSid=[Security.Principal.SecurityIdentifier]::new($ExpectedAppContainerSid)
@@ -139,18 +143,20 @@ function Get-AiwRestrictedCapabilityEvidence($Observed,[string]$ExpectedAppConta
  $evidence.rawCapabilityCount=$Observed.Capabilities.Count
  $evidence.intrinsicPackageCapabilityCount=0
  $evidence.additionalCapabilityCount=0
+ if($InternetClient){$evidence.internetClientCapabilityCount=0}
  foreach($capability in $Observed.Capabilities){
-  # An enabled package capability is the only permitted intrinsic entry.
-  # Duplicate, malformed, differently attributed or unrelated entries fail.
-  if($null -ne $capability -and $capability.PSObject.Properties.Name -ccontains 'Sid' -and
+  # Only exact enabled entries count. Duplicate, malformed, differently
+  # attributed or undeclared capabilities are additional and refuse a pass.
+  $enabled=$null -ne $capability -and $capability.PSObject.Properties.Name -ccontains 'Sid' -and
      $capability.PSObject.Properties.Name -ccontains 'Attributes' -and
-     $capability.Sid -is [string] -and $capability.Sid -ceq $evidence.expectedPackageCapabilitySid -and
-     $capability.Attributes -is [uint32] -and $capability.Attributes -eq 4 -and
-     $evidence.intrinsicPackageCapabilityCount -eq 0){
+     $capability.Sid -is [string] -and $capability.Attributes -is [uint32] -and $capability.Attributes -eq 4
+  if($enabled -and $capability.Sid -ceq $evidence.expectedPackageCapabilitySid -and $evidence.intrinsicPackageCapabilityCount -eq 0){
    $evidence.intrinsicPackageCapabilityCount++
+  }elseif($enabled -and $InternetClient -and $capability.Sid -ceq $evidence.expectedInternetClientCapabilitySid -and $evidence.internetClientCapabilityCount -eq 0){
+   $evidence.internetClientCapabilityCount++
   }else{$evidence.additionalCapabilityCount++}
  }
- $evidence.matches=$evidence.additionalCapabilityCount -eq 0
+ $evidence.matches=$evidence.additionalCapabilityCount -eq 0 -and (!$InternetClient -or $evidence.internetClientCapabilityCount -eq 1)
  return $evidence
 }
 
@@ -160,15 +166,35 @@ function Test-AiwLifecycleRootToken($Request,$Observed,$Operator,[int]$Session,[
     $Observed.IsElevated -isnot [bool] -or $Observed.IsElevated -or
     $Observed.AdministratorsEnabled -isnot [bool] -or $Observed.AdministratorsEnabled -or
     $Observed.IsAppContainer -isnot [bool]){return $false}
+ $internetClient=Get-AiwPortableMsixInternetClient $Request
  if($Request.fullTrust){return !$Observed.IsAppContainer -and $Observed.IntegritySid -ceq 'S-1-16-8192'}
- # No declared capabilities permit only an observed empty roster or the
- # exact intrinsic package capability. Missing roster, another capability,
- # SID, IL or primary-token mismatch is not success.
+ # Default permits only the optional intrinsic package capability. Opted-in
+ # Internet client additionally requires its exact enabled well-known SID.
+ # This measures a token capability, not any actual network reachability.
  if($Observed.PSObject.Properties.Name -cnotcontains 'TokenType' -or
     $Observed.PSObject.Properties.Name -cnotcontains 'AppContainerSid' -or
     $Observed.PSObject.Properties.Name -cnotcontains 'Capabilities'){return $false}
  return $Observed.TokenType -eq 1 -and $Observed.IsAppContainer -and
     $Observed.IntegritySid -ceq 'S-1-16-4096' -and
     ![string]::IsNullOrEmpty($ExpectedAppContainerSid) -and $Observed.AppContainerSid -ceq $ExpectedAppContainerSid -and
-    (Get-AiwRestrictedCapabilityEvidence $Observed $ExpectedAppContainerSid).matches
+    (Get-AiwRestrictedCapabilityEvidence $Observed $ExpectedAppContainerSid $internetClient).matches
+}
+
+# Reobserve the same held root at its own visible window. Keep actual token
+# and classified roster separately, even when the new observation refuses.
+function Confirm-AiwLifecycleInternetClientWindowToken($Result,$Request,$Observed,$CreationTime) {
+ $Result.activation.windowToken=$Observed
+ $Result.activation.windowCreationFileTime=$CreationTime
+ $Result.activation.windowRestrictedCapabilityEvidence=Get-AiwRestrictedCapabilityEvidence $Observed $Result.activation.expectedAppContainerSid $true
+ if($CreationTime -ne $Result.activation.observation.creationFileTime -or
+    $null -eq $Observed -or $Observed.PackageFullName -cne $Result.installation.packageFullName -or
+    !(Test-AiwLifecycleRootToken $Request $Observed $Result.operator $Result.operator.TokenSessionId $Result.activation.expectedAppContainerSid)){
+  throw 'Actual held Internet client root or capability roster differs at its visible window.'
+ }
+}
+function Confirm-AiwLifecycleInternetClientWindow($Activation,$Result,$Request) {
+ if($Request.architecture -ceq 'x86'){Confirm-AiwLifecycleX86Window $Activation $Result}
+ $created=$Activation.CreationTime()
+ $observed=[AiwMsixNative]::ObserveRuntime($Activation.Handle)
+ Confirm-AiwLifecycleInternetClientWindowToken $Result $Request $observed $created
 }

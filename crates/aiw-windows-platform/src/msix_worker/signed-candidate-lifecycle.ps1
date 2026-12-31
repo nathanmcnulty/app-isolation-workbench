@@ -8,10 +8,13 @@ Set-StrictMode -Version Latest
 $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 32
 $request=$inputData.request
 $package=$inputData.package
-$operatorUse=if($request.schema -cin @('aiw.dev/signed-msix-lifecycle/v2','aiw.dev/signed-msix-lifecycle/v3')){$request.operatorUse}else{$null}
-$operatorArtifact=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v3'){$request.operatorArtifact}else{$null}
+$internetClient=Get-AiwPortableMsixInternetClient $request
+$operatorUse=if($request.schema -cin @('aiw.dev/signed-msix-lifecycle/v2','aiw.dev/signed-msix-lifecycle/v3') -or
+ ($internetClient -and $request.PSObject.Properties.Name -ccontains 'operatorUse')){$request.operatorUse}else{$null}
+$operatorArtifact=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v3' -or
+ ($internetClient -and $request.PSObject.Properties.Name -ccontains 'operatorArtifact')){$request.operatorArtifact}else{$null}
 $result=[ordered]@{
- schema=if($null -ne $operatorArtifact){'aiw.dev/signed-msix-lifecycle-result/v3'}elseif($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
+ schema=if($internetClient){'aiw.dev/signed-msix-lifecycle-result/v4'}elseif($null -ne $operatorArtifact){'aiw.dev/signed-msix-lifecycle-result/v3'}elseif($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
  requestSha256=$inputData.requestSha256
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
@@ -22,8 +25,14 @@ $result=[ordered]@{
  cleanup=[ordered]@{status='notAttempted';registrationAbsent=$null;installLocationPresent=$null;installLocationProbeError=$null;error=$null;registrationAfterUnboundFailure=$null;userDataDeletion='notMeasured'}
  isolationTested=$false; expectedRuntime=if($request.fullTrust){'mediumIntegrityFullTrust'}else{'lowIntegrityAppContainer'}; installationTested=$false
 }
+if($internetClient){$result.internetClient=$true}
 if($null -ne $operatorUse){
  $result.operatorUse=$operatorUse
+ if($internetClient){
+  $result.activation.windowToken=$null
+  $result.activation.windowCreationFileTime=$null
+  $result.activation.windowRestrictedCapabilityEvidence=$null
+ }
  $result.activation.operatorWindowObserved=$false
  $result.activation.windowOwnerProcessId=$null
  $result.activation.windowWaitElapsedMilliseconds=$null
@@ -124,7 +133,7 @@ try {
    $image=[AiwMsixNative]::ImagePath($activation.Handle);$observation.imagePath=$image
    $observed=if($request.fullTrust){[AiwMsixNative]::Observe($activation.Handle)}else{[AiwMsixNative]::ObserveRuntime($activation.Handle)}
    $observation.token=$observed
-   if(!$request.fullTrust){$result.activation.restrictedCapabilityEvidence=Get-AiwRestrictedCapabilityEvidence $observed $result.activation.expectedAppContainerSid}
+   if(!$request.fullTrust){$result.activation.restrictedCapabilityEvidence=Get-AiwRestrictedCapabilityEvidence $observed $result.activation.expectedAppContainerSid $internetClient}
    $result.activation.observedRootTokenMode=if($observed.IsAppContainer){'appContainer'}else{'nonAppContainer'}
    try{$observation.applicationUserModelId=[AiwMsixNative]::ApplicationId($activation.Handle)}catch{$observation.applicationIdError=$_.Exception.Message}
    $imageHash=Hash $image;$observation.imageSha256=$imageHash
@@ -148,7 +157,9 @@ try {
    if($result.activation.status -ne 'runtimeMismatch'){$result.activation.status='runtimeUnobserved'}
   }
   if($runtimeMatched -and $null -ne $operatorUse){
-   if($request.architecture -ceq 'x86'){
+   if($internetClient){
+    Wait-AiwOperatorActivation $activation $result {param($a,$r) Confirm-AiwLifecycleInternetClientWindow $a $r $request}
+   }elseif($request.architecture -ceq 'x86'){
     # Keep the original activation handle; never infer architecture from the
     # archive or reopen a PID. Check the held lifetime and pair at its window.
     Wait-AiwOperatorActivation $activation $result ${function:Confirm-AiwLifecycleX86Window}

@@ -46,6 +46,8 @@ struct BuildBinding<'a> {
     sha256: &'a str,
     content_sha256: &'a str,
     path: &'a str,
+    #[serde(default)]
+    internet_client: bool,
 }
 
 struct ReceiptPairBinding<'a> {
@@ -77,7 +79,18 @@ impl ReceiptPair {
         let build = BuildBinding::deserialize(&self.build_receipt).map_err(|_| invalid_pair())?;
         if self.schema != RECEIPT_SCHEMA
             || review.status != "review"
-            || review.plan.schema != "aiw.dev/portable-msix-candidate/v1"
+            || match review.plan.schema {
+                "aiw.dev/portable-msix-candidate/v1" => {
+                    self.review["plan"].get("internetClient").is_some()
+                        || self.build_receipt.get("internetClient").is_some()
+                }
+                "aiw.dev/portable-msix-candidate/v2" => {
+                    self.review["plan"]["internetClient"] != true
+                        || self.review["plan"]["fullTrust"] != false
+                        || !build.internet_client
+                }
+                _ => true,
+            }
             || build.status != "pre-sign candidate"
             || build.signed
             || !digest(review.plan_sha256)
@@ -164,6 +177,8 @@ fn matching_proof(
         || proof.unsigned_sha256 != build.sha256
         || proof.content_sha256 != build.content_sha256
         || !digest(&proof.signed_sha256)
+        || proof.internet_client != build.internet_client
+        || (result.get("internetClient").is_some() != build.internet_client)
     {
         bail!("The verifier returned no matching signed package proof.");
     }
@@ -252,8 +267,23 @@ fn project_verified_lifecycle(
     proof: aiw_probe::SignedMsixProofBinding,
     certificates: aiw_probe::SignedMsixCertificateProof,
 ) -> Result<aiw_probe::SignedMsixLifecycleRequest> {
+    if match plan.schema.as_str() {
+        "aiw.dev/portable-msix-candidate/v1" => plan.internet_client,
+        "aiw.dev/portable-msix-candidate/v2" => !plan.internet_client || plan.full_trust,
+        _ => true,
+    } || proof.internet_client != plan.internet_client
+    {
+        bail!(
+            "The reviewed restricted Internet client policy does not match the verified signed package."
+        );
+    }
     let prepared = aiw_probe::SignedMsixLifecycleRequest {
-        schema: aiw_probe::SIGNED_MSIX_LIFECYCLE_SCHEMA.into(),
+        schema: if plan.internet_client {
+            aiw_probe::SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+        } else {
+            aiw_probe::SIGNED_MSIX_LIFECYCLE_SCHEMA
+        }
+        .into(),
         worker_uuid,
         plan_sha256: proof.plan_sha256,
         unsigned_sha256: proof.unsigned_sha256,
@@ -264,6 +294,7 @@ fn project_verified_lifecycle(
         version: plan.version,
         architecture: plan.architecture,
         full_trust: plan.full_trust,
+        internet_client: plan.internet_client,
         executable: plan.executable,
         manifest_sha256: plan.manifest_sha256,
         logo_sha256: plan.logo_sha256,
@@ -506,6 +537,49 @@ mod tests {
         let mut missing = synthetic_full_plan(true);
         missing.as_object_mut().unwrap().remove("fullTrust");
         assert!(aiw_probe::PortableMsixV1Plan::deserialize(&missing).is_err());
+    }
+
+    #[test]
+    fn explicit_internet_client_plan_and_signed_proof_project_only_v4() {
+        let mut receipts = pair();
+        let mut plan = synthetic_full_plan(false);
+        plan["schema"] = json!("aiw.dev/portable-msix-candidate/v2");
+        plan["internetClient"] = json!(true);
+        receipts.review["plan"] = plan.clone();
+        assert!(receipts.validate().is_err());
+        receipts.build_receipt["internetClient"] = json!(true);
+        receipts.validate().unwrap();
+        let mut proof_raw = synthetic_proof();
+        assert!(matching_proof(&proof_raw, &receipts.binding().unwrap().build).is_err());
+        proof_raw["internetClient"] = json!(true);
+        let input = aiw_probe::PortableMsixV1Plan::deserialize(&plan).unwrap();
+        let proof = matching_proof(&proof_raw, &receipts.binding().unwrap().build).unwrap();
+        let certificates = aiw_probe::SignedMsixCertificateProof::deserialize(&proof_raw).unwrap();
+        let request = project_verified_lifecycle(
+            aiw_probe::MSIX_WORKER_UUID.into(),
+            input,
+            proof,
+            certificates,
+        )
+        .unwrap();
+        assert_eq!(
+            request.schema,
+            aiw_probe::SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
+        );
+        assert!(
+            request.internet_client
+                && !request.full_trust
+                && !request.permits_legacy_fixed_worker()
+        );
+        let mut wrong = receipts.clone();
+        wrong.review["plan"]["fullTrust"] = json!(true);
+        assert!(wrong.validate().is_err());
+        let mut wrong = receipts.clone();
+        wrong.review["plan"]["schema"] = json!("aiw.dev/portable-msix-candidate/v1");
+        assert!(wrong.validate().is_err());
+        let mut wrong = receipts;
+        wrong.review["plan"]["internetClient"] = json!(false);
+        assert!(wrong.validate().is_err());
     }
 
     #[test]

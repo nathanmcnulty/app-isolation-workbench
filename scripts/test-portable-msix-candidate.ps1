@@ -180,6 +180,7 @@ public static class AiwOwnedMsixAliasTest {
     if ($isolated.contentSha256 -ceq $receipts[0].contentSha256 -or $isolated.payloadFiles -ne 2 -or $isolated.signed) { throw 'Wrong restricted package result.' }
     . (Join-Path $PSScriptRoot 'test-portable-msix-opc.ps1')
     Test-AiwPortableMsixMode $isolated.path $restricted.plan
+    Test-AiwPortableMsixInternetClientMode $isolated.path $restricted.plan
     if ($SignedCopyControl -and -not $WorkbenchNativeControl) {
         . (Join-Path $PSScriptRoot 'test-signed-portable-msix.ps1')
         Test-AiwSignedPortableControl $root $review $receipts[1] $receipts[0].path

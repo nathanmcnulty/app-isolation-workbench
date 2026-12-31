@@ -33,6 +33,13 @@ function Test-AiwPortableMsixArchitectures([string]$Root,[string]$X64Control) {
         Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' x64 'control.exe' $fullTrust } 'Manifest differs'
         Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' x86 'control.exe' (!$fullTrust) } 'Manifest differs'
     }
+    foreach($arch in 'x64','x86'){
+        $xml=[xml](New-AiwPortableMsixManifest 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' 'control.exe' $false $arch $true)
+        Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' $arch 'control.exe' $false $true
+        Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' $arch 'control.exe' $false } 'Manifest differs'
+        Expect-Refusal { Assert-AiwPortableMsixManifest $xml 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' $arch 'control.exe' $true $true } 'Manifest differs'
+        Expect-Refusal { New-AiwPortableMsixManifest 'AIW.PortableControl' 'CN=AIW Control' '1.0.0.0' 'control.exe' $true $arch $true } 'restricted-only'
+    }
     [IO.File]::Delete($synthetic)
 }
 
@@ -77,6 +84,46 @@ function Test-AiwPortableMsixMode([string]$Path,$ReviewedPlan) {
             elseif ($change -ceq 'wrongArchitectureWithPlan') { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'reviewed (x64|x86) PE|bounded (x64|x86) executable' }
             else { Expect-Refusal { Test-AiwPortableMsixArchive $ms $plan } 'Manifest differs' }
         } finally { $ms.Dispose() }
+    }
+}
+# Reuse an exact restricted fixture archive, mutating only in-memory copies and
+# recomputing the synthetic plan manifest SHA to exercise semantic rejection.
+function Test-AiwPortableMsixInternetClientMode([string]$Path,$ReviewedPlan) {
+    $bytes=[IO.File]::ReadAllBytes($Path)
+    foreach($case in 'allowed','missing','duplicate','extra','wrongNamespace','wrongPolicy','wrongAttribute','fullTrust'){
+        $plan=@{}+$ReviewedPlan
+        $plan.schema='aiw.dev/portable-msix-candidate/v2'
+        $plan.internetClient=$true
+        $ms=[IO.MemoryStream]::new()
+        try {
+            $ms.Write($bytes);$ms.Position=0
+            $zip=[IO.Compression.ZipArchive]::new($ms,'Update',$true)
+            try {
+                $entry=$zip.GetEntry('AppxManifest.xml')
+                $s=$entry.Open()
+                try {
+                    $reader=[IO.StreamReader]::new($s,[Text.Encoding]::UTF8,$true,1024,$true)
+                    try{$manifest=$reader.ReadToEnd()}finally{$reader.Dispose()}
+                    $cap="<Capability Name='internetClient'/>"
+                    switch($case){
+                        missing {$cap=''}
+                        duplicate {$cap+=$cap}
+                        extra {$cap+="<Capability Name='privateNetworkClientServer'/>"}
+                        wrongNamespace {$cap="<rescap:Capability Name='internetClient'/>"}
+                        wrongAttribute {$cap="<Capability Name='internetClient' Other='invalid'/>"}
+                        wrongPolicy {$plan.Remove('internetClient')}
+                        fullTrust {$plan.fullTrust=$true}
+                    }
+                    $manifest=$manifest.Replace('<Capabilities></Capabilities>',"<Capabilities>$cap</Capabilities>")
+                    $updated=[Text.Encoding]::UTF8.GetBytes($manifest)
+                    $s.SetLength(0);$s.Write($updated)
+                    $plan.manifestSha256=Get-AiwMsixDigest $updated
+                }finally{$s.Dispose()}
+            }finally{$zip.Dispose()}
+            $ms.Position=0
+            if($case -ceq 'allowed'){$null=Test-AiwPortableMsixArchive $ms $plan}
+            else{Expect-Refusal {Test-AiwPortableMsixArchive $ms $plan} 'Manifest differs|restricted-only'}
+        }finally{$ms.Dispose()}
     }
 }
 # Extract and repack only the caller's project-owned fixture; never read an operator's application into this scenario.

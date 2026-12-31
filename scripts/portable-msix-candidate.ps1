@@ -49,12 +49,13 @@ function Assert-AiwMsixArchitecture([string]$Path,[string]$Architecture) {
     try { Assert-AiwMsixExecutableArchitecture $held $held.Length $Architecture }
     finally { $held.Dispose() }
 }
-function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true,[string]$Architecture='x64') {
+function New-AiwPortableMsixManifest([string]$Name,[string]$Publisher,[string]$Version,[string]$Executable,[bool]$FullTrust=$true,[string]$Architecture='x64',[bool]$InternetClient=$false) {
     if ($Architecture -cnotin @('x64','x86')) { throw 'Unsupported reviewed package architecture.' }
+    if ($FullTrust -and $InternetClient) { throw 'Internet client is a restricted-only capability.' }
     # Caller validates names before interpolation. No signing OID, extensions, services or implicit network grants.
     $target=[Security.SecurityElement]::Escape('App\'+$Executable.Replace('/','\'))
     $entry=if ($FullTrust) { 'Windows.FullTrustApplication' } else { 'windows.partialTrustApplication' }
-    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } else { '' }
+    $cap=if ($FullTrust) { "<rescap:Capability Name='runFullTrust'/>" } elseif ($InternetClient) { "<Capability Name='internetClient'/>" } else { '' }
     $pub=[Security.SecurityElement]::Escape($Publisher)
     "<Package xmlns='http://schemas.microsoft.com/appx/manifest/foundation/windows10' xmlns:uap='http://schemas.microsoft.com/appx/manifest/uap/windows10' xmlns:rescap='http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities' IgnorableNamespaces='uap rescap'>
 <Identity Name='$Name' Publisher='$pub' Version='$Version' ProcessorArchitecture='$Architecture'/>
@@ -78,7 +79,7 @@ function Invoke-AiwPortableMsixCandidate {
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]{2,49}$')][string]$Name,
     [Parameter(Mandatory)][ValidatePattern('^CN=[A-Za-z0-9][A-Za-z0-9 .-]{0,62}(, ?(?:O|OU|L|S|ST|C)=[A-Za-z0-9][A-Za-z0-9 .-]{0,62})*$')][string]$Publisher,
     [Parameter(Mandatory)][version]$Version,
-    [ValidateSet('FullTrust','AppContainer')][string]$PackageMode='FullTrust',
+    [ValidateSet('FullTrust','AppContainer','AppContainerInternetClient')][string]$PackageMode='FullTrust',
     [Parameter(Mandatory)][string]$Output,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovePlanSha256
     )
@@ -118,7 +119,8 @@ function Invoke-AiwPortableMsixCandidate {
         -not $Executable.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose the exact no-argument executable declared by the reviewed source.' }
     Assert-AiwMsixArchitecture (Join-Path (Join-Path $root 'payload') $Executable) $architecture
     $fullTrust = $PackageMode -ieq 'FullTrust'
-    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust $architecture
+    $internetClient = $PackageMode -ieq 'AppContainerInternetClient'
+    $manifest = New-AiwPortableMsixManifest $Name $Publisher $Version.ToString() $Executable $fullTrust $architecture $internetClient
     # Preserve the original Windows manifest bytes whether the shared function
     # came from a CRLF checkout or LF embedded native transport.
     $manifest = $manifest.Replace([string][char]13+[char]10,[string][char]10).Replace([string][char]10,[string][char]13+[char]10)
@@ -128,6 +130,10 @@ function Invoke-AiwPortableMsixCandidate {
         publisher=$Publisher; version=$Version.ToString(); architecture=$architecture; fullTrust=$fullTrust; executable=$Executable;
         payload=$files; manifestSha256=(Get-AiwMsixDigest $manifestBytes); logoSha256=(Get-AiwMsixDigest $logoBytes);
         verificationEngine=$VerificationEngine; verificationEngineSha256=$VerificationEngineSha256; makeAppxSha256=$kitPin; output=$out}
+    if($internetClient){
+        $plan.schema='aiw.dev/portable-msix-candidate/v2'
+        $plan.Insert(8,'internetClient',$true)
+    }
     $pin = Get-AiwMsixDigest $utf8.GetBytes(($plan | ConvertTo-Json -Depth 8 -Compress))
     if (-not $ApprovePlanSha256) { return [pscustomobject]@{status='review'; planSha256=$pin; makeAppxVersion=$tool.version; plan=$plan} }
     if ($pin -cne $ApprovePlanSha256) { throw 'Review changed; the supplied approval does not match this plan.' }
@@ -172,8 +178,10 @@ function Invoke-AiwPortableMsixCandidate {
         # Move uses delete sharing on the original handle. Reopen the final name denying replacement
         # before claiming that its bytes match the verified archive. Never delete an unknown output.
         Assert-AiwPublishedMsixDigest $out $digest
-        [pscustomobject]@{status='pre-sign candidate'; path=$out; sha256=$digest; planSha256=$pin;
+        $receipt=[ordered]@{status='pre-sign candidate'; path=$out; sha256=$digest; planSha256=$pin;
             contentSha256=$inventoryPin; payloadFiles=$files.Count; signed=$false; installationTested=$false; isolationTested=$false}
+        if($internetClient){$receipt.Add('internetClient',$true)}
+        [pscustomobject]$receipt
     } finally {
         $kitHandle.Dispose()
         if ($owned -and [IO.Directory]::Exists($owned) -and

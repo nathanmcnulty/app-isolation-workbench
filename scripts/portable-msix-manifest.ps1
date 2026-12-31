@@ -7,14 +7,24 @@ function Read-AiwPortableMsixManifest([IO.Stream]$Stream) {
  $reader=[Xml.XmlReader]::Create($Stream,$settings)
  try{$xml=[xml]::new();$xml.XmlResolver=$null;$xml.Load($reader);return ,$xml}finally{$reader.Dispose()}
 }
-function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publisher,[string]$Version,[string]$Architecture,[string]$Executable,$FullTrust) {
+# Closed explicit capability policy. Absence retains exact historical behavior;
+# an explicit null/false/other value or full-trust combination is not a grant.
+function Get-AiwPortableMsixInternetClient($Record) {
+ $keys=if($Record -is [Collections.IDictionary]){@($Record.Keys)}else{@($Record.PSObject.Properties.Name)}
+ if($keys -cnotcontains 'internetClient'){return $false}
+ if($Record.internetClient -isnot [bool] -or !$Record.internetClient -or $Record.fullTrust -isnot [bool] -or $Record.fullTrust){
+  throw 'Internet client is an explicit restricted-only reviewed capability.'
+ }
+ return $true
+}
+function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publisher,[string]$Version,[string]$Architecture,[string]$Executable,$FullTrust,$InternetClient=$false) {
  $ns=[Xml.XmlNamespaceManager]::new($Xml.NameTable)
  $ns.AddNamespace('m','http://schemas.microsoft.com/appx/manifest/foundation/windows10')
  $identity=@($Xml.SelectNodes('/m:Package/m:Identity',$ns))
  $apps=@($Xml.SelectNodes('/m:Package/m:Applications/m:Application',$ns))
  $containers=@($Xml.SelectNodes('/m:Package/m:Capabilities',$ns))
  $caps=@($Xml.SelectNodes('/m:Package/m:Capabilities/*',$ns))
- $modeOk=$FullTrust -is [bool] -and $apps.Count -eq 1 -and
+ $modeOk=$FullTrust -is [bool] -and $InternetClient -is [bool] -and !($FullTrust -and $InternetClient) -and $apps.Count -eq 1 -and
     $apps[0].Attributes.Count -eq 3 -and $containers.Count -eq 1 -and
     $containers[0].Attributes.Count -eq 0 -and @($Xml.SelectNodes("//*[local-name()='Extensions']")).Count -eq 0
  if($modeOk -and $FullTrust){
@@ -23,7 +33,13 @@ function Assert-AiwPortableMsixManifest([xml]$Xml,[string]$Name,[string]$Publish
       $caps[0].GetAttribute('Name') -ceq 'runFullTrust' -and
       $caps[0].NamespaceURI -ceq 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'
  }elseif($modeOk){
-  $modeOk=$apps[0].GetAttribute('EntryPoint') -ceq 'windows.partialTrustApplication' -and $caps.Count -eq 0
+  $modeOk=$apps[0].GetAttribute('EntryPoint') -ceq 'windows.partialTrustApplication'
+  if($InternetClient){
+   $modeOk=$modeOk -and $caps.Count -eq 1 -and $caps[0].LocalName -ceq 'Capability' -and
+      $caps[0].Attributes.Count -eq 1 -and !$caps[0].HasChildNodes -and
+      $caps[0].GetAttribute('Name') -ceq 'internetClient' -and
+      $caps[0].NamespaceURI -ceq 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
+  }else{$modeOk=$modeOk -and $caps.Count -eq 0}
  }
  if(!$modeOk -or $identity.Count -ne 1 -or $identity[0].GetAttribute('Name') -cne $Name -or
     $identity[0].GetAttribute('Publisher') -cne $Publisher -or $identity[0].GetAttribute('Version') -cne $Version -or
@@ -89,7 +105,7 @@ function Test-AiwPortableMsixLogicalArchive([IO.Stream]$Stream,$Plan,[bool]$Sign
    if($key -ceq 'AppxManifest.xml'){
     $part=$entry.Open()
     try {$xml=Read-AiwPortableMsixManifest $part}finally{$part.Dispose()}
-    Assert-AiwPortableMsixManifest $xml $Plan.name $Plan.publisher $Plan.version $Plan.architecture $Plan.executable $Plan.fullTrust
+    Assert-AiwPortableMsixManifest $xml $Plan.name $Plan.publisher $Plan.version $Plan.architecture $Plan.executable $Plan.fullTrust (Get-AiwPortableMsixInternetClient $Plan)
    }
   }
   foreach($name in @($expected.Keys)+$required){if(!$seen.Contains($name)){throw 'Required archive entry is missing.'}}

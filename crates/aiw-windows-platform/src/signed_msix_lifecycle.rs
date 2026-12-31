@@ -399,6 +399,9 @@ fn incomplete_result(
         "requestSha256":pin,"signedSha256":request.signed_sha256,"planSha256":request.plan_sha256,
         "status":"incomplete","error":error.to_string(),"installationTested":null,"isolationTested":false,
         "cleanup":{"status":"unverified"}});
+    if request.internet_client {
+        result["internetClient"] = json!(true);
+    }
     if let Some(operator) = request.operator_use.as_ref() {
         result["operatorUse"] = serde_json::to_value(operator)?;
     }
@@ -510,6 +513,8 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
             },
         };
         if result["schema"] != request.result_schema()
+            || (request.internet_client && result["internetClient"] != true)
+            || (!request.internet_client && result.get("internetClient").is_some())
             || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
             || result["requestSha256"] != pin
             || result["signedSha256"] != request.signed_sha256
@@ -535,16 +540,16 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
                 return Err("Worker returned an unbound lifecycle result".into());
             }
         }
-        // The new explicit x86 architecture cannot earn a passed basic or
-        // operator result without the shared measured architecture checks.
+        // Explicit x86 architecture or Internet client policy cannot earn a
+        // passed result without the shared measured runtime checks.
         // Artifact results already use this same predicate when publishing.
-        if request.architecture == "x86"
+        if (request.architecture == "x86" || request.internet_client)
             && request.operator_artifact.is_none()
             && result["status"] == "passed"
             && !aiw_probe::signed_msix_recorded_pass_matches(&request, &result)
         {
             result["status"] = json!("failed");
-            result["error"] = json!("Worker returned an inconsistent x86 lifecycle result");
+            result["error"] = json!("Worker returned an inconsistent reviewed lifecycle result");
         }
         if let Some(owned) = candidate.take() {
             published = settle_operator_artifact(&request_location, &request, &mut result, owned)?;
@@ -713,6 +718,7 @@ mod tests {
             version: "1.0.0.0".into(),
             architecture: "x64".into(),
             full_trust: true,
+            internet_client: false,
             executable: "bin/tool.exe".into(),
             manifest_sha256: "e".repeat(64),
             logo_sha256: "f".repeat(64),
@@ -734,6 +740,19 @@ mod tests {
         .unwrap()
         .with_operator_artifact(contract.clone())
         .unwrap();
+        let old_incomplete = incomplete_result(&request, "pin", "inert refusal").unwrap();
+        assert!(old_incomplete.get("internetClient").is_none());
+        let mut opted_in = request.clone();
+        opted_in.schema = aiw_probe::SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA.into();
+        opted_in.full_trust = false;
+        opted_in.internet_client = true;
+        opted_in.validate().unwrap();
+        let incomplete = incomplete_result(&opted_in, "pin", "inert refusal").unwrap();
+        assert_eq!(incomplete["internetClient"], true);
+        assert_eq!(
+            incomplete["schema"],
+            aiw_probe::SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA
+        );
         for status in ["passed", "failed", "incomplete"] {
             let candidate = OwnedOperatorCandidate::create(&owner).unwrap();
             fill_candidate(&candidate, b"measured output");
