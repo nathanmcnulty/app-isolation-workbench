@@ -877,6 +877,11 @@ verification do not establish runtime success. A missing or
 unsupported header or runtime observation is
 not an isolation verdict or proof of incompatibility.
 
+
+### Prepare a package source without running the app
+
+From **Assess a portable app or EXE** (including **Assess exported folder** after an installer capture), inspect the source and select its measured x86 or x64 executable. Choose the existing Run as option as the requested package intent, enter a new source folder name, and select **Prepare package source**. AIW remeasures and copies the exact application inventory into a fresh output folder and opens the existing unsigned MSIX Review. No guest agent, application run, compatibility finding, executable replay or signing is required or implied. The package name, Publisher, version and output, and actual FullTrust or AppContainer package mode still need separate explicit Review and Build. Verify an externally signed copy and Test Package on a disposable PC separately as usual.
+
 ## Review a standalone EXE
 
 Supply the absolute `.exe` path to both `application plan-assessment` and

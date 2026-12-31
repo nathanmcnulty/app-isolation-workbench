@@ -353,6 +353,13 @@
         <p id="portableArchitectureFact" class="helper" role="status"></p>
         <label class="field">Test type<select id="portableCheckKind"><option value="basic">Basic unattended check</option><option value="operator">Use it myself</option></select></label>
         <label class="field" id="portableRunAs">Run as<select id="portableMode"><option value="ordinary">Standard user (baseline)</option><option value="classicAppContainer">Standard user in an AppContainer</option></select></label>
+        <div id="directPackagingPanel" class="advanced hidden">
+          <h4>Package without running the app</h4>
+          <p class="helper">Use the selected executable and Run as choice as package intent. Copy verified application files into a new packaging-only source and open separate unsigned MSIX review. No guest agent, app run, compatibility finding, or signing is implied.</p>
+          <label class="field">New package source folder name<input id="directPackagingName" autocomplete="off" placeholder="app-package-source"></label>
+          <button id="prepareDirectPackagingSource" type="button" class="secondary" disabled>Prepare package source</button>
+          <p id="directPackagingStatus" role="status"></p>
+        </div>
         <div id="portableOperatorFields" class="hidden">
           <p>Open a read-only staged copy in a fresh offline Windows Sandbox as an ordinary user. Use it in the Sandbox, then close the app normally. AIW measures the window, user and exit. Optionally verify the exact bytes of one saved file.</p>
           <label class="field">Time to use the app (seconds)<input id="portableOperatorSeconds" type="number" min="30" max="600" step="1" value="300"></label>

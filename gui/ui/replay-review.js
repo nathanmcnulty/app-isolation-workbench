@@ -168,7 +168,7 @@
     }));
     if (paths.length) {
       msixReview = review;
-      $("msixArchitecture").textContent = review.packagingOnly ? "Measured x86 executable. This source is for packaging only, not executable replay. Verify a separately signed copy and test it on a disposable x64 Windows PC later."  : "";
+      $("msixArchitecture").textContent = review.packagingOnly ? "Measured "+review.architecture+" executable. This source is for packaging only, not executable replay. Verify a separately signed copy and test it on a disposable x64 Windows PC later."  : "";
       $("msixBridge").classList.toggle("hidden", false);
       $("msixBridge").open = openMsix;
     }
@@ -298,7 +298,7 @@
     selectionChanged();
     $("workflowView").click();
     reviewButton.focus();
-    return verifySelection(locator.type === "portable" && locator.openMsix === true);
+    return verifySelection(locator.type === "portable" && locator.openMsix === true, locator.expectedPackagingOnly??null);
   };
 
   chooseCandidate.addEventListener("click", () => choose(candidate, "workspace", () => {
@@ -326,7 +326,7 @@
         if ((review.plan.architecture??"x64") !== (msixReview.architecture??"x64")) throw new Error("Returned package architecture does not match the verified source.");
         msixPlan = {request, approval: review.planSha256, review};
         const p = review.plan;
-        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + (p.architecture==="x86"?" · x86 packaging only":"") + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
+        $("msixPlanSummary").textContent = clean(p.name + " · " + p.version + " · " + p.publisher + " · " + p.executable + (msixReview.packagingOnly?" · "+(p.architecture??"x64")+" packaging only":"") + " · " + p.payload.length + " files · Output: " + p.output + " · MakeAppx " + review.makeAppxVersion + (p.fullTrust ? " · Full trust; unsigned" : " · AppContainer requested; no capabilities; unsigned"));
         $("msixPlan").textContent = clean(JSON.stringify(review, null, 2));
         $("msixPlanField").classList.toggle("hidden", false);
         $("msixStatus").textContent = "Review ready. No package written.";
@@ -591,7 +591,7 @@
     }
   });
 
-  function verifySelection(openMsix = false) {
+  function verifySelection(openMsix = false, expectedPackagingOnly=null) {
     if (reviewButton.disabled) return;
     return withBusy(async () => {
       clearReview("Verifying the selected packages…");
@@ -622,14 +622,17 @@
         throw new Error("The portable package does not match the expected manifest SHA-256. Review the original export.");
       }
       const architecture=review.architecture??"x64";
-      if (!["x86","x64"].includes(architecture) || (architecture==="x86") !== (review.packagingOnly===true)) throw new Error("The verified package architecture and purpose do not match.");
+      if (!["x86","x64"].includes(architecture) || (architecture==="x86" && review.packagingOnly!==true) || (review.packagingOnly===true && review.architecture!==architecture) || (review.packagingOnly!=null&&typeof review.packagingOnly!=="boolean"))
+        throw new Error("The verified package architecture and purpose do not match.");
+      if(expectedPackagingOnly&&(review.packagingOnly!==true||review.architecture!==expectedPackagingOnly.architecture||review.mode!==expectedPackagingOnly.mode))
+        throw new Error("The verified package source does not match the selected architecture, purpose or mode.");
       reviewedCandidate = { path: selection.candidate, manifestSha256: review.packageManifestSha256, architecture, packagingOnly:review.packagingOnly===true };
       if (openMsix && !["ordinary", "classicAppContainer"].includes(review.mode)) {
         throw new Error("The verified replay has no supported packaging mode.");
       }
       setMsixReview({ ...reviewedCandidate, steps: review.steps, mode: review.mode }, openMsix);
       const mode = { ordinary: "Ordinary user", classicAppContainer: "Classic AppContainer" }[review.mode] || review.mode;
-      $("replayReviewMode").textContent = clean(packagingOnly()?"Measured x86 · Unsigned MSIX packaging only · Requested package mode: "+mode:"Requested mode: " + mode + " · Scenario: " + review.scenarioId);
+      $("replayReviewMode").textContent = clean(packagingOnly()?"Measured "+architecture+" · Unsigned MSIX packaging only · Requested package mode: "+mode:"Requested mode: " + mode + " · Scenario: " + review.scenarioId);
       if (response.changes) {
         const labels = Object.keys(changeLabels).filter((key) => response.changes[key]).map((key) => changeLabels[key]);
         changes.textContent = labels.length ? "Changed: " + labels.join(", ") : "The verified package declarations are identical.";

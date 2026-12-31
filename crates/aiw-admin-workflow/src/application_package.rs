@@ -6,8 +6,7 @@ use aiw_provider_wsb::assessment::{
     AssessmentUserContext, CompiledAssessmentStep,
 };
 use aiw_provider_wsb::assessment::{
-    COMPILED_X86_PACKAGING_SOURCE_SCHEMA, CompiledAssessment, compile_assessment,
-    compile_x86_packaging_source,
+    CompiledAssessment, compile_assessment, compile_portable_packaging_source,
 };
 #[cfg(windows)]
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,10 +108,22 @@ impl std::fmt::Display for ReplayValidationError {
 impl std::error::Error for ReplayValidationError {}
 
 impl ApplicationReplayPackage {
-    /// An x86 source can only be assembled into an unsigned package. It is
+    /// A packaging-only source can be assembled into a separately reviewed MSIX. It is
     /// intentionally not an unattended assessment plan or execution authority.
     pub fn is_packaging_only(&self) -> bool {
-        self.compiled.schema_version == COMPILED_X86_PACKAGING_SOURCE_SCHEMA
+        self.compiled.is_packaging_source()
+    }
+
+    #[cfg(windows)]
+    fn packaging_architecture(&self) -> Option<aiw_schema::ApplicationArchitecture> {
+        if self.is_packaging_only()
+            && let aiw_schema::ApplicationSource::PortableDirectory(source) =
+                &self.project.application
+        {
+            Some(source.architecture)
+        } else {
+            None
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -141,7 +152,7 @@ impl ApplicationReplayPackage {
             manifest_sha256: self.compiled.portable_manifest_sha256.clone(),
         };
         let actual = if self.is_packaging_only() {
-            compile_x86_packaging_source(&self.project, &self.compiled.settings, &manifest)
+            compile_portable_packaging_source(&self.project, &self.compiled.settings, &manifest)
         } else {
             compile_assessment(&self.project, &self.compiled.settings, &manifest)
         }
@@ -275,13 +286,13 @@ pub fn verify_package_with_manifest_sha256(
         }
         return Err(ReplayValidationError::ContentMismatch.into());
     }
-    if package.is_packaging_only() {
-        let entry = x86_packaging_entry(&package.compiled)?;
+    if let Some(expected_architecture) = package.packaging_architecture() {
+        let entry = packaging_entry(&package.compiled)?;
         let actual = held
             .execution_architecture(&format!("payload/{entry}"))
             .map_err(anyhow::Error::msg)?;
-        if actual != aiw_schema::ApplicationArchitecture::X86 {
-            bail!("The held packaging source does not contain the reviewed x86 PE32 executable.");
+        if actual != expected_architecture {
+            bail!("The held packaging source does not contain the reviewed PE architecture.");
         }
     }
     manifest_file.revalidate()?;
@@ -399,10 +410,7 @@ fn review_verified_package(verified: &VerifiedApplicationReplayPackage) -> Repla
         schema_version: "aiw.dev/application-replay-package-review/v0alpha1",
         package_schema_version: verified.package.schema_version.clone(),
         packaging_only: verified.package.is_packaging_only().then_some(true),
-        architecture: verified
-            .package
-            .is_packaging_only()
-            .then_some(aiw_schema::ApplicationArchitecture::X86),
+        architecture: verified.package.packaging_architecture(),
         package_manifest_sha256: verified.manifest_sha256.clone(),
         portable_manifest_sha256: compiled.portable_manifest_sha256.clone(),
         semantic_sha256: compiled.semantic_sha256.clone(),
@@ -601,6 +609,11 @@ pub(super) fn export_x86_packaging_source(
     parent: &Path,
     leaf: &str,
 ) -> Result<(PathBuf, String)> {
+    if !matches!(&project.application, aiw_schema::ApplicationSource::PortableDirectory(source)
+        if source.architecture == aiw_schema::ApplicationArchitecture::X86)
+    {
+        bail!("A retained x86 packaging source must declare the reviewed x86 architecture.");
+    }
     if standalone_exe {
         return export_operator_standalone_source(
             project,
@@ -609,7 +622,7 @@ pub(super) fn export_x86_packaging_source(
             expected_manifest_sha256,
             parent,
             leaf,
-            ReplayCompilation::X86PackagingOnly,
+            ReplayCompilation::PackagingOnly,
         );
     }
     let source = aiw_windows_platform::HeldPortableDirectory::open(source)?;
@@ -623,8 +636,105 @@ pub(super) fn export_x86_packaging_source(
         &BTreeMap::new(),
         parent,
         leaf,
-        ReplayCompilation::X86PackagingOnly,
+        ReplayCompilation::PackagingOnly,
     )
+}
+
+/// Prepare only the selected application bytes from a fresh held inspection.
+/// No assessment or run receipt is invented, and the same protected writer
+/// verifies the new package before returning the locator.
+#[cfg(windows)]
+pub(super) fn export_direct_packaging_source(
+    source: &Path,
+    kind: super::guided_assessment::PortableKind,
+    expected_manifest_sha256: &str,
+    entry: &str,
+    mode: AssessmentMode,
+    parent: &Path,
+    leaf: &str,
+) -> Result<(PathBuf, String)> {
+    use super::guided_assessment::PortableKind;
+    let directory;
+    let file;
+    let manifest;
+    let held = match kind {
+        PortableKind::Folder => {
+            directory = aiw_windows_platform::HeldPortableDirectory::open(source)?;
+            ReplayPayload::Directory(&directory)
+        }
+        PortableKind::Exe => {
+            file = super::application_assessment::hold_standalone_exe(source)?;
+            let observed = file.observation();
+            manifest = aiw_provider_wsb::assessment::assessment_exe_manifest(
+                &observed.sha256,
+                observed.size_bytes,
+            );
+            ReplayPayload::Standalone {
+                file: &file,
+                manifest: &manifest,
+            }
+        }
+    };
+    if held.manifest().manifest_sha256 != expected_manifest_sha256 {
+        bail!("The application changed. Inspect it again before preparing a package source.");
+    }
+    let architecture = held.execution_architecture(entry)?;
+    let (project, settings) = super::guided_assessment::direct_packaging_projection(
+        held.manifest(),
+        entry,
+        mode,
+        architecture,
+    )?;
+    // The new source is never placed inside the selected input directory.
+    // Hold the canonical fixed destination parent before comparing paths and
+    // keep it through the existing create-new protected publication.
+    if !super::application_assessment::is_local_disk_path(parent) {
+        bail!("Choose a local package-source destination.");
+    }
+    // The desktop passes the already held canonical VerbatimDisk parent.
+    // Normalize only its DOS prefix, then let the same strict root-to-leaf
+    // output walker refuse aliases/reparse/remote/invalid components.
+    let parent_spelling = parent
+        .to_str()
+        .ok_or_else(|| anyhow!("Package output must be valid Unicode."))?;
+    let ordinary_parent = Path::new(
+        parent_spelling
+            .strip_prefix(r"\\?\")
+            .unwrap_or(parent_spelling),
+    );
+    let output = aiw_windows_platform::hold_fixed_output_parent(&ordinary_parent.join(leaf))?;
+    if let ReplayPayload::Directory(directory) = &held {
+        let source_path = directory
+            .manifest()
+            .root_path
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        let target_path = output
+            .output()
+            .to_str()
+            .ok_or_else(|| anyhow!("Package output must be valid Unicode."))?
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        if target_path == source_path || target_path.starts_with(&(source_path + "\\")) {
+            bail!(
+                "Choose a fresh package-source destination outside the inspected application folder."
+            );
+        }
+    }
+    output.revalidate()?;
+    let exported = export_held_package(
+        &project,
+        &settings,
+        &held,
+        &BTreeMap::new(),
+        output.parent(),
+        leaf,
+        ReplayCompilation::PackagingOnly,
+    )?;
+    output.revalidate()?;
+    Ok(exported)
 }
 
 #[cfg(windows)]
@@ -670,11 +780,11 @@ fn export_operator_standalone_source(
 #[derive(Clone, Copy)]
 enum ReplayCompilation<'a> {
     Assessment(Option<&'a str>),
-    X86PackagingOnly,
+    PackagingOnly,
 }
 
 #[cfg(windows)]
-fn x86_packaging_entry(compiled: &CompiledAssessment) -> Result<&str> {
+fn packaging_entry(compiled: &CompiledAssessment) -> Result<&str> {
     match compiled.steps.as_slice() {
         [
             CompiledAssessmentStep::StagePortable,
@@ -682,7 +792,7 @@ fn x86_packaging_entry(compiled: &CompiledAssessment) -> Result<&str> {
                 path, arguments, ..
             },
         ] if arguments.is_empty() => Ok(path),
-        _ => bail!("The x86 packaging source must contain one reviewed no-argument entry."),
+        _ => bail!("The packaging source must contain one reviewed no-argument entry."),
     }
 }
 
@@ -741,8 +851,8 @@ fn export_held_package(
     use sha2::{Digest, Sha256};
     let compiled = match compilation {
         ReplayCompilation::Assessment(_) => compile_assessment(project, settings, held.manifest()),
-        ReplayCompilation::X86PackagingOnly => {
-            compile_x86_packaging_source(project, settings, held.manifest())
+        ReplayCompilation::PackagingOnly => {
+            compile_portable_packaging_source(project, settings, held.manifest())
         }
     }
     .map_err(|e| anyhow!("package capability blocked: {e:?}"))?;
@@ -752,18 +862,19 @@ fn export_held_package(
             "The assessment changed after preview. Preview the selected inputs again before exporting."
         );
     }
-    if matches!(compilation, ReplayCompilation::X86PackagingOnly)
-        && held.execution_architecture(x86_packaging_entry(&compiled)?)?
-            != aiw_schema::ApplicationArchitecture::X86
-    {
-        bail!("The held application differs from the reviewed x86 PE32 executable.");
-    }
+
     let package = ApplicationReplayPackage {
         schema_version: REPLAY_PACKAGE_SCHEMA.into(),
         project: project.clone(),
         compiled,
     };
     package.validate()?;
+    if let Some(expected_architecture) = package.packaging_architecture()
+        && held.execution_architecture(packaging_entry(&package.compiled)?)?
+            != expected_architecture
+    {
+        bail!("The held application differs from the reviewed PE architecture.");
+    }
     let manifest_bytes = serde_json::to_vec_pretty(&package)?;
     if manifest_bytes.len() > 2 * 1024 * 1024 {
         bail!("package manifest exceeds the supported 2MiB bound");
@@ -1163,10 +1274,7 @@ mod tests {
             assert!(verified.package.compiled.validate().is_err());
             assert!(verified.inputs.is_empty());
             assert!(verified.package.compiled.settings.assertions.is_empty());
-            assert_eq!(
-                x86_packaging_entry(&verified.package.compiled).unwrap(),
-                entry
-            );
+            assert_eq!(packaging_entry(&verified.package.compiled).unwrap(), entry);
             assert_eq!(
                 verified.package.project.metadata.labels["aiw.sourceRunId"],
                 "retained-x86"
@@ -1199,6 +1307,188 @@ mod tests {
             .is_err()
         );
         assert!(!root.join("wrong-architecture").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direct_packaging_sources_measure_both_architectures_without_any_run() {
+        use super::super::guided_assessment::{
+            PortableKind, export_direct_packaging_source, inspect_executables,
+        };
+        use aiw_schema::ApplicationArchitecture;
+        let (root, folder, _, _, _) = fixture();
+        let exe = root.join("single.exe");
+        let companion = b"application companion";
+        std::fs::write(folder.join("companion.txt"), companion).unwrap();
+        for (architecture, machine, magic, optional_size, mode) in [
+            (
+                ApplicationArchitecture::X86,
+                0x014cu16,
+                0x10bu16,
+                96u16,
+                AssessmentMode::ClassicAppContainer,
+            ),
+            (
+                ApplicationArchitecture::X64,
+                0x8664u16,
+                0x20bu16,
+                112u16,
+                AssessmentMode::Ordinary,
+            ),
+        ] {
+            // Inert bounded PE headers exercise the real held-file classifier,
+            // not an architecture supplied by the caller or a live application.
+            let mut bytes = vec![0u8; 200];
+            bytes[..2].copy_from_slice(b"MZ");
+            bytes[60] = 64;
+            bytes[64..68].copy_from_slice(b"PE\0\0");
+            bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+            bytes[84..86].copy_from_slice(&optional_size.to_le_bytes());
+            bytes[86..88].copy_from_slice(&2u16.to_le_bytes());
+            bytes[88..90].copy_from_slice(&magic.to_le_bytes());
+            std::fs::write(folder.join("tool.exe"), &bytes).unwrap();
+            std::fs::write(&exe, &bytes).unwrap();
+            for (source, kind, entry, suffix) in [
+                (&folder, PortableKind::Folder, "tool.exe", "folder"),
+                (&exe, PortableKind::Exe, "payload.exe", "exe"),
+            ] {
+                let inspected = inspect_executables(source, kind).unwrap();
+                assert_eq!(inspected.architectures[entry], architecture);
+                assert!(
+                    export_direct_packaging_source(
+                        source,
+                        kind,
+                        &"0".repeat(64),
+                        entry,
+                        mode,
+                        &root,
+                        "drifted"
+                    )
+                    .is_err()
+                );
+                assert!(!root.join("drifted").exists());
+                assert!(
+                    export_direct_packaging_source(
+                        source,
+                        kind,
+                        &inspected.manifest_sha256,
+                        "unknown.exe",
+                        mode,
+                        &root,
+                        "wrong-entry"
+                    )
+                    .is_err()
+                );
+                assert!(!root.join("wrong-entry").exists());
+                if kind == PortableKind::Folder {
+                    assert!(
+                        export_direct_packaging_source(
+                            source,
+                            kind,
+                            &inspected.manifest_sha256,
+                            entry,
+                            mode,
+                            &folder,
+                            "inside"
+                        )
+                        .is_err()
+                    );
+                    assert!(!folder.join("inside").exists());
+                }
+                let leaf = format!("direct-{architecture:?}-{suffix}");
+                let (output, pin) = export_direct_packaging_source(
+                    source,
+                    kind,
+                    &inspected.manifest_sha256,
+                    entry,
+                    mode,
+                    &root,
+                    &leaf,
+                )
+                .unwrap();
+                let verified = verify_package_with_manifest_sha256(&output, Some(&pin)).unwrap();
+                assert!(verified.package.is_packaging_only());
+                assert_eq!(
+                    verified.package.packaging_architecture(),
+                    Some(architecture)
+                );
+                assert_eq!(
+                    verified.package.compiled.portable_manifest_sha256,
+                    inspected.manifest_sha256
+                );
+                assert_eq!(verified.package.compiled.mode, mode);
+                assert!(verified.package.project.metadata.labels.is_empty());
+                assert!(verified.package.compiled.validate().is_err());
+                assert!(verified.inputs.is_empty());
+                assert!(verified.package.compiled.settings.assertions.is_empty());
+                assert!(verified.package.compiled.settings.inputs.is_empty());
+                assert_eq!(packaging_entry(&verified.package.compiled).unwrap(), entry);
+                assert_eq!(std::fs::read(verified.source.join(entry)).unwrap(), bytes);
+                if kind == PortableKind::Folder {
+                    assert_eq!(
+                        std::fs::read(verified.source.join("companion.txt")).unwrap(),
+                        companion
+                    );
+                }
+                let review = serde_json::to_value(review_verified_package(&verified)).unwrap();
+                assert_eq!(
+                    review["architecture"],
+                    serde_json::to_value(architecture).unwrap()
+                );
+                assert_eq!(review["packagingOnly"], true);
+                // A self-consistent opposite architecture declaration is
+                // rejected by actual PE measurement, not merely stale hashes.
+                let mut forged = verified.package.clone();
+                drop(verified);
+                let aiw_schema::ApplicationSource::PortableDirectory(spec) =
+                    &mut forged.project.application
+                else {
+                    unreachable!()
+                };
+                spec.architecture = if architecture == ApplicationArchitecture::X86 {
+                    ApplicationArchitecture::X64
+                } else {
+                    ApplicationArchitecture::X86
+                };
+                let payload =
+                    aiw_windows_platform::HeldPortableDirectory::open(&output.join("payload"))
+                        .unwrap();
+                forged.compiled = compile_portable_packaging_source(
+                    &forged.project,
+                    &forged.compiled.settings,
+                    payload.manifest(),
+                )
+                .unwrap();
+                drop(payload);
+                let refused = super::super::application_assessment::prepare_package_for_review_with_manifest_sha256(
+                    &output, Some(&pin), &root.join("absent-agent.exe"), &"c".repeat(64), &root, "test",
+                ).err().unwrap();
+                assert!(refused.to_string().contains("packaging only"));
+                assert!(
+                    export_direct_packaging_source(
+                        source,
+                        kind,
+                        &inspected.manifest_sha256,
+                        entry,
+                        mode,
+                        &root,
+                        &leaf
+                    )
+                    .is_err()
+                );
+                std::fs::write(
+                    output.join("package.json"),
+                    serde_json::to_vec_pretty(&forged).unwrap(),
+                )
+                .unwrap();
+                let refusal = verify_package(&output).err().unwrap();
+                assert!(refusal.to_string().contains("reviewed PE architecture"));
+                assert_eq!(
+                    inspect_executables(source, kind).unwrap().manifest_sha256,
+                    inspected.manifest_sha256
+                );
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
