@@ -160,8 +160,8 @@ the exact arguments and timeout, then requires the usual separate approval and
 Start. In a fresh disposable Sandbox, AIW compares bounded directory metadata
 before and after the installation under Program Files and Program Files (x86).
 It scans up to eight relative levels, 4,096 directory listings and 32,768
-directory entries per root and snapshot, with a 30-second observation budget.
-It reports up to 64 newly created locations and 128 measured PE candidates,
+directory entries per root and snapshot, with a 30-second metadata observation budget per anchor. A separate 30-second per-anchor budget controls measurement of discovered subtrees; budgets are checked between bounded operations.
+It reports up to 64 newly observed absent-before locations and 128 measured PE candidates,
 subject to the existing bounded file scan. Previously observed, moved,
 replaced or reparse-point directories are not treated as newly created.
 Inaccessible or incomplete branches remain explicit; no existing file content

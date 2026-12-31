@@ -119,6 +119,8 @@ pub fn prepare_new_exe_install_capture(
             "schemaVersion":"aiw.dev/exe-installer-location-discovery-review/v0alpha1",
             "maxDepth":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_DEPTH,
             "maxDirectories":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_DIRECTORIES,
+            "maxMetadataEntries":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_METADATA_ENTRIES,
+            "phaseSeconds":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_PHASE_SECONDS,
             "maxLocations":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_LOCATIONS,
             "maxCandidates":aiw_provider_wsb::exe_install_capture::MAX_LOCATION_DISCOVERY_CANDIDATES,
             "capture":capture,"guestAgentSha256":agent_sha256,

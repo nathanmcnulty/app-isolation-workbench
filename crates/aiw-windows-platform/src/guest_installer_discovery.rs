@@ -20,6 +20,7 @@ use aiw_provider_wsb::{
         InstalledLocationRootObservation, InstallerLocationDiscovery,
         MAX_LOCATION_DISCOVERY_CANDIDATES, MAX_LOCATION_DISCOVERY_DEPTH,
         MAX_LOCATION_DISCOVERY_DIRECTORIES, MAX_LOCATION_DISCOVERY_LOCATIONS,
+        MAX_LOCATION_DISCOVERY_METADATA_ENTRIES, MAX_LOCATION_DISCOVERY_PHASE_SECONDS,
     },
 };
 use std::{
@@ -34,8 +35,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-const SNAPSHOT_TIME: Duration = Duration::from_secs(30);
-const MAX_METADATA_ENTRIES: usize = 32_768;
+const SNAPSHOT_TIME: Duration = Duration::from_secs(MAX_LOCATION_DISCOVERY_PHASE_SECONDS);
 const FORBIDDEN: u32 = FILE_ATTRIBUTE_DEVICE.0
     | FILE_ATTRIBUTE_OFFLINE.0
     | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0
@@ -81,7 +81,7 @@ impl Budget {
     fn begin_listing(&mut self) -> Result<(), &'static str> {
         if !self.time_available()
             || self.directories >= MAX_LOCATION_DISCOVERY_DIRECTORIES
-            || self.entries >= MAX_METADATA_ENTRIES
+            || self.entries >= MAX_LOCATION_DISCOVERY_METADATA_ENTRIES
         {
             return Err("directory metadata inventory reached its observation budget");
         }
@@ -107,7 +107,7 @@ fn listing(file: &File, budget: &mut Budget) -> Result<Listing, String> {
         .entries
         .checked_add(entries.len())
         .ok_or("inventory entry overflow")?;
-    if budget.entries > MAX_METADATA_ENTRIES || !budget.time_available() {
+    if budget.entries > MAX_LOCATION_DISCOVERY_METADATA_ENTRIES || !budget.time_available() {
         return Err("directory metadata inventory reached its observation budget".into());
     }
     let mut indexed = BTreeMap::new();
@@ -168,28 +168,41 @@ struct Snapshot {
 fn note(issue: &mut Option<String>, message: impl AsRef<str>) {
     // Report a bounded reason rather than retaining directory listings or
     // unrelated file names/content in output.
-    if issue.is_none() {
-        let message: String = message
-            .as_ref()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(180)
-            .collect();
-        *issue = Some(if message.is_empty() {
-            "incomplete metadata observation".into()
-        } else {
-            message
-        });
+    let message: String = message
+        .as_ref()
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_control() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .take(180)
+        .collect();
+    let message = if message.trim().is_empty() {
+        "incomplete metadata observation"
+    } else {
+        message.trim()
+    };
+    if let Some(prior) = issue.as_mut() {
+        if !prior.split("; ").any(|part| part == message) && prior.len() + message.len() + 2 <= 1000
+        {
+            prior.push_str("; ");
+            prior.push_str(message);
+        }
+    } else {
+        *issue = Some(message.into());
     }
 }
 
 fn before(file: &File, relative: &str, depth: usize, budget: &mut Budget, snapshot: &mut Snapshot) {
     let observed = match listing(file, budget) {
         Ok(observed) => observed,
-        Err(_) => {
+        Err(reason) => {
             note(
                 &mut snapshot.diagnostic,
-                "a directory listing was inaccessible, changed, unsupported or over budget",
+                format!("baseline directory listing: {reason}"),
             );
             return;
         }
@@ -211,7 +224,7 @@ fn before(file: &File, relative: &str, depth: usize, budget: &mut Budget, snapsh
         }
         if !budget.time_available()
             || budget.directories >= MAX_LOCATION_DISCOVERY_DIRECTORIES
-            || budget.entries >= MAX_METADATA_ENTRIES
+            || budget.entries >= MAX_LOCATION_DISCOVERY_METADATA_ENTRIES
         {
             note(
                 &mut snapshot.diagnostic,
@@ -323,7 +336,6 @@ impl DiscoveryBaseline {
                 previous_directory_ids: &previous_directory_ids,
                 budget: &mut budget,
                 location_count: &mut location_count,
-                candidate_count: &mut candidate_count,
                 locations: Vec::new(),
                 diagnostic: None,
             };
@@ -342,14 +354,17 @@ impl DiscoveryBaseline {
                 );
             }
             let post_scan_complete = post.diagnostic.is_none();
-            post.locations
-                .sort_by(|a, b| a.root_relative_path.cmp(&b.root_relative_path));
+            let (locations, post_diagnostic) = post.finish(&mut candidate_count);
+            let mut diagnostic = baseline.snapshot.diagnostic.clone();
+            if let Some(post_diagnostic) = post_diagnostic {
+                note(&mut diagnostic, post_diagnostic);
+            }
             roots.push(InstalledLocationRootObservation {
                 anchor: baseline.root.anchor,
                 pre_scan_complete,
                 post_scan_complete,
-                locations: post.locations,
-                diagnostic: baseline.snapshot.diagnostic.clone().or(post.diagnostic),
+                locations,
+                diagnostic,
             });
         }
         InstallerLocationDiscovery {
@@ -367,12 +382,43 @@ struct PostScan<'a> {
     previous_directory_ids: &'a BTreeSet<[u8; 16]>,
     budget: &'a mut Budget,
     location_count: &'a mut usize,
-    candidate_count: &'a mut usize,
-    locations: Vec<DiscoveredInstallLocation>,
+    locations: Vec<PendingLocation>,
     diagnostic: Option<String>,
 }
 
+struct PendingLocation {
+    held: File,
+    location: DiscoveredInstallLocation,
+}
+
 impl PostScan<'_> {
+    fn finish(
+        mut self,
+        candidate_count: &mut usize,
+    ) -> (Vec<DiscoveredInstallLocation>, Option<String>) {
+        // Metadata discovery is complete before potentially slower closed-tree
+        // PE scanning. Every confirmed location remains visible if candidate
+        // measurement later hits the independent time/count budget.
+        let deadline = Instant::now() + SNAPSHOT_TIME;
+        self.locations.sort_by(|a, b| {
+            a.location
+                .root_relative_path
+                .cmp(&b.location.root_relative_path)
+        });
+        for pending in &mut self.locations {
+            measure_location(
+                self.root,
+                &pending.held,
+                &mut pending.location,
+                deadline,
+                candidate_count,
+            );
+        }
+        (
+            self.locations.into_iter().map(|row| row.location).collect(),
+            self.diagnostic,
+        )
+    }
     fn visit(&mut self, file: &File, relative: &str, depth: usize) {
         let Some(prior) = self.before.listings.get(&relative.to_ascii_lowercase()) else {
             note(
@@ -383,10 +429,17 @@ impl PostScan<'_> {
         };
         let observed = match listing(file, self.budget) {
             Ok(observed) if observed.id == prior.id => observed,
-            _ => {
+            Ok(_) => {
                 note(
                     &mut self.diagnostic,
-                    "an existing branch changed identity or could not be listed",
+                    "an existing branch changed directory identity",
+                );
+                return;
+            }
+            Err(reason) => {
+                note(
+                    &mut self.diagnostic,
+                    format!("post-install directory listing: {reason}"),
                 );
                 return;
             }
@@ -405,7 +458,19 @@ impl PostScan<'_> {
                 );
             }
         }
-        for (key, child) in observed.entries.iter().filter(|(_, entry)| is_dir(entry)) {
+        // Prioritize new siblings from a complete parent listing before
+        // spending the bounded walk on other existing subdirectories.
+        for (key, child) in observed
+            .entries
+            .iter()
+            .filter(|(key, entry)| is_dir(entry) && !prior.entries.contains_key(*key))
+            .chain(
+                observed
+                    .entries
+                    .iter()
+                    .filter(|(key, entry)| is_dir(entry) && prior.entries.contains_key(*key)),
+            )
+        {
             let path = joined(relative, &child.name);
             if !safe_relative(&path) || child.attributes & FORBIDDEN != 0 {
                 note(
@@ -465,73 +530,76 @@ impl PostScan<'_> {
                 }
             };
             *self.location_count += 1;
-            let mut location = DiscoveredInstallLocation {
-                root_relative_path: path,
-                absence_confirmed: true,
-                candidate_scan_complete: false,
-                candidates: Vec::new(),
-                diagnostic: None,
-            };
-            self.measure(&held, &mut location);
-            self.locations.push(location);
+            self.locations.push(PendingLocation {
+                held,
+                location: DiscoveredInstallLocation {
+                    root_relative_path: path,
+                    absence_confirmed: true,
+                    candidate_scan_complete: false,
+                    candidates: Vec::new(),
+                    diagnostic: None,
+                },
+            });
         }
     }
+}
 
-    fn measure(&mut self, held: &File, location: &mut DiscoveredInstallLocation) {
-        // Existing capture scanner already enforces a closed, bounded held
-        // new tree (ordinary directory/children, safe names, no reparse,
-        // links/streams or unstable file identity). No archive is created.
-        if !self.budget.time_available()
-            || *self.candidate_count >= MAX_LOCATION_DISCOVERY_CANDIDATES
+fn measure_location(
+    root: Root,
+    held: &File,
+    location: &mut DiscoveredInstallLocation,
+    deadline: Instant,
+    candidate_count: &mut usize,
+) {
+    // Existing capture scanner already enforces a closed, bounded held
+    // new tree (ordinary directory/children, safe names, no reparse,
+    // links/streams or unstable file identity). No archive is created.
+    if Instant::now() >= deadline || *candidate_count >= MAX_LOCATION_DISCOVERY_CANDIDATES {
+        note(
+            &mut location.diagnostic,
+            "candidate observation budget reached",
+        );
+        return;
+    }
+    let measured = (|| -> Result<_, String> {
+        let identity = stable_id(held).map_err(|e| e.to_string())?;
+        let (tree, manifest) =
+            hold_installed_payload_at(root.capture, &location.root_relative_path)
+                .map_err(|e| e.to_string())?;
+        let root_identity = &tree.authority().root_identity;
+        if root_identity.volume_serial_number != format!("{:016x}", identity.volume_serial_number)
+            || root_identity.file_id != hex::encode(identity.file_id)
         {
-            note(
-                &mut location.diagnostic,
-                "candidate observation budget reached",
-            );
-            return;
+            return Err("held subtree and candidate scan identity differ".into());
         }
-        let measured = (|| -> Result<_, String> {
-            let identity = stable_id(held).map_err(|e| e.to_string())?;
-            let (tree, manifest) =
-                hold_installed_payload_at(self.root.capture, &location.root_relative_path)
-                    .map_err(|e| e.to_string())?;
-            let root_identity = &tree.authority().root_identity;
-            if root_identity.volume_serial_number
-                != format!("{:016x}", identity.volume_serial_number)
-                || root_identity.file_id != hex::encode(identity.file_id)
-            {
-                return Err("held subtree and candidate scan identity differ".into());
-            }
-            let candidates = measured_candidates_for_scope(
-                &tree,
-                &manifest,
-                ExeInstallCaptureScope::MachineProgramFilesDiscovery,
-            )?;
-            tree.revalidate().map_err(|e| e.to_string())?;
-            if stable_id(held).map_err(|e| e.to_string())? != identity {
-                return Err("new subtree identity was not stable".into());
-            }
-            Ok(candidates)
-        })();
-        match measured {
-            Ok(candidates)
-                if self.budget.time_available()
-                    && candidates.len()
-                        <= MAX_LOCATION_DISCOVERY_CANDIDATES - *self.candidate_count =>
-            {
-                *self.candidate_count += candidates.len();
-                location.candidate_scan_complete = true;
-                location.candidates = candidates;
-            }
-            Ok(_) => note(
-                &mut location.diagnostic,
-                "candidate observation budget reached",
-            ),
-            Err(_) => note(
-                &mut location.diagnostic,
-                "new subtree failed the bounded ordinary held PE scan",
-            ),
+        let candidates = measured_candidates_for_scope(
+            &tree,
+            &manifest,
+            ExeInstallCaptureScope::MachineProgramFilesDiscovery,
+        )?;
+        tree.revalidate().map_err(|e| e.to_string())?;
+        if stable_id(held).map_err(|e| e.to_string())? != identity {
+            return Err("new subtree identity was not stable".into());
         }
+        Ok(candidates)
+    })();
+    match measured {
+        Ok(candidates)
+            if Instant::now() < deadline
+                && candidates.len() <= MAX_LOCATION_DISCOVERY_CANDIDATES - *candidate_count =>
+        {
+            *candidate_count += candidates.len();
+            location.candidate_scan_complete = true;
+            location.candidates = candidates;
+        }
+        Ok(_) => note(
+            &mut location.diagnostic,
+            "candidate observation budget reached",
+        ),
+        Err(reason) => note(
+            &mut location.diagnostic,
+            format!("new subtree failed the bounded ordinary held PE scan: {reason}"),
+        ),
     }
 }
 
@@ -556,6 +624,8 @@ mod tests {
         fs::create_dir(&temp.0).unwrap();
         let root = temp.0.as_path();
         fs::create_dir(root.join("Vendor")).unwrap();
+        let deep = root.join(r"Vendor\Product\v1\Win64\release");
+        fs::create_dir_all(&deep).unwrap();
         fs::create_dir(root.join("Unrelated")).unwrap();
         fs::write(root.join("old.exe"), b"not an executable").unwrap();
         let hold = Directories::hold(root).unwrap();
@@ -564,7 +634,7 @@ mod tests {
         let mut budget = Budget::new();
         before(&leaf, "", 0, &mut budget, &mut before_snapshot);
         assert!(before_snapshot.diagnostic.is_none());
-        assert_eq!(before_snapshot.listings.len(), 3);
+        assert_eq!(before_snapshot.listings.len(), 7);
         assert!(before_snapshot.listings[""].entries.contains_key("old.exe"));
         assert!(
             !before_snapshot.listings["vendor"]
@@ -572,6 +642,7 @@ mod tests {
                 .contains_key("newapp")
         );
 
+        fs::create_dir(deep.join("bin")).unwrap();
         fs::create_dir(root.join("Vendor").join("NewApp")).unwrap();
         fs::create_dir(root.join("Vendor").join("NewApp").join("Child")).unwrap();
         fs::create_dir(root.join("Another")).unwrap();
@@ -606,23 +677,29 @@ mod tests {
             previous_directory_ids: &previous_directory_ids,
             budget: &mut post_budget,
             location_count: &mut locations,
-            candidate_count: &mut candidates,
             locations: Vec::new(),
             diagnostic: None,
         };
         post.visit(&leaf, "", 0);
-        let paths: Vec<_> = post
-            .locations
+        let (found, diagnostic) = post.finish(&mut candidates);
+        let paths: Vec<_> = found
             .iter()
             .map(|p| p.root_relative_path.as_str())
             .collect();
-        assert_eq!(paths, ["Another", r"Vendor\NewApp"]);
-        assert!(
-            post.locations
-                .iter()
-                .all(|p| p.absence_confirmed && !p.candidate_scan_complete)
+        assert_eq!(
+            paths,
+            [
+                "Another",
+                r"Vendor\NewApp",
+                r"Vendor\Product\v1\Win64\release\bin"
+            ]
         );
-        assert!(post.diagnostic.is_some()); // occupied/renamed/linked existing names never become locations
+        assert!(
+            found.iter().all(|p| p.absence_confirmed
+                && !p.candidate_scan_complete
+                && p.diagnostic.is_some())
+        );
+        assert!(diagnostic.is_some()); // occupied/renamed/linked existing names never become locations
         fs::remove_dir(&junction).unwrap();
 
         let mut exhausted = Budget::new();
