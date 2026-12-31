@@ -41,7 +41,7 @@ is trusted; this is not the protected execution-intake boundary.
 All errors terminate. Success is structured JSON with `exactInventory: true`.
 Do not inspect stale `$LASTEXITCODE` after these in-process PowerShell scripts.
 Failed verification publishes no destination and removes only its owned stage.
-An extracted package does not authorize execution or recover a retained run. Generic retained reports use recorded evidence and do not require named product manifests. Some legacy fixed Notepad/Bambu report, document export and execution routes authenticate their original product manifest/project/guest files in the package; use the matching verified historical desktop package to revisit those fixed runs. Do not transplant the assets into the neutral package.
+An extracted package does not authorize execution or recover a retained run. Generic retained reports use recorded evidence and do not require named product manifests. Named new-authoring controls and IPC are retired from the current desktop. Some legacy fixed Notepad/Bambu report and document export routes authenticate their original product manifest/project/guest files; use the matching verified historical package when those assets are required to reopen or export an existing run. Do not transplant assets into the neutral package or use them to re-enable named new execution.
 
 ## Hosted unsigned development qualification
 

@@ -29,10 +29,10 @@ The supported assessment and interactive document workflows both use the same
 existing Rust services as the CLI. This is the first GUI finish line, not a
 generic installer converter or a new isolation-provider implementation.
 
-The desktop also exposes the existing fixed Bambu Studio export
+The historical desktop also exposed the existing fixed Bambu Studio export
 assessment as an explicit EXE mode. It preserves the same approval and Start
 controller, uses package-bound retained report verification, and cannot export
-a document. The historical package contract `v0alpha2` binds all three products; `v0alpha1` remains the exact two-product contract. The current application-neutral `v0alpha4` does not ship these fixed product assets. Use the original matching verified historical package for legacy fixed reports, exports, or workflows that depend on those assets. Its fresh disposable-worker
+a document. The historical package contract `v0alpha2` binds all three products; `v0alpha1` remains the exact two-product contract. The current application-neutral `v0alpha4` does not ship these fixed product assets. Current desktop named new-authoring controls and IPC are retired. Use the original matching verified historical package for retained fixed reports and exports that depend on those assets; the old new-execution procedure is historical only. Its fresh disposable-worker
 GUI trial and corrected retained-result verification are recorded in
 [Bambu desktop acceptance](BAMBU-ADMIN-ENTRY.md#completed-desktop-acceptance-2026-10-03).
 
