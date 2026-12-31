@@ -577,6 +577,37 @@ pub fn run_repeat_portable_operator(
 /// Prepare only a new data-only package source from a verified retained
 /// operator result. Never revisit the original app path, execute a check,
 /// include task files or carry forward a prior approval.
+/// Package-first authoring is data-only. The exact selected source and existing
+/// output parent are held and the shared exporter remeasures the content and PE.
+pub fn export_direct_packaging_source(
+    source: &Path,
+    kind: aiw_admin_workflow::guided_assessment::PortableKind,
+    manifest_sha256: &str,
+    entry: &str,
+    mode: aiw_admin_workflow::guided_assessment::AssessmentMode,
+    output_parent: &Path,
+    package_id: &str,
+) -> Result<(PathBuf, String)> {
+    let source = hold_guided_source(source, kind)?;
+    let output_parent = hold_location(
+        "packaging source destination",
+        output_parent,
+        LocalLocationKind::Directory,
+    )?;
+    if contains_path(source.resolved_path(), output_parent.resolved_path()) {
+        bail!("Choose a packaging source destination outside the application source.");
+    }
+    aiw_admin_workflow::guided_assessment::export_direct_packaging_source(
+        source.resolved_path(),
+        kind,
+        manifest_sha256,
+        entry,
+        mode,
+        output_parent.resolved_path(),
+        package_id,
+    )
+}
+
 pub fn export_operator_packaging_source(
     workspace: &Path,
     run_id: &str,

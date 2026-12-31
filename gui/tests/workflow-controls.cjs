@@ -2216,6 +2216,10 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   await click("assessMsiCapture");
   assert.equal(element("assessmentSource").value,exported.sourcePath);
   assert.equal(element("portableEntry").value,exported.entrypointRelativePath);
+  assert.equal(element("directPackagingPanel").hidden,false);
+  element("portableMode").value="ordinary";element("portableMode").handlers.change();
+  element("directPackagingName").value="captured-package";element("directPackagingName").handlers.input();
+  assert.equal(element("prepareDirectPackagingSource").disabled,false);
   incomplete=true;await click("openMsiCapture");
   assert.equal(element("msiCaptureResult").hidden,true);
   assert.equal(element("msiCaptureExportPanel").hidden,true);
@@ -2261,6 +2265,58 @@ test("current-user MSI capture selects a separate installed-context test, binds 
   mismatch=true;await click("viewMsiInstalledOperatorResults");assert.match(element("msiCaptureSummary").textContent,/incomplete or unverified.*Same measured ordinary account, session and logon: not verified/);
   failed=true;await click("openMsiInstalledOperator");assert.match(element("msiCaptureSummary").textContent,/Unverified guest diagnostic: Guest stopped/);
   assert.ok(!calls.some(c=>c.name==="prepare_installed_exe_operator"||c.name==="export_msi_capture"||c.name.includes("approval")||c.name.startsWith("start_")));
+});
+test("selected portable or standalone x86/x64 can prepare a data-only MSIX source without any assessment run",async()=>{
+  const folder="C:\\apps\\capture",exe="C:\\apps\\modern.exe",output="D:\\packages",pin="a".repeat(64),packagePin="b".repeat(64),packageId="new-source";
+  let snapshot={phase:"idle"},kind="folder",entry="legacy.exe",arch="x86",mode="classicAppContainer",reviewArch="x86",reviewMode=mode,packagingOnly=true,outputChoice=output,exportPin=packagePin,exportError=false,holdPicker=false,resolvePicker;
+  const packagePath=output+"\\"+packageId;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input"){
+      if(args.kind==="workspace")return folder;
+      if(args.kind==="assessment-exe")return exe;
+      if(args.kind==="package-output")return holdPicker?new Promise(resolve=>{resolvePicker=resolve;}):outputChoice;
+      if(args.kind==="msix-output")return output+"\\candidate.msix";
+      throw new Error("Unexpected picker "+args.kind);
+    }
+    if(name==="inspect_portable_executables")return {manifestSha256:pin,executables:[entry,"unknown.exe"],architectures:{[entry]:arch}};
+    if(name==="export_direct_packaging_source"){
+      if(exportError)throw new Error("Application changed; re-inspect.");
+      return {package:packagePath,packageManifestSha256:exportPin};
+    }
+    if(name==="review_replay_packages")return {packageManifestSha256:packagePin,architecture:reviewArch,mode:reviewMode,packagingOnly,scenarioId:"packaging",steps:[{type:"stagePortable"},{type:"launch",relativePath:entry,argumentCount:0}],inputs:[],expectedOutputs:[]};
+    if(name==="review_portable_msix")return {status:"review",planSha256:pin,makeAppxVersion:"10.0.28000.3231",plan:{...args.request,architecture:arch,fullTrust:args.request.packageMode==="FullTrust",payload:[{}]}};
+    throw new Error("Unexpected execution route "+name);
+  },true);
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();},click=id=>element(id).handlers.click();
+  const exports=()=>calls.filter(c=>c.name==="export_direct_packaging_source");
+  set("assessmentIntakeMode","portable","change");set("directPackagingName",packageId);
+  assert.equal(element("prepareDirectPackagingSource").disabled,true);
+  await click("chooseAssessmentFolder");await click("inspectPortable");set("portableEntry","unknown.exe","change");
+  assert.equal(element("prepareDirectPackagingSource").disabled,true);
+  set("portableEntry",entry,"change");set("portableMode",mode,"change");set("directPackagingName","");
+  assert.equal(element("prepareDirectPackagingSource").disabled,true);set("directPackagingName",packageId);
+  assert.equal(element("portableCheckKind").value,"operator");assert.equal(element("prepareDirectPackagingSource").disabled,false);
+  outputChoice=null;await click("prepareDirectPackagingSource");assert.equal(exports().length,0);outputChoice=output;
+  holdPicker=true;const pending=click("prepareDirectPackagingSource");snapshot={phase:"idle",pairedRecoveryRequired:true};await poll();resolvePicker(output);await pending;assert.equal(exports().length,0);holdPicker=false;snapshot={phase:"idle"};await poll();
+  exportError=true;await click("prepareDirectPackagingSource");assert.match(element("directPackagingStatus").textContent,/changed/);exportError=false;
+  exportPin=undefined;await click("prepareDirectPackagingSource");assert.match(element("directPackagingStatus").textContent,/usable package identity/);exportPin=packagePin;
+  reviewArch="x64";await click("prepareDirectPackagingSource");assert.match(element("replayReviewStatus").textContent,/selected architecture, purpose or mode/);assert.equal(element("msixBridge").open,false);
+  reviewArch="x86";await click("prepareDirectPackagingSource");
+  assert.deepEqual(JSON.parse(JSON.stringify(exports().at(-1).args)),{source:folder,kind,manifestSha256:pin,entry,mode,packageId,outputParent:output});
+  assert.match(element("replayReviewMode").textContent,/Measured x86.*packaging only/);assert.equal(element("msixBridge").open,true);assert.equal(element("msixPackageMode").value,"AppContainer");assert.equal(element("prepareReplayPanel").hidden,true);assert.equal(element("preparePortableReplay").disabled,true);assert.match(element("directPackagingStatus").textContent,/No app ran or MSIX was built/);
+  assert.equal(element("msixPublisher").value,"");assert.equal(element("reviewMsix").disabled,true);
+  // A new source invalidates the guided selection before any package can be prepared.
+  kind="exe";entry="payload.exe";arch="x64";mode="ordinary";reviewArch="x64";reviewMode=mode;
+  await click("chooseAssessmentExe");assert.equal(element("prepareDirectPackagingSource").disabled,true);assert.equal(element("directPackagingStatus").textContent,"");
+  await click("inspectPortable");set("portableEntry",entry,"change");set("portableMode",mode,"change");
+  packagingOnly=false;await click("prepareDirectPackagingSource");assert.match(element("replayReviewStatus").textContent,/selected architecture, purpose or mode/);assert.equal(element("msixBridge").open,false);
+  packagingOnly=true;await click("prepareDirectPackagingSource");
+  assert.deepEqual(JSON.parse(JSON.stringify(exports().at(-1).args)),{source:exe,kind,manifestSha256:pin,entry,mode,packageId,outputParent:output});
+  assert.match(element("replayReviewMode").textContent,/Measured x64.*packaging only/);assert.equal(element("msixPackageMode").value,"FullTrust");assert.equal(element("prepareReplayPanel").hidden,true);
+  set("msixExecutable",entry,"change");set("msixName","Example.App");set("msixPublisher","CN=Admin");await click("chooseMsixOutput");await click("reviewMsix");
+  assert.equal(element("buildMsix").disabled,false);assert.match(element("msixPlanSummary").textContent,/x64 packaging only/);
+  assert.ok(!calls.some(c=>/^(prepare_|start_|submit_approval|build_portable_msix|verify_signed_portable_msix|export_signed_msix_test)/.test(c.name)));
 });
 test("measured x86 portable choice automatically uses interactive mode and opens packaging-only MSIX source from Results",async()=>{
   const source="C:\\apps\\portable", pin="ab".repeat(32), agent="C:\\tools\\agent.exe", evidence="C:\\evidence";

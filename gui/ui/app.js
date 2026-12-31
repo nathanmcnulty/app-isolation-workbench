@@ -200,6 +200,12 @@
       /^\d+$/.test(value("portableOperatorSeconds")) && Number(value("portableOperatorSeconds")) >= 30 &&
       Number(value("portableOperatorSeconds")) <= 600 && artifactForm.ready() && (!stateEnabled() || !!stateScope());
     let observed = null;
+    const directSelection = () => {
+      const entry=value("portableEntry"), architecture=selectedArchitecture(), mode=value("portableMode"), packageId=value("directPackagingName");
+      return guided()&&paths.source&&observed?.executables.includes(entry)&&["x86","x64"].includes(architecture)&&["ordinary","classicAppContainer"].includes(mode)&&/^[a-f0-9]{64}$/.test(observed.manifestSha256)&&packageId
+        ?{source:paths.source,kind:portableSource?"folder":"exe",manifestSha256:observed.manifestSha256,entry,architecture,mode,packageId}:null;
+    };
+    const clearDirectPackaging = () => text("directPackagingStatus","");
     let previewReady = false;
     let exported = null;
     const clearExport = () => {
@@ -253,6 +259,10 @@
         architecture==="x86"?"Measured x86 executable — Use it myself only. Runtime WOW64 evidence will be checked separately; Basic/unattended checks remain unavailable; retained results can prepare an unsigned x86 MSIX packaging source.":
         architecture==="x64"?"Measured x64 executable.":"The selected file does not have a recognized x86 or x64 Windows executable header. No guided run is available.":"");
       $("portableOperatorSeconds").disabled = $("portableOperatorTask").disabled = disabled;
+      const canPackage = guided()&&observed?.executables.includes(value("portableEntry"))&&["x86","x64"].includes(architecture);
+      show("directPackagingPanel",!!canPackage);
+      $("directPackagingName").disabled=disabled||!canPackage;
+      $("prepareDirectPackagingSource").disabled=disabled||!!state.stateReadError||!directSelection();
       $("savePortableCheck").disabled = disabled || !guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(value("portableEntry"));
       show("portableRunAs", true);
       show("portableOperatorFields", operatorMode());
@@ -295,6 +305,7 @@
     };
     const forgetInspection = () => {
       observed = null;
+      clearDirectPackaging();
       const placeholder = document.createElement("option");
       placeholder.value = ""; placeholder.textContent = "Select an executable";
       $("portableEntry").replaceChildren(placeholder);
@@ -446,11 +457,32 @@
     });
     for (const id of ["portableEntry", "portableMode", "portableCheckKind"]) $(id).addEventListener("change", () => {
       forgetDraft();
+      clearDirectPackaging();
       text("assessmentPreviewStatus", operatorMode() ? "Choose the measured executable and how long you want to use it; then prepare for review." : "Save and preview the selected check before preparing it.");
       updateControls();
     });
     for (const id of ["portableOperatorSeconds","portableOperatorTask"]) $(id).addEventListener("input", updateControls);
     for (const id of stateFields) { $(id).addEventListener("input",editPreparation); $(id).addEventListener("change",editPreparation); }
+    $("directPackagingName").addEventListener("input",()=>{clearDirectPackaging();updateControls();});
+    $("prepareDirectPackagingSource").addEventListener("click",()=>{
+      if($("prepareDirectPackagingSource").disabled)return;
+      return withControls("directPackagingStatus",async()=>{
+        const selection=directSelection();
+        if(!selection||state.stateReadError)return;
+        const same=()=>!locked()&&!state.stateReadError&&JSON.stringify(directSelection())===JSON.stringify(selection);
+        const outputParent=await call("choose_input",{kind:"package-output"});
+        if(!outputParent||!same())return;
+        clearDirectPackaging();
+        text("directPackagingStatus","Rechecking the selected application and copying only the reviewed files.");
+        // Architecture is a display expectation from inspection, not a caller-supplied backend input.
+        const {architecture,...request}=selection;
+        const result=await call("export_direct_packaging_source",{...request,outputParent});
+        if(typeof result?.package!=="string"||!result.package||!/^[a-f0-9]{64}$/.test(result.packageManifestSha256))
+          throw new Error("The export did not return a usable package identity.");
+        text("directPackagingStatus","Saved package source: "+result.package+". No app ran or MSIX was built.");
+        if(same())await window.AiwOpenExportedPackage?.({type:"portable",path:result.package,manifestSha256:result.packageManifestSha256,openMsix:true,expectedPackagingOnly:{architecture,mode:selection.mode}});
+      });
+    });
     $("savePortableCheck").addEventListener("click", () => withControls("assessmentPreviewStatus", async () => {
       const entry = value("portableEntry");
       if (!guided() || operatorMode() || selectedArchitecture()!=="x64" || !observed?.executables.includes(entry)) return;

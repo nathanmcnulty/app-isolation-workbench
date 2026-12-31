@@ -109,6 +109,7 @@ test("handoff carries exact reviewed arguments as PowerShell data", () => {
   assert.doesNotMatch(command, /review-approval|approve|run start/);
   assert.throws(() => handoff.buildCommand(null, preparationInputs), /Verify the candidate/);
   assert.throws(() => handoff.buildCommand({path,manifestSha256,architecture:"x86",packagingOnly:true}, preparationInputs), /do not support executable replay/);
+  assert.throws(() => handoff.buildCommand({path,manifestSha256,architecture:"x64",packagingOnly:true}, preparationInputs), /do not support executable replay/);
   assert.throws(() => handoff.buildCommand({path, manifestSha256}, {
     ...preparationInputs, guestAgentSha256: "0".repeat(64),
   }), /independently enrolled/);
