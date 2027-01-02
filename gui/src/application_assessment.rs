@@ -804,6 +804,58 @@ pub fn run_new_msi(
     )
 }
 
+/// Inspect the local selected MSI through the same protected path rules as preparation.
+pub fn inspect_msi_intake(
+    source: &Path,
+) -> Result<aiw_admin_workflow::msi_replay_package::MsiIntakeInspection> {
+    let source = hold_location("selected MSI", source, LocalLocationKind::File)?;
+    aiw_admin_workflow::msi_replay_package::inspect_msi_intake(source.resolved_path())
+}
+
+/// Guided desktop MSI preparation shares the existing install and capture execution paths.
+/// Inspection identity is verified from the same held MSI used by the staging service.
+pub fn run_guided_msi(
+    source: &Path,
+    selection: &aiw_admin_workflow::msi_replay_package::GuidedMsiSelection,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    operator: &str,
+    gate: &dyn ApprovalGate,
+) -> Result<(Phase, ResultView)> {
+    use LocalLocationKind::{Directory, File};
+    if operator.trim().is_empty() {
+        bail!("Enter the operator identity.");
+    }
+    let pin = pin.to_ascii_lowercase();
+    let parent = hold_location("evidence folder", parent, Directory)?;
+    let agent = hold_location("enrolled guest agent file", agent, File)?;
+    gate.progress("Rechecking the selected MSI declaration and preparing the chosen purpose. Nothing has started.");
+    let (prepared, path, hash, scope) = {
+        let source = hold_location("selected MSI", source, File)?;
+        aiw_admin_workflow::msi_replay_package::prepare_guided_install(
+            source.resolved_path(),
+            selection,
+            agent.resolved_path(),
+            &pin,
+            parent.resolved_path(),
+        )?
+    };
+    if selection.capture_root_relative_path.is_some() {
+        crate::msi_capture::run_prepared_capture(prepared, &path, &pin, operator, gate)
+    } else {
+        let project = hold_location("generated install project", &path, File)?;
+        run_prepared_msi(
+            prepared,
+            project.resolved_path(),
+            &pin,
+            operator,
+            MsiInstallInput::New { hash: &hash, scope },
+            gate,
+        )
+    }
+}
+
 enum MsiInstallInput<'a> {
     Replay(&'a str),
     New {

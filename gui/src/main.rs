@@ -567,28 +567,29 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn inspect_msi_intake(
+        source: PathBuf,
+    ) -> std::result::Result<service::msi_replay_package::MsiIntakeInspection, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            aiw_desktop::application_assessment::inspect_msi_intake(&source)
+                .map_err(|error| format!("{error:#}"))
+        })
+        .await
+        .map_err(|_| "Could not inspect the MSI package.".to_owned())?
+    }
+
+    #[tauri::command]
     #[allow(clippy::too_many_arguments)]
     fn prepare_new_msi(
         app: tauri::AppHandle,
         c: State<'_, Controller>,
         source: PathBuf,
-        scope: service::msi_replay_package::InstallScope,
+        selection: service::msi_replay_package::GuidedMsiSelection,
         guest_agent: PathBuf,
         guest_agent_sha256: String,
         evidence_parent: PathBuf,
         operator: String,
-        capture_root_relative_path: Option<String>,
     ) -> std::result::Result<(), String> {
-        use service::msi_replay_package::InstallScope;
-        if (capture_root_relative_path.is_some() && matches!(scope, InstallScope::Machine))
-            || (capture_root_relative_path.is_none()
-                && matches!(
-                    scope,
-                    InstallScope::MachineX86Capture | InstallScope::CurrentUserX86Capture
-                ))
-        {
-            return Err("Choose the explicit capture scope and its new relative folder.".into());
-        }
         let c = c.inner().clone();
         let id = c.begin()?;
         let gate = GuiGate {
@@ -597,42 +598,9 @@ mod desktop {
             workflow_name: "MSI install assessment".into(),
         };
         spawn_work(app, c, id, move || {
-            if let Some(root) = capture_root_relative_path {
-                if matches!(scope, InstallScope::CurrentUserX86Capture) {
-                    return aiw_desktop::msi_capture::run_new_current_user_x86(
-                        &source,
-                        &root,
-                        &guest_agent,
-                        &guest_agent_sha256,
-                        &evidence_parent,
-                        &operator,
-                        &gate,
-                    );
-                }
-                if matches!(scope, InstallScope::MachineX86Capture) {
-                    return aiw_desktop::msi_capture::run_new_machine_x86(
-                        &source,
-                        &root,
-                        &guest_agent,
-                        &guest_agent_sha256,
-                        &evidence_parent,
-                        &operator,
-                        &gate,
-                    );
-                }
-                return aiw_desktop::msi_capture::run_new_current_user(
-                    &source,
-                    &root,
-                    &guest_agent,
-                    &guest_agent_sha256,
-                    &evidence_parent,
-                    &operator,
-                    &gate,
-                );
-            }
-            aiw_desktop::application_assessment::run_new_msi(
+            aiw_desktop::application_assessment::run_guided_msi(
                 &source,
-                scope,
+                &selection,
                 &guest_agent,
                 &guest_agent_sha256,
                 &evidence_parent,
@@ -1621,6 +1589,7 @@ mod desktop {
                 export_reviewed_msi_package,
                 prepare_portable_replay,
                 prepare_msi_replay,
+                inspect_msi_intake,
                 prepare_new_msi,
                 prepare_reviewed_msi_launch,
                 prepare_exe_install_capture,

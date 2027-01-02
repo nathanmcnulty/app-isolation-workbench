@@ -18,6 +18,7 @@ fn main() {
             "repeat_portable_operator",
             "prepare_portable_replay",
             "prepare_msi_replay",
+            "inspect_msi_intake",
             "prepare_new_msi",
             "prepare_reviewed_msi_launch",
             "prepare_exe_install_capture",

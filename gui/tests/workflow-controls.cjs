@@ -242,6 +242,7 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return {phase:"idle"};
     if(name==="choose_input")return {"assessment-agent":chosenAgent,workspace:chosenFolder,evidence:chosenFolder,installer:msi,"assessment-exe":exe}[args.kind];
+    if(name==="inspect_msi_intake")return {sha256:manifest,packageTemplate:"x64;1033",platform:"x64"};
     if(name==="inspect_portable_executables")return {manifestSha256:manifest,executables:["control.exe"],architectures:{"control.exe":"x64"}};
     if(name==="review_replay_packages")return {packageManifestSha256:manifest,scenarioId:"basic",mode:"ordinary",inputs:[],steps:[{type:"launch",relativePath:"control.exe",argumentCount:0}],expectedOutputs:[]};
     if(["prepare_new_msi","prepare_exe_install_capture","prepare_portable_operator_session","prepare_portable_replay"].includes(name))return null;
@@ -265,7 +266,7 @@ test("one explicit assessment session setup reuses blank MSI, EXE, portable and 
   assert.equal(element("reviewedMsiGuestHash").value,localPin);
   assert.ok(calls.every(c=>["choose_input","get_state"].includes(c.name)));
   await click("pickNewMsi");set("newMsiScope","machine","change");await click("prepareNewMsi");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{...common,source:msi,scope:"machine"});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{...common,source:msi,selection:{inspection:{sha256:manifest,packageTemplate:"x64;1033",platform:"x64"},scope:"machine",purpose:"installOnly"}});
   set("assessmentIntakeMode","exeInstaller","change");await click("pickNewMsi");set("exeInstallerRoot","Vendor");set("exeInstallerArguments","[]");set("exeInstallerTimeout","300");await click("prepareNewMsi");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_exe_install_capture").args.inputs)),{...common,source:exe,rootRelativePath:"Vendor",arguments:[],timeoutSeconds:300,scope:"machineProgramFiles"});
   set("assessmentIntakeMode","portable","change");chosenFolder=folder;await click("chooseAssessmentFolder");await click("inspectPortable");set("portableEntry","control.exe","change");set("portableCheckKind","operator","change");set("portableOperatorSeconds","120");set("portableOperatorTask","Use and close");set("portableMode","ordinary","change");
@@ -966,20 +967,63 @@ test("new MSI preparation takes an installer and scope without a project, approv
   const { element, calls } = await retainedResultsFixture((name, args) => {
     if (name === "get_state") return { phase: "idle" };
     if (name === "choose_input") return { installer:"C:\\app.msi", "assessment-agent":"C:\\agent.exe", workspace:"C:\\runs" }[args.kind];
+    if(name==="inspect_msi_intake")return {sha256:pin,packageTemplate:"x64;1033",platform:"x64"};
     assert.equal(name, "prepare_new_msi");
-    assert.deepEqual({ ...args }, { source:"C:\\app.msi", guestAgent:"C:\\agent.exe", evidenceParent:"C:\\runs",
-      scope:"currentUser", guestAgentSha256:pin, operator:"operator" });
+    assert.deepEqual(JSON.parse(JSON.stringify(args)), { source:"C:\\app.msi", guestAgent:"C:\\agent.exe", evidenceParent:"C:\\runs",
+      selection:{inspection:{sha256:pin,packageTemplate:"x64;1033",platform:"x64"},scope:"currentUser",purpose:"installOnly"}, guestAgentSha256:pin, operator:"operator" });
   });
   for (const id of ["pickNewMsi", "pickNewMsiAgent", "pickNewMsiEvidence"]) await element(id).handlers.click();
   for (const [id, value] of [["newMsiPin",pin], ["newMsiOperator","operator"]]) {
     element(id).value = value;
     element(id).handlers.input();
   }
-  element("newMsiScope").value = "currentUser";
+  element("newMsiScope").value = "currentUser"; element("newMsiScope").handlers.change();
   assert.equal(element("prepareNewMsi").disabled, false);
   await element("prepareNewMsi").handlers.click();
   assert.equal(calls.filter(call => call.name === "prepare_new_msi").length, 1);
-  assert.ok(calls.every(call => ["get_state","choose_input","prepare_new_msi"].includes(call.name)));
+  assert.ok(calls.every(call => ["get_state","choose_input","inspect_msi_intake","prepare_new_msi"].includes(call.name)));
+});
+
+test("MSI inspection blocks missing, unknown, malformed and stale results; only applicable purposes prepare", async () => {
+  const pin="a".repeat(64), inspected={sha256:"b".repeat(64),packageTemplate:"x64;1033",platform:"x64"};
+  let reply=inspected, pending=null, fail=false;
+  const {element,calls}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return {phase:"idle"};
+    if(name==="choose_input")return {installer:"C:\\app.msi","assessment-agent":"C:\\agent.exe",workspace:"C:\\runs","assessment-exe":"C:\\setup.exe"}[args.kind];
+    if(name==="inspect_msi_intake"){
+      if(fail)throw Error("malformed MSI");
+      if(pending)return new Promise(r=>{pending=r;});
+      return reply;
+    }
+    if(name==="prepare_new_msi")return null;
+    throw Error(name);
+  });
+  const click=id=>element(id).handlers.click(), set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  set("assessmentIntakeMode","msi","change");
+  await click("pickNewMsiAgent");await click("pickNewMsiEvidence");set("newMsiPin",pin);set("newMsiOperator","operator");
+  assert.equal(element("prepareNewMsi").disabled,true);assert.equal(element("newMsiScope").disabled,true);
+  await click("pickNewMsi");
+  assert.match(element("msiIntakePlatform").textContent,/x64.*x64;1033/);
+  assert.equal(element("prepareNewMsi").disabled,true);
+  set("newMsiScope","machine","change");
+  assert.equal(element("msiCaptureChoice").disabled,true);assert.equal(element("prepareNewMsi").disabled,false);
+  set("newMsiScope","currentUser","change");assert.equal(element("msiCaptureChoice").disabled,false);
+  set("msiCurrentUserTask","capture");assert.equal(element("prepareNewMsi").disabled,true);
+  set("msiCurrentUserRoot","Vendor");assert.equal(element("prepareNewMsi").disabled,false);
+  // Re-selecting the same path must re-inspect it, with no stale hash.
+  reply={sha256:"c".repeat(64),packageTemplate:"Intel;1033",platform:"intel"};await click("pickNewMsi");
+  assert.match(element("msiIntakePlatform").textContent,/Intel.*Intel;1033/);assert.equal(element("msiInstallOnlyChoice").disabled,true);
+  await click("prepareNewMsi");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args.selection)),{inspection:reply,scope:"currentUser",purpose:"capture",captureRootRelativePath:"Vendor"});
+  reply={...reply,platform:"unsupported",packageTemplate:"Arm64;1033"};await click("pickNewMsi");
+  assert.equal(element("prepareNewMsi").disabled,true);assert.match(element("msiIntakePlatform").textContent,/Unsupported or unknown/);
+  fail=true;await click("pickNewMsi");assert.equal(element("prepareNewMsi").disabled,true);assert.match(element("msiIntakePlatform").textContent,/malformed MSI/);
+  fail=false;pending=true;const inFlight=click("pickNewMsi");await new Promise(setImmediate);
+  assert.equal(typeof pending,"function");assert.equal(element("prepareNewMsi").disabled,true);
+  set("assessmentIntakeMode","exeInstaller","change");set("assessmentIntakeMode","msi","change");pending(inspected);await inFlight;
+  assert.equal(element("msiIntakeResult").hidden,true);assert.equal(element("prepareNewMsi").disabled,true);
+  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").length,1);
+  assert.ok(calls.every(c=>["get_state","choose_input","inspect_msi_intake","prepare_new_msi"].includes(c.name)));
 });
 
 test("reviewed machine MSI export reuses retained inputs and never prepares or starts a replay", async () => {
@@ -2348,11 +2392,12 @@ test("sampled operator Results and paired comparison show separate latest proces
 
 test("direct machine x86 MSI capture reviews declared platform and exact new subtree, exports measured architecture without installed Test",async()=>{
   const pin="a".repeat(64),receipt="b".repeat(64),evidence="c".repeat(64),manifest="d".repeat(64),entry="control.exe",source="C:\\x86.msi",agent="C:\\agent.exe",parent="C:\\runs",output="C:\\export";
-  const sid="S-1-5-21-1-2-3-1000",scope="machineX86Capture",root="Vendor",exported={sourcePath:"C:\\export\\candidate",manifestSha256:manifest,entrypointRelativePath:entry};
+  const sid="S-1-5-21-1-2-3-1000",root="Vendor",exported={sourcePath:"C:\\export\\candidate",manifestSha256:manifest,entrypointRelativePath:entry};
   let snapshot={phase:"idle"},template="Intel;1033",clientArchitecture="x64",exportArch="x64",entryArch="x86",goodJob=true;
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return {installer:source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
+    if(name==="inspect_msi_intake")return {sha256:pin,packageTemplate:"Intel;1033",platform:"intel"};
     if(name==="prepare_new_msi")return null;
     if(name==="load_msi_capture")return {runId:"x86-capture",reportKind:"completedMachineX86Capture",recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
       discovery:{beforeInstall:{status:"notRegistered"},afterInstall:{status:"installed"},currentUser:null},machineX86Capture:{packageTemplate:template,installerImagePath:"C:\\Windows\\System32\\msiexec.exe",clientArchitecture,installerToken:{userSid:sid,isElevated:true,isAppContainer:false,integrity:{rid:12288}},agentUserSid:sid,processSessionId:2,tokenSessionId:2,agentSessionId:2,rootAbsentBefore:true,jobEmpty:goodJob,candidateScanComplete:true,candidates:[{relativePath:entry,sha256:pin,architecture:"x86",sizeBytes:3},{relativePath:"helper.exe",sha256:manifest,architecture:"x64",sizeBytes:3}]},capturedPayload:{rootRelativePath:root,archiveSha256:pin,manifest:{entries:[{},{}],totalSizeBytes:6}}};
@@ -2362,10 +2407,10 @@ test("direct machine x86 MSI capture reviews declared platform and exact new sub
   });
   const click=id=>element(id).handlers.click();const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
   await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");set("newMsiPin",pin);set("newMsiOperator","operator");
-  set("newMsiScope","machine","change");assert.equal(element("msiMachineX86RootField").hidden,true);
-  set("newMsiScope",scope,"change");assert.equal(element("msiMachineX86RootField").hidden,false);assert.equal(element("prepareNewMsi").disabled,true);
+  assert.equal(element("msiMachineX86RootField").hidden,true);
+  set("newMsiScope","machine","change");assert.equal(element("msiMachineX86RootField").hidden,false);assert.equal(element("prepareNewMsi").disabled,true);
   set("msiMachineX86Root",root);await click("prepareNewMsi");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",scope,captureRootRelativePath:root});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",selection:{inspection:{sha256:pin,packageTemplate:"Intel;1033",platform:"intel"},scope:"machine",purpose:"capture",captureRootRelativePath:root}});
   snapshot={phase:"review",workflowId:"x86-capture",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/msi-machine-x86-capture-review/v0alpha1",capture:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:template},installerSha256:pin,guestAgentSha256:pin,installTimeoutSeconds:300,maxEntries:2048,maxBytes:268435456}),approvalJson:JSON.stringify({trustDeltas:["Reviewed exact machine x86 capture"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/MSI package declares x86 \(Intel\)/);assert.match(element("reviewExecution").textContent,/Program Files \(x86\)\\Vendor/);assert.match(element("reviewExecution").textContent,/fixed elevated x64 Windows Installer/);
   const validTemplates=["Intel;1033","Intel ;1033,2046","Intel;",";",";0","Intel  ;65535","Intel"+" ".repeat(250)+";"];
@@ -2399,6 +2444,7 @@ test("explicit ordinary-user Intel MSI capture separates package, native client 
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return {installer:source,"assessment-agent":agent,workspace:parent,"package-output":output}[args.kind];
+    if(name==="inspect_msi_intake")return {sha256:pin,packageTemplate:"Intel;1033",platform:"intel"};
     if(name==="prepare_new_msi")return null;
     if(name==="load_msi_capture"){
       if(failed)return {runId:"user-intel",reportKind:"unsuccessfulAttempt",outcomeRecorded:"failed",recordedCleanupVerified:false,currentUserX86CaptureContract:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:"Intel;1033"}};
@@ -2412,9 +2458,9 @@ test("explicit ordinary-user Intel MSI capture separates package, native client 
   });
   const click=id=>element(id).handlers.click();const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
   await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");set("newMsiPin",pin);set("newMsiOperator","operator");
-  set("newMsiScope","currentUserX86Capture","change");assert.equal(element("msiCurrentUserCaptureFields").hidden,true);assert.equal(element("msiCurrentUserRootField").hidden,false);assert.equal(element("prepareNewMsi").disabled,true);
+  set("newMsiScope","currentUser","change");assert.equal(element("msiCurrentUserCaptureFields").hidden,false);assert.equal(element("msiCurrentUserRootField").hidden,false);assert.equal(element("prepareNewMsi").disabled,true);
   set("msiCurrentUserRoot",root);await click("prepareNewMsi");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",scope:"currentUserX86Capture",captureRootRelativePath:root});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.name==="prepare_new_msi").args)),{source,guestAgent:agent,evidenceParent:parent,guestAgentSha256:pin,operator:"operator",selection:{inspection:{sha256:pin,packageTemplate:"Intel;1033",platform:"intel"},scope:"currentUser",purpose:"capture",captureRootRelativePath:root}});
   snapshot={phase:"review",workflowId:"user-intel",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/msi-current-user-x86-capture-review/v0alpha1",capture:{rootRelativePath:root,installerArchitecture:"x86",packageTemplate:"Intel;1033"},installerSha256:pin,guestAgentSha256:pin,installTimeoutSeconds:300,maxEntries:2048,maxBytes:268435456}),approvalJson:JSON.stringify({trustDeltas:["Reviewed ordinary-user Intel capture"]})}};await poll();
   assert.match(element("reviewExecution").textContent,/MSI package declares x86 \(Intel\).*Intel;1033/);assert.match(element("reviewExecution").textContent,/fresh ordinary user, without AIW elevation or machine fallback/);assert.match(element("reviewExecution").textContent,/LocalAppData\\Programs\\Vendor/);
   snapshot={phase:"completed",workflowId:"user-intel",result:{outcome:"verified",runId:"user-intel",workspace:"C:\\capture",msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
@@ -2446,6 +2492,7 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
     if(name==="get_state")return snapshot;
     if(name==="choose_input")return selected[args.kind];
+    if(name==="inspect_msi_intake")return {sha256:pin,packageTemplate:"x64;1033",platform:"x64"};
     if(name==="prepare_new_msi")return null;
     if(name==="load_msi_capture")return {runId:"user-capture",reportKind:"completedCurrentUserCapture",
       recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,
@@ -2468,15 +2515,15 @@ test("direct current-user MSI capture keeps install-only default, then selects a
   assert.equal(element("msiCurrentUserCaptureFields").hidden,false);
   assert.equal(element("msiCurrentUserRootField").hidden,true);
   await click("prepareNewMsi");
-  assert.equal(calls.find(c=>c.name==="prepare_new_msi").args.captureRootRelativePath,undefined);
+  assert.equal(calls.find(c=>c.name==="prepare_new_msi").args.selection.captureRootRelativePath,undefined);
   set("msiCurrentUserTask","capture");
   assert.equal(element("msiCurrentUserRootField").hidden,false);
   assert.equal(element("prepareNewMsi").disabled,true);
   set("msiCurrentUserRoot","AIW-PerUserMsiCapture");
   assert.equal(element("prepareNewMsi").disabled,false);
   await click("prepareNewMsi");
-  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.captureRootRelativePath,"AIW-PerUserMsiCapture");
-  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.scope,"currentUser");
+  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.selection.captureRootRelativePath,"AIW-PerUserMsiCapture");
+  assert.equal(calls.filter(c=>c.name==="prepare_new_msi").at(-1).args.selection.scope,"currentUser");
   snapshot={phase:"completed",workflowId:"user-capture-workflow",result:{outcome:"verified",runId:"user-capture",workspace:"C:\\capture",
     msiCapture:{project:"C:\\capture.jsn",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};
   await poll();await click("viewCaptureResults");

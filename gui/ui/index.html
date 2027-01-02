@@ -322,13 +322,14 @@
       </label>
       <div id="assessmentMsiForm">
       <h3 id="new-msi-title">Assess a Windows installer</h3>
-      <p id="newMsiDescription">Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.</p>
+      <p id="newMsiDescription">Choose an MSI. AIW reads its declared package platform without running it; then choose how to install and what to assess.</p>
       <div class="field-grid">
         <div class="field"><label for="newMsiFile">Installer</label><div class="input-action"><input id="newMsiFile" readonly><button type="button" id="pickNewMsi">Choose MSI</button></div></div>
-        <label class="field" id="newMsiScopeField">Install scope<select id="newMsiScope"><option value="machine">Machine (elevated installer in Sandbox)</option><option value="currentUser">Current user (no elevation)</option><option value="currentUserX86Capture">Current user (LocalAppData Programs, x86 MSI capture)</option><option value="machineX86Capture">Machine (Program Files (x86), MSI capture)</option></select></label>
+        <div id="msiIntakeResult" class="field hidden"><strong>MSI package declaration</strong><p id="msiIntakePlatform" role="status"></p></div>
+        <label class="field" id="newMsiScopeField">Install for<select id="newMsiScope"><option value="">Choose install scope</option><option value="machine">Everyone (elevated installer in Sandbox)</option><option value="currentUser">This user (no elevation)</option></select></label>
         <div class="field"><label for="newMsiAgent">Enrolled guest agent</label><div class="input-action"><input id="newMsiAgent" readonly><button type="button" id="pickNewMsiAgent">Choose EXE</button></div></div>
         <div id="msiCurrentUserCaptureFields" class="hidden">
-          <label class="field">Current-user task<select id="msiCurrentUserTask"><option value="installOnly">Assess installation and registration</option><option value="capture">Capture installed files for packaging</option></select></label>
+          <label class="field">What do you want to do?<select id="msiCurrentUserTask"><option id="msiInstallOnlyChoice" value="installOnly">Assess installation and registration</option><option id="msiCaptureChoice" value="capture">Capture installed files for packaging</option></select></label><p class="helper" id="msiPurposeHint"></p>
         </div>
         <div id="msiCurrentUserRootField" class="hidden">
           <label class="field">New directory relative to the fresh user's LocalAppData\Programs<input id="msiCurrentUserRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>

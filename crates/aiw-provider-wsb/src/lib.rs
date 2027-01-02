@@ -54,7 +54,7 @@ mod machine_x86_msi_capture;
 pub use machine_x86_msi_capture::{
     CurrentUserX86MsiCaptureObservation, IntelMsiCaptureContract, IntelMsiCaptureObservation,
     MachineX86MsiCaptureContract, MachineX86MsiCaptureObservation,
-    validate_machine_x86_msi_template,
+    validate_machine_x86_msi_template, validate_x64_msi_template,
 };
 pub mod msi_diagnostics;
 mod product_registration;

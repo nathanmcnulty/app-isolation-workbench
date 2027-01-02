@@ -8,7 +8,7 @@
     "allow-save-portable-msix-receipts", "allow-load-portable-msix-receipts", "allow-verify-signed-portable-msix",
     "allow-export-signed-msix-test",
     "allow-open-signed-msix-test-report",
-    "allow-review-replay-packages", "allow-prepare-portable-replay", "allow-prepare-msi-replay", "allow-prepare-new-msi",
+    "allow-review-replay-packages", "allow-prepare-portable-replay", "allow-prepare-msi-replay", "allow-inspect-msi-intake", "allow-prepare-new-msi",
     "allow-prepare-reviewed-msi-launch",
     "allow-prepare-exe-install-capture",
     "allow-prepare-discovered-exe-capture", "allow-prepare-installed-exe-operator",

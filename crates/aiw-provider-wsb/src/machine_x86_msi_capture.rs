@@ -18,15 +18,8 @@ pub fn validate_machine_x86_msi_template(template: &str) -> Result<(), String> {
     let Some((platform, languages)) = template.split_once(';') else {
         return Err("MSI template lacks expected platform and language fields".into());
     };
-    if template.len() > 256
-        || !template.is_ascii()
-        || !(platform.is_empty() || platform.trim_end_matches(' ') == "Intel")
-        || (!languages.is_empty()
-            && !languages.split(',').all(|lang| {
-                lang.parse::<u16>()
-                    .ok()
-                    .is_some_and(|value| value.to_string() == lang)
-            }))
+    if !(platform.is_empty() || platform.trim_end_matches(' ') == "Intel")
+        || !valid_msi_template_languages(template, languages)
     {
         return Err(
             "MSI template must declare or default to Intel with bounded canonical language IDs"
@@ -34,6 +27,30 @@ pub fn validate_machine_x86_msi_template(template: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The x64 declaration uses the same bounded canonical language grammar as Intel.
+/// This does not establish the actual process or install scope.
+pub fn validate_x64_msi_template(template: &str) -> Result<(), String> {
+    let Some((platform, languages)) = template.split_once(';') else {
+        return Err("MSI template lacks expected platform and language fields".into());
+    };
+    if platform.trim_end_matches(' ') != "x64" || !valid_msi_template_languages(template, languages)
+    {
+        return Err("MSI template must declare x64 with bounded canonical language IDs".into());
+    }
+    Ok(())
+}
+
+fn valid_msi_template_languages(template: &str, languages: &str) -> bool {
+    template.len() <= 256
+        && template.is_ascii()
+        && (languages.is_empty()
+            || languages.split(',').all(|lang| {
+                lang.parse::<u16>()
+                    .ok()
+                    .is_some_and(|value| value.to_string() == lang)
+            }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
