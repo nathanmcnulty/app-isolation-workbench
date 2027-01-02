@@ -134,35 +134,6 @@ enum AdminCommand {
         #[arg(long, value_parser = aiw_probe::paired_controls::parse_guest_windows)]
         guest_windows: Option<aiw_probe::WindowsVersionObservation>,
     },
-    /// Assess supported application bytes through a packaged fixed workflow.
-    Assess {
-        /// Select one packaged fixed application workflow.
-        #[arg(long, value_enum, default_value_t = AdminProduct::NotepadPlusPlus)]
-        product: AdminProduct,
-        #[arg(long)]
-        installer: PathBuf,
-        #[arg(long)]
-        evidence: PathBuf,
-        #[arg(long)]
-        identity: String,
-        /// Completion output. Detailed evidence is always retained on disk.
-        #[arg(long, value_enum, default_value_t = AdminOutputFormat::Summary)]
-        format: AdminOutputFormat,
-    },
-    /// Open the fixed Notepad++ document-transfer workflow in a disposable Sandbox.
-    LaunchDocument {
-        #[arg(long)]
-        installer: PathBuf,
-        /// One existing bounded UTF-8 text file to copy into the worker.
-        #[arg(long)]
-        document_input: PathBuf,
-        #[arg(long)]
-        evidence: PathBuf,
-        #[arg(long)]
-        identity: String,
-        #[arg(long, value_enum, default_value_t = AdminOutputFormat::Summary)]
-        format: AdminOutputFormat,
-    },
     /// Export a verified document using this package's fixed interactive assets.
     ExportDocument {
         #[arg(long)]
@@ -204,12 +175,6 @@ struct DiscardPreparedWsbArgs {
 enum AdminOutputFormat {
     Summary,
     Json,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum AdminProduct {
-    NotepadPlusPlus,
-    BambuStudioExport,
 }
 
 #[derive(Debug, Args)]
@@ -350,36 +315,12 @@ enum PackageCommand {
         #[arg(long, value_enum, default_value_t = AssessmentReportFormat::Json)]
         format: AssessmentReportFormat,
     },
-    /// Export only the reviewed fixed Bambu Studio EXE recipe.
-    ExportWsbBambu {
-        #[arg(long)]
-        project: PathBuf,
-        #[arg(long)]
-        import_receipt: PathBuf,
-        #[arg(long)]
-        scenario: String,
-        #[arg(long)]
-        output_parent: PathBuf,
-        #[arg(long)]
-        bundle_id: String,
-    },
     /// Verify the closed Bambu EXE layout and fixed recipe.
     VerifyBambu {
         #[arg(long)]
         bundle: PathBuf,
         #[arg(long)]
         manifest_sha256: String,
-    },
-    /// Create fresh protected EXE intake from the verified Bambu bundle.
-    ImportBambu {
-        #[arg(long)]
-        bundle: PathBuf,
-        #[arg(long)]
-        manifest_sha256: String,
-        #[arg(long)]
-        intake_parent: PathBuf,
-        #[arg(long)]
-        intake_id: String,
     },
 }
 
@@ -783,26 +724,6 @@ struct RunArgs {
 
 #[derive(Debug, Subcommand)]
 enum RunCommand {
-    /// Stage a verified MSI and fixed typed scenario for separate approval.
-    /// Stage the fixed Bambu export profile for separate approval.
-    PrepareWsbBambu {
-        #[arg(long)]
-        run_id: String,
-        #[arg(long)]
-        project: PathBuf,
-        #[arg(long)]
-        guest_agent: PathBuf,
-        #[arg(long)]
-        guest_agent_sha256: String,
-        #[arg(long)]
-        workspace_parent: PathBuf,
-        #[arg(long)]
-        created_at: String,
-        #[arg(long)]
-        import_receipt: PathBuf,
-        #[arg(long)]
-        scenario: String,
-    },
     /// Prepare an exact MSI scenario for a separate approval.
     PrepareWsbMsi(Box<PrepareWsbMsiArgs>),
     /// Create and verify a fresh Windows Sandbox workspace and approvable plan bundle.
@@ -1549,13 +1470,7 @@ fn main() -> ExitCode {
     let admin_summary = matches!(
         &command,
         Command::Admin(AdminArgs {
-            command: AdminCommand::Assess {
-                format: AdminOutputFormat::Summary,
-                ..
-            } | AdminCommand::LaunchDocument {
-                format: AdminOutputFormat::Summary,
-                ..
-            } | AdminCommand::ExportDocument {
+            command: AdminCommand::ExportDocument {
                 format: AdminOutputFormat::Summary,
                 ..
             }
@@ -1882,65 +1797,6 @@ fn run_general(command: Command) -> Result<()> {
                 };
                 output.map_err(|error| document_export_output_error(&run_id, error))
             }
-            AdminCommand::Assess {
-                product,
-                installer,
-                evidence,
-                identity,
-                format,
-            } => {
-                let result = match product {
-                    AdminProduct::NotepadPlusPlus => admin_workflow::assess(
-                        &installer,
-                        &evidence,
-                        &identity,
-                        matches!(format, AdminOutputFormat::Summary),
-                    ),
-                    AdminProduct::BambuStudioExport => admin_workflow::assess_bambu(
-                        &installer,
-                        &evidence,
-                        &identity,
-                        matches!(format, AdminOutputFormat::Summary),
-                    ),
-                }
-                .map_err(admin_workflow::public_error)?;
-                match format {
-                    AdminOutputFormat::Summary => result
-                        .write_summary(&mut std::io::stdout())
-                        .map_err(|error| {
-                            admin_workflow::AdminOutputFailed::from_result(&result, error)
-                        }),
-                    AdminOutputFormat::Json => write_json(&result).map_err(|error| {
-                        admin_workflow::AdminOutputFailed::from_result(&result, error)
-                    }),
-                }
-            }
-            AdminCommand::LaunchDocument {
-                installer,
-                document_input,
-                evidence,
-                identity,
-                format,
-            } => {
-                let result = admin_workflow::launch_document(
-                    &installer,
-                    &document_input,
-                    &evidence,
-                    &identity,
-                    matches!(format, AdminOutputFormat::Summary),
-                )
-                .map_err(admin_workflow::public_error)?;
-                match format {
-                    AdminOutputFormat::Summary => result
-                        .write_summary(&mut std::io::stdout())
-                        .map_err(|error| {
-                            admin_workflow::AdminOutputFailed::from_result(&result, error)
-                        }),
-                    AdminOutputFormat::Json => write_json(&result).map_err(|error| {
-                        admin_workflow::AdminOutputFailed::from_result(&result, error)
-                    }),
-                }
-            }
         },
         Command::Package(args) => match args.command {
             PackageCommand::PrepareSignedMsixTest {
@@ -2245,32 +2101,6 @@ fn run_general(command: Command) -> Result<()> {
                     bail!("Sandbox bundle reporting requires Windows")
                 }
             }
-            PackageCommand::ExportWsbBambu {
-                project,
-                import_receipt,
-                scenario,
-                output_parent,
-                bundle_id,
-            } => {
-                #[cfg(windows)]
-                {
-                    let loaded = read_project(&project)?;
-                    let receipt: ApplicationFileImportReceipt =
-                        read_document(&import_receipt, MAX_CONFIG_BYTES)?;
-                    write_json(&aiw_runner::export_bambu_studio_bundle(
-                        &output_parent,
-                        &bundle_id,
-                        &loaded.project,
-                        &scenario,
-                        &receipt,
-                    )?)
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = (project, import_receipt, scenario, output_parent, bundle_id);
-                    bail!("Sandbox packaging requires Windows")
-                }
-            }
             PackageCommand::VerifyBambu {
                 bundle,
                 manifest_sha256,
@@ -2285,27 +2115,6 @@ fn run_general(command: Command) -> Result<()> {
                 #[cfg(not(windows))]
                 {
                     let _ = (bundle, manifest_sha256);
-                    bail!("Sandbox packaging requires Windows")
-                }
-            }
-            PackageCommand::ImportBambu {
-                bundle,
-                manifest_sha256,
-                intake_parent,
-                intake_id,
-            } => {
-                #[cfg(windows)]
-                {
-                    write_json(&aiw_runner::import_bambu_studio_bundle(
-                        &bundle,
-                        &intake_parent,
-                        &intake_id,
-                        &manifest_sha256,
-                    )?)
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = (bundle, manifest_sha256, intake_parent, intake_id);
                     bail!("Sandbox packaging requires Windows")
                 }
             }
@@ -3033,51 +2842,6 @@ fn run_general(command: Command) -> Result<()> {
             HostCommand::Assess => write_json(&assess_windows_sandbox()),
         },
         Command::Run(args) => match args.command {
-            RunCommand::PrepareWsbBambu {
-                run_id,
-                project,
-                guest_agent,
-                guest_agent_sha256,
-                workspace_parent,
-                created_at,
-                import_receipt,
-                scenario,
-            } => {
-                let loaded = read_project(&project)?;
-                let receipt: ApplicationFileImportReceipt =
-                    read_document(&import_receipt, MAX_CONFIG_BYTES)?;
-                #[cfg(windows)]
-                {
-                    let prepared = aiw_runner::prepare_windows_sandbox_bambu_bundle(
-                        &run_id,
-                        &loaded.project,
-                        &guest_agent,
-                        &guest_agent_sha256,
-                        &workspace_parent,
-                        &created_at,
-                        aiw_runner::WsbBambuPreparationInput {
-                            import_receipt: &receipt,
-                            scenario_id: &scenario,
-                        },
-                    )
-                    .map_err(|source| anyhow!(RunPreparationFailed { run_id, source }))?;
-                    write_json(&preparation_result(prepared))
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = (
-                        run_id,
-                        loaded,
-                        guest_agent,
-                        guest_agent_sha256,
-                        workspace_parent,
-                        created_at,
-                        receipt,
-                        scenario,
-                    );
-                    bail!("Bambu preparation requires Windows")
-                }
-            }
             RunCommand::PrepareWsbMsi(args) => prepare_wsb_msi(*args),
             RunCommand::PrepareWsb {
                 run_id,
@@ -4967,41 +4731,102 @@ mod tests {
     }
 
     #[test]
-    fn admin_document_launch_requires_explicit_input_and_routes_to_fixed_command() {
-        use super::{AdminCommand, Cli, Command};
+    fn retired_named_authoring_commands_are_not_parser_routes() {
+        for (group, command) in [
+            ("admin", "assess"),
+            ("admin", "launch-document"),
+            ("package", "export-wsb-bambu"),
+            ("package", "import-bambu"),
+            ("run", "prepare-wsb-bambu"),
+        ] {
+            let error = Cli::try_parse_from(["aiw", group, command]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::InvalidSubcommand,
+                "{group} {command}"
+            );
+        }
+    }
 
-        let arguments = [
+    #[test]
+    fn historical_named_bambu_verify_and_reports_keep_exact_pins_and_formats() {
+        let pin = "a".repeat(64);
+        let verify = Cli::try_parse_from([
             "aiw",
-            "admin",
-            "launch-document",
-            "--installer",
-            "installer.msi",
-            "--evidence",
-            "evidence",
-            "--identity",
-            "operator",
-        ];
-        assert!(Cli::try_parse_from(arguments).is_err());
-        let parsed = Cli::try_parse_from([
-            "aiw",
-            "admin",
-            "launch-document",
-            "--installer",
-            "installer.msi",
-            "--document-input",
-            "document.txt",
-            "--evidence",
-            "evidence",
-            "--identity",
-            "operator",
+            "package",
+            "verify-bambu",
+            "--bundle",
+            "bundle",
+            "--manifest-sha256",
+            &pin,
         ])
         .unwrap();
+        assert!(matches!(verify.command, Command::Package(PackageArgs {
+            command: PackageCommand::VerifyBambu { bundle, manifest_sha256 },
+        }) if bundle == Path::new("bundle") && manifest_sha256 == pin));
+
+        let report = [
+            "aiw",
+            "package",
+            "report-wsb-bambu",
+            "--bundle",
+            "bundle",
+            "--manifest-sha256",
+            &pin,
+            "--import-record",
+            "import.json",
+            "--root",
+            "workspace",
+            "--run-id",
+            "retained-run",
+            "--guest-agent-sha256",
+            &pin,
+        ];
+        assert!(matches!(Cli::try_parse_from(report).unwrap().command,
+            Command::Package(PackageArgs { command: PackageCommand::ReportWsbBambu {
+                format: AssessmentReportFormat::Json, run_id, ..
+            }}) if run_id == "retained-run"));
         assert!(matches!(
-            parsed.command,
-            Command::Admin(super::AdminArgs {
-                command: AdminCommand::LaunchDocument { .. },
+            Cli::try_parse_from(report.into_iter().chain(["--format", "markdown"]))
+                .unwrap()
+                .command,
+            Command::Package(PackageArgs {
+                command: PackageCommand::ReportWsbBambu {
+                    format: AssessmentReportFormat::Markdown,
+                    ..
+                }
             })
         ));
+        let report_run = [
+            "aiw",
+            "run",
+            "report-wsb-bambu-run",
+            "--root",
+            "workspace",
+            "--run-id",
+            "retained-run",
+            "--project",
+            "project.json",
+            "--guest-agent-sha256",
+            &pin,
+        ];
+        assert!(matches!(Cli::try_parse_from(report_run).unwrap().command,
+            Command::Run(RunArgs { command: RunCommand::ReportWsbBambuRun {
+                format: AssessmentReportFormat::Json, run_id, ..
+            }}) if run_id == "retained-run"));
+        assert!(matches!(
+            Cli::try_parse_from(report_run.into_iter().chain(["--format", "markdown"]))
+                .unwrap()
+                .command,
+            Command::Run(RunArgs {
+                command: RunCommand::ReportWsbBambuRun {
+                    format: AssessmentReportFormat::Markdown,
+                    ..
+                }
+            })
+        ));
+        assert!(Cli::try_parse_from(report_run.into_iter().chain(["--start"])).is_err());
+        assert!(Cli::try_parse_from(report.into_iter().chain(["--approve"])).is_err());
     }
 
     #[test]
