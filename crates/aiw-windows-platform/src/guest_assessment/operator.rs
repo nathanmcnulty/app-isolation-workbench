@@ -195,7 +195,7 @@ fn note(report: &mut OperatorSessionObservation, error: impl std::fmt::Display) 
 /// A collector read/impersonation failure is evidence incompleteness, not an
 /// additional functional acceptance criterion. The existing impersonation
 /// guard aborts on failed restoration before privileged work could resume.
-fn snapshot_operator_state(
+pub(crate) fn snapshot_operator_state(
     scope: &aiw_schema::OperatorStateScope,
     user: &StandardUserSession,
 ) -> aiw_provider_wsb::OperatorStatePhase {

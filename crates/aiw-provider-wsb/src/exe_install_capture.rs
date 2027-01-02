@@ -232,6 +232,8 @@ pub struct CompiledExeInstallCapture {
     pub timeout_seconds: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<InstalledExeOperatorContract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_state_scope: Option<aiw_schema::OperatorStateScope>,
 }
 
 impl CompiledExeInstallCapture {
@@ -314,6 +316,11 @@ impl CompiledExeInstallCapture {
             || self.operator.as_ref().is_some_and(|contract| {
                 !contract.valid_for_scope(&self.root_relative_path, self.scope)
             })
+            || self.installation_state_scope.as_ref().is_some_and(|state| {
+                !self.scope.is_current_user_mixed_pe()
+                    || self.operator.is_some()
+                    || !valid_installation_state_scope(state, &self.root_relative_path)
+            })
             || canonical_hash(self, "semanticSha256")? != self.semantic_sha256
         {
             return Err("EXE installer capture has invalid or changed reviewed semantics".into());
@@ -331,6 +338,29 @@ impl CompiledExeInstallCapture {
         }
         Ok(())
     }
+}
+
+/// Refuse overlapping reviewed payload and diagnostic filesystem subtrees.
+fn valid_installation_state_scope(
+    state: &aiw_schema::OperatorStateScope,
+    capture_root: &str,
+) -> bool {
+    if !state.valid() {
+        return false;
+    }
+    if let Some(file) = &state.filesystem
+        && file.root == aiw_schema::OperatorStateFileRoot::LocalAppData
+    {
+        let observed = file.relative_path.to_ascii_lowercase();
+        let captured = format!("Programs\\{capture_root}").to_ascii_lowercase();
+        let overlaps = |a: &str, b: &str| {
+            a == b || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('\\'))
+        };
+        if overlaps(&observed, &captured) || overlaps(&captured, &observed) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Compile only an explicitly selected EXE installer operation. The existing
@@ -400,6 +430,30 @@ pub fn compile_exe_install_capture_operation(
     timeout_seconds: u32,
     scope: ExeInstallCaptureScope,
     operator: Option<InstalledExeOperatorContract>,
+) -> Result<CompiledExeInstallCapture, String> {
+    compile_exe_install_capture_with_state(
+        project,
+        scenario_id,
+        installer_size_bytes,
+        root_relative_path,
+        timeout_seconds,
+        scope,
+        operator,
+        None,
+    )
+}
+
+/// Optional state scope is an exact reviewed capture parameter bound by the semantic hash.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_exe_install_capture_with_state(
+    project: &Project,
+    scenario_id: &str,
+    installer_size_bytes: u64,
+    root_relative_path: &str,
+    timeout_seconds: u32,
+    scope: ExeInstallCaptureScope,
+    operator: Option<InstalledExeOperatorContract>,
+    installation_state_scope: Option<aiw_schema::OperatorStateScope>,
 ) -> Result<CompiledExeInstallCapture, String> {
     if !aiw_schema::validate_project_for_planning(project).is_empty() {
         return Err("EXE installer capture project is invalid".into());
@@ -478,6 +532,7 @@ pub fn compile_exe_install_capture_operation(
         root_relative_path: root_relative_path.into(),
         timeout_seconds,
         operator,
+        installation_state_scope,
     };
     result.semantic_sha256 = canonical_hash(&result, "semanticSha256")?;
     result.validate()?;
@@ -1116,6 +1171,8 @@ pub struct ExeInstallCaptureObservation {
     pub account_cleanup: Option<AssessmentAccountCleanup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<InstalledExeOperatorObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_state: Option<crate::OperatorStateObservation>,
     pub error: Option<String>,
 }
 impl ExeInstallCaptureObservation {
@@ -1142,8 +1199,24 @@ impl ExeInstallCaptureObservation {
                 .operator
                 .as_ref()
                 .map(|_| InstalledExeOperatorObservation::empty()),
+            installation_state: request
+                .capture
+                .installation_state_scope
+                .clone()
+                .map(crate::OperatorStateObservation::new),
             error: None,
         }
+    }
+    /// Keep the established functional evidence bound. Only the optional
+    /// diagnostic may be omitted when it would exceed that bound; the request
+    /// still records what was reviewed and Results reports it as unavailable.
+    pub fn fit_installation_state(&mut self, max_bytes: u64) -> Result<(), String> {
+        if self.installation_state.is_some()
+            && serde_json::to_vec(self).map_err(|e| e.to_string())?.len() as u64 + 1 > max_bytes
+        {
+            self.installation_state = None;
+        }
+        Ok(())
     }
     fn complete_install(&self) -> bool {
         self.source_staged
@@ -1265,6 +1338,32 @@ impl ExeInstallCaptureObservation {
                 .is_some_and(|e| e.trim().is_empty() || e.len() > 4096)
         {
             return Err("EXE installer capture observation binding differs".into());
+        }
+        match (
+            &request.capture.installation_state_scope,
+            &self.installation_state,
+        ) {
+            (Some(scope), Some(state)) => {
+                state.validate(scope)?;
+                if (state.before.is_some()
+                    && (self.standard_context.is_none() || !self.source_staged))
+                    || (self.process.is_some() && state.before.is_none())
+                    || (state.after.is_some()
+                        && (self.process.is_none()
+                            || self.exit_code != Some(0)
+                            || self.job_empty != Some(true)))
+                {
+                    return Err(
+                        "Installation state phases differ from measured installer lifecycle."
+                            .into(),
+                    );
+                }
+            }
+            // An opted-in scope with no observation is explicitly unavailable.
+            // The optional diagnostic must never invalidate an otherwise valid
+            // near-limit capture solely by expanding its evidence size.
+            (_, None) => {}
+            (None, Some(_)) => return Err("Installation state differs from reviewed scope.".into()),
         }
         if let Some(context) = &self.standard_context {
             context.validate()?;
@@ -2554,6 +2653,117 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn installation_state_is_opt_in_bound_and_capture_only() {
+        use aiw_schema::{OperatorStateFileRoot, OperatorStateFileScope, OperatorStateScope};
+        let scope = ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe;
+        let build = |selected_scope, state| {
+            compile_exe_install_capture_with_state(
+                &fixture_project(),
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                selected_scope,
+                None,
+                state,
+            )
+        };
+        let old = build(scope, None).unwrap();
+        assert_eq!(
+            old,
+            compile_exe_install_capture_with_scope(
+                &fixture_project(),
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                scope,
+            )
+            .unwrap()
+        );
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("installationStateScope")
+                .is_none()
+        );
+        let state = OperatorStateScope {
+            filesystem: Some(OperatorStateFileScope {
+                root: OperatorStateFileRoot::LocalAppData,
+                relative_path: r"Vendor\Settings".into(),
+            }),
+            registry_software_subtree: Some(r"Vendor\Settings".into()),
+        };
+        let opted_in = build(scope, Some(state.clone())).unwrap();
+        assert_ne!(old.semantic_sha256, opted_in.semantic_sha256);
+        assert_eq!(old.schema_version, opted_in.schema_version);
+        let make_request = |capture| {
+            ExeInstallCaptureGuestRequest::new(
+                "new-run",
+                "12345678-1234-abcd-9876-1234567890ab",
+                &"b".repeat(64),
+                &"c".repeat(64),
+                &"d".repeat(64),
+                capture,
+            )
+            .unwrap()
+        };
+        let old_request = make_request(old);
+        let request = make_request(opted_in.clone());
+        assert_ne!(old_request.request_sha256, request.request_sha256);
+        let mut tampered = opted_in.clone();
+        tampered.installation_state_scope = None;
+        assert!(tampered.validate().is_err());
+        for unsupported in [
+            ExeInstallCaptureScope::MachineProgramFiles,
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+        ] {
+            assert!(build(unsupported, Some(state.clone())).is_err());
+        }
+        for relative_path in [
+            "",
+            r"..\Settings",
+            "Programs",
+            r"PROGRAMS\Vendor",
+            r"Programs\Vendor\Product",
+            r"Programs\Vendor\Product\sub",
+        ] {
+            let mut invalid = state.clone();
+            invalid.filesystem.as_mut().unwrap().relative_path = relative_path.into();
+            assert!(build(scope, Some(invalid)).is_err(), "{relative_path}");
+        }
+        let mut incomplete = ExeInstallCaptureObservation::empty(&request);
+        incomplete.error = Some("Stopped before ordinary user setup".into());
+        assert!(incomplete.validate_for(&request).is_ok());
+        assert!(!incomplete.passed());
+        assert!(
+            incomplete
+                .installation_state
+                .as_ref()
+                .unwrap()
+                .changes()
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(ExeInstallCaptureObservation::empty(&old_request))
+                .unwrap()
+                .get("installationState")
+                .is_none()
+        );
+        assert!(incomplete.validate_for(&old_request).is_err());
+        let diagnostic_bytes = serde_json::to_vec(&incomplete).unwrap().len() as u64 + 1;
+        let mut without = incomplete.clone();
+        without.installation_state = None;
+        let base_bytes = serde_json::to_vec(&without).unwrap().len() as u64 + 1;
+        assert!(diagnostic_bytes > base_bytes);
+        incomplete.fit_installation_state(base_bytes).unwrap();
+        assert_eq!(incomplete, without);
+        assert!(incomplete.validate_for(&request).is_ok());
+        assert!(!incomplete.passed());
+    }
+
+    #[test]
     fn current_user_exe_capture_binds_distinct_scope_and_exact_ordinary_token_cleanup() {
         let request = current_user_request();
         assert_eq!(
@@ -2754,6 +2964,73 @@ pub(crate) mod tests {
             }
             observed.validate_for(&new_request).unwrap();
             assert!(observed.validate_for(&request).is_err());
+            // Opt-in diagnostic is independently reviewed and never gates the
+            // unchanged proven capture. Reuse a real-shaped positive prefix.
+            let state_scope = aiw_schema::OperatorStateScope {
+                filesystem: Some(aiw_schema::OperatorStateFileScope {
+                    root: aiw_schema::OperatorStateFileRoot::LocalAppData,
+                    relative_path: "Settings".into(),
+                }),
+                registry_software_subtree: None,
+            };
+            let diag_capture = compile_exe_install_capture_with_state(
+                &project,
+                "capture",
+                1024,
+                &request.capture.root_relative_path,
+                300,
+                scope,
+                None,
+                Some(state_scope.clone()),
+            )
+            .unwrap();
+            let diag_request = ExeInstallCaptureGuestRequest::new(
+                &request.run_id,
+                &request.sandbox_id,
+                &request.config_sha256,
+                &request.agent_sha256,
+                &request.project_revision_sha256,
+                diag_capture,
+            )
+            .unwrap();
+            let mut diag = observed.clone();
+            diag.request_sha256 = diag_request.request_sha256.clone();
+            diag.semantic_sha256 = diag_request.capture.semantic_sha256.clone();
+            let phase = crate::OperatorStatePhase {
+                filesystem: Some(crate::OperatorFilesystemObservation {
+                    root_present: Some(false),
+                    snapshot: crate::ApplicationFilesystemSnapshot {
+                        entries: vec![],
+                        issues: vec![],
+                    },
+                }),
+                registry: None,
+            };
+            let mut state = crate::OperatorStateObservation::new(state_scope);
+            state.before = Some(phase.clone());
+            state.after = Some(phase);
+            diag.installation_state = Some(state);
+            assert!(diag.passed());
+            diag.validate_for(&diag_request).unwrap();
+            let mut wrong = diag.clone();
+            wrong.installation_state.as_mut().unwrap().before = None;
+            assert!(wrong.validate_for(&diag_request).is_err());
+            let mut wrong = diag.clone();
+            wrong.exit_code = Some(1);
+            wrong.error = Some("install failed".into());
+            wrong.captured_payload = None;
+            wrong.candidates.clear();
+            assert!(wrong.validate_for(&diag_request).is_err());
+            wrong.installation_state.as_mut().unwrap().after = None;
+            wrong.validate_for(&diag_request).unwrap();
+            assert!(!wrong.passed());
+            let mut no_diagnostic = diag.clone();
+            no_diagnostic.installation_state = None;
+            let base_limit = serde_json::to_vec(&no_diagnostic).unwrap().len() as u64 + 1;
+            diag.fit_installation_state(base_limit).unwrap();
+            assert_eq!(diag, no_diagnostic);
+            assert!(diag.passed());
+            diag.validate_for(&diag_request).unwrap();
             let mut wrong = observed.clone();
             wrong.account_cleanup = None;
             assert!(!wrong.passed() && wrong.validate_for(&new_request).is_err());

@@ -5,7 +5,7 @@ use super::exe_capture_intake::WsbExeCaptureStagedPayload;
 use super::*;
 use aiw_provider_wsb::exe_install_capture::{
     CompiledExeInstallCapture, EXE_INSTALL_CAPTURE_REQUEST_PATH, EXE_INSTALL_CAPTURE_RESULT_PATH,
-    ExeInstallCaptureScope, InstalledExeOperatorContract, compile_exe_install_capture_operation,
+    ExeInstallCaptureScope, InstalledExeOperatorContract, compile_exe_install_capture_with_state,
 };
 
 pub const EXE_INSTALL_LOCATION_DISCOVERY_PREPARATION_SCHEMA: &str =
@@ -131,7 +131,7 @@ impl WsbExeInstallCapture {
     }
 
     pub(crate) fn validate_project(&self, project: &Project) -> Result<(), WsbPreparationError> {
-        let expected = compile_exe_install_capture_operation(
+        let expected = compile_exe_install_capture_with_state(
             project,
             &self.scenario_id,
             self.compiled.installer_size_bytes,
@@ -139,6 +139,7 @@ impl WsbExeInstallCapture {
             self.compiled.timeout_seconds,
             self.compiled.scope,
             self.compiled.operator.clone(),
+            self.compiled.installation_state_scope.clone(),
         )
         .map_err(WsbPreparationError::Contract)?;
         if self.compiled != expected {
@@ -181,6 +182,7 @@ pub struct WsbExeInstallCapturePreparationInput<'a> {
     pub root_relative_path: &'a str,
     pub timeout_seconds: u32,
     pub scope: ExeInstallCaptureScope,
+    pub installation_state_scope: Option<aiw_schema::OperatorStateScope>,
 }
 
 #[cfg(windows)]
@@ -222,7 +224,7 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
     validate_request_contract(run_id, project, created_at)?;
     let source = exe_capture_intake::hold_exe_install_capture_source(input.source)?;
     let observed = source.observation();
-    let compiled = compile_exe_install_capture_operation(
+    let compiled = compile_exe_install_capture_with_state(
         project,
         input.scenario_id,
         observed.size_bytes,
@@ -230,6 +232,7 @@ pub(crate) fn prepare_windows_sandbox_exe_install_capture_operation(
         input.timeout_seconds,
         input.scope,
         operator,
+        input.installation_state_scope,
     )
     .map_err(WsbPreparationError::Contract)?;
     if observed.sha256 != compiled.installer_sha256

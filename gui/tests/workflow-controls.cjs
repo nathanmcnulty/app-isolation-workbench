@@ -2865,3 +2865,44 @@ test("installed EXE test may select a newer enrolled agent without changing the 
   assert.match(review,/not a same-agent parity claim/);
   assert.ok(!calls.some(c=>["submit_approval","start_approved_workflow","export_exe_install_capture"].includes(c.name)));
 });
+
+test("optional current-user EXE installation changes bind explicit scope and reopen incomplete results",async()=>{
+  const pin="a".repeat(64), receipt="b".repeat(64), evidence="c".repeat(64);
+  const scope="currentUserLocalAppDataProgramsMixedPe";
+  const stateScope={filesystem:{root:"localAppData",relativePath:"Vendor\\Settings"},registrySoftwareSubtree:"Vendor\\Settings"};
+  let snapshot={phase:"idle"}, requested=null, missing=false, legacy=false;
+  const {element,calls,poll}=await retainedResultsFixture((name,args)=>{
+    if(name==="get_state")return snapshot;
+    if(name==="choose_input")return {"assessment-exe":"C:\\installer.exe","assessment-agent":"C:\\agent.exe",workspace:"C:\\runs"}[args.kind];
+    if(name==="prepare_exe_install_capture"){requested=JSON.parse(JSON.stringify(args.inputs));return null;}
+    if(name==="load_exe_install_capture")return {runId:"capture",schemaVersion:"aiw.dev/wsb-exe-install-capture-report/v5",requestedScope:scope,requestedInstallerArchitecture:"x64",evidenceStatus:"receiptBound",recordedCleanupVerified:true,receiptSha256:receipt,evidenceRootHash:evidence,recordedOutcome:"failed",...(legacy?{}:{requestedInstallationStateScope:stateScope}),
+      observation:{scope,error:"Capture did not finish",...(missing||legacy?{}:{installationState:{scope:stateScope,before:{filesystem:{rootPresent:false,snapshot:{entries:[],issues:[]}},registry:{keys:[],values:[],absentRoots:[],issues:[]}},after:null}})}};
+    throw Error("Unexpected "+name);
+  });
+  const set=(id,v,event="input")=>{element(id).value=v;element(id).handlers[event]();};
+  const click=id=>element(id).handlers.click();
+  set("assessmentIntakeMode","exeInstaller","change");
+  await click("pickNewMsi");await click("pickNewMsiAgent");await click("pickNewMsiEvidence");set("newMsiPin",pin);set("newMsiOperator","Lab Admin");
+  set("exeInstallerScope",scope,"change");set("exeInstallerRoot","Vendor\\Product");set("exeInstallerTimeout","300");set("exeInstallerArguments","[]");
+  assert.equal(element("installationStateFields").hidden,false);assert.equal(element("installationStateSelection").hidden,true);
+  await click("prepareNewMsi");assert.equal(requested.installationStateScope,undefined);
+  element("installationStateEnabled").checked=true;element("installationStateEnabled").handlers.change();
+  assert.equal(element("prepareNewMsi").disabled,true);
+  set("installationStateFileRoot","localAppData","change");set("installationStateFilePath","Programs\\Vendor");
+  assert.equal(element("prepareNewMsi").disabled,true);
+  set("installationStateFilePath","Vendor\\Settings");set("installationStateRegistryPath","Vendor\\Settings");
+  assert.equal(element("prepareNewMsi").disabled,false);
+  await click("prepareNewMsi");assert.deepEqual(requested.installationStateScope,stateScope);
+  snapshot={phase:"review",workflowId:"capture",review:{challengeId:"r",exactConfirmation:"approve",recipeJson:JSON.stringify({schemaVersion:"aiw.dev/exe-install-capture-review/v0alpha1",capture:{scope,installerSha256:pin,installerSizeBytes:99,arguments:[],rootRelativePath:"Vendor\\Product",timeoutSeconds:300,installerArchitecture:"x64",installationStateScope:stateScope},maxEntries:2048,maxBytes:268435456}),approvalJson:JSON.stringify({trustDeltas:["exact scope"]})}};await poll();
+  assert.match(element("reviewExecution").textContent,/Observe metadata before and after successful installation.*Local AppData\\Vendor\\Settings/);
+  assert.match(element("reviewExecution").textContent,/HKCU\\Software\\Vendor\\Settings/);
+  snapshot={phase:"failed",workflowId:"capture",result:{outcome:"failed",runId:"capture",workspace:"C:\\runs\\capture",exeInstallCapture:{project:"C:\\runs\\project.json",guestAgentSha256:pin,receiptSha256:receipt,evidenceRootHash:evidence}}};await poll();
+  await click("viewExeCaptureResults");
+  const words=node=>[node.textContent??"",...(node.children??[]).map(words)].join(" ");
+  assert.equal(element("installationStatePanel").hidden,false);assert.match(words(element("installationStateContent")),/Before: absent.*After: not recorded.*incomplete or not measured/);
+  assert.equal(element("msiCaptureExportPanel").hidden,true);
+  missing=true;await click("openExeCapture");
+  assert.match(words(element("installationStateContent")),/Before: not recorded.*After: not recorded/);
+  legacy=true;await click("openExeCapture");assert.equal(element("installationStatePanel").hidden,true);
+  assert.equal(calls.some(c=>["submit_approval","start_approved_workflow","export_exe_install_capture"].includes(c.name)),false);
+});

@@ -31,6 +31,10 @@ pub struct WsbExeInstallCaptureReport {
     pub requested_timeout_seconds: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_operator: Option<InstalledExeOperatorContract>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_installation_state_scope: Option<aiw_schema::OperatorStateScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installation_state_changes: Option<aiw_provider_wsb::OperatorStateChanges>,
     pub download_metadata_archived: bool,
     pub evidence_status: String,
     pub recorded_cleanup_verified: Option<bool>,
@@ -225,6 +229,8 @@ fn with_bound_report<T>(
         requested_arguments: request.capture.arguments.clone(),
         requested_timeout_seconds: request.capture.timeout_seconds,
         requested_operator: request.capture.operator.clone(),
+        requested_installation_state_scope: request.capture.installation_state_scope.clone(),
+        installation_state_changes: None,
         download_metadata_archived: matches!(
             &capture.intake_receipt,
             preparation::application_assessment::AssessmentIntakeReceipt::Exe(receipt)
@@ -252,6 +258,8 @@ fn with_bound_report<T>(
                 "Requested fresh machine installation in the exact approved Program Files (x86) subtree using the prior verified x86/x64 installer bytes, then ordinary interactive use of the exact freshly remeasured selected x86/x64 installed executable. Its architecture is independent of the installer; x86 root and window observations require actual I386-on-AMD64. No archive or compatibility/isolation claim.".into()
             } else if request.capture.is_installed_operator() {
                 "Requested fresh machine installation and subsequent ordinary-user test of the exact previously measured selected image in the reviewed Program Files subtree. Only accepted observations establish which stages occurred. No captured ZIP is used or published by this workflow.".into()
+            } else if request.capture.installation_state_scope.is_some() {
+                "Receipt-bound ordinary-user installer observation for one reviewed initially absent subtree under the measured user LocalAppData Programs directory. Installer and captured executable architectures are measured separately; services, drivers and outside-root dependencies are unmeasured.".into()
             } else if request.capture.scope.is_current_user_mixed_pe() {
                 "Receipt-bound ordinary-user installer observation for one reviewed initially absent subtree under the measured user LocalAppData Programs directory. Installer and captured executable architectures are measured separately; services, registry, drivers and outside-root dependencies are unmeasured.".into()
             } else if request.capture.scope.is_machine_x86() {
@@ -276,6 +284,9 @@ fn with_bound_report<T>(
             },
         ],
     };
+    if report.requested_installation_state_scope.is_some() {
+        report.limitations.push("Optional metadata outside the captured app subtree: only the explicitly reviewed ordinary-user roots are observed before installation and after the held installer naturally exits successfully with a settled owned job. No file contents or raw registry values are retained. Partial phases remain incomplete; no write attribution, dependency inventory or compatibility claim.".into());
+    }
     let mut custody = Vec::new();
     if let Some(result) = terminal.filter(|r| r.cleanup_complete && r.evidence_root.is_some()) {
         let output = retained.held.output_path();
@@ -303,6 +314,18 @@ fn with_bound_report<T>(
         report.evidence_status = "receiptBound".into();
         report.receipt_sha256 = Some(checked.receipt_sha256);
         report.evidence_root_hash = Some(checked.evidence_root_hash);
+        if report.requested_installation_state_scope.is_some()
+            && observed.installation_state.is_none()
+        {
+            report.limitations.push("Requested installation diagnostics were not recorded in the bounded result. No unchanged-state claim.".into());
+        }
+        report.installation_state_changes = observed
+            .installation_state
+            .as_ref()
+            .map(aiw_provider_wsb::OperatorStateObservation::changes)
+            .transpose()
+            .map_err(RunnerError::Receipt)?
+            .flatten();
         report.observation = Some(*observed);
     }
     let revalidate = || -> Result<(), RunnerError> {
@@ -554,6 +577,7 @@ pub fn prepare_verified_installed_exe_operator(
                     root_relative_path: &capture.compiled.root_relative_path,
                     timeout_seconds: capture.compiled.timeout_seconds,
                     scope: capture.compiled.scope,
+                    installation_state_scope: None,
                 },
                 Some(contract),
             ).map_err(|e| RunnerError::Preparation(e.to_string()))?;
@@ -622,6 +646,7 @@ pub fn prepare_verified_exe_discovered_location_capture(
                     root_relative_path: input.root_relative_path,
                     timeout_seconds: capture.compiled.timeout_seconds,
                     scope,
+                    installation_state_scope: None,
                 },
                 None,
             ).map_err(|e| RunnerError::Preparation(e.to_string()))?;
@@ -647,6 +672,8 @@ mod tests {
             requested_arguments: vec![],
             requested_timeout_seconds: 30,
             requested_operator: None,
+            requested_installation_state_scope: None,
+            installation_state_changes: None,
             download_metadata_archived: false,
             evidence_status: "notRun".into(),
             recorded_cleanup_verified: None,

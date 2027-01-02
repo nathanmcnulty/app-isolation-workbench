@@ -212,16 +212,8 @@
       changed:() => editPreparation()
     });
     const stateFields = ["portableStateEnabled","portableStateFileRoot","portableStateFilePath","portableStateRegistryPath"];
-    const statePath = path => path.length>0 && path.length<=240 && /^[\x20-\x7e]+$/.test(path) &&
-      path.split("\\").every(part=>part && part!=="." && part!==".." && !part.startsWith(" ") && !/[<>:"/|?*]/.test(part) &&
-        !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
     const stateEnabled = () => operatorMode() && $("portableStateEnabled").checked===true;
-    const stateScope = () => {
-      if (!stateEnabled()) return null;
-      const root=value("portableStateFileRoot"), file=value("portableStateFilePath"), registry=value("portableStateRegistryPath");
-      if ((!root && !registry) || (root && (!["localAppData","roamingAppData"].includes(root) || !statePath(file))) || (registry && !statePath(registry))) return null;
-      return {...(root?{filesystem:{root,relativePath:file}}:{}),...(registry?{registrySoftwareSubtree:registry}:{})};
-    };
+    const stateScope = () => stateEnabled() ? readReviewedStateScope("portableState") : null;
     const resetState = () => {
       $("portableStateEnabled").checked=false;
       for (const id of stateFields.slice(1)) $(id).value="";
@@ -620,6 +612,14 @@
     if(platform!==""&&platform.replace(/ +$/g,"")!=="Intel")return false;
     return languages===""||languages.split(",").every(lang=>/^[0-9]+$/.test(lang)&&Number(lang)<=65535&&String(Number(lang))===lang);
   }
+  const statePath = path => path.length>0 && path.length<=240 && /^[\x20-\x7e]+$/.test(path) &&
+      path.split("\\").every(part=>part && part!=="." && part!==".." && !part.startsWith(" ") && !/[<>:"/|?*]/.test(part) &&
+        !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+  function readReviewedStateScope(prefix) {
+      const root=value(prefix+"FileRoot"), file=value(prefix+"FilePath"), registry=value(prefix+"RegistryPath");
+      if ((!root && !registry) || (root && (!["localAppData","roamingAppData"].includes(root) || !statePath(file))) || (registry && !statePath(registry))) return null;
+      return {...(root?{filesystem:{root,relativePath:file}}:{}),...(registry?{registrySoftwareSubtree:registry}:{})};
+  }
   function setupNewMsi() {
     const paths = {};
     let selecting = false, previousMode=null, sessionFields;
@@ -627,9 +627,17 @@
     const fields = [["pickNewMsi","newMsiFile","installer","source"],
       ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
       ["pickNewMsiEvidence","newMsiEvidence","workspace","evidenceParent"]];
-    const extra = ["exeInstallerScope","exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout","msiCurrentUserTask","msiCurrentUserRoot","msiMachineX86Root"];
+    const extra = ["exeInstallerScope","exeInstallerRoot","exeInstallerArguments","exeInstallerTimeout","installationStateEnabled","installationStateFileRoot","installationStateFilePath","installationStateRegistryPath","msiCurrentUserTask","msiCurrentUserRoot","msiMachineX86Root"];
     const scope = () => value("exeInstallerScope") || "machineProgramFiles";
     const discoverExe=()=>exeMode()&&scope()==="machineProgramFilesDiscovery";
+    const stateAvailable=()=>exeMode()&&scope()==="currentUserLocalAppDataProgramsMixedPe";
+    const stateEnabled=()=>stateAvailable()&&$("installationStateEnabled").checked===true;
+    const stateScope=()=>{
+      if(!stateEnabled())return null;
+      const scope=readReviewedStateScope("installationState");
+      if(scope?.filesystem?.root==="localAppData"){const capture=("Programs\\"+value("exeInstallerRoot")).toLowerCase(),selected=scope.filesystem.relativePath.toLowerCase();if(capture===selected||capture.startsWith(selected+"\\")||selected.startsWith(capture+"\\"))return null;}
+      return scope;
+    };
     const msiUserX86Capture = () => !exeMode() && value("newMsiScope")==="currentUserX86Capture";
     const msiUserCapture = () => msiUserX86Capture() || (!exeMode() && value("newMsiScope")==="currentUser" && value("msiCurrentUserTask")==="capture");
     const msiMachineX86Capture = () => !exeMode() && value("newMsiScope")==="machineX86Capture";
@@ -645,6 +653,8 @@
       show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);show("exeInstallerRootField",!discoverExe());show("exeInstallerRootHint",!discoverExe());
       show("msiCurrentUserCaptureFields",!exe && value("newMsiScope")==="currentUser");show("msiCurrentUserRootField",msiUserCapture());show("msiMachineX86RootField",msiMachineX86Capture());
       text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
+      if(!stateAvailable()) { $("installationStateEnabled").checked=false; for(const id of ["installationStateFileRoot","installationStateFilePath","installationStateRegistryPath"]) $(id).value=""; }
+      show("installationStateFields",stateAvailable());show("installationStateSelection",stateEnabled());
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()), x86Root=scope()==="machineProgramFilesX86";
       text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":x86Root?"New directory relative to C:\\Program Files (x86)":"New directory relative to C:\\Program Files");
       text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
@@ -655,11 +665,12 @@
       for (const [button] of fields) $(button).disabled = !!busy;
       for (const id of ["newMsiScope","newMsiPin","newMsiOperator",...extra]) $(id).disabled = !!busy;
       if(discoverExe())$("exeInstallerRoot").disabled=true;
+      $("installationStateFilePath").disabled=!!busy||!stateEnabled()||!value("installationStateFileRoot");
       const seconds=Number(value("exeInstallerTimeout"));
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
         (msiUserCapture() && !value("msiCurrentUserRoot")) || (msiMachineX86Capture() && !value("msiMachineX86Root")) ||
-        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe","machineProgramFilesDiscovery"].includes(scope()) || (!discoverExe()&&!value("exeInstallerRoot")) || args()===null || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
+        (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe","machineProgramFilesDiscovery"].includes(scope()) || (!discoverExe()&&!value("exeInstallerRoot")) || args()===null || (stateEnabled()&&!stateScope()) || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
       sessionFields?.update();
     }
     for (const [button, field, kind, key] of fields) {
@@ -681,13 +692,13 @@
       });
     }
     for (const id of ["newMsiPin","newMsiOperator",...extra]) $(id).addEventListener("input", ()=>{if(id==="newMsiPin")sessionFields?.edited("agent");else if(id==="newMsiOperator")sessionFields?.edited("operator");controls();});
-    for (const id of ["exeInstallerScope","newMsiScope","msiCurrentUserTask"]) $(id).addEventListener("change", controls);
+    for (const id of ["exeInstallerScope","newMsiScope","msiCurrentUserTask","installationStateEnabled","installationStateFileRoot"]) $(id).addEventListener("change", controls);
     $("prepareNewMsi").addEventListener("click", async () => {
       if ($("prepareNewMsi").disabled) return;
       text("newMsiStatus", "Preparing protected installer inputs for review.");
       const common={...paths,guestAgentSha256:value("newMsiPin").toLowerCase(),operator:value("newMsiOperator")};
       if(exeMode()){
-        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:discoverExe()?"":$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope()}},"newMsiStatus");
+        await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:discoverExe()?"":$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope(),...(stateScope()?{installationStateScope:stateScope()}:{})}},"newMsiStatus");
       }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope"), ...(msiMachineX86Capture()?{captureRootRelativePath:value("msiMachineX86Root")}:msiUserCapture()?{captureRootRelativePath:value("msiCurrentUserRoot")}: {}) }, "newMsiStatus");
     });
     sessionFields=assessmentSession.register(
@@ -1033,6 +1044,7 @@
       discoverySource=null;discoveryChoices.clear();discoveryChoice.replaceChildren();discoveryChoice.value="";
       $("exeLocationDiscoveryRows").replaceChildren();text("exeLocationDiscoveryStatus","");
       show("msiDiscoveryResult", false);
+      show("installationStatePanel",false);renderStateObservationPanel("installationStateContent",null);
       show("msiCaptureResult", false); show("msiCaptureExportPanel", false); installedEligible=false; replacementAgent=null; $("exeInstalledNewAgent").value=""; $("exeInstalledNewAgentPin").value=""; show("exeInstalledOperatorPanel",false); $("exeInstalledTask").value="Use the installed app and close it normally."; $("exeInstalledArgs").value="[]"; $("exeInstalledWait").value="30"; $("exeInstalledSeconds").value="120"; text("exeInstalledStatus",""); text("msiCaptureTitle","Installed-file capture"); captureSource = captureParent = captureKind = null; captureCandidateArchitectures.clear(); show("exeCaptureEntryField",false); exeCaptureEntry.value=""; captureName.value = $("msiCaptureParent").value = ""; clearCaptureExport();
       captureEntry = null; captureRoot.replaceChildren(); captureRoot.value = "";
       show("msiDiscoveryTable", false);
@@ -1321,6 +1333,8 @@
     });
     const verifyExeCapture=openReport(exeCaptureOpen,"load_exe_install_capture","Verifying the retained EXE installer result.",result=>{
       const observed=result.observation,payload=observed?.capturedPayload;
+      const stateBlocks=window.AiwDisplay.operatorStateSummary(result.requestedInstallationStateScope,result.evidenceStatus==="receiptBound"?observed?.installationState:null,result.evidenceStatus==="receiptBound"?result.installationStateChanges:null);
+      show("installationStatePanel",!!stateBlocks);renderStateObservationPanel("installationStateContent",stateBlocks,"Installation changes");
       if(result.requestedScope==="machineProgramFilesDiscovery"){
         const discovery=observed?.locationDiscovery, roots=discovery?.roots??[];
         const architecture=result.requestedInstallerArchitecture, pair=observed?.process?.wow64Architecture;
@@ -1838,6 +1852,12 @@
       if(!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope))return null;
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope), x86Root=scope==="machineProgramFilesX86", mixedPe=x86Root||scope==="currentUserLocalAppDataProgramsMixedPe";
       if(mixedPe&&!["x86","x64"].includes(capture.installerArchitecture))return null;
+      const state=capture.installationStateScope;
+      if(state!=null && (scope!=="currentUserLocalAppDataProgramsMixedPe"||!state.filesystem&&!state.registrySoftwareSubtree))return null;
+      const stateInstructions=[];
+      if(state?.filesystem){const labels={localAppData:"Local AppData",roamingAppData:"Roaming AppData"};if(!labels[state.filesystem.root]||typeof state.filesystem.relativePath!=="string"||!statePath(state.filesystem.relativePath))return null;stateInstructions.push("Observe metadata before and after successful installation under the fresh ordinary user’s "+labels[state.filesystem.root]+"\\"+state.filesystem.relativePath+".");}
+      if(state?.registrySoftwareSubtree){if(typeof state.registrySoftwareSubtree!=="string"||!statePath(state.registrySoftwareSubtree))return null;stateInstructions.push("Observe metadata in both user registry views of HKCU\\Software\\"+state.registrySoftwareSubtree+".");}
+      if(state)stateInstructions.push("Only these reviewed diagnostic locations are observed; no file contents, raw registry values, attribution or dependency inventory. Missing or partial phases stay incomplete.");
       if(sourceDiscovery && (!sourceDiscovery.runId||![/^[a-f0-9]{64}$/.test(sourceDiscovery.receiptSha256),/^[a-f0-9]{64}$/.test(sourceDiscovery.evidenceRootHash),/^[a-f0-9]{64}$/.test(recipe.guestAgentSha256)].every(Boolean)||currentUser||sourceDiscovery.anchor!==(x86Root?"programFilesX86":"programFiles")||sourceDiscovery.rootRelativePath!==capture.rootRelativePath))return null;
       return {execution:[currentUser?"Run the exact measured EXE installer as a fresh ordinary user (no elevation) in an offline disposable Sandbox. Use its installer UI if needed.":"Run the exact measured EXE installer as administrator in a fresh offline disposable Sandbox. Use its installer UI if needed.",
         "Installer SHA-256: "+capture.installerSha256+" ("+capture.installerSizeBytes+" bytes). Exact arguments: "+JSON.stringify(capture.arguments)+".",
@@ -1845,6 +1865,7 @@
         ...(mixedPe?["Measured installer architecture: "+capture.installerArchitecture+". "+(capture.installerArchitecture==="x86"?"Require actual I386-on-AMD64 WOW64 from the held installer root.":"Candidates are independently measured; installer architecture does not select their architecture.")]:[]),
         "Timeout: "+capture.timeoutSeconds+" seconds. Capture only new "+(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+capture.rootRelativePath+" after natural exit code 0 and owned job empty.",
         ...(currentUser?["The selected root must be below the measured fresh user’s LocalAppData; no elevation fallback. Temporary user environment destruction, profile unload and account deletion must be verified."]:[]),
+        ...stateInstructions,
         "Maximum "+maxEntries+" entries and "+maxBytes+" bytes; measure eligible "+(mixedPe?"x86 and x64":"x64")+" executable candidates. AIW does not separately launch installed applications; installer child behavior beyond owned-job completion is unmeasured.",
         recipe.downloadMetadataArchived===true?"Allowlisted original download metadata is archived on this computer, not mapped into the guest.":"Only a separately staged ordinary EXE file is mapped into the guest."].join("\n"),
         changes:approval.trustDeltas.join("\n\n"),lifetime:"The Sandbox is temporary; verified capture remains local. Registry, services, drivers, external dependencies and application compatibility are not established. This is not installer conversion."};

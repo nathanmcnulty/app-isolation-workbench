@@ -183,6 +183,8 @@ the authenticated signed collector used by the generic noninteractive CLI.
 
 ### Discover an unknown machine EXE installation location
 
+For the **For this user (LocalAppData Programs, x86/x64 capture)** scope, optionally select **Also observe installation changes outside the app folder**. Review one relative Local or Roaming AppData folder outside the captured app subtree and/or one relative HKCU Software branch. AIW samples only these selected locations as the fresh ordinary user before installer dispatch and after successful natural installer exit and an empty owned job. Results distinguish absent, present, incomplete and unavailable observations and list metadata changes without copying outside files or retaining raw registry values. This is an optional diagnostic: missing or incomplete observations do not change capture acceptance. No attribution, complete dependency inventory, compatibility or isolation verdict is established. It is not carried into a separate installed-app test or exported portable package.
+
 If you do not know where an offline machine EXE installer creates its files,
 select **Discover installed files (machine, both Program Files folders)** in the same Assess card. Do not
 enter or guess a directory. AIW measures the held x86 or x64 installer, reviews

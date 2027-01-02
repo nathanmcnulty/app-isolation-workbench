@@ -181,6 +181,25 @@ pub fn execute_exe_install_capture(
                 report.root_absent_before = true;
             }
 
+            // Observe the reviewed ordinary-user roots before actual installer dispatch,
+            // outside its reviewed runtime budget, while profile ancestry remains held.
+            if let Some(state) = report.installation_state.as_mut() {
+                let user = user
+                    .as_ref()
+                    .ok_or("installation state requires its ordinary user")?;
+                state.before = Some(guest_assessment::snapshot_operator_state(
+                    &state.scope,
+                    user,
+                ));
+                guest_assessment::guard_no_impersonation()?;
+                installer.revalidate().map_err(|e| e.to_string())?;
+                source.verify()?;
+                agent_hold.revalidate()?;
+                staging.revalidate()?;
+                if let Some(hold) = &anchor_hold {
+                    hold.revalidate()?;
+                }
+            }
             let timeout = Duration::from_secs(capture.timeout_seconds.into());
             let deadline = Instant::now()
                 .checked_add(timeout)
@@ -357,6 +376,19 @@ pub fn execute_exe_install_capture(
             if let Some(hold) = &anchor_hold {
                 hold.revalidate()?;
             }
+            if let Some(state) = report.installation_state.as_mut() {
+                let user = user
+                    .as_ref()
+                    .ok_or("installation state requires its ordinary user")?;
+                state.after = Some(guest_assessment::snapshot_operator_state(
+                    &state.scope,
+                    user,
+                ));
+                guest_assessment::guard_no_impersonation()?;
+                if let Some(hold) = &anchor_hold {
+                    hold.revalidate()?;
+                }
+            }
             if capture.scope.is_location_discovery() {
                 let discovery = discovery_baseline
                     .take()
@@ -530,6 +562,7 @@ pub fn execute_exe_install_capture(
             diagnostic
         });
     }
+    report.fit_installation_state(aiw_provider_wsb::MAX_INSTALLED_CAPTURE_RESULT_BYTES)?;
     if report.passed()
         && serde_json::to_vec(&report)
             .map_err(|e| e.to_string())?
