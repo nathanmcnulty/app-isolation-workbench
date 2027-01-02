@@ -9,12 +9,14 @@ $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json -Depth 32
 $request=$inputData.request
 $package=$inputData.package
 $internetClient=Get-AiwPortableMsixInternetClient $request
-$operatorUse=if($request.schema -cin @('aiw.dev/signed-msix-lifecycle/v2','aiw.dev/signed-msix-lifecycle/v3') -or
+$stateRequested=$request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v5'
+$stateScope=if($stateRequested){$request.packageStateScope}else{$null}
+$operatorUse=if($request.schema -cin @('aiw.dev/signed-msix-lifecycle/v2','aiw.dev/signed-msix-lifecycle/v3','aiw.dev/signed-msix-lifecycle/v5') -or
  ($internetClient -and $request.PSObject.Properties.Name -ccontains 'operatorUse')){$request.operatorUse}else{$null}
 $operatorArtifact=if($request.schema -ceq 'aiw.dev/signed-msix-lifecycle/v3' -or
- ($internetClient -and $request.PSObject.Properties.Name -ccontains 'operatorArtifact')){$request.operatorArtifact}else{$null}
+ (($internetClient -or $stateRequested) -and $request.PSObject.Properties.Name -ccontains 'operatorArtifact')){$request.operatorArtifact}else{$null}
 $result=[ordered]@{
- schema=if($internetClient){'aiw.dev/signed-msix-lifecycle-result/v4'}elseif($null -ne $operatorArtifact){'aiw.dev/signed-msix-lifecycle-result/v3'}elseif($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
+ schema=if($stateRequested){'aiw.dev/signed-msix-lifecycle-result/v5'}elseif($internetClient){'aiw.dev/signed-msix-lifecycle-result/v4'}elseif($null -ne $operatorArtifact){'aiw.dev/signed-msix-lifecycle-result/v3'}elseif($null -ne $operatorUse){'aiw.dev/signed-msix-lifecycle-result/v2'}else{'aiw.dev/signed-msix-lifecycle-result/v1'}
  requestSha256=$inputData.requestSha256
  planSha256=$request.planSha256
  signedSha256=$request.signedSha256
@@ -26,6 +28,10 @@ $result=[ordered]@{
  isolationTested=$false; expectedRuntime=if($request.fullTrust){'mediumIntegrityFullTrust'}else{'lowIntegrityAppContainer'}; installationTested=$false
 }
 if($internetClient){$result.internetClient=$true}
+if($stateRequested){
+ $result.packageStateScope=$stateScope
+ $result.packageStateObservation=$null
+}
 if($null -ne $operatorUse){
  $result.operatorUse=$operatorUse
  if($internetClient){
@@ -113,6 +119,16 @@ try {
   $artifactScope=[AiwPackageLocalArtifact]::Prepare([string]$ownedRegistration.PackageFamilyName,$inputPath,$inputLeaf,$inputSize,$inputSha,[string]$operatorArtifact.output.leaf,[long]$operatorArtifact.output.sizeBytes,[string]$operatorArtifact.output.sha256)
   $artifactScope.VerifyInitial()
  }
+ if($stateRequested){
+  # Baseline after the reviewed artifact is staged, so that the staged input
+  # cannot be attributed to use of the packaged application.
+  $result.packageStateObservation=[ordered]@{
+   packageFamilyName=[string]$ownedRegistration.PackageFamilyName
+   userSid=[string]$operator.UserSid
+   before=[AiwPackageLocalArtifact]::ObserveState([string]$ownedRegistration.PackageFamilyName,[string]$stateScope.relativePath)
+   after=$null
+  }
+ }
  $expectedExe='App\'+$request.executable.Replace('/','\')
  $expectedImage=Join-Path $location $expectedExe
  $entryFile=@($request.payload|Where-Object source -CEQ $request.executable)[0]
@@ -180,6 +196,11 @@ try {
  }else{$result.activation.status='runtimeUnobserved'}
  $passed=if($null -ne $operatorUse){Test-AiwOperatorActivationPassed $result $runtimeMatched}else{Test-AiwBasicActivationPassed $result $runtimeMatched}
  if($passed){
+  if($stateRequested){
+   # Natural held root exit, before unregistering. Other package processes
+   # are not measured; the scoped observation is not a lifecycle verdict.
+   $result.packageStateObservation.after=[AiwPackageLocalArtifact]::ObserveState([string]$ownedRegistration.PackageFamilyName,[string]$stateScope.relativePath)
+  }
   if($null -ne $artifactScope){
    # Read the exact declared file after the verified root's natural exit,
    # before unregistering. This does not measure descendants or other files.

@@ -409,6 +409,10 @@ fn incomplete_result(
         result["operatorArtifact"] = serde_json::to_value(contract)?;
         result["verifiedArtifact"] = Value::Null;
     }
+    if let Some(scope) = request.package_state_scope.as_ref() {
+        result["packageStateScope"] = serde_json::to_value(scope)?;
+        result["packageStateObservation"] = Value::Null;
+    }
     Ok(result)
 }
 
@@ -516,6 +520,7 @@ pub fn run(request_path: &Path, pin: &str, signed_path: &Path) -> Result<()> {
             || (request.internet_client && result["internetClient"] != true)
             || (!request.internet_client && result.get("internetClient").is_some())
             || result["operatorUse"] != serde_json::to_value(&request.operator_use)?
+            || aiw_probe::signed_msix_package_state_changes(&request, &result).is_err()
             || result["requestSha256"] != pin
             || result["signedSha256"] != request.signed_sha256
             || result["planSha256"] != request.plan_sha256
@@ -732,6 +737,7 @@ mod tests {
             }],
             operator_use: None,
             operator_artifact: None,
+            package_state_scope: None,
         }
         .with_operator_use(aiw_probe::SignedMsixOperatorUse {
             timeout_seconds: 60,

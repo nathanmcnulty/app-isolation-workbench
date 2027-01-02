@@ -1070,6 +1070,7 @@ mod desktop {
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     async fn export_signed_msix_test(
         app: tauri::AppHandle,
         request: service::portable_msix_receipts::SignedCopyRequest,
@@ -1078,6 +1079,7 @@ mod desktop {
         operator_use: Option<service::portable_msix_test::SignedMsixOperatorUse>,
         artifact: Option<service::operator_artifact::OperatorArtifactSelection>,
         retained_task: Option<aiw_desktop::portable_msix_test::RetainedTaskLocator>,
+        package_state_scope: Option<service::portable_msix_test::PackageStateScope>,
     ) -> Result<Option<aiw_desktop::portable_msix_test::TestPackageHandoff>, String> {
         tauri::async_runtime::spawn_blocking(move || {
             let Some(parent) = app.dialog().file().blocking_pick_folder() else {
@@ -1094,6 +1096,7 @@ mod desktop {
                 operator_use,
                 artifact,
                 retained_task,
+                package_state_scope,
             )
             .map(Some)
         })

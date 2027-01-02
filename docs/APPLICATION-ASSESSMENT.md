@@ -1347,3 +1347,26 @@ the separate outer Sandbox watchdog bounds worker lifetime. This is not a hard
 real-time I/O cancellation guarantee. General installer/GUI automation,
 broad native acceptance, Benchmark 2 and
 W4/W5 remain open.
+
+### Observe package-local settings during Test Package
+
+For a signed package, choose **Use it myself** (or an eligible retained
+saved-file task) and optionally **Observe changes in one package data folder**.
+Enter one existing or expected relative folder beneath that package's LocalState,
+for example AIW/Scenario. The ordinary test PC derives this location from the
+exact verified new package registration, never from an absolute caller path. No
+directory is created for the observation. AIW measures the baseline after its
+reviewed input staging and takes the second snapshot after the held application
+root naturally closes, before registration removal. This observes only ordinary
+file names, lengths and SHA-256; limits are 64 entries, 8 relative levels, 16 MiB
+per file, 64 MiB total and a cooperative 10-second deadline per collection.
+Unsafe, unreadable or changing inventories are unavailable, not an unchanged
+result. Use non-sensitive test data: metadata itself may be sensitive.
+
+Reopen the returned report against its exact original test package. Results show
+folder presence and added, removed or changed file metadata only when both
+phases were available. This does not compare package LocalState with portable
+AppData, establish app compatibility or isolation, or observe other package
+processes, settings outside the selected folder, registry, or data deletion on
+uninstall. State-observation completeness is separate from the existing
+install/use/cleanup outcome.

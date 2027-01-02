@@ -553,6 +553,11 @@
               <p>Use the input and output names below in the app’s own LocalState\AIW\Scenario folder. The reference is measured here, not separately transferred; a matching saved file is checked independently.</p>
             </div>
           </div>
+          <div id="msixPackageStatePanel" class="hidden">
+            <label class="field"><span><input id="msixPackageStateEnabled" type="checkbox"> Observe changes in one package data folder</span></label>
+            <label id="msixPackageStatePathField" class="field hidden">Relative folder in LocalState<input id="msixPackageStatePath" autocomplete="off" maxlength="256" placeholder="AIW/Scenario"></label>
+            <p>Optional file names, size and hashes before use and after a natural close, under this package's LocalState only. No contents, wider filesystem or registry collection. Use non-sensitive data.</p>
+          </div>
           <button id="prepareMsixTestPackage" class="primary" type="button" disabled>Prepare test package</button>
           <p id="msixTestPackageStatus" role="status"></p>
           <div id="msixTestPackageHandoff" class="hidden">
@@ -573,7 +578,7 @@
       <button id="openMsixTestResult" class="primary" type="button" disabled>Open test result</button>
       <p id="msixTestResultStatus" role="status"></p>
       <div id="msixTestResultView" class="notice hidden">
-        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultTask"></p><p id="msixTestResultCleanup"></p><p id="msixTestResultNote"></p>
+        <strong id="msixTestResultSummary"></strong><p id="msixTestResultMode"></p><p id="msixTestResultExit"></p><p id="msixTestResultTask"></p><p id="msixTestResultState"></p><p id="msixTestResultCleanup"></p><p id="msixTestResultNote"></p>
         <details><summary>Exact retained worker report</summary><pre id="msixTestResultDetails"></pre></details>
       </div>
     </section>

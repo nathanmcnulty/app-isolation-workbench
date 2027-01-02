@@ -6,15 +6,16 @@ pub use sevenzip::{SevenZipPolicy, SevenZipProfile, seven_zip_source_sha256};
 
 mod signed_msix_lifecycle;
 pub use signed_msix_lifecycle::{
-    PortableMsixV1Plan, SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA,
-    SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA, SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA,
-    SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA, SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA,
-    SIGNED_MSIX_LIFECYCLE_SCHEMA, SIGNED_MSIX_OPERATOR_CANDIDATE_FILE,
-    SIGNED_MSIX_OPERATOR_INPUT_FILE, SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA,
-    SIGNED_MSIX_OPERATOR_OUTPUT_FILE, SIGNED_MSIX_OPERATOR_RESULT_SCHEMA,
-    SIGNED_MSIX_WINDOW_WAIT_SECONDS, SignedMsixCertificateProof, SignedMsixLifecycleRequest,
-    SignedMsixOperatorUse, SignedMsixPayload, SignedMsixProofBinding, normalize_msix_worker_id,
-    signed_msix_is_local_dos, signed_msix_legacy_full_trust_mode_missing,
+    PackageStateChanges, PackageStateScope, PortableMsixV1Plan, SIGNED_MSIX_ARTIFACT_DATA_SUBPATH,
+    SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA, SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA,
+    SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA, SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA,
+    SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA, SIGNED_MSIX_LIFECYCLE_SCHEMA,
+    SIGNED_MSIX_OPERATOR_CANDIDATE_FILE, SIGNED_MSIX_OPERATOR_INPUT_FILE,
+    SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA, SIGNED_MSIX_OPERATOR_OUTPUT_FILE,
+    SIGNED_MSIX_OPERATOR_RESULT_SCHEMA, SIGNED_MSIX_WINDOW_WAIT_SECONDS,
+    SignedMsixCertificateProof, SignedMsixLifecycleRequest, SignedMsixOperatorUse,
+    SignedMsixPayload, SignedMsixProofBinding, normalize_msix_worker_id, signed_msix_is_local_dos,
+    signed_msix_legacy_full_trust_mode_missing, signed_msix_package_state_changes,
     signed_msix_recorded_pass_matches,
 };
 mod msix_worker;

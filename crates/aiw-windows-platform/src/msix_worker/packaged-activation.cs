@@ -262,5 +262,155 @@ public sealed class AiwPackageLocalArtifact : IDisposable {
    VerifyChain(handles,parent);
   }finally{Release(handles);}
  }
+ public sealed class StateFile {
+  public string relativePath {get;private set;}
+  public long sizeBytes {get;private set;}
+  public string sha256 {get;private set;}
+  internal StateFile(string path,long size,string hash){relativePath=path;sizeBytes=size;sha256=hash;}
+ }
+ public sealed class StateSnapshot {
+  public string status {get;private set;}
+  public StateFile[] files {get;private set;}
+  internal StateSnapshot(string value,StateFile[] entries){status=value;files=entries;}
+ }
+ const int StateEntryLimit=64, StateDepthLimit=8;
+ const long StateFileLimit=16L*1024*1024, StateTotalLimit=64L*1024*1024;
+ sealed class StateHeld {
+  internal Microsoft.Win32.SafeHandles.SafeFileHandle handle;
+  internal string path;
+  internal bool directory;
+  internal Info info;
+  internal string[] children;
+ }
+ static void StateComponent(string name) {
+  Component(name,true);
+  if(name.StartsWith(" ",StringComparison.Ordinal))throw new InvalidOperationException("Unsafe state path component.");
+  foreach(char ch in name)if(!Char.IsAsciiLetterOrDigit(ch)&&"_+(). -".IndexOf(ch)<0)throw new InvalidOperationException("Unsafe state path component.");
+ }
+ static string[] StateScope(string scope) {
+  if(String.IsNullOrEmpty(scope)||scope.Length>256)throw new InvalidOperationException("A bounded state folder is required.");
+  var parts=scope.Split('/');
+  if(parts.Length>StateDepthLimit)throw new InvalidOperationException("State scope depth exceeds limit.");
+  foreach(string part in parts)StateComponent(part);
+  return parts;
+ }
+ static void StateDeadline(System.Diagnostics.Stopwatch watch) {
+  if(watch.ElapsedMilliseconds>=10000)throw new InvalidOperationException("State observation deadline elapsed.");
+ }
+ static bool StateSame(Info a,Info b) {
+  return Same(a,b)&&a.creationLow==b.creationLow&&a.creationHigh==b.creationHigh&&a.writeLow==b.writeLow&&a.writeHigh==b.writeHigh;
+ }
+ static string[] StateChildren(string directory,System.Diagnostics.Stopwatch watch) {
+  // All ancestors and this directory have held no-delete, no-follow leases.
+  // Enumerate only their names; all child contents are opened handle-relative.
+  var names=new System.Collections.Generic.SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+  var options=new System.IO.EnumerationOptions{AttributesToSkip=0,IgnoreInaccessible=false,RecurseSubdirectories=false,ReturnSpecialDirectories=false};
+  foreach(string child in System.IO.Directory.EnumerateFileSystemEntries(directory,"*",options)) {
+   StateDeadline(watch);
+   string name=System.IO.Path.GetFileName(child);
+   StateComponent(name);
+   if(names.Count>=StateEntryLimit||!names.Add(name))throw new InvalidOperationException("State entry limit or ambiguous name.");
+  }
+  var result=new string[names.Count];names.CopyTo(result);return result;
+ }
+ static string StateHash(Microsoft.Win32.SafeHandles.SafeFileHandle handle,string path,Info before,System.Diagnostics.Stopwatch watch) {
+  byte[] buffer=new byte[65536];
+  using(var hash=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256)) {
+   long offset=0;
+   while(offset<before.Size) {
+    StateDeadline(watch);
+    int want=(int)Math.Min(buffer.Length,before.Size-offset);
+    int count=System.IO.RandomAccess.Read(handle,buffer.AsSpan(0,want),offset);
+    if(count<=0)throw new InvalidOperationException("State file truncated.");
+    hash.AppendData(buffer,0,count);offset+=count;
+   }
+   StateDeadline(watch);
+   if(System.IO.RandomAccess.Read(handle,buffer.AsSpan(0,1),offset)!=0||!StateSame(before,Inspect(handle,false,path)))throw new InvalidOperationException("State file identity or length changed.");
+   StateDeadline(watch);
+   return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+  }
+ }
+ static void CollectState(StateHeld directory,string prefix,int depth,System.Collections.Generic.List<StateHeld> measured,System.Collections.Generic.List<StateFile> files,ref int entries,ref long total,System.Diagnostics.Stopwatch watch) {
+  StateDeadline(watch);
+  directory.children=StateChildren(directory.path,watch);
+  foreach(string name in directory.children) {
+   StateDeadline(watch);
+   string relative=prefix.Length==0?name:prefix+"/"+name;
+   if(++entries>StateEntryLimit||depth>=StateDepthLimit||relative.Length>512)throw new InvalidOperationException("State observation scope exceeds limit.");
+   string path=System.IO.Path.Combine(directory.path,name);
+   var attributes=System.IO.File.GetAttributes(path);
+   if((attributes&(System.IO.FileAttributes.ReparsePoint|System.IO.FileAttributes.Device))!=0)throw new InvalidOperationException("Unsafe state entry.");
+   bool isDirectory=(attributes&System.IO.FileAttributes.Directory)!=0;
+   var child=new StateHeld{path=path,directory=isDirectory};
+   child.handle=Relative(directory.handle,name,path,isDirectory,ReadData,isDirectory?ShareReadWrite:ShareRead,OpenExisting);
+   measured.Add(child); // Keep all identities leased until both inventory passes settle.
+   child.info=Inspect(child.handle,isDirectory,path);
+   if(isDirectory)CollectState(child,relative,depth+1,measured,files,ref entries,ref total,watch);
+   else {
+    long size=child.info.Size;
+    if(size<0||size>StateFileLimit||total>StateTotalLimit-size)throw new InvalidOperationException("State observation byte limit exceeded.");
+    total+=size;
+    files.Add(new StateFile(relative,size,StateHash(child.handle,path,child.info,watch)));
+   }
+  }
+ }
+ static StateSnapshot ObserveStateUnder(string anchor,string[] prefix,string relativePath) {
+  var ancestry=new System.Collections.Generic.List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+  var measured=new System.Collections.Generic.List<StateHeld>();
+  var watch=System.Diagnostics.Stopwatch.StartNew();
+  try {
+   string[] scope=StateScope(relativePath);
+   string current=HoldDirectory(anchor,ancestry);
+   foreach(string part in System.Linq.Enumerable.Concat(prefix,scope)) {
+    StateDeadline(watch);
+    string path=System.IO.Path.Combine(current,part);
+    var child=Relative(ancestry[ancestry.Count-1],part,path,true,ReadData,ShareReadWrite,OpenExisting,true);
+    if(child==null) {
+     VerifyChain(ancestry,current);
+     using(var check=Relative(ancestry[ancestry.Count-1],part,path,true,ReadData,ShareReadWrite,OpenExisting,true)) {
+      if(check!=null)throw new InvalidOperationException("State folder appeared during observation.");
+     }
+     StateDeadline(watch);
+     return new StateSnapshot("absent",Array.Empty<StateFile>());
+    }
+    ancestry.Add(child);current=path;
+   }
+   var selected=new StateHeld{handle=ancestry[ancestry.Count-1],path=current,directory=true};
+   selected.info=Inspect(selected.handle,true,current);
+   var files=new System.Collections.Generic.List<StateFile>();
+   int entries=0;long total=0;
+   CollectState(selected,"",0,measured,files,ref entries,ref total,watch);
+   // Re-read exact held identities and directory rosters before publication.
+   // No directory is followed from untrusted input, and incomplete scans never
+   // report a partial inventory as a complete observation.
+   foreach(StateHeld item in System.Linq.Enumerable.Concat(new StateHeld[]{selected},measured)) {
+    StateDeadline(watch);
+    if(!StateSame(item.info,Inspect(item.handle,item.directory,item.path)))throw new InvalidOperationException("State observation changed during measurement.");
+    if(item.directory&&!System.Linq.Enumerable.SequenceEqual(item.children,StateChildren(item.path,watch),StringComparer.Ordinal))throw new InvalidOperationException("State directory roster changed during measurement.");
+   }
+   VerifyChain(ancestry,current);
+   StateDeadline(watch);
+   files.Sort((a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.relativePath,b.relativePath));
+   return new StateSnapshot("complete",files.ToArray());
+  }catch{return new StateSnapshot("unavailable",Array.Empty<StateFile>());}
+  finally {
+   for(int i=measured.Count-1;i>=0;i--)measured[i].handle.Dispose();
+   Release(ancestry);
+  }
+ }
+ // LocalState is derived from the actual registered package family and this
+ // interactive worker's LocalApplicationData; never accept an absolute guest path.
+ public static StateSnapshot ObserveState(string family,string relativePath) {
+  if(String.IsNullOrEmpty(family)||family.Length>255||!System.Text.RegularExpressions.Regex.IsMatch(family,@"\A[A-Za-z0-9.-]+_[A-Za-z0-9]+\z"))return new StateSnapshot("unavailable",Array.Empty<StateFile>());
+  try {
+   string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+   return ObserveStateUnder(local,new string[]{"Packages",family,"LocalState"},relativePath);
+  }catch{return new StateSnapshot("unavailable",Array.Empty<StateFile>());}
+ }
+ // Test-only facade uses an owned scratch LocalState without registration.
+ internal static StateSnapshot ObserveStateInLocalState(string localState,string relativePath) {
+  return ObserveStateUnder(localState,Array.Empty<string>(),relativePath);
+ }
+
  public void Dispose(){Release(held);}
 }

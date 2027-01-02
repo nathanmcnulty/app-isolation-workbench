@@ -145,6 +145,14 @@
         !task || [...task].length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(task)) return undefined;
     return {timeoutSeconds, task};
   }
+  const packageStateEnabled=$("msixPackageStateEnabled"), packageStatePath=$("msixPackageStatePath");
+  function requestedPackageState(active) {
+    if (!active || !packageStateEnabled.checked) return null;
+    const path=packageStatePath.value;
+    const parts=path.split("/");
+    if(!path || path.length>256 || parts.length>8 || !parts.every(part=>part.length<=255 && /^[A-Za-z0-9_+(). -]+$/.test(part) && !part.startsWith(" ") && !/[. ]$/.test(part) && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(part.split(".")[0].trimEnd()))) return undefined;
+    return {relativePath:path};
+  }
   let signedProof = null;
   const testFolder = $("msixTestFolder");
   const testResult = $("msixTestResult");
@@ -157,12 +165,14 @@
   }
   function clearTestReport() {
     $("msixTestResultView").classList.toggle("hidden", true);
-    for (const id of ["msixTestResultSummary", "msixTestResultMode", "msixTestResultExit", "msixTestResultTask", "msixTestResultCleanup", "msixTestResultNote", "msixTestResultDetails", "msixTestResultStatus"]) $(id).textContent = "";
+    for (const id of ["msixTestResultSummary", "msixTestResultMode", "msixTestResultExit", "msixTestResultTask", "msixTestResultState", "msixTestResultCleanup", "msixTestResultNote", "msixTestResultDetails", "msixTestResultStatus"]) $(id).textContent = "";
   }
   function clearSignedProof() {
     signedProof = null;
     reuseRetainedTask.checked = false;
     artifactForm.reset();
+    packageStateEnabled.checked=false;
+    packageStatePath.value="";
     clearTestHandoff();
     $("signedMsixProof").classList.toggle("hidden", true);
     $("signedMsixProofSummary").textContent = "";
@@ -292,9 +302,15 @@
     $("msixTestOperatorFields").classList.toggle("hidden", !operatorMode);
     msixTestOperatorSeconds.disabled = msixTestOperatorTask.disabled = workerId.disabled || !operatorMode;
     artifactForm.update(operatorMode, workerId.disabled || reuse);
+    const stateActive=operatorMode||reuse;
+    $("msixPackageStatePanel").classList.toggle("hidden",!stateActive);
+    $("msixPackageStatePathField").classList.toggle("hidden",!stateActive||!packageStateEnabled.checked);
+    packageStateEnabled.disabled=workerId.disabled||!stateActive;
+    packageStatePath.disabled=packageStateEnabled.disabled||!packageStateEnabled.checked;
     $("prepareMsixTestPackage").disabled = !signedProof || busy || !invoke ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workerId.value.trim()) ||
-      (!reuse && (requestedMsixOperatorUse() === undefined || !artifactForm.ready()));
+      (!reuse && (requestedMsixOperatorUse() === undefined || !artifactForm.ready())) ||
+      requestedPackageState(stateActive)===undefined;
     $("chooseMsixTestFolder").disabled = $("chooseMsixTestResult").disabled = busy || !invoke;
     $("openMsixTestResult").disabled = busy || !invoke || !testFolder.value || !testResult.value;
     packageType.disabled = expectedHash.disabled = busy || !invoke;
@@ -497,6 +513,8 @@
   msixTestMode.addEventListener("change", testSelectionChanged);
   msixTestOperatorSeconds.addEventListener("input", testSelectionChanged);
   msixTestOperatorTask.addEventListener("input", testSelectionChanged);
+  packageStateEnabled.addEventListener("change",testSelectionChanged);
+  packageStatePath.addEventListener("input",testSelectionChanged);
   $("prepareMsixTestPackage").addEventListener("click", () => {
     if ($("prepareMsixTestPackage").disabled || !signedProof || !receiptPair || busy || !invoke) return;
     const request = {receipts: receiptPair, unsigned: originalUnsigned.value, signedCopy: signedCopy.value};
@@ -512,9 +530,11 @@
     const operatorUse = retained ? null : requestedMsixOperatorUse();
     if (operatorUse === undefined) return;
     const artifact = retained ? null : artifactForm.selection();
+    const packageStateScope=requestedPackageState(!!retained||operatorUse!==null);
+    if(packageStateScope===undefined)return;
     return withBusy(async () => {
       try {
-        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse, ...(artifact ? {artifact} : {}), ...(retained ? {retainedTask:retained.locator} : {})});
+        const handoff = await invoke("export_signed_msix_test", {request, workerId: target, expectedSignedSha256, operatorUse, ...(artifact ? {artifact} : {}), ...(retained ? {retainedTask:retained.locator} : {}),...(packageStateScope?{packageStateScope}:{})});
         if (!handoff) return; // A cancelled output picker changes nothing.
         clearTestHandoff();
         const actualOperator = handoff.operatorUse ?? null;
@@ -532,6 +552,7 @@
         if ((expectedOperator === null ? actualOperator !== null :
             actualOperator?.timeoutSeconds !== expectedOperator.timeoutSeconds || actualOperator?.task !== expectedOperator.task) ||
             !matchingTask || !matchingManualArtifact ||
+            (packageStateScope?.relativePath??null)!==(handoff.packageStateScope?.relativePath??null) ||
             handoff.workerId !== target || handoff.signedSha256 !== expectedSignedSha256 ||
             handoff.fullTrust !== request.receipts.review.plan.fullTrust || !sameInternetPolicy(handoff,internetPolicy(request.receipts.review.plan)) || (handoff.architecture??"x64") !== (request.receipts.review.plan.architecture??"x64") || !handoff.folder || !/^[a-f0-9]{64}$/.test(handoff.requestSha256)) {
           throw new Error("No matching test package receipt returned. Inspect the selected output.");
@@ -544,6 +565,7 @@
           $("msixTestPackageTask").textContent += clean(" In the app's own %LOCALAPPDATA%\\Packages\\ folder (package family starting with " + handoff.packageName + "_), open LocalState\\AIW\\Scenario: " + input +
             "Save " + checkedFile.output.leaf + " (expected " + checkedFile.output.sizeBytes + " bytes, SHA-256 " + checkedFile.output.sha256 + "). Return the report and operator-output.bin together if the file check passes.");
         }
+        if(packageStateScope)$("msixTestPackageTask").textContent+=clean(" Observe one LocalState folder: "+packageStateScope.relativePath+". Metadata only before use and after natural close; other package processes are not measured.");
         $("msixTestPackageCommand").value = ".\\aiw-msix-worker.exe candidate-lifecycle (Join-Path $PWD 'request.json') " + handoff.requestSha256 + " (Join-Path $PWD 'signed.msix')";
         $("msixTestPackageHandoff").classList.toggle("hidden", false);
         $("msixTestPackageStatus").textContent = "Test package prepared. No installation or execution has occurred.";
@@ -630,6 +652,15 @@
             " | Saved file matched: " + output.leaf + " (" + output.sizeBytes + " bytes; SHA-256 " + output.sha256 + ")." :
             " | No verified saved file was accepted.");
           if (result.installation?.packageFamilyName) $("msixTestResultTask").textContent += clean(" | Recorded package family: " + result.installation.packageFamilyName);
+        }
+        if(request.packageStateScope){
+          const state=report.packageStateChanges;
+          const scope=request.packageStateScope.relativePath;
+          const phase=value=>({complete:"Present and measured",absent:"Absent",unavailable:"Unavailable"})[value]||"Not observed";
+          const summary="LocalState/"+scope+": before "+phase(state?.before)+", after "+phase(state?.after)+". ";
+          $("msixTestResultState").textContent=clean(summary+(state?.comparable===true?
+            ["Added: "+state.added.length,"Removed: "+state.removed.length,"Changed: "+state.changed.length,...["added","removed","changed"].flatMap(kind=>state[kind].map(file=>kind+" "+file.relativePath+" ("+file.sizeBytes+" bytes, SHA-256 "+file.sha256+")"))].join("; "):
+            "Changes unknown; no unchanged-state claim.")+" Other package processes and settings outside this folder are not measured.");
         }
         $("msixTestResultCleanup").textContent = clean("Registration cleanup: " + (result.cleanup?.registrationAbsent === true ? "Removed" :
           result.cleanup?.registrationAbsent === false ? "Still present" : "Unverified") + ". Broader isolation was not tested.");

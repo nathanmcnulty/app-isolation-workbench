@@ -64,6 +64,8 @@ pub struct TestPackageHandoff {
     pub operator_artifact_data_subpath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_task: Option<RetainedTaskSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_state_scope: Option<aiw_admin_workflow::portable_msix_test::PackageStateScope>,
 }
 
 fn plain_path(path: &Path) -> Result<PathBuf, String> {
@@ -84,6 +86,7 @@ fn ordinary_directory(path: &Path) -> Result<crate::results::LocalChain, String>
     crate::results::hold_existing_location(path, crate::results::LocalLocationKind::Directory)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn export(
     input: SignedCopyRequest,
     worker_id: &str,
@@ -92,7 +95,16 @@ pub fn export(
     operator_use: Option<SignedMsixOperatorUse>,
     artifact: Option<OperatorArtifactSelection>,
     retained_task: Option<RetainedTaskLocator>,
+    package_state_scope: Option<aiw_admin_workflow::portable_msix_test::PackageStateScope>,
 ) -> Result<TestPackageHandoff, String> {
+    if package_state_scope
+        .as_ref()
+        .is_some_and(|scope| !scope.valid() || (operator_use.is_none() && retained_task.is_none()))
+    {
+        return Err(
+            "Provide one relative package LocalState folder and choose Use it myself.".into(),
+        );
+    }
     if retained_task.is_some() && (operator_use.is_some() || artifact.is_some()) {
         return Err("Choose either the retained saved-file task or a manual operator/file selection, not both.".into());
     }
@@ -165,6 +177,10 @@ pub fn export(
                 let request = request
                     .with_operator_use(operator)?
                     .with_operator_artifact(task.artifact)?;
+                let request = match package_state_scope.clone() {
+                    Some(scope) => request.with_package_state(scope)?,
+                    None => request,
+                };
                 let mut handoff = export_verified_copy(
                     &request,
                     &signed_copy,
@@ -198,6 +214,10 @@ pub fn export(
             let contract = measure_operator_selection(selection).map_err(|e| format!("{e:#}"))?;
             request.with_operator_artifact(contract)?
         }
+        None => request,
+    };
+    let request = match package_state_scope {
+        Some(scope) => request.with_package_state(scope)?,
         None => request,
     };
     export_verified_copy(
@@ -390,6 +410,7 @@ fn write_verified(
             .as_ref()
             .map(|_| SIGNED_MSIX_ARTIFACT_DATA_SUBPATH.into()),
         retained_task: None,
+        package_state_scope: request.package_state_scope.clone(),
     })
 }
 
@@ -462,6 +483,7 @@ mod tests {
             }),
             None,
             Some(locator()),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("not both"));
@@ -477,6 +499,7 @@ mod tests {
                 output_leaf: "saved.txt".into(),
             }),
             Some(locator()),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("not both"));

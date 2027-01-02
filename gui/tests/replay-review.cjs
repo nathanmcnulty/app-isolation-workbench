@@ -220,7 +220,7 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   const candidate = "C:\\fixtures\\candidate", baseline = "C:\\fixtures\\baseline";
   let selected = candidate, finish, finishPreparation, savedPair, signedRefusal = false, wrongMode = false;
   const workerId = "12345678-1234-4321-8765-012345abcdef", testFolder = "C:\\out\\test-folder";
-  let testExportCancelled = false, testReportRefused = false, recordedFailure = false, exportedOperatorUse = null, exportedArtifact = null;
+  let testExportCancelled = false, testReportRefused = false, recordedFailure = false, exportedOperatorUse = null, exportedArtifact = null, exportedStateScope = null;
   let pending = new Promise((resolve) => { finish = resolve; });
   const context = {
     document: { getElementById: element, createElement: tag => ({tag}) },
@@ -247,12 +247,15 @@ test("portable replay verifies read-only, then submits only a pinned preparation
       if (name === "export_signed_msix_test") {
         if (testExportCancelled) return null;
         exportedOperatorUse = args.operatorUse ?? null;
+        exportedStateScope = args.packageStateScope ?? null;
         exportedArtifact = args.artifact ? { input: args.artifact.input ? {leaf:"source.txt",sizeBytes:18,sha256:"a".repeat(64)} : undefined, output:{leaf:args.artifact.outputLeaf,sizeBytes:29,sha256:"b".repeat(64)} } : null;
-        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool",operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact,operatorArtifactDataSubpath:exportedArtifact ? "LocalState\\AIW\\Scenario" : undefined};
+        return {workerId,folder:testFolder,requestSha256:"1".repeat(64),signedSha256:"f".repeat(64),fullTrust:false,packageName:"Example.Tool",operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact,packageStateScope:exportedStateScope,operatorArtifactDataSubpath:exportedArtifact ? "LocalState\\AIW\\Scenario" : undefined};
       }
       if (name === "open_signed_msix_test_report") {
         if (testReportRefused) throw new Error("report does not belong");
-        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false,operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact},
+        return {requestSha256:"1".repeat(64),request:{planSha256:"c".repeat(64),signedSha256:"f".repeat(64),packageName:"Example.Tool",fullTrust:false,operatorUse:exportedOperatorUse,operatorArtifact:exportedArtifact,packageStateScope:exportedStateScope},
+          packageStateChanges:exportedStateScope ? (recordedFailure ? {before:"complete",after:null,comparable:false,added:[],removed:[],changed:[]} :
+            {before:"complete",after:"complete",comparable:true,added:[{relativePath:"result.txt",sizeBytes:29,sha256:"b".repeat(64)}],removed:[],changed:[]}) : null,
           result:{requestSha256:"1".repeat(64),planSha256:"c".repeat(64),signedSha256:"f".repeat(64),status:recordedFailure ? "failed" : "passed",verifiedArtifact:recordedFailure ? null : exportedArtifact,observedWorkerUuid:workerId,stage:"activation",error:recordedFailure ? "<literal failure>" : null,
             activation:{observedRootTokenMode:"appContainer",status:"runtimeObserved",exitCode:0,deadlineExceeded:false,
               operatorWindowObserved:!!exportedOperatorUse,processExitObserved:true,closeRequested:false,forcedTermination:false},cleanup:{registrationAbsent:true}}};
@@ -429,9 +432,24 @@ test("portable replay verifies read-only, then submits only a pinned preparation
   selected = "C:\\out\\measured-result.json"; await click("chooseMsixTestResult");
   await click("openMsixTestResult");
   assert.match(element("msixTestResultTask").textContent, /Saved file matched: result.txt.*29 bytes/);
+  assert.equal(element("msixPackageStatePanel").hidden,false);
+  assert.equal(element("msixPackageStateEnabled").checked,false);
+  element("msixPackageStateEnabled").checked=true;element("msixPackageStateEnabled").handlers.change();
+  assert.equal(element("prepareMsixTestPackage").disabled,true);
+  element("msixPackageStatePath").value="../outside";element("msixPackageStatePath").handlers.input();
+  assert.equal(element("prepareMsixTestPackage").disabled,true);
+  element("msixPackageStatePath").value="AIW/Scenario";element("msixPackageStatePath").handlers.input();
+  assert.equal(element("prepareMsixTestPackage").disabled,false);
+  await click("prepareMsixTestPackage");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args.packageStateScope)),{relativePath:"AIW/Scenario"});
+  assert.match(element("msixTestPackageTask").textContent,/Observe one LocalState folder: AIW\/Scenario/);
+  selected = "C:\\out\\state-result.json";await click("chooseMsixTestResult");await click("openMsixTestResult");
+  assert.match(element("msixTestResultState").textContent,/Added: 1; Removed: 0; Changed: 0; added result.txt/);
+  assert.equal(element("msixTestResultState").innerHTML,"untouched");
   recordedFailure = true; await click("openMsixTestResult");
   assert.match(element("msixTestResultTask").textContent, /No verified saved file was accepted/);
   assert.doesNotMatch(element("msixTestResultTask").textContent, /Saved file matched/);
+  assert.match(element("msixTestResultState").textContent,/Changes unknown; no unchanged-state claim/);
   recordedFailure = false;
   element("msixTestMode").value = "basic";
   element("msixTestMode").handlers.change();

@@ -331,6 +331,7 @@ fn project_verified_lifecycle(
         payload: plan.payload,
         operator_use: None,
         operator_artifact: None,
+        package_state_scope: None,
     };
     prepared.validate().map_err(anyhow::Error::msg)?;
     Ok(prepared)

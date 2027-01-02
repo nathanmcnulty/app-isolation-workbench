@@ -2,7 +2,10 @@
 //! A request is reviewed data and does not itself prove execution or isolation.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub const SIGNED_MSIX_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v1";
 pub const SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v4";
@@ -26,6 +29,8 @@ pub const SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lif
 pub const SIGNED_MSIX_LIFECYCLE_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v1";
 pub const SIGNED_MSIX_OPERATOR_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v2";
 pub const SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v3";
+pub const SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle/v5";
+pub const SIGNED_MSIX_STATE_RESULT_SCHEMA: &str = "aiw.dev/signed-msix-lifecycle-result/v5";
 pub const SIGNED_MSIX_OPERATOR_INPUT_FILE: &str = "operator-input.bin";
 pub const SIGNED_MSIX_OPERATOR_OUTPUT_FILE: &str = "operator-output.bin";
 pub const SIGNED_MSIX_OPERATOR_CANDIDATE_FILE: &str = "operator-output-candidate.bin";
@@ -146,6 +151,269 @@ pub struct SignedMsixLifecycleRequest {
     pub operator_use: Option<SignedMsixOperatorUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_artifact: Option<aiw_schema::OperatorArtifactContract>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_package_state_scope"
+    )]
+    pub package_state_scope: Option<PackageStateScope>,
+}
+
+/// A single reviewed folder beneath the exact installed package's LocalState.
+/// This is not a filesystem grant or an assertion of broader containment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageStateScope {
+    pub relative_path: String,
+}
+fn deserialize_package_state_scope<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PackageStateScope>, D::Error> {
+    PackageStateScope::deserialize(deserializer).map(Some)
+}
+
+impl PackageStateScope {
+    pub fn valid(&self) -> bool {
+        valid_state_path(&self.relative_path, 256)
+    }
+}
+
+fn valid_state_path(value: &str, max_length: usize) -> bool {
+    safe_path(value)
+        && value.len() <= max_length
+        && value.split('/').count() <= 8
+        && value.split('/').all(|part| {
+            let stem = part
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(' ')
+                .to_ascii_uppercase();
+            part.len() <= 255
+                && !part.starts_with(' ')
+                && !matches!(
+                    stem.as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                )
+        })
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PackageStateStatus {
+    Complete,
+    Absent,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageStateFile {
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageStateSnapshot {
+    pub status: PackageStateStatus,
+    pub files: Vec<PackageStateFile>,
+}
+impl PackageStateSnapshot {
+    fn valid(&self) -> bool {
+        if self.status != PackageStateStatus::Complete {
+            return self.files.is_empty();
+        }
+        let mut paths = BTreeSet::new();
+        self.files.len() <= 64
+            && self.files.iter().all(|file| {
+                valid_state_path(&file.relative_path, 512)
+                    && file.size_bytes <= 16 * 1024 * 1024
+                    && hash(&file.sha256)
+                    && paths.insert(file.relative_path.to_ascii_lowercase())
+            })
+            && self
+                .files
+                .iter()
+                .try_fold(0u64, |sum, file| sum.checked_add(file.size_bytes))
+                .is_some_and(|total| total <= 64 * 1024 * 1024)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageStateObservation {
+    pub package_family_name: String,
+    pub user_sid: String,
+    pub before: PackageStateSnapshot,
+    pub after: Option<PackageStateSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageStateChanges {
+    pub before: PackageStateStatus,
+    pub after: Option<PackageStateStatus>,
+    pub comparable: bool,
+    pub added: Vec<PackageStateFile>,
+    pub removed: Vec<PackageStateFile>,
+    pub changed: Vec<PackageStateFile>,
+}
+
+/// Validate the worker's metadata-only statement and derive changes locally.
+/// Missing or unavailable phases never imply an unchanged folder.
+pub fn signed_msix_package_state_changes(
+    request: &SignedMsixLifecycleRequest,
+    result: &Value,
+) -> Result<Option<PackageStateChanges>, String> {
+    let Some(scope) = request.package_state_scope.as_ref() else {
+        if result.get("packageStateScope").is_some()
+            || result.get("packageStateObservation").is_some()
+        {
+            return Err("Unexpected package-state observations.".into());
+        }
+        return Ok(None);
+    };
+    if result["packageStateScope"] != serde_json::to_value(scope).map_err(|e| e.to_string())? {
+        return Err("Recorded package-state scope differs from request.".into());
+    }
+    let Some(raw) = result.get("packageStateObservation") else {
+        return Err("Requested package-state observation record is missing.".into());
+    };
+    if raw.is_null() {
+        return Ok(Some(PackageStateChanges {
+            before: PackageStateStatus::Unavailable,
+            after: None,
+            comparable: false,
+            added: vec![],
+            removed: vec![],
+            changed: vec![],
+        }));
+    }
+    let obs: PackageStateObservation =
+        serde_json::from_value(raw.clone()).map_err(|_| "Malformed package-state observation.")?;
+    let family_matches =
+        obs.package_family_name
+            .split_once('_')
+            .is_some_and(|(name, publisher)| {
+                name.eq_ignore_ascii_case(&request.package_name)
+                    && !publisher.is_empty()
+                    && publisher.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+    let full_name_matches =
+        obs.package_family_name
+            .split_once('_')
+            .is_some_and(|(_, publisher)| {
+                result["installation"]["packageFullName"]
+                    .as_str()
+                    .is_some_and(|full| {
+                        full.eq_ignore_ascii_case(&format!(
+                            "{}_{}_{}__{publisher}",
+                            request.package_name, request.version, request.architecture
+                        ))
+                    })
+            });
+    if !family_matches
+        || !full_name_matches
+        || result["observedWorkerUuid"] != request.worker_uuid
+        || !obs.user_sid.starts_with("S-1-")
+        || result["installation"]["status"] != "registered"
+        || result["installation"]["payloadVerified"] != true
+        || result["operator"]["IsElevated"] != false
+        || result["operator"]["AdministratorsEnabled"] != false
+        || result["operator"]["IsAppContainer"] != false
+        || result["operator"]["IntegritySid"] != "S-1-16-8192"
+        || result["operator"]["TokenSessionId"]
+            .as_u64()
+            .is_none_or(|id| id == 0)
+        || result["installation"]["packageFamilyName"] != obs.package_family_name
+        || result["operator"]["UserSid"] != obs.user_sid
+        || !obs.before.valid()
+        || obs.after.as_ref().is_some_and(|after| !after.valid())
+    {
+        return Err("Package-state observations do not bind the recorded account, package or bounded metadata.".into());
+    }
+    if obs.after.is_some()
+        && (result["activation"]["operatorWindowObserved"] != true
+            || result["activation"]["processExitObserved"] != true
+            || result["activation"]["ownedProcessStopped"] != true
+            || result["activation"]["closeRequested"] != false
+            || result["activation"]["forcedTermination"] != false
+            || result["activation"]["deadlineExceeded"] != false
+            || result["activation"]["exitCode"] != 0
+            || result["activation"]["status"] != "runtimeObserved"
+            || result["activation"]["processId"]
+                .as_u64()
+                .is_none_or(|id| id == 0)
+            || result["activation"]["processId"] != result["activation"]["windowOwnerProcessId"]
+            || result["activation"]["observation"]["token"]["UserSid"] != obs.user_sid
+            || result["activation"]["observation"]["token"]["TokenSessionId"]
+                != result["operator"]["TokenSessionId"])
+    {
+        return Err("Package-state post-use snapshot lacks a natural recorded root exit.".into());
+    }
+    let mut changes = PackageStateChanges {
+        before: obs.before.status,
+        after: obs.after.as_ref().map(|p| p.status),
+        comparable: false,
+        added: vec![],
+        removed: vec![],
+        changed: vec![],
+    };
+    if let Some(after) = obs
+        .after
+        .as_ref()
+        .filter(|p| p.status != PackageStateStatus::Unavailable)
+        && obs.before.status != PackageStateStatus::Unavailable
+    {
+        changes.comparable = true;
+        let before: BTreeMap<_, _> = obs
+            .before
+            .files
+            .iter()
+            .map(|f| (f.relative_path.to_ascii_lowercase(), f))
+            .collect();
+        let after: BTreeMap<_, _> = after
+            .files
+            .iter()
+            .map(|f| (f.relative_path.to_ascii_lowercase(), f))
+            .collect();
+        for (key, file) in &after {
+            match before.get(key) {
+                None => changes.added.push((**file).clone()),
+                Some(previous) if *previous != *file => changes.changed.push((**file).clone()),
+                _ => {}
+            }
+        }
+        for (key, file) in &before {
+            if !after.contains_key(key) {
+                changes.removed.push((**file).clone());
+            }
+        }
+    }
+    Ok(Some(changes))
 }
 
 fn hash(value: &str) -> bool {
@@ -222,7 +490,9 @@ impl SignedMsixLifecycleRequest {
         operator_use: SignedMsixOperatorUse,
     ) -> Result<Self, String> {
         operator_use.validate()?;
-        self.schema = if self.internet_client {
+        self.schema = if self.package_state_scope.is_some() {
+            SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA
+        } else if self.internet_client {
             SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
         } else {
             SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA
@@ -237,7 +507,9 @@ impl SignedMsixLifecycleRequest {
         mut self,
         contract: aiw_schema::OperatorArtifactContract,
     ) -> Result<Self, String> {
-        self.schema = if self.internet_client {
+        self.schema = if self.package_state_scope.is_some() {
+            SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA
+        } else if self.internet_client {
             SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
         } else {
             SIGNED_MSIX_ARTIFACT_LIFECYCLE_SCHEMA
@@ -248,8 +520,17 @@ impl SignedMsixLifecycleRequest {
         Ok(self)
     }
 
+    pub fn with_package_state(mut self, scope: PackageStateScope) -> Result<Self, String> {
+        self.schema = SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA.into();
+        self.package_state_scope = Some(scope);
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn result_schema(&self) -> &'static str {
-        if self.internet_client {
+        if self.package_state_scope.is_some() {
+            SIGNED_MSIX_STATE_RESULT_SCHEMA
+        } else if self.internet_client {
             SIGNED_MSIX_INTERNET_CLIENT_RESULT_SCHEMA
         } else if self.operator_artifact.is_some() {
             SIGNED_MSIX_ARTIFACT_RESULT_SCHEMA
@@ -279,7 +560,22 @@ impl SignedMsixLifecycleRequest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.internet_client {
+        if let Some(scope) = self.package_state_scope.as_ref() {
+            if self.schema != SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA
+                || !scope.valid()
+                || (self.internet_client && self.full_trust)
+                || self
+                    .operator_artifact
+                    .as_ref()
+                    .is_some_and(|contract| !contract.valid())
+            {
+                return Err("Invalid reviewed package-local state scope.".into());
+            }
+            self.operator_use
+                .as_ref()
+                .ok_or("Package-state observation requires Use it myself.")?
+                .validate()?;
+        } else if self.internet_client {
             if self.full_trust
                 || self.schema != SIGNED_MSIX_INTERNET_CLIENT_LIFECYCLE_SCHEMA
                 || self
@@ -692,6 +988,106 @@ fn recorded_restricted_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn package_state_request_and_report_are_opt_in_bound_and_bounded() {
+        use serde_json::json;
+        let original = request();
+        assert!(
+            serde_json::to_value(&original)
+                .unwrap()
+                .get("packageStateScope")
+                .is_none()
+        );
+        assert!(
+            original
+                .clone()
+                .with_package_state(PackageStateScope {
+                    relative_path: "App".into()
+                })
+                .is_err()
+        );
+        let operator = original
+            .with_operator_use(SignedMsixOperatorUse {
+                timeout_seconds: 60,
+                task: "Use settings".into(),
+            })
+            .unwrap();
+        for bad in [
+            "",
+            "../Other",
+            "/absolute",
+            "A//B",
+            "A/CON",
+            "A.",
+            "C:/Other",
+            "A\\B",
+        ] {
+            assert!(
+                operator
+                    .clone()
+                    .with_package_state(PackageStateScope {
+                        relative_path: bad.into()
+                    })
+                    .is_err()
+            );
+        }
+        let scope = PackageStateScope {
+            relative_path: "AIW/Scenario".into(),
+        };
+        let reviewed = operator.with_package_state(scope.clone()).unwrap();
+        assert_eq!(reviewed.schema, SIGNED_MSIX_STATE_LIFECYCLE_SCHEMA);
+        assert_eq!(reviewed.result_schema(), SIGNED_MSIX_STATE_RESULT_SCHEMA);
+        let mut wrong = reviewed.clone();
+        wrong.schema = SIGNED_MSIX_OPERATOR_LIFECYCLE_SCHEMA.into();
+        assert!(wrong.validate().is_err());
+        let family = format!("{}_abcd", reviewed.package_name);
+        let full = format!(
+            "{}_{}_{}__abcd",
+            reviewed.package_name, reviewed.version, reviewed.architecture
+        );
+        let file = |path: &str, sha: &str| json!({"relativePath":path,"sizeBytes":5,"sha256":sha.repeat(64)});
+        let mut report = json!({
+            "packageStateScope":scope,
+            "packageStateObservation":{"packageFamilyName":family,"userSid":"S-1-5-21-1",
+              "before":{"status":"complete","files":[file("keep.bin","a"),file("old.bin","a"),file("change.bin","a")]},
+              "after":{"status":"complete","files":[file("keep.bin","a"),file("new.bin","b"),file("change.bin","b")]}},
+            "observedWorkerUuid":reviewed.worker_uuid,"installation":{"status":"registered","payloadVerified":true,"packageFamilyName":family,"packageFullName":full},
+            "operator":{"UserSid":"S-1-5-21-1","IsElevated":false,"AdministratorsEnabled":false,"IsAppContainer":false,"IntegritySid":"S-1-16-8192","TokenSessionId":1},
+            "activation":{"operatorWindowObserved":true,"processExitObserved":true,"ownedProcessStopped":true,"closeRequested":false,"forcedTermination":false,"deadlineExceeded":false,"exitCode":0,"status":"runtimeObserved",
+              "processId":100,"windowOwnerProcessId":100,"observation":{"token":{"UserSid":"S-1-5-21-1","TokenSessionId":1}}}
+        });
+        let changes = signed_msix_package_state_changes(&reviewed, &report)
+            .unwrap()
+            .unwrap();
+        assert!(changes.comparable);
+        assert_eq!(changes.added[0].relative_path, "new.bin");
+        assert_eq!(changes.removed[0].relative_path, "old.bin");
+        assert_eq!(changes.changed[0].relative_path, "change.bin");
+        let saved = report.clone();
+        report["packageStateObservation"]["after"]["files"][0]["relativePath"] = json!("../bad");
+        assert!(signed_msix_package_state_changes(&reviewed, &report).is_err());
+        report = saved.clone();
+        report["activation"]["forcedTermination"] = json!(true);
+        assert!(signed_msix_package_state_changes(&reviewed, &report).is_err());
+        report = saved.clone();
+        report["packageStateObservation"]["userSid"] = json!("S-1-5-21-2");
+        assert!(signed_msix_package_state_changes(&reviewed, &report).is_err());
+        report = saved.clone();
+        report["packageStateObservation"]["after"] = json!({"status":"unavailable","files":[]});
+        let changes = signed_msix_package_state_changes(&reviewed, &report)
+            .unwrap()
+            .unwrap();
+        assert!(!changes.comparable && changes.added.is_empty() && changes.removed.is_empty());
+        report = saved;
+        report["packageStateObservation"]["after"] = Value::Null;
+        assert!(
+            !signed_msix_package_state_changes(&reviewed, &report)
+                .unwrap()
+                .unwrap()
+                .comparable
+        );
+    }
+
     fn request() -> SignedMsixLifecycleRequest {
         SignedMsixLifecycleRequest {
             schema: SIGNED_MSIX_LIFECYCLE_SCHEMA.into(),
@@ -719,6 +1115,7 @@ mod tests {
             }],
             operator_use: None,
             operator_artifact: None,
+            package_state_scope: None,
         }
     }
     #[test]

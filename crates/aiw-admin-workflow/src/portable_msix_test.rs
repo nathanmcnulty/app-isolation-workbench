@@ -1,7 +1,7 @@
 //! Shared, local-data-only handoff and result binding for a verified signed MSIX.
 //! A retained worker report is not a signature or independent attestation.
 pub use aiw_probe::{
-    SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_OPERATOR_INPUT_FILE,
+    PackageStateScope, SIGNED_MSIX_ARTIFACT_DATA_SUBPATH, SIGNED_MSIX_OPERATOR_INPUT_FILE,
     SIGNED_MSIX_OPERATOR_OUTPUT_FILE, SignedMsixLifecycleRequest, SignedMsixOperatorUse,
 };
 use anyhow::{Context, Result, bail};
@@ -100,6 +100,8 @@ pub struct RetainedTestReport {
     pub result: Value,
     pub legacy_worker_id_unobserved: bool,
     pub legacy_root_mode_from_token: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_state_changes: Option<aiw_probe::PackageStateChanges>,
 }
 
 pub fn load_report(
@@ -142,12 +144,15 @@ pub fn load_report(
         request.permits_legacy_fixed_worker() && result["observedWorkerUuid"].is_null();
     let legacy_root_mode_from_token = result["status"] == "passed"
         && aiw_probe::signed_msix_legacy_full_trust_mode_missing(&request, &result);
+    let package_state_changes = aiw_probe::signed_msix_package_state_changes(&request, &result)
+        .map_err(anyhow::Error::msg)?;
     Ok(RetainedTestReport {
         request_sha256: pin,
         request,
         result,
         legacy_worker_id_unobserved,
         legacy_root_mode_from_token,
+        package_state_changes,
     })
 }
 
@@ -188,6 +193,7 @@ fn validate_report(request: &SignedMsixLifecycleRequest, pin: &str, result: &Val
     } else if !result["verifiedArtifact"].is_null() {
         bail!("A failed or non-file-check lifecycle cannot claim a verified artifact.");
     }
+    aiw_probe::signed_msix_package_state_changes(request, result).map_err(anyhow::Error::msg)?;
     // The report is the worker's recorded statement, not independently
     // authenticated evidence. Refuse an internally contradictory pass.
     if status == "passed" && !aiw_probe::signed_msix_recorded_pass_matches(request, result) {
