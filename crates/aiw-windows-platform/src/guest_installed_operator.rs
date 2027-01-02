@@ -9,7 +9,8 @@ use crate::{
     primary_interactive_user::ordinary_held_process_logon,
 };
 use aiw_provider_wsb::exe_install_capture::{
-    InstalledExeCandidate, InstalledExeOperatorContract, InstalledExeOperatorObservation,
+    ExeInstallCaptureScope, InstalledExeCandidate, InstalledExeOperatorContract,
+    InstalledExeOperatorObservation,
 };
 use aiw_schema::ApplicationArchitecture;
 use std::{
@@ -39,8 +40,8 @@ pub(crate) fn hold_reviewed_installed_entry(
     )
 }
 
-/// Only the new explicit reviewed machine-mixed profile calls this with a
-/// measured x86 selection; historical installed callers remain x64-only.
+/// Only explicit mixed installed profiles call this with a measured x86
+/// selection; historical installed callers remain x64-only.
 pub(crate) fn hold_reviewed_installed_entry_for_architecture(
     held: &HeldPortableDirectory,
     candidates: &[InstalledExeCandidate],
@@ -92,6 +93,70 @@ pub(crate) fn hold_reviewed_installed_entry_for_architecture(
     Ok((parent, image))
 }
 
+/// Architecture authority is independent of the account/session strategy.
+/// Explicit mixed EXE scopes admit measured x86 or x64; legacy EXE/MSI
+/// installed contexts remain x64-only. Mixed paths retain the stronger held
+/// root settlement requirement even for a measured x64 candidate.
+#[derive(Clone, Copy)]
+pub(crate) enum InstalledOperatorArchitecturePolicy {
+    LegacyX64,
+    Measured {
+        architecture: ApplicationArchitecture,
+        scope: ExeInstallCaptureScope,
+    },
+}
+
+impl InstalledOperatorArchitecturePolicy {
+    pub(crate) fn for_exe_scope(
+        scope: ExeInstallCaptureScope,
+        selected: ApplicationArchitecture,
+    ) -> Result<Self, String> {
+        if !scope.supports_installed_operator() {
+            return Err("unsupported installed operator scope".into());
+        }
+        if scope.allows_mixed_pe() {
+            if !matches!(
+                selected,
+                ApplicationArchitecture::X86 | ApplicationArchitecture::X64
+            ) {
+                return Err("unsupported measured installed executable architecture".into());
+            }
+            Ok(Self::Measured {
+                architecture: selected,
+                scope,
+            })
+        } else if selected == ApplicationArchitecture::X64 {
+            Ok(Self::LegacyX64)
+        } else {
+            Err("legacy installed operator requires x64".into())
+        }
+    }
+
+    pub(crate) fn architecture(self) -> ApplicationArchitecture {
+        match self {
+            Self::LegacyX64 => ApplicationArchitecture::X64,
+            Self::Measured { architecture, .. } => architecture,
+        }
+    }
+
+    fn requires_held_root_signal(self) -> bool {
+        matches!(self, Self::Measured { .. })
+    }
+
+    fn matches_session_strategy(self, same_user: bool) -> bool {
+        match self {
+            Self::LegacyX64 => true,
+            Self::Measured { scope, .. } => {
+                matches!(
+                    scope,
+                    ExeInstallCaptureScope::MachineProgramFilesX86
+                        | ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe
+                ) && scope.is_current_user() == same_user
+            }
+        }
+    }
+}
+
 /// The application runs only as a separate fresh ordinary account with the
 /// existing installation ACLs. No machine-file permission grants,
 /// elevated retry, copy to portable staging or extra execution path.
@@ -100,7 +165,7 @@ pub(crate) fn execute_installed_operator(
     observation: &mut InstalledExeOperatorObservation,
     parent: &Directories,
     image: &HeldApplicationFile,
-    machine_mixed: bool,
+    architecture_policy: InstalledOperatorArchitecturePolicy,
     agent_session_id: u32,
     agent_user_sid: &str,
 ) -> Result<(), String> {
@@ -122,18 +187,19 @@ pub(crate) fn execute_installed_operator(
             user: &user,
             broker: None,
             installer_authentication_id: None,
-            machine_mixed,
+            architecture_policy,
             agent_session_id,
             agent_user_sid,
         },
         &mut child_unsettled,
     );
-    observation.account_cleanup =
-        if !child_unsettled || (!machine_mixed && observation.job_empty == Some(true)) {
-            user.cleanup_assessment()
-        } else {
-            user.defer_assessment_cleanup()
-        };
+    observation.account_cleanup = if !child_unsettled
+        || (!architecture_policy.requires_held_root_signal() && observation.job_empty == Some(true))
+    {
+        user.cleanup_assessment()
+    } else {
+        user.defer_assessment_cleanup()
+    };
     let cleanup = &observation.account_cleanup;
     if operation.is_ok()
         && (cleanup.environment_destroyed != Some(true)
@@ -150,7 +216,7 @@ pub(crate) struct InstalledOperatorContext<'a> {
     pub(crate) user: &'a StandardUserSession,
     pub(crate) broker: Option<(&'a mut InstalledBroker, &'a GuestProcess)>,
     pub(crate) installer_authentication_id: Option<&'a str>,
-    pub(crate) machine_mixed: bool,
+    pub(crate) architecture_policy: InstalledOperatorArchitecturePolicy,
     pub(crate) agent_session_id: u32,
     pub(crate) agent_user_sid: &'a str,
 }
@@ -170,7 +236,7 @@ pub(crate) fn execute_installed_operator_in_session(
         user,
         broker,
         installer_authentication_id,
-        machine_mixed,
+        architecture_policy,
         agent_session_id,
         agent_user_sid,
     } = context;
@@ -196,12 +262,8 @@ pub(crate) fn execute_installed_operator_in_session(
         let mut initial = None;
         let mut authentication_id = None;
         let same_user = broker.is_some();
-        let architecture = if machine_mixed {
-            contract.selected.architecture
-        } else {
-            ApplicationArchitecture::X64
-        };
-        if (machine_mixed && same_user)
+        let architecture = architecture_policy.architecture();
+        if !architecture_policy.matches_session_strategy(same_user)
             || contract.selected.architecture != architecture
             || !matches!(
                 architecture,
@@ -327,7 +389,9 @@ pub(crate) fn execute_installed_operator_in_session(
         };
         observation.exit_code = measured.exit_code;
         observation.job_empty = measured.job_empty;
-        if (same_user || machine_mixed) && observation.job_empty == Some(true) {
+        if (same_user || architecture_policy.requires_held_root_signal())
+            && observation.job_empty == Some(true)
+        {
             // A natural exit already proves the held process object signaled.
             // On an error/forced cleanup, independently confirm the exact
             // held root stopped before unloading the ordinary user profile;
@@ -361,4 +425,44 @@ pub(crate) fn execute_installed_operator_in_session(
         image.revalidate().map_err(|error| error.to_string())?;
         Ok(())
     })()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_architecture_policy_never_extends_legacy_or_discovery() {
+        use ApplicationArchitecture::{X64, X86};
+        use ExeInstallCaptureScope::*;
+        for scope in [MachineProgramFiles, CurrentUserLocalAppDataPrograms] {
+            let policy = InstalledOperatorArchitecturePolicy::for_exe_scope(scope, X64).unwrap();
+            assert_eq!(policy.architecture(), X64);
+            assert!(!policy.requires_held_root_signal());
+            assert!(InstalledOperatorArchitecturePolicy::for_exe_scope(scope, X86).is_err());
+        }
+        for scope in [
+            MachineProgramFilesX86,
+            CurrentUserLocalAppDataProgramsMixedPe,
+        ] {
+            for architecture in [X86, X64] {
+                let policy =
+                    InstalledOperatorArchitecturePolicy::for_exe_scope(scope, architecture)
+                        .unwrap();
+                assert_eq!(policy.architecture(), architecture);
+                assert!(policy.requires_held_root_signal());
+                assert!(policy.matches_session_strategy(scope.is_current_user()));
+                assert!(!policy.matches_session_strategy(!scope.is_current_user()));
+            }
+        }
+        for architecture in [X86, X64] {
+            assert!(
+                InstalledOperatorArchitecturePolicy::for_exe_scope(
+                    MachineProgramFilesDiscovery,
+                    architecture
+                )
+                .is_err()
+            );
+        }
+    }
 }

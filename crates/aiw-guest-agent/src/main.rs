@@ -1564,7 +1564,8 @@ fn read_request_with_exe_reader(
             | aiw_provider_wsb::exe_install_capture::CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA
             | aiw_provider_wsb::exe_install_capture::EXE_INSTALL_LOCATION_DISCOVERY_REQUEST_SCHEMA
-            | aiw_provider_wsb::exe_install_capture::MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+            | aiw_provider_wsb::exe_install_capture::MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+            | aiw_provider_wsb::exe_install_capture::CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
         ) => {
             bail!("EXE installer capture requires its exact fixed request path")
         }
@@ -1953,26 +1954,31 @@ mod tests {
     }
 
     #[test]
-    fn installed_exe_operator_v3_v4_and_v7_dispatch_only_at_fixed_request_path() {
+    fn installed_exe_operator_v3_v4_v7_v8_dispatch_only_at_fixed_request_path() {
         use aiw_provider_wsb::exe_install_capture::{
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA,
+            COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA,
             COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA,
             COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA,
-            CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA, EXE_INSTALL_CAPTURE_REQUEST_PATH,
-            ExeInstallCaptureGuestRequest, INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+            CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+            CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
+            EXE_INSTALL_CAPTURE_REQUEST_PATH, ExeInstallCaptureGuestRequest,
+            INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
             MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA,
         };
 
-        // Synthetic valid V3/V4 and V7 (both independently measured selected
+        // Synthetic valid V3/V4 and V7/V8 (both independently measured selected
         // architectures) contracts; no provider or application runs.
-        for (current_user, machine_mixed, selected_x86) in [
+        for (current_user, mixed, selected_x86) in [
             (false, false, false),
             (true, false, false),
             (false, true, false),
             (false, true, true),
+            (true, true, false),
+            (true, true, true),
         ] {
             let mut capture = serde_json::json!({
-                "schemaVersion": if machine_mixed { COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA } else if current_user { COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA } else { COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA },
+                "schemaVersion": if current_user && mixed { COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA } else if mixed { COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA } else if current_user { COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA } else { COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA },
                 "semanticSha256": "",
                 "scenarioId": "installed-test",
                 "installerSha256": "a".repeat(64),
@@ -1998,11 +2004,16 @@ mod tests {
                 }
             });
             if current_user {
-                capture["scope"] = serde_json::json!("currentUserLocalAppDataPrograms");
-            } else if machine_mixed {
+                capture["scope"] = serde_json::json!(if mixed {
+                    "currentUserLocalAppDataProgramsMixedPe"
+                } else {
+                    "currentUserLocalAppDataPrograms"
+                });
+            } else if mixed {
                 capture["scope"] = serde_json::json!("machineProgramFilesX86");
-                // Installer and payload architecture are distinct; both V7
-                // cases intentionally use the other supported installer arch.
+            }
+            if mixed {
+                // Installer and selected payload architecture remain independent.
                 capture["installerArchitecture"] =
                     serde_json::json!(if selected_x86 { "x64" } else { "x86" });
             }
@@ -2019,7 +2030,9 @@ mod tests {
             .unwrap();
             assert_eq!(
                 request.schema_version,
-                if machine_mixed {
+                if current_user && mixed {
+                    CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+                } else if mixed {
                     MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
                 } else if current_user {
                     CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA

@@ -7,9 +7,8 @@ use crate::{
     GuestMsiExecutionError, HeldApplicationFile,
     guest_assessment::{self, CaptureInstallerStage, Directories, InstalledBroker},
     guest_installed_operator::{
-        InstalledOperatorContext, execute_installed_operator,
-        execute_installed_operator_in_session, hold_reviewed_installed_entry,
-        hold_reviewed_installed_entry_for_architecture,
+        InstalledOperatorArchitecturePolicy, InstalledOperatorContext, execute_installed_operator,
+        execute_installed_operator_in_session, hold_reviewed_installed_entry_for_architecture,
     },
     guest_installer_discovery::DiscoveryBaseline,
     guest_msi::GuestProcess,
@@ -388,12 +387,10 @@ pub fn execute_exe_install_capture(
                 .into());
             }
             if let Some(contract) = capture.operator.as_ref() {
-                if capture.scope.allows_mixed_pe() && !capture.is_machine_mixed_installed_operator()
-                {
-                    return Err(
-                        "mixed-PE capture has no installed-context operator authority".into(),
-                    );
-                }
+                let architecture_policy = InstalledOperatorArchitecturePolicy::for_exe_scope(
+                    capture.scope,
+                    contract.selected.architecture,
+                )?;
                 let root = match user.as_ref() {
                     Some(user) => user.local_app_data().join("Programs"),
                     None if capture.is_machine_mixed_installed_operator() => {
@@ -402,17 +399,13 @@ pub fn execute_exe_install_capture(
                     None => Path::new(r"C:\Program Files").to_path_buf(),
                 }
                 .join(&capture.root_relative_path);
-                let (entry_parent, selected) = if capture.is_machine_mixed_installed_operator() {
-                    hold_reviewed_installed_entry_for_architecture(
-                        &held,
-                        &candidates,
-                        &root,
-                        &contract.selected,
-                        contract.selected.architecture,
-                    )?
-                } else {
-                    hold_reviewed_installed_entry(&held, &candidates, &root, &contract.selected)?
-                };
+                let (entry_parent, selected) = hold_reviewed_installed_entry_for_architecture(
+                    &held,
+                    &candidates,
+                    &root,
+                    &contract.selected,
+                    architecture_policy.architecture(),
+                )?;
                 let observation = report
                     .operator
                     .as_mut()
@@ -438,7 +431,7 @@ pub fn execute_exe_install_capture(
                             user,
                             broker: Some((broker, &child)),
                             installer_authentication_id: Some(installer_authentication_id),
-                            machine_mixed: false,
+                            architecture_policy,
                             agent_session_id,
                             agent_user_sid: &agent.user_sid,
                         },
@@ -452,7 +445,7 @@ pub fn execute_exe_install_capture(
                         observation,
                         &entry_parent,
                         &selected,
-                        capture.is_machine_mixed_installed_operator(),
+                        architecture_policy,
                         agent_session_id,
                         &agent.user_sid,
                     )?;
@@ -463,10 +456,10 @@ pub fn execute_exe_install_capture(
                 source.verify()?;
                 agent_hold.revalidate()?;
                 staging.revalidate()?;
-                if capture.is_machine_mixed_installed_operator() {
+                if capture.scope.allows_mixed_pe() {
                     anchor_hold
                         .as_ref()
-                        .ok_or("missing held machine x86 anchor")?
+                        .ok_or("missing held mixed installed-context anchor")?
                         .revalidate()?;
                 }
                 return Ok(());

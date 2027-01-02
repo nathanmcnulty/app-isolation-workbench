@@ -1331,11 +1331,12 @@
       if(result.requestedOperator){
         const requested=result.requestedOperator, app=observed?.operator, token=app?.process?.token;
         const requestedScope=result.requestedScope??"machineProgramFiles";
-        const currentUser=requestedScope==="currentUserLocalAppDataPrograms", mixedMachine=requestedScope==="machineProgramFilesX86";
-        const knownScope=["machineProgramFiles","currentUserLocalAppDataPrograms","machineProgramFilesX86"].includes(requestedScope);
+        const mixedUser=requestedScope==="currentUserLocalAppDataProgramsMixedPe";
+        const currentUser=requestedScope==="currentUserLocalAppDataPrograms"||mixedUser, mixedMachine=requestedScope==="machineProgramFilesX86", mixedPe=mixedMachine||mixedUser;
+        const knownScope=["machineProgramFiles","currentUserLocalAppDataPrograms","machineProgramFilesX86","currentUserLocalAppDataProgramsMixedPe"].includes(requestedScope);
         const context=currentUser?observed?.standardContext:app?.standardContext, cleanup=currentUser?observed?.accountCleanup:app?.accountCleanup;
         const selected=app?.selected, expected=requested.selected;
-        const sameSelection=selected&&expected&&selected.relativePath===expected.relativePath&&selected.sha256===expected.sha256&&selected.sizeBytes===expected.sizeBytes&&(!mixedMachine||(["x86","x64"].includes(expected.architecture)&&selected.architecture===expected.architecture));
+        const sameSelection=selected&&expected&&selected.relativePath===expected.relativePath&&selected.sha256===expected.sha256&&selected.sizeBytes===expected.sizeBytes&&(!mixedPe||(["x86","x64"].includes(expected.architecture)&&selected.architecture===expected.architecture));
         const ordinary=token?.isElevated===false&&token?.isAppContainer===false&&token?.integrity?.rid===8192&&context?.administratorsEnabled===false&&context.userSid===token.userSid;
         const appCleanup=cleanup?.environmentDestroyed===true&&cleanup?.profileUnloaded===true&&cleanup?.accountDeleted===true&&Array.isArray(cleanup.errors)&&cleanup.errors.length===0;
         const fact=v=>v===true?"verified":v===false?"not verified":"not observed";
@@ -1355,17 +1356,18 @@
         const architectureMatched=(architecture,pair)=>architecture==="x86"?exactWow64(pair):architecture==="x64"&&pair==null;
         const installerArch=result.requestedInstallerArchitecture, appArch=expected?.architecture;
         const rootPair=appProcess?.wow64Architecture, windowPair=app?.windowWow64Architecture, installerPair=installProcess?.wow64Architecture;
-        const mixedArchitectureComplete=!mixedMachine ||
-          (result.schemaVersion==="aiw.dev/wsb-exe-install-capture-report/v7" && architectureMatched(installerArch,installerPair)&&
+        const mixedArchitectureComplete=!mixedPe ||
+          (result.schemaVersion===(mixedUser?"aiw.dev/wsb-exe-install-capture-report/v8":"aiw.dev/wsb-exe-install-capture-report/v7") && architectureMatched(installerArch,installerPair)&&
             architectureMatched(appArch,rootPair)&&architectureMatched(appArch,windowPair)&&
             appProcess?.imageSha256===expected?.sha256&&appProcess?.imageSizeBytes===expected?.sizeBytes&&
-            installerToken?.isElevated===true&&installerToken?.isAppContainer===false&&installerToken?.userSid&&token?.userSid!==installerToken.userSid&&
+            (mixedUser?(sameUser&&app?.standardContext==null&&app?.accountCleanup?.accountDeleted==null&&installProcess?.agentUserSid&&installProcess.agentUserSid!==context?.userSid):
+              (installerToken?.isElevated===true&&installerToken?.isAppContainer===false&&installerToken?.userSid&&token?.userSid!==installerToken.userSid))&&
             Number.isSafeInteger(session)&&session>0&&installProcess?.tokenSessionId===session&&installProcess?.agentSessionId===session&&
             appProcess?.processSessionId===session&&appProcess?.tokenSessionId===session&&!payload&&Array.isArray(observed?.candidates)&&observed.candidates.length===0);
         const architectureFact=(role,architecture,pair,processObserved)=>role+" reviewed architecture: "+(architecture??"unrecorded")+". "+(architecture==="x86"?
           (exactWow64(pair)?"Actual I386 on AMD64 (WOW64) observed.":"Actual x86 WOW64 observation unverified or unavailable."):
           (architecture==="x64"&&processObserved&&pair==null?"No x86 WOW64 observation required.":"Actual architecture observation unverified or unavailable."));
-        const mixedFacts=mixedMachine?" "+architectureFact("Installer",installerArch,installerPair,!!installProcess)+" "+
+        const mixedFacts=mixedPe?" "+architectureFact("Installer",installerArch,installerPair,!!installProcess)+" "+
           architectureFact("Selected application",appArch,rootPair,!!appProcess)+" "+
           (appArch==="x86"?(exactWow64(windowPair)?"Application window rechecked as I386 on AMD64 (WOW64).":"Application window WOW64 observation unverified or unavailable."):"Application window requested for the selected x64 executable."):"";
         const scopeMatches=knownScope&&requestedScope===(observed?.scope??"machineProgramFiles");
@@ -1425,7 +1427,7 @@
       exeCaptureEntry.value=observed.candidates.length===1?observed.candidates[0].relativePath:"";
       if(observed.candidates.length>1)exeCaptureEntry.selectedIndex=-1;
       show("exeCaptureEntryField",true);
-      installedEligible=!mixedPe||(x86Root&&result.schemaVersion==="aiw.dev/wsb-exe-install-capture-report/v5"); text("exeInstalledScopeHint",currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback. Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user."+ (x86Root?" The selected x86 or x64 executable architecture is independently remeasured, with actual WOW64 evidence required for x86 at process and window.":"")+" Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible);
+      installedEligible=!mixedPe||result.schemaVersion==="aiw.dev/wsb-exe-install-capture-report/v5"; text("exeInstalledScopeHint",(currentUser?"Reinstall the exact reviewed current-user installer as a fresh ordinary user in a new offline Sandbox, then use the measured installed executable under the same user and logon. No elevation fallback.":"Reinstall the exact reviewed machine installer in a fresh offline Sandbox, then use the measured installed executable as an ordinary user.")+ (mixedPe?" The selected x86 or x64 executable architecture is independently remeasured, with actual WOW64 evidence required for x86 at process and window.":"")+" Separate Review, approval and Start are required. This does not export a portable copy or test an isolation technology."); show("exeInstalledOperatorPanel",installedEligible);
       text("msiCaptureSummary",(currentUser?"LocalAppData\\Programs\\":x86Root?"Program Files (x86)\\":"Program Files\\")+payload.rootRelativePath+"; "+payload.manifest.entries.length+" entries; "+
         (mixedPe?observed.candidates.filter(candidate=>candidate.architecture==="x86").length+" measured x86, "+observed.candidates.filter(candidate=>candidate.architecture==="x64").length+" measured x64 executable candidate(s)":observed.candidates.length+" measured x64 executable candidate(s)")+". Archive SHA-256: "+payload.archiveSha256+". Cleanup verified. AIW did not separately launch an installed app. "+scopeText);
       show("msiCaptureResult",true);show("msiCaptureExportPanel",true);text(status,"Retained EXE capture verified.");
@@ -1773,9 +1775,9 @@
     }
     if(recipe?.schemaVersion==="aiw.dev/exe-installed-operator-review/v0alpha1"){
       const capture=recipe.capture, operator=capture?.operator, selected=operator?.selected;
-      const scope=capture?.scope??"machineProgramFiles", currentUser=scope==="currentUserLocalAppDataPrograms", mixedMachine=scope==="machineProgramFilesX86";
+      const scope=capture?.scope??"machineProgramFiles", mixedUser=scope==="currentUserLocalAppDataProgramsMixedPe", currentUser=scope==="currentUserLocalAppDataPrograms"||mixedUser, mixedMachine=scope==="machineProgramFilesX86", mixedPe=mixedMachine||mixedUser;
       if(!approval.trustDeltas.length||!capture||!operator||!selected?.relativePath||!operator.task||
-        !["machineProgramFiles","currentUserLocalAppDataPrograms","machineProgramFilesX86"].includes(scope)||(mixedMachine&&(capture.schemaVersion!=="aiw.dev/compiled-exe-install-capture/v0alpha7"||!["x86","x64"].includes(capture.installerArchitecture)||!["x86","x64"].includes(selected.architecture)))||!Array.isArray(capture.arguments)||!Array.isArray(operator.arguments)||
+        !["machineProgramFiles","currentUserLocalAppDataPrograms","machineProgramFilesX86","currentUserLocalAppDataProgramsMixedPe"].includes(scope)||(mixedPe&&(capture.schemaVersion!==(mixedUser?"aiw.dev/compiled-exe-install-capture/v0alpha8":"aiw.dev/compiled-exe-install-capture/v0alpha7")||!["x86","x64"].includes(capture.installerArchitecture)||!["x86","x64"].includes(selected.architecture)))||!Array.isArray(capture.arguments)||!Array.isArray(operator.arguments)||
         !capture.arguments.every(a=>typeof a==="string")||!operator.arguments.every(a=>typeof a==="string")||
         ![capture.installerSha256,selected.sha256,operator.sourceReceiptSha256,operator.sourceEvidenceRootHash,operator.sourceGuestAgentSha256,recipe.guestAgentSha256].every(v=>/^[a-f0-9]{64}$/.test(v))||
         ![capture.timeoutSeconds,operator.windowWaitSeconds,operator.operatorSessionSeconds].every(Number.isSafeInteger))return null;
@@ -1784,7 +1786,7 @@
         "Installer SHA-256: "+capture.installerSha256+"; exact installer arguments: "+JSON.stringify(capture.arguments)+"; limit: "+capture.timeoutSeconds+" seconds.",
         "Prior capture guest-agent SHA-256: "+operator.sourceGuestAgentSha256+". Guest agent for this fresh test SHA-256: "+recipe.guestAgentSha256+". "+(operator.sourceGuestAgentSha256===recipe.guestAgentSha256?"Reuse the prior enrolled agent.":"Use the explicitly selected current enrolled agent for this test only; this is not a same-agent parity claim."),
         "Require the retained measured executable reappears in initially absent "+(currentUser?"LocalAppData\\Programs\\":mixedMachine?"Program Files (x86)\\":"Program Files\\")+capture.rootRelativePath+" as "+selected.relativePath+" (SHA-256 "+selected.sha256+").",
-        ...(mixedMachine?["Measured installer architecture: "+capture.installerArchitecture+". Selected installed executable architecture: "+selected.architecture+". Remeasure both from exact held bytes; require actual I386-on-AMD64 WOW64 at the installer root if x86 and at the application process and window if the selected executable is x86."]:[]),
+        ...(mixedPe?["Measured installer architecture: "+capture.installerArchitecture+". Selected installed executable architecture: "+selected.architecture+". Remeasure both from exact held bytes; require actual I386-on-AMD64 WOW64 at the installer root if x86 and at the application process and window if the selected executable is x86."]:[]),
         (currentUser?"Open that exact installed executable in place as the same measured ordinary user and logon. Verify both actual roots agree in user, session and authentication identity. No elevation, portable-copy launch, export or fallback.":"Open that exact installed executable in place as a fresh ordinary user, not elevated. No portable-copy launch, export or fallback.")+" Application arguments: "+JSON.stringify(operator.arguments)+".",
         "Window wait: "+operator.windowWaitSeconds+" seconds. Use the application for up to "+operator.operatorSessionSeconds+" seconds and close normally. Requested task (not independently measured): "+operator.task+".",
         "Installer and application observations are distinct. Owned-job completion and temporary ordinary-user account/profile/environment cleanup are required; activity outside the observed jobs remains unmeasured.",

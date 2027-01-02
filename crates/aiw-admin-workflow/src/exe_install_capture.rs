@@ -310,9 +310,7 @@ pub fn prepare_installed_exe_operator(
     }
     let scope = prior.requested_scope;
     if !scope.supports_installed_operator() {
-        bail!(
-            "Choose a verified installer capture eligible for installed-context testing. Current-user mixed-PE captures can be exported for a separate portable assessment."
-        );
+        bail!("Choose a verified installer capture eligible for installed-context testing.");
     }
     let project =
         aiw_runner::installed_exe_operator_project_with_scope(input.project, task, scope)?;

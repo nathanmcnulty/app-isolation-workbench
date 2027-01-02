@@ -200,6 +200,8 @@ fn with_bound_report<T>(
     let mut report = WsbExeInstallCaptureReport {
         schema_version: if request.capture.scope.is_location_discovery() {
             "aiw.dev/wsb-exe-install-capture-report/v6"
+        } else if request.capture.is_current_user_mixed_installed_operator() {
+            "aiw.dev/wsb-exe-install-capture-report/v8"
         } else if request.capture.is_machine_mixed_installed_operator() {
             "aiw.dev/wsb-exe-install-capture-report/v7"
         } else if request.capture.scope.allows_mixed_pe() {
@@ -242,6 +244,8 @@ fn with_bound_report<T>(
         limitations: vec![
             if request.capture.scope.is_location_discovery() {
                 "Requested machine installer location discovery under both fixed Program Files anchors. Bounded before/after directory metadata and independently measured new-subtree executable candidates only; partial search coverage is explicit. No payload archive, app launch, or compatibility verdict.".into()
+            } else if request.capture.is_current_user_mixed_installed_operator() {
+                "Requested fresh ordinary current-user installation with the prior verified x86/x64 installer, then ordinary interactive use of the exact independently remeasured selected x86/x64 executable in the reviewed LocalAppData Programs subtree, under the same actual account and logon. An x86 installer requires actual I386-on-AMD64 root evidence; an x86 installed app requires it at root and window. One final account cleanup, no new captured ZIP, compatibility or isolation claim.".into()
             } else if request.capture.is_current_user_installed_operator() {
                 "Requested fresh ordinary current-user installation and subsequent use of the exact previously measured selected image in the reviewed LocalAppData Programs subtree, under the same actual fresh account and logon. Only accepted observations establish which stages occurred; one final account cleanup follows both phases. No captured ZIP is used or published by this workflow.".into()
             } else if request.capture.is_machine_mixed_installed_operator() {

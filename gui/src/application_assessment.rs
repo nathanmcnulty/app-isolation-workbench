@@ -2906,10 +2906,6 @@ mod tests {
             } else {
                 assert!(observed["process"]["wow64Architecture"].is_null());
             }
-            assert!(
-                !fixture.scope.is_current_user_mixed_pe() || fixture.installed_operator.is_none(),
-                "current-user mixed-PE scope must not test installed context"
-            );
         }
         assert_eq!(observed["rootAbsentBefore"], true);
         assert_eq!(observed["exitCode"], 0);
@@ -3027,12 +3023,16 @@ mod tests {
             assert_eq!(app["process"]["token"]["integrity"]["rid"], 8192);
             assert_eq!(app["process"]["token"]["isElevated"], false);
             assert_eq!(app["process"]["token"]["isAppContainer"], false);
-            if fixture.scope.is_machine_x86() {
+            if fixture.scope.allows_mixed_pe() {
                 assert_eq!(
                     reopened["schemaVersion"],
-                    "aiw.dev/wsb-exe-install-capture-report/v7"
+                    if fixture.scope.is_current_user_mixed_pe() {
+                        "aiw.dev/wsb-exe-install-capture-report/v8"
+                    } else {
+                        "aiw.dev/wsb-exe-install-capture-report/v7"
+                    }
                 );
-                assert_eq!(reopened["requestedScope"], "machineProgramFilesX86");
+                assert_eq!(reopened["requestedScope"], json!(fixture.scope));
                 assert_eq!(
                     reopened["requestedRootRelativePath"],
                     fixture.root_relative_path
@@ -3043,7 +3043,7 @@ mod tests {
                     reopened["requestedInstallerArchitecture"],
                     json!(installer_architecture)
                 );
-                assert_eq!(result["scope"], "machineProgramFilesX86");
+                assert_eq!(result["scope"], json!(fixture.scope));
                 assert_eq!(result["rootAbsentBefore"], true);
                 let pair = json!({"processMachine":332,"nativeMachine":34404});
                 assert_eq!(
@@ -3077,11 +3077,8 @@ mod tests {
                 assert_eq!(result["locationDiscovery"], Value::Null);
             }
             let cleanup = if fixture.scope.is_current_user() {
-                assert_eq!(
-                    reopened["requestedScope"],
-                    "currentUserLocalAppDataPrograms"
-                );
-                assert_eq!(result["scope"], "currentUserLocalAppDataPrograms");
+                assert_eq!(reopened["requestedScope"], json!(fixture.scope));
+                assert_eq!(result["scope"], json!(fixture.scope));
                 assert_eq!(result["process"]["token"]["isAppContainer"], false);
                 assert_eq!(result["process"]["token"]["integrity"]["rid"], 8192);
                 assert_eq!(result["standardContext"]["administratorsEnabled"], false);

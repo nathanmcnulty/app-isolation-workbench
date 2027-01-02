@@ -1280,13 +1280,82 @@ fn exe_installer_capture_preparation_is_distinct_and_rejects_review_drift() {
     assert_eq!(action["actions"][2]["currentUserMixedPe"], true);
     assert_eq!(action["actions"][2]["currentUser"], true);
     assert!(action["actions"][2].get("machineX86").is_none());
-    assert!(
+    let mixed_user_project =
         crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
-            &project,
+            &x86_project,
             task,
             ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
         )
-        .is_err()
+        .unwrap();
+    let mut mixed_user_operator = user_mixed.clone();
+    let operation = mixed_user_operator
+        .receipt
+        .exe_install_capture
+        .as_mut()
+        .unwrap();
+    operation.compiled = compile_exe_install_capture_operation(
+        &mixed_user_project,
+        "capture",
+        size,
+        r"Vendor\Product",
+        300,
+        ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+        mixed_installed
+            .receipt
+            .exe_install_capture
+            .as_ref()
+            .unwrap()
+            .compiled
+            .operator
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        mixed_user_operator.validate().is_err(),
+        "capture-only approval cannot authorize installed use"
+    );
+    mixed_user_operator.receipt.schema_version = mixed_user_operator
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap()
+        .preparation_schema()
+        .into();
+    mixed_user_operator.receipt.project_revision_sha256 =
+        project_revision_hash(&mixed_user_project).unwrap();
+    mixed_user_operator.run_plan =
+        expected_exe_install_capture_run_plan(&mixed_user_operator.receipt).unwrap();
+    mixed_user_operator.receipt.run_plan_sha256 = mixed_user_operator.run_plan.hash().unwrap();
+    mixed_user_operator.validate().unwrap();
+    let operation = mixed_user_operator
+        .receipt
+        .exe_install_capture
+        .as_ref()
+        .unwrap();
+    operation.validate_project(&mixed_user_project).unwrap();
+    assert_eq!(
+        operation.preparation_schema(),
+        CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_PREPARATION_SCHEMA
+    );
+    assert_eq!(
+        operation.import_schema(),
+        aiw_orchestrator::WSB_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_IMPORT_SCHEMA
+    );
+    assert_eq!(
+        operation.start_schema(),
+        "aiw.dev/wsb-exe-install-capture-start/v8"
+    );
+    assert_eq!(
+        mixed_user_operator.run_plan.schema,
+        aiw_orchestrator::CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_RUN_PLAN_SCHEMA
+    );
+    assert_ne!(
+        mixed_user_operator.run_plan.hash().unwrap(),
+        user_mixed.run_plan.hash().unwrap()
+    );
+    assert_ne!(
+        mixed_user_operator.run_plan.hash().unwrap(),
+        mixed_installed.run_plan.hash().unwrap()
     );
     let user_operator_project =
         crate::exe_install_capture_report::installed_exe_operator_project_with_scope(
