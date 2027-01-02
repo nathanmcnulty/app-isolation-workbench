@@ -26,6 +26,8 @@ pub struct ExeInstallCaptureInputs {
     timeout_seconds: u32,
     #[serde(default)]
     scope: ExeInstallCaptureScope,
+    #[serde(default)]
+    installation_state_scope: Option<aiw_admin_workflow::guided_assessment::OperatorStateScope>,
     guest_agent: PathBuf,
     guest_agent_sha256: String,
     evidence_parent: PathBuf,
@@ -199,6 +201,7 @@ pub fn run(
             &inputs.root_relative_path,
             inputs.timeout_seconds,
             inputs.scope,
+            inputs.installation_state_scope,
             agent.resolved_path(),
             &pin,
             evidence.resolved_path(),

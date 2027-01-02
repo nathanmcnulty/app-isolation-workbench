@@ -173,6 +173,7 @@
         <div id="msiCaptureResult" class="hidden">
           <h4 id="msiCaptureTitle">Installed-file capture</h4>
           <p id="msiCaptureSummary"></p>
+          <div id="installationStatePanel" class="hidden"><p class="helper">Installation changes are metadata in the reviewed locations, not a dependency inventory or proof of attribution. No contents or raw registry values are retained.</p><div id="installationStateContent"></div></div>
           <label id="exeCaptureEntryField" class="field hidden">Measured executable<select id="exeCaptureEntry"></select></label>
           <label id="exeResultOperatorField" class="field hidden">Operator identity<input id="exeInstalledOperator" autocomplete="off"></label>
           <div id="exeLocationDiscoveryPanel" class="hidden">
@@ -341,6 +342,15 @@
           <label class="field">Install scope<select id="exeInstallerScope"><option value="machineProgramFiles">For everyone (Program Files)</option><option value="machineProgramFilesX86">For everyone (Program Files (x86))</option><option value="machineProgramFilesDiscovery">Discover installed files (machine, both Program Files folders)</option><option value="currentUserLocalAppDataPrograms">For this user (LocalAppData\Programs)</option><option value="currentUserLocalAppDataProgramsMixedPe">For this user (LocalAppData\Programs, x86/x64 capture)</option></select></label>
           <label id="exeInstallerRootField" class="field"><span id="exeInstallerRootLabel">New directory relative to C:\Program Files</span><input id="exeInstallerRoot" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
           <p class="helper" id="exeInstallerRootHint">Enter only the new relative folder, such as Vendor\Application, not an absolute path.</p>
+          <div id="installationStateFields" class="hidden">
+            <label class="field checkbox"><input type="checkbox" id="installationStateEnabled"> Also observe installation changes outside the app folder</label>
+            <div id="installationStateSelection" class="hidden">
+              <p class="helper">Optional before/after metadata in one selected user folder and/or HKCU\Software branch. Enter relative paths only. No file contents or raw registry values are retained.</p>
+              <label class="field">User folder<select id="installationStateFileRoot"><option value="">None</option><option value="localAppData">Local AppData</option><option value="roamingAppData">Roaming AppData</option></select></label>
+              <label class="field">Relative folder<input id="installationStateFilePath" maxlength="240" placeholder="Vendor\Settings" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Relative HKCU\Software branch<input id="installationStateRegistryPath" maxlength="240" placeholder="Vendor\Application" autocomplete="off" spellcheck="false"></label>
+            </div>
+          </div>
           <label class="field">Installer arguments (JSON list)<textarea id="exeInstallerArguments" rows="2" spellcheck="false">[]</textarea></label>
           <p class="helper">Enter exact arguments only if you know the installer requires them. [] runs with no arguments; AIW does not guess silent switches.</p>
           <label class="field">Installer timeout (seconds)<input id="exeInstallerTimeout" type="number" min="30" max="600" value="300"></label>

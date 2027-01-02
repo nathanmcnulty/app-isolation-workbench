@@ -2583,6 +2583,12 @@ mod tests {
         #[serde(default)]
         build_msix: bool,
         #[serde(default)]
+        installation_state_scope: Option<aiw_admin_workflow::guided_assessment::OperatorStateScope>,
+        #[serde(default)]
+        expected_installation_file_sha256: Option<String>,
+        #[serde(default)]
+        expected_installation_registry_sha256: Option<String>,
+        #[serde(default)]
         retained_capture: Option<NativeRetainedExeCapture>,
         #[serde(default)]
         installed_operator: Option<NativeInstalledExeOperator>,
@@ -2825,7 +2831,7 @@ mod tests {
             let inputs=serde_json::from_value::<crate::exe_install_capture::ExeInstallCaptureInputs>(json!({
             "source":fixture.installer,"arguments":fixture.arguments,"rootRelativePath":fixture.root_relative_path,
             "timeoutSeconds":fixture.timeout_seconds,"scope":fixture.scope,"guestAgent":fixture.guest_agent,"guestAgentSha256":fixture.guest_agent_sha256,
-            "evidenceParent":fixture.evidence_parent,"operator":fixture.operator
+            "evidenceParent":fixture.evidence_parent,"operator":fixture.operator,"installationStateScope":fixture.installation_state_scope
         })).unwrap();
             let gate = TestGate {
                 approve: true,
@@ -2864,6 +2870,34 @@ mod tests {
         assert_eq!(report["receiptSha256"], locator.receipt_sha256);
         assert_eq!(report["evidenceRootHash"], locator.evidence_root_hash);
         let observed = &report["observation"];
+        if let Some(scope) = &fixture.installation_state_scope {
+            assert_eq!(report["requestedInstallationStateScope"], json!(scope));
+            let state = &observed["installationState"];
+            assert_eq!(state["scope"], json!(scope));
+            let changes = &report["installationStateChanges"];
+            if let Some(expected) = &fixture.expected_installation_file_sha256 {
+                assert_eq!(state["before"]["filesystem"]["rootPresent"], false);
+                assert_eq!(state["after"]["filesystem"]["rootPresent"], true);
+                let diff = changes["filesystem"]["diffs"].as_array().unwrap();
+                assert_eq!(diff.len(), 1);
+                assert_eq!(diff[0]["kind"], "added");
+                assert_eq!(diff[0]["after"]["sha256"], *expected);
+                assert_eq!(changes["filesystem"]["incompleteRoots"], json!([]));
+            }
+            if let Some(expected) = &fixture.expected_installation_registry_sha256 {
+                let registry = &changes["registry"];
+                assert_eq!(registry["incompleteScopes"], json!([]));
+                let values = registry["valueChanges"].as_array().unwrap();
+                assert!(!values.is_empty());
+                for value in values {
+                    assert_eq!(value["kind"], "added");
+                    assert_eq!(value["after"]["sha256"], *expected);
+                }
+            }
+        } else {
+            assert!(report.get("requestedInstallationStateScope").is_none());
+            assert!(observed.get("installationState").is_none());
+        }
         if fixture.scope.is_current_user() {
             assert_eq!(report["requestedScope"], json!(fixture.scope));
             assert_eq!(observed["scope"], json!(fixture.scope));

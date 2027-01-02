@@ -1,7 +1,7 @@
 //! Guided authoring for a reviewed EXE installer. Use the existing protected
 //! EXE intake and prepared Sandbox plan, rather than a special runner.
 use super::*;
-use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture_with_scope;
+use aiw_provider_wsb::exe_install_capture::compile_exe_install_capture_with_state;
 pub use aiw_provider_wsb::exe_install_capture::{ExeInstallCaptureScope, InstalledLocationAnchor};
 use aiw_windows_platform::CreatedWorkspaceDirectory;
 
@@ -18,6 +18,7 @@ pub fn prepare_new_exe_install_capture(
     root_relative_path: &str,
     timeout_seconds: u32,
     scope: ExeInstallCaptureScope,
+    installation_state_scope: Option<aiw_schema::OperatorStateScope>,
     agent: &Path,
     agent_sha256: &str,
     evidence_parent: &Path,
@@ -60,13 +61,15 @@ pub fn prepare_new_exe_install_capture(
         "candidates":[{"type":"isolationSession","id":"sandbox","config":{"type":"windowsSandbox","providerId":"sandbox","network":"blocked"}}],
         "scenarios":[{"id":"capture","description":description,"required":true,"steps":[{"type":"install"}]}]
     }))?;
-    compile_exe_install_capture_with_scope(
+    compile_exe_install_capture_with_state(
         &project,
         "capture",
         observed.size_bytes,
         root_relative_path,
         timeout_seconds,
         scope,
+        None,
+        installation_state_scope.clone(),
     )
     .map_err(anyhow::Error::msg)?;
     aiw_runner::preflight_windows_sandbox_guest_agent(agent, agent_sha256)?;
@@ -98,6 +101,7 @@ pub fn prepare_new_exe_install_capture(
             root_relative_path,
             timeout_seconds,
             scope,
+            installation_state_scope,
         },
     )?;
     source_held.revalidate()?;
