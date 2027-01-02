@@ -294,7 +294,7 @@ pub fn run_new_current_user_x86(
     };
     run_prepared_capture(prepared, &project_path, &pin, operator, gate)
 }
-fn run_prepared_capture(
+pub(crate) fn run_prepared_capture(
     prepared: aiw_runner::PreparedWsbArtifacts,
     project_path: &Path,
     pin: &str,

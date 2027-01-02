@@ -622,7 +622,7 @@
   }
   function setupNewMsi() {
     const paths = {};
-    let selecting = false, previousMode=null, sessionFields;
+    let selecting = false, previousMode=null, sessionFields, msiInspection=null, inspectionGeneration=0;
     const exeMode = () => value("assessmentIntakeMode") === "exeInstaller";
     const fields = [["pickNewMsi","newMsiFile","installer","source"],
       ["pickNewMsiAgent","newMsiAgent","assessment-agent","guestAgent"],
@@ -638,37 +638,56 @@
       if(scope?.filesystem?.root==="localAppData"){const capture=("Programs\\"+value("exeInstallerRoot")).toLowerCase(),selected=scope.filesystem.relativePath.toLowerCase();if(capture===selected||capture.startsWith(selected+"\\")||selected.startsWith(capture+"\\"))return null;}
       return scope;
     };
-    const msiUserX86Capture = () => !exeMode() && value("newMsiScope")==="currentUserX86Capture";
-    const msiUserCapture = () => msiUserX86Capture() || (!exeMode() && value("newMsiScope")==="currentUser" && value("msiCurrentUserTask")==="capture");
-    const msiMachineX86Capture = () => !exeMode() && value("newMsiScope")==="machineX86Capture";
+    const msiScope = () => value("newMsiScope");
+    const msiPlatform = () => msiInspection?.platform;
+    const msiSupported = () => ["intel","x64"].includes(msiPlatform());
+    const msiPurpose = () => value("msiCurrentUserTask");
+    const canMsiInstall = () => msiPlatform()==="x64" && ["machine","currentUser"].includes(msiScope());
+    const canMsiCapture = () => msiPlatform()==="intel" && ["machine","currentUser"].includes(msiScope()) || msiPlatform()==="x64" && msiScope()==="currentUser";
+    const msiUserCapture = () => !exeMode() && canMsiCapture() && msiScope()==="currentUser" && msiPurpose()==="capture";
+    const msiMachineX86Capture = () => !exeMode() && canMsiCapture() && msiScope()==="machine" && msiPurpose()==="capture";
+    function clearMsiInspection() {
+      ++inspectionGeneration; msiInspection=null;
+      text("msiIntakePlatform",""); show("msiIntakeResult",false);
+    }
     function args() {
       try { const parsed=JSON.parse($("exeInstallerArguments").value); return Array.isArray(parsed) && parsed.every(a=>typeof a==="string" && !/[\x00-\x1f\x7f-\x9f]/u.test(a)) ? parsed : null; }
       catch (_) { return null; }
     }
     function controls() {
       const mode=value("assessmentIntakeMode");
-      if (previousMode !== null && mode!==previousMode) { paths.source=""; $("newMsiFile").value=""; }
+      if (previousMode !== null && mode!==previousMode) { paths.source=""; $("newMsiFile").value=""; clearMsiInspection(); }
       previousMode=mode;
       const exe=exeMode();
       show("newMsiScopeField",!exe);show("exeInstallerCaptureFields",exe);show("exeInstallerRootField",!discoverExe());show("exeInstallerRootHint",!discoverExe());
-      show("msiCurrentUserCaptureFields",!exe && value("newMsiScope")==="currentUser");show("msiCurrentUserRootField",msiUserCapture());show("msiMachineX86RootField",msiMachineX86Capture());
+      const install=canMsiInstall(), capture=canMsiCapture();
+      if(!exe && msiSupported() && (install || capture)) {
+        if(install && !capture) $("msiCurrentUserTask").value="installOnly";
+        else if(capture && !install) $("msiCurrentUserTask").value="capture";
+        else if(!["installOnly","capture"].includes(msiPurpose())) $("msiCurrentUserTask").value="installOnly";
+      }
+      $("msiInstallOnlyChoice").disabled=!install; $("msiCaptureChoice").disabled=!capture;
+      show("msiCurrentUserCaptureFields",!exe && msiSupported() && (install||capture));show("msiCurrentUserRootField",msiUserCapture());show("msiMachineX86RootField",msiMachineX86Capture());
+      text("msiPurposeHint",msiPlatform()==="intel"?"Intel MSIs currently support installed-file capture.":msiPlatform()==="x64"&&msiScope()==="machine"?"Assess installation first. Then select a measured executable in Results to capture its files.":"Choose assessment or capture. Capture is limited to the selected new folder.");
       text("pickNewMsi",exe?"Choose EXE":"Choose MSI");
       if(!stateAvailable()) { $("installationStateEnabled").checked=false; for(const id of ["installationStateFileRoot","installationStateFilePath","installationStateRegistryPath"]) $(id).value=""; }
       show("installationStateFields",stateAvailable());show("installationStateSelection",stateEnabled());
       const currentUser=["currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe"].includes(scope()), x86Root=scope()==="machineProgramFilesX86";
       text("exeInstallerRootLabel",currentUser?"New directory relative to the fresh user’s LocalAppData\\Programs":x86Root?"New directory relative to C:\\Program Files (x86)":"New directory relative to C:\\Program Files");
       text("exeInstallerRootHint",currentUser?"Enter only the new relative folder, such as Vendor\\Application. The fresh user’s actual profile is resolved in the Sandbox; do not enter your own profile path or elevate the installer.":"Enter only the new relative folder, such as Vendor\\Application, not an absolute path.");
-      text("newMsiDescription",discoverExe()?"Choose an unknown machine EXE installer. AIW measures its x86 or x64 architecture and compares bounded directory metadata in both Program Files roots before and after one offline Sandbox installation. No guessed root, capture archive, or installed-app test.":exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":msiUserX86Capture()?"Choose an x86 per-user MSI and one new folder under the fresh ordinary user's LocalAppData Programs. AIW reads the declared Intel platform from the held MSI before Review, uses the fixed native MSI client without AIW elevation or machine fallback, and measures the captured executable architectures separately. Capture only.":msiMachineX86Capture()?"Choose an x86 MSI. AIW reads its declared Intel package platform from the protected selected bytes before Review, installs using the fixed machine Windows Installer client, then captures the new Program Files (x86) folder. It does not launch an installed app.":"Choose an MSI you know is x64. AIW does not detect its architecture. Installation is tested in an offline Windows Sandbox. AIW preserves download metadata and stages a reviewable plan. It does not install on this computer or launch the installed app.");
+      text("newMsiDescription",discoverExe()?"Choose an unknown machine EXE installer. AIW measures its x86 or x64 architecture and compares bounded directory metadata in both Program Files roots before and after one offline Sandbox installation. No guessed root, capture archive, or installed-app test.":exe?"Choose an EXE installer and a new directory it creates under the selected scope. The explicit x86/x64 capture scopes measure the installer PE architecture automatically. The original Program Files and current-user scopes support x64. Run the installer in the offline disposable Sandbox, interacting if needed. AIW does not launch installed apps. It captures only the selected directory, not registry, services or external dependencies. Supported download metadata is retained separately on this computer; other streams are not accepted.":"Choose an MSI. AIW reads its declared package platform without running it. Select install scope and purpose; the declared package platform does not determine the effective install account or executable architecture. The installation runs only in a reviewed offline Windows Sandbox.");
       text("prepareNewMsi",discoverExe()?"Prepare location discovery for review":exe||msiUserCapture()||msiMachineX86Capture()?"Prepare installer capture for review":"Prepare install assessment for review");
       const busy = selecting || !invoke || state.busy || state.stateReadError || state.current?.pairedRecoveryRequired ||
         !["idle","completed","cancelled","failed"].includes(state.current?.phase);
       for (const [button] of fields) $(button).disabled = !!busy;
       for (const id of ["newMsiScope","newMsiPin","newMsiOperator",...extra]) $(id).disabled = !!busy;
       if(discoverExe())$("exeInstallerRoot").disabled=true;
+      if(!exe) { $("newMsiScope").disabled=!!busy||!msiSupported(); $("msiCurrentUserTask").disabled=!!busy||!msiSupported()||!(install||capture); }
       $("installationStateFilePath").disabled=!!busy||!stateEnabled()||!value("installationStateFileRoot");
       const seconds=Number(value("exeInstallerTimeout"));
       $("prepareNewMsi").disabled = !!busy || !fields.every(([, , , key]) => paths[key]) ||
         !/^[a-f0-9]{64}$/i.test(value("newMsiPin")) || !value("newMsiOperator") ||
+        (!exe && (!msiSupported() || !(msiPurpose()==="installOnly"&&install || msiPurpose()==="capture"&&capture))) ||
         (msiUserCapture() && !value("msiCurrentUserRoot")) || (msiMachineX86Capture() && !value("msiMachineX86Root")) ||
         (exe && (!["machineProgramFiles","machineProgramFilesX86","currentUserLocalAppDataPrograms","currentUserLocalAppDataProgramsMixedPe","machineProgramFilesDiscovery"].includes(scope()) || (!discoverExe()&&!value("exeInstallerRoot")) || args()===null || (stateEnabled()&&!stateScope()) || !Number.isSafeInteger(seconds) || seconds<30 || seconds>600));
       sessionFields?.update();
@@ -686,6 +705,22 @@
               else if(key==="evidenceParent")sessionFields?.edited("evidence");
             }
             paths[key] = path; $(field).value = clean(path);
+            if(key==="source" && !exeMode()) {
+              clearMsiInspection();
+              const generation=inspectionGeneration;
+              text("msiIntakePlatform","Reading the MSI declaration…"); show("msiIntakeResult",true);
+              try {
+                const result=await call("inspect_msi_intake",{source:path});
+                if(generation===inspectionGeneration && requestedMode===value("assessmentIntakeMode") && paths.source===path){
+                  if(!result || !/^[a-f0-9]{64}$/.test(result.sha256||"") || typeof result.packageTemplate!=="string" || !["intel","x64","unsupported"].includes(result.platform)) throw new Error("The MSI inspection response is invalid.");
+                  msiInspection=result;
+                  text("msiIntakePlatform",(msiPlatform()==="intel"?"Intel (x86)":msiPlatform()==="x64"?"x64":"Unsupported or unknown")+" — "+clean(result.packageTemplate)+(msiSupported()?"":"; no guided installation is available."));
+                  text("newMsiStatus","");
+                }
+              } catch(error) {
+                if(generation===inspectionGeneration && requestedMode===value("assessmentIntakeMode") && paths.source===path) text("msiIntakePlatform","Could not inspect this MSI. Choose the file again. "+errorText(error));
+              }
+            }
           }
         } catch (error) { text("newMsiStatus", errorText(error)); }
         finally { selecting = false; controls(); }
@@ -699,7 +734,7 @@
       const common={...paths,guestAgentSha256:value("newMsiPin").toLowerCase(),operator:value("newMsiOperator")};
       if(exeMode()){
         await action("prepare_exe_install_capture",{inputs:{...common,arguments:args(),rootRelativePath:discoverExe()?"":$("exeInstallerRoot").value,timeoutSeconds:Number(value("exeInstallerTimeout")),scope:scope(),...(stateScope()?{installationStateScope:stateScope()}:{})}},"newMsiStatus");
-      }else await action("prepare_new_msi", { ...common, scope:value("newMsiScope"), ...(msiMachineX86Capture()?{captureRootRelativePath:value("msiMachineX86Root")}:msiUserCapture()?{captureRootRelativePath:value("msiCurrentUserRoot")}: {}) }, "newMsiStatus");
+      }else await action("prepare_new_msi", { ...common, selection:{inspection:msiInspection,scope:msiScope(),purpose:msiPurpose(),...(msiMachineX86Capture()?{captureRootRelativePath:value("msiMachineX86Root")}:msiUserCapture()?{captureRootRelativePath:value("msiCurrentUserRoot")}: {})} }, "newMsiStatus");
     });
     sessionFields=assessmentSession.register(
       ()=>({guestAgent:paths.guestAgent||"",evidenceParent:paths.evidenceParent||"",guestAgentSha256:value("newMsiPin"),operator:value("newMsiOperator")}),

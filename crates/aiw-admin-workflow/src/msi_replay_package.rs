@@ -336,13 +336,151 @@ fn validate_installer_size(size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InstallScope {
     Machine,
     CurrentUser,
     MachineX86Capture,
     CurrentUserX86Capture,
+}
+
+/// The package declaration is not the executable or installer process architecture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MsiPackagePlatform {
+    Intel,
+    X64,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MsiIntakeInspection {
+    pub sha256: String,
+    pub package_template: String,
+    pub platform: MsiPackagePlatform,
+}
+
+fn classify_msi_template(template: &str) -> MsiPackagePlatform {
+    // Keep the existing exact Intel language/platform grammar authoritative.
+    if aiw_provider_wsb::validate_machine_x86_msi_template(template).is_ok() {
+        return MsiPackagePlatform::Intel;
+    }
+    if aiw_provider_wsb::validate_x64_msi_template(template).is_ok() {
+        return MsiPackagePlatform::X64;
+    }
+    MsiPackagePlatform::Unsupported
+}
+
+fn hold_new_installer(source: &Path) -> Result<HeldApplicationFile> {
+    if !source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    {
+        bail!("Choose an MSI file for the selected scope.");
+    }
+    let held =
+        HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
+    validate_installer_size(held.observation().size_bytes)?;
+    Ok(held)
+}
+
+fn inspect_held_msi(held: &HeldApplicationFile) -> Result<MsiIntakeInspection> {
+    let package_template = aiw_windows_platform::read_msi_template(held)
+        .map_err(|error| anyhow!("Could not read the MSI package declaration: {error}"))?;
+    let platform = classify_msi_template(&package_template);
+    Ok(MsiIntakeInspection {
+        sha256: held.observation().sha256.clone(),
+        package_template,
+        platform,
+    })
+}
+
+/// Read-only guided intake; no provider, workspace or install is opened.
+pub fn inspect_msi_intake(source: &Path) -> Result<MsiIntakeInspection> {
+    inspect_held_msi(&hold_new_installer(source)?)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GuidedMsiScope {
+    Machine,
+    CurrentUser,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GuidedMsiPurpose {
+    InstallOnly,
+    Capture,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuidedMsiSelection {
+    pub inspection: MsiIntakeInspection,
+    pub scope: GuidedMsiScope,
+    pub purpose: GuidedMsiPurpose,
+    pub capture_root_relative_path: Option<String>,
+}
+
+impl GuidedMsiSelection {
+    fn route(&self, measured: &MsiIntakeInspection) -> Result<InstallScope> {
+        if &self.inspection != measured {
+            bail!(
+                "The selected MSI changed after inspection. Choose the MSI again to inspect its current bytes."
+            );
+        }
+        use {GuidedMsiPurpose::*, GuidedMsiScope::*, MsiPackagePlatform::*};
+        if matches!(self.purpose, Capture) != self.capture_root_relative_path.is_some() {
+            bail!("Choose the capture purpose and one new relative folder together.");
+        }
+        match (measured.platform, self.scope, self.purpose) {
+            (X64, Machine, InstallOnly) => Ok(InstallScope::Machine),
+            (X64, CurrentUser, _) => Ok(InstallScope::CurrentUser),
+            (Intel, Machine, Capture) => Ok(InstallScope::MachineX86Capture),
+            (Intel, CurrentUser, Capture) => Ok(InstallScope::CurrentUserX86Capture),
+            (Intel, _, InstallOnly) => bail!(
+                "This Intel MSI currently supports installed-file capture only. Choose Capture installed files."
+            ),
+            (X64, Machine, Capture) => bail!(
+                "Assess the machine MSI installation first, then select a measured installed executable in Results to capture its files."
+            ),
+            (Unsupported, _, _) => bail!(
+                "This MSI's declared package platform is unsupported or unknown; no guided installation is available."
+            ),
+        }
+    }
+}
+
+/// Measure the selected MSI again and use the same held file through staging.
+/// Its exact inspection must agree before the provider or any output is opened.
+pub fn prepare_guided_install(
+    source: &Path,
+    selection: &GuidedMsiSelection,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+) -> Result<(
+    aiw_runner::PreparedWsbArtifacts,
+    PathBuf,
+    String,
+    InstallScope,
+)> {
+    let installer = hold_new_installer(source)?;
+    let measured = inspect_held_msi(&installer)?;
+    let scope = selection.route(&measured)?;
+    let (prepared, path, hash) = prepare_held_install(
+        &installer,
+        scope,
+        agent,
+        pin,
+        parent,
+        selection.capture_root_relative_path.as_deref(),
+        Some(measured.package_template),
+    )?;
+    Ok((prepared, path, hash, scope))
 }
 
 fn install_project(
@@ -461,18 +599,22 @@ fn prepare_new_install_inner(
     parent: &Path,
     capture_root: Option<&str>,
 ) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
-    if !source
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
-    {
-        bail!("Choose an MSI file for the selected scope.");
-    }
+    let installer = hold_new_installer(source)?;
+    prepare_held_install(&installer, scope, agent, pin, parent, capture_root, None)
+}
+
+fn prepare_held_install(
+    installer: &HeldApplicationFile,
+    scope: InstallScope,
+    agent: &Path,
+    pin: &str,
+    parent: &Path,
+    capture_root: Option<&str>,
+    measured_template: Option<String>,
+) -> Result<(aiw_runner::PreparedWsbArtifacts, PathBuf, String)> {
     if !valid_sha256(pin) {
         bail!("An independently enrolled guest agent SHA-256 is required.");
     }
-    let installer =
-        HeldApplicationFile::open_bounded_with_download_metadata(source, MAX_GENERIC_MSI_BYTES)?;
-    validate_installer_size(installer.observation().size_bytes)?;
     let hash = installer.observation().sha256.clone();
     let package_template = if matches!(
         scope,
@@ -481,7 +623,12 @@ fn prepare_new_install_inner(
         if capture_root.is_none() {
             bail!("Choose one new directory under the explicit reviewed capture scope.");
         }
-        Some(aiw_windows_platform::read_msi_template(&installer).map_err(anyhow::Error::msg)?)
+        Some(match measured_template {
+            Some(template) => template,
+            None => {
+                aiw_windows_platform::read_msi_template(installer).map_err(anyhow::Error::msg)?
+            }
+        })
     } else {
         None
     };
@@ -536,7 +683,7 @@ fn prepare_new_install_inner(
     };
     let prepared = stage_install(
         &id,
-        &installer,
+        installer,
         &project,
         "install",
         None,
@@ -1227,6 +1374,136 @@ pub fn export_package(input: MsiReplayExport<'_>) -> Result<MsiReplayReview> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_inspection(template: &str) -> MsiIntakeInspection {
+        MsiIntakeInspection {
+            sha256: "a".repeat(64),
+            package_template: template.into(),
+            platform: classify_msi_template(template),
+        }
+    }
+
+    #[test]
+    fn guided_msi_template_and_route_match_only_supported_declarations() {
+        use {GuidedMsiPurpose::*, GuidedMsiScope::*, MsiPackagePlatform::*};
+        for template in ["Intel;1033", ";", "Intel  ;1033,2046"] {
+            assert_eq!(classify_msi_template(template), Intel);
+        }
+        for template in ["x64;1033", "x64;", "x64 ;1033,2046"] {
+            assert_eq!(classify_msi_template(template), X64);
+        }
+        for template in [
+            "",
+            "Intel",
+            "Arm64;1033",
+            "Intel64;1033",
+            "x64;0001",
+            "x64;65536",
+            "x64;1033,",
+            " x64;1033",
+            "Intel;;1033",
+            "x64;€",
+        ] {
+            assert_eq!(classify_msi_template(template), Unsupported, "{template:?}");
+        }
+        for template in ["Intel;1033", "x64;1033", "Arm64;1033"] {
+            let measured = test_inspection(template);
+            for scope in [Machine, CurrentUser] {
+                for purpose in [InstallOnly, Capture] {
+                    let mut selection = GuidedMsiSelection {
+                        inspection: measured.clone(),
+                        scope,
+                        purpose,
+                        capture_root_relative_path: matches!(purpose, Capture)
+                            .then(|| "Vendor".into()),
+                    };
+                    let expected = match (measured.platform, scope, purpose) {
+                        (Intel, Machine, Capture) => Some(InstallScope::MachineX86Capture),
+                        (Intel, CurrentUser, Capture) => Some(InstallScope::CurrentUserX86Capture),
+                        (X64, Machine, InstallOnly) => Some(InstallScope::Machine),
+                        (X64, CurrentUser, _) => Some(InstallScope::CurrentUser),
+                        _ => None,
+                    };
+                    assert_eq!(selection.route(&measured).ok(), expected);
+                    selection.inspection.sha256 = "b".repeat(64);
+                    assert!(selection.route(&measured).is_err());
+                    selection.inspection = measured.clone();
+                    selection.inspection.package_template.push(' ');
+                    assert!(selection.route(&measured).is_err());
+                    selection.inspection = measured.clone();
+                    selection.capture_root_relative_path = if matches!(purpose, Capture) {
+                        None
+                    } else {
+                        Some("Vendor".into())
+                    };
+                    assert!(selection.route(&measured).is_err());
+                }
+            }
+        }
+        assert!(serde_json::from_value::<GuidedMsiSelection>(serde_json::json!({
+            "inspection": {"sha256":"a".repeat(64),"packageTemplate":"Intel;1033","platform":"intel"},
+            "scope":"machine","purpose":"capture","captureRootRelativePath":"Vendor","authority":"elevate"
+        })).is_err());
+    }
+
+    #[test]
+    #[ignore = "Supply read-only native Intel and x64 MSI controls with AIW_GUIDED_MSI_INTEL and AIW_GUIDED_MSI_X64"]
+    fn native_guided_msi_read_only_inspection_and_stale_refusal() {
+        let scratch = Fixture::new();
+        let malformed = scratch.0.join("malformed.msi");
+        std::fs::write(&malformed, b"not an MSI").unwrap();
+        assert!(inspect_msi_intake(&malformed).is_err());
+        for (env, platform) in [
+            ("AIW_GUIDED_MSI_INTEL", MsiPackagePlatform::Intel),
+            ("AIW_GUIDED_MSI_X64", MsiPackagePlatform::X64),
+        ] {
+            let source =
+                PathBuf::from(std::env::var_os(env).expect("supply already retained MSI control"));
+            let measured = inspect_msi_intake(&source).unwrap();
+            assert_eq!(measured.platform, platform);
+            assert_eq!(inspect_msi_intake(&source).unwrap(), measured);
+            let mut selection = GuidedMsiSelection {
+                inspection: measured.clone(),
+                scope: GuidedMsiScope::CurrentUser,
+                purpose: GuidedMsiPurpose::Capture,
+                capture_root_relative_path: Some("Vendor".into()),
+            };
+            selection.inspection.sha256 = "0".repeat(64);
+            let result = prepare_guided_install(
+                &source,
+                &selection,
+                &scratch.0.join("absent.exe"),
+                &"a".repeat(64),
+                &scratch.0,
+            );
+            assert!(
+                result
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("changed after inspection")
+            );
+            selection.inspection = measured.clone();
+            selection.inspection.package_template.push(' ');
+            let result = prepare_guided_install(
+                &source,
+                &selection,
+                &scratch.0.join("absent.exe"),
+                &"a".repeat(64),
+                &scratch.0,
+            );
+            assert!(
+                result
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("changed after inspection")
+            );
+            assert_eq!(inspect_msi_intake(&source).unwrap(), measured);
+        }
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
     use aiw_schema::ScenarioStep;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
