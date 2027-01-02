@@ -2121,6 +2121,10 @@ mod tests {
         project: PathBuf,
         #[serde(default)]
         guest_agent_sha256: Option<String>,
+        #[serde(default)]
+        receipt_sha256: Option<String>,
+        #[serde(default)]
+        evidence_root_hash: Option<String>,
     }
     /// Real development worker control: verified discovery (fresh or retained)
     /// and a distinct explicitly reviewed fresh capture; no application launch. Ordinary replay
@@ -2288,6 +2292,7 @@ mod tests {
                         .guest_agent_sha256
                         .as_deref()
                         .unwrap_or(&fixture.guest_agent_sha256),
+                    false,
                 );
                 return;
             }
@@ -2343,6 +2348,7 @@ mod tests {
                 &captured.run_id,
                 &locator.project,
                 &locator.guest_agent_sha256,
+                false,
             );
             return;
         }
@@ -2458,18 +2464,92 @@ mod tests {
             Some(expected_kind),
         );
     }
+    /// A separate approved installed test from a retained Intel capture.
+    /// Never re-captures or exports.
+    #[test]
+    #[ignore = "requires exact retained ordinary Intel MSI capture, enrolled static agent and approved disposable Sandbox"]
+    fn native_retained_current_user_intel_msi_installed_context() {
+        let fixture: NativeMsiCaptureFixture = serde_json::from_slice(
+            &fs::read(PathBuf::from(
+                std::env::var_os("AIW_DESKTOP_RETAINED_CURRENT_USER_INTEL_MSI_INSTALLED_FIXTURE")
+                    .expect("set fixture JSON path"),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_dir(&fixture.evidence_parent).unwrap().count(), 0);
+        assert!(
+            fixture.retained_discovery.is_none()
+                && !fixture.build_msix
+                && fixture.installed_operator.is_some()
+        );
+        assert!(fixture.entry_point_sha256.is_some());
+        let retained = fixture
+            .retained_capture
+            .as_ref()
+            .expect("existing verified Intel capture required");
+        let prior_pin = retained
+            .guest_agent_sha256
+            .as_deref()
+            .expect("prior guest-agent pin required");
+        assert!(retained.receipt_sha256.is_some() && retained.evidence_root_hash.is_some());
+        let installer =
+            aiw_windows_platform::HeldApplicationFile::open_bounded_with_download_metadata(
+                &fixture.installer,
+                aiw_admin_workflow::msi_replay_package::MAX_GENERIC_MSI_BYTES,
+            )
+            .unwrap();
+        assert_eq!(installer.observation().sha256, fixture.installer_sha256);
+        assert_eq!(
+            aiw_windows_platform::read_msi_template(&installer).unwrap(),
+            "Intel;1033"
+        );
+        drop(installer);
+        native_current_user_msi_installed_context(
+            &fixture,
+            &retained.workspace,
+            &retained.run_id,
+            &retained.project,
+            prior_pin,
+            true,
+        );
+    }
+
     fn native_current_user_msi_installed_context(
         fixture: &NativeMsiCaptureFixture,
         workspace: &Path,
         run_id: &str,
         project: &Path,
         prior_pin: &str,
+        intel: bool,
     ) {
         let check = fixture.installed_operator.as_ref().unwrap();
         let prior = crate::msi_capture::load(workspace, run_id, project, prior_pin).unwrap();
-        assert_eq!(prior["reportKind"], "completedCurrentUserCapture");
         assert_eq!(prior["recordedCleanupVerified"], true);
-        let selected = prior["currentUserCapture"]["candidates"]
+        let candidates = if intel {
+            assert_eq!(prior["reportKind"], "completedCurrentUserX86Capture");
+            let retained = fixture.retained_capture.as_ref().unwrap();
+            assert_eq!(
+                prior["receiptSha256"],
+                retained.receipt_sha256.as_deref().unwrap()
+            );
+            assert_eq!(
+                prior["evidenceRootHash"],
+                retained.evidence_root_hash.as_deref().unwrap()
+            );
+            assert_eq!(
+                prior["capturedPayload"]["rootRelativePath"],
+                fixture.capture_root_relative_path
+            );
+            let capture = &prior["currentUserX86Capture"]["capture"];
+            assert_eq!(capture["packageTemplate"], "Intel;1033");
+            assert_eq!(capture["clientArchitecture"], "x64");
+            &capture["candidates"]
+        } else {
+            assert_eq!(prior["reportKind"], "completedCurrentUserCapture");
+            &prior["currentUserCapture"]["candidates"]
+        };
+        let selected = candidates
             .as_array()
             .unwrap()
             .iter()
@@ -2479,6 +2559,9 @@ mod tests {
             selected["sha256"],
             fixture.entry_point_sha256.as_ref().unwrap().as_str()
         );
+        if intel {
+            assert_eq!(selected["architecture"], "x86");
+        }
         let prior_receipt = &prior["receiptSha256"];
         let prior_evidence = &prior["evidenceRootHash"];
         let mut raw = json!({"workspace":workspace,"runId":run_id,"project":project,"guestAgentSha256":prior_pin,"receiptSha256":prior_receipt,"evidenceRootHash":prior_evidence,"entryPoint":fixture.entry_point,"task":check.task,"arguments":check.arguments,"windowWaitSeconds":check.window_wait_seconds,"operatorSessionSeconds":check.operator_session_seconds,"operator":fixture.operator});
@@ -2559,6 +2642,46 @@ mod tests {
         assert_eq!(obs["accountCleanup"]["accountDeleted"], true);
         assert!(app["accountCleanup"]["accountDeleted"].is_null());
         assert!(scenario["capturedPayload"].is_null());
+        if intel {
+            assert_eq!(
+                scenario["schemaVersion"],
+                "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha13"
+            );
+            let intel_contract = &reopened["currentUserInstalledOperatorContract"]["intelCapture"];
+            assert_eq!(intel_contract["packageTemplate"], "Intel;1033");
+            assert_eq!(intel_contract["installerArchitecture"], "x86");
+            assert_eq!(
+                intel_contract["rootRelativePath"],
+                fixture.capture_root_relative_path
+            );
+            assert_eq!(obs["intelClient"]["packageTemplate"], "Intel;1033");
+            assert_eq!(obs["intelClient"]["clientArchitecture"], "x64");
+            assert_eq!(
+                obs["installerImagePath"]
+                    .as_str()
+                    .unwrap()
+                    .to_ascii_lowercase(),
+                r"c:\windows\system32\msiexec.exe"
+            );
+            assert_eq!(app["selected"]["architecture"], "x86");
+            assert_eq!(app["process"]["imageSha256"], selected["sha256"]);
+            assert_eq!(app["process"]["imageSizeBytes"], selected["sizeBytes"]);
+            let wow = json!({"processMachine":0x014c,"nativeMachine":0x8664});
+            assert_eq!(app["process"]["wow64Architecture"], wow);
+            assert_eq!(app["windowWow64Architecture"], wow);
+            assert_ne!(
+                user["installerToken"]["processId"],
+                app["process"]["processId"]
+            );
+            assert_eq!(
+                scenario["installDiscovery"]["beforeInstall"]["status"],
+                "notRegistered"
+            );
+            assert_eq!(
+                scenario["installDiscovery"]["afterInstall"]["status"],
+                "notRegistered"
+            );
+        }
         let prior_again = crate::msi_capture::load(workspace, run_id, project, prior_pin).unwrap();
         assert_eq!(prior, prior_again);
     }
