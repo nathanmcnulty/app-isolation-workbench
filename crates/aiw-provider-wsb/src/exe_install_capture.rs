@@ -2781,17 +2781,26 @@ pub(crate) mod tests {
                 .push(ScenarioStep::OperatorCheckpoint {
                     prompt: contract.task.clone(),
                 });
-            assert!(
-                compile_exe_install_capture_operation(
-                    &operator_project,
-                    "capture",
-                    1024,
-                    &request.capture.root_relative_path,
-                    300,
-                    scope,
-                    Some(contract),
-                )
-                .is_err()
+            let operator = compile_exe_install_capture_operation(
+                &operator_project,
+                "capture",
+                1024,
+                &request.capture.root_relative_path,
+                300,
+                scope,
+                Some(contract),
+            )
+            .unwrap();
+            assert!(operator.is_current_user_mixed_installed_operator());
+            assert_eq!(
+                operator.schema_version,
+                COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+            );
+            assert_eq!(operator.installer_execution_architecture(), arch);
+            assert!(new_request.capture.operator.is_none());
+            assert_ne!(
+                operator.semantic_sha256,
+                new_request.capture.semantic_sha256
             );
         }
         assert!(result.validate_for(&super::tests::request()).is_err());
