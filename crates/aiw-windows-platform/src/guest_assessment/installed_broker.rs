@@ -1,4 +1,4 @@
-//! One fixed ordinary-user broker for V4 installed-context tests. Both
+//! One fixed ordinary-user broker for approved installed-context tests. Both
 //! reviewed children are created suspended in this same logon; only the
 //! privileged parent can admit, isolate, authorize the next phase and resume.
 use super::{
@@ -89,7 +89,10 @@ impl InstalledBrokerPlan {
             Self::Exe(request) => {
                 request.validate()?;
                 if !request.capture.is_current_user_installed_operator() {
-                    return Err("fixed installed EXE broker requires reviewed ordinary V4".into());
+                    return Err(
+                        "fixed installed EXE broker requires reviewed ordinary installed context"
+                            .into(),
+                    );
                 }
             }
             Self::Msi(request) => {
@@ -122,6 +125,17 @@ impl InstalledBrokerPlan {
                     .ok_or("installed MSI operator missing")?;
                 Ok((&contract.root_relative_path, &contract.operator))
             }
+        }
+    }
+    /// The admitted request, not the caller or PE header, selects stage
+    /// architecture. MSI stays pinned to its established x64 application.
+    fn stage_architecture(&self, stage: Stage) -> Result<ApplicationArchitecture> {
+        match (self, stage) {
+            (Self::Exe(request), Stage::Installer) => {
+                Ok(request.capture.installer_execution_architecture())
+            }
+            (Self::Exe(_), Stage::Application) => Ok(self.operator()?.1.selected.architecture),
+            (Self::Msi(_), _) => Ok(ApplicationArchitecture::X64),
         }
     }
     fn timeout_seconds(&self) -> u64 {
@@ -785,9 +799,9 @@ fn broker_handoff(
                 }
                 aiw_provider_wsb::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.to_owned()
             } else {
-                if image.execution_architecture()? != ApplicationArchitecture::X64 {
+                if image.execution_architecture()? != input.request.stage_architecture(stage)? {
                     return Err(
-                        "fixed installed stage image differs from reviewed x64 PE bytes".into(),
+                        "fixed installed stage image differs from reviewed PE architecture".into(),
                     );
                 }
                 dos.to_owned()

@@ -676,9 +676,18 @@ fn exe_install_capture_result_summary(
     passed: bool,
     discovery: Option<&aiw_provider_wsb::exe_install_capture::InstallerLocationDiscovery>,
 ) -> &'static str {
-    use aiw_provider_wsb::exe_install_capture::MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA;
+    use aiw_provider_wsb::exe_install_capture::{
+        CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA,
+        MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA,
+    };
 
-    if schema_version == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA {
+    if schema_version == CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA {
+        if passed {
+            "Fresh current-user EXE installed-context test observed the reviewed installer and exact remeasured ordinary-user application under the same actual account and logon, their natural root exits and empty owned jobs, application window and one verified account/profile cleanup. No new payload was captured or exported; task success, behavior outside the owned jobs, general compatibility and isolation were not established."
+        } else {
+            "Current-user EXE installed-context test ended with failed or incomplete installer or application observations; exact receipt-bound details are retained. No new payload was captured or exported; successful task completion, compatibility and isolation were not established."
+        }
+    } else if schema_version == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA {
         if passed {
             "Fresh machine EXE installed-context test observed the reviewed installer and exact remeasured ordinary-user application in the selected Program Files (x86) subtree, their natural root exits and empty owned jobs, the application window and verified account/profile cleanup. No new payload was captured or exported; task success, behavior outside the owned jobs, general compatibility and isolation were not established."
         } else {

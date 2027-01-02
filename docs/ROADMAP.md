@@ -107,10 +107,10 @@ sampled controls, not a supported-app list or universal compatibility result.
   LocalAppData\Programs. MSI declared architecture is separate from the actual
   native Installer client and captured executable architecture. Separate fresh
   installed-context tests are implemented from eligible x64 machine MSI discovery
-  results, machine EXE captures (including mixed-PE machine EXE), and x64
-  current-user MSI and EXE captures with measured same-logon evidence. Mixed
-  current-user EXE and both explicit Intel MSI capture scopes are capture/export
-  paths, not installed-context tests.
+  results, machine and current-user EXE captures (including both explicit mixed-PE
+  EXE scopes), and x64 current-user MSI captures. Current-user installed-context
+  tests require measured same-logon evidence. Both explicit Intel MSI capture
+  scopes remain capture/export paths, not installed-context tests.
   These are scoped observations; registry dependencies, services, drivers,
   installer service actions and effects outside measured boundaries are not
   reconstructed from captured files.

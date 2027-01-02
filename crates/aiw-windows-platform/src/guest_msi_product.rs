@@ -1630,7 +1630,8 @@ pub fn execute_current_user_msi_installed_operator(
                 user: &session,
                 broker: Some((broker, &installer)),
                 installer_authentication_id: Some(&authentication_id),
-                machine_mixed: false,
+                architecture_policy:
+                    crate::guest_installed_operator::InstalledOperatorArchitecturePolicy::LegacyX64,
                 agent_session_id,
                 agent_user_sid: &agent.user_sid,
             },

@@ -39,6 +39,12 @@ pub const MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
     "aiw.dev/exe-install-capture-request/v0alpha7";
 pub const MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
     "aiw.dev/exe-install-capture-observation/v0alpha7";
+pub const COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA: &str =
+    "aiw.dev/compiled-exe-install-capture/v0alpha8";
+pub const CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-request/v0alpha8";
+pub const CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA: &str =
+    "aiw.dev/exe-install-capture-observation/v0alpha8";
 pub const COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA: &str =
     "aiw.dev/compiled-exe-install-capture/v0alpha5";
 pub const MACHINE_X86_EXE_INSTALL_CAPTURE_REQUEST_SCHEMA: &str =
@@ -107,6 +113,7 @@ impl ExeInstallCaptureScope {
             Self::MachineProgramFiles
                 | Self::MachineProgramFilesX86
                 | Self::CurrentUserLocalAppDataPrograms
+                | Self::CurrentUserLocalAppDataProgramsMixedPe
         )
     }
     pub fn is_location_discovery(self) -> bool {
@@ -236,14 +243,18 @@ impl CompiledExeInstallCapture {
         self.operator.is_some()
     }
     pub fn is_current_user_installed_operator(&self) -> bool {
-        self.is_installed_operator()
-            && self.scope == ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms
+        self.is_installed_operator() && self.scope.is_current_user()
     }
     pub fn is_machine_mixed_installed_operator(&self) -> bool {
         self.is_installed_operator() && self.scope.is_machine_x86()
     }
+    pub fn is_current_user_mixed_installed_operator(&self) -> bool {
+        self.is_installed_operator() && self.scope.is_current_user_mixed_pe()
+    }
     pub fn compiled_schema(&self) -> &'static str {
-        if self.is_machine_mixed_installed_operator() {
+        if self.is_current_user_mixed_installed_operator() {
+            COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if self.is_machine_mixed_installed_operator() {
             COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
         } else if self.is_current_user_installed_operator() {
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
@@ -254,7 +265,9 @@ impl CompiledExeInstallCapture {
         }
     }
     fn request_schema(&self) -> &'static str {
-        if self.is_machine_mixed_installed_operator() {
+        if self.is_current_user_mixed_installed_operator() {
+            CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+        } else if self.is_machine_mixed_installed_operator() {
             MACHINE_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
         } else if self.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
@@ -265,7 +278,9 @@ impl CompiledExeInstallCapture {
         }
     }
     fn observation_schema(&self) -> &'static str {
-        if self.is_machine_mixed_installed_operator() {
+        if self.is_current_user_mixed_installed_operator() {
+            CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+        } else if self.is_machine_mixed_installed_operator() {
             MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
         } else if self.is_current_user_installed_operator() {
             CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
@@ -441,7 +456,9 @@ pub fn compile_exe_install_capture_operation(
         return Err("EXE installer preparation requires one reviewed offline Sandbox installation, explicit arguments and only the requested installed-operator checkpoint, with no reboot, installer entry point or extra authority.".into());
     }
     let mut result = CompiledExeInstallCapture {
-        schema_version: if operator.is_some() && scope.is_machine_x86() {
+        schema_version: if operator.is_some() && scope.is_current_user_mixed_pe() {
+            COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+        } else if operator.is_some() && scope.is_machine_x86() {
             COMPILED_MACHINE_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
         } else if operator.is_some() && scope.is_current_user() {
             COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA
@@ -891,7 +908,7 @@ impl InstalledExeOperatorContract {
             || selected.size_bytes == 0
             || selected.size_bytes > crate::MAX_INSTALLED_CAPTURE_BYTES
             || !(selected.architecture == ApplicationArchitecture::X64
-                || (scope.is_machine_x86()
+                || (scope.allows_mixed_pe()
                     && selected.architecture == ApplicationArchitecture::X86))
             || self.task.trim().is_empty()
             || self.task.trim() != self.task
@@ -978,9 +995,12 @@ impl InstalledExeOperatorObservation {
         {
             return Err("installed operator stage or selected executable differs from fresh verified installation".into());
         }
-        let measured_x86 = install.schema_version
+        let measured_x86 = ((install.schema_version
             == MACHINE_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
-            && install.scope.is_machine_x86()
+            && install.scope.is_machine_x86())
+            || (install.schema_version
+                == CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+                && install.scope.is_current_user_mixed_pe()))
             && contract.selected.architecture == ApplicationArchitecture::X86;
         if (measured_x86
             && self.window_observed
@@ -1133,12 +1153,21 @@ impl ExeInstallCaptureObservation {
             && self.job_empty == Some(true)
             && self.candidate_scan_complete
     }
+    fn current_user_installed_schema_matches(&self) -> bool {
+        match self.scope {
+            ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms => {
+                self.schema_version == CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+            }
+            ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe => {
+                self.schema_version == CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+            }
+            _ => false,
+        }
+    }
     /// Shared measured standard-user account and logon facts, independent of
     /// successful exit or cleanup. Callers still verify receipt and request.
     pub fn current_user_same_logon_verified(&self) -> bool {
-        if self.schema_version != CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
-            || !self.scope.is_current_user()
-        {
+        if !self.current_user_installed_schema_matches() {
             return false;
         }
         let (Some(context), Some(installer), Some(operator)) =
@@ -1181,7 +1210,7 @@ impl ExeInstallCaptureObservation {
             return self.error.is_none()
                 && self.complete_install()
                 && (if self.scope.is_current_user() {
-                    self.schema_version == CURRENT_USER_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA
+                    self.current_user_installed_schema_matches()
                         && self.standard_context.is_some()
                         && self
                             .account_cleanup
@@ -1452,23 +1481,39 @@ pub(crate) mod tests {
         mislabeled.schema_version = COMPILED_MACHINE_X86_EXE_INSTALL_CAPTURE_SCHEMA.into();
         mislabeled.semantic_sha256 = canonical_hash(&mislabeled, "semanticSha256").unwrap();
         assert!(mislabeled.validate().is_err());
-        for scope in [
+        let user_mixed = compile_exe_install_capture_operation(
+            &project,
+            "capture",
+            1024,
+            r"Vendor\Product",
+            300,
             ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
-            ExeInstallCaptureScope::MachineProgramFilesDiscovery,
-        ] {
-            assert!(
-                compile_exe_install_capture_operation(
-                    &project,
-                    "capture",
-                    1024,
-                    r"Vendor\Product",
-                    300,
-                    scope,
-                    Some(contract.clone())
-                )
-                .is_err()
-            );
-        }
+            Some(contract.clone()),
+        )
+        .unwrap();
+        assert!(user_mixed.is_current_user_mixed_installed_operator());
+        assert_eq!(
+            user_mixed.schema_version,
+            COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+        );
+        let mut mislabeled_user_mixed = user_mixed.clone();
+        mislabeled_user_mixed.schema_version =
+            COMPILED_CURRENT_USER_INSTALLED_EXE_OPERATOR_SCHEMA.into();
+        mislabeled_user_mixed.semantic_sha256 =
+            canonical_hash(&mislabeled_user_mixed, "semanticSha256").unwrap();
+        assert!(mislabeled_user_mixed.validate().is_err());
+        assert!(
+            compile_exe_install_capture_operation(
+                &project,
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                ExeInstallCaptureScope::MachineProgramFilesDiscovery,
+                Some(contract.clone())
+            )
+            .is_err()
+        );
         assert_ne!(current_user.semantic_sha256, capture.semantic_sha256);
         let mut wrong = current_user.clone();
         wrong.schema_version = COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA.into();
@@ -1858,6 +1903,108 @@ pub(crate) mod tests {
                 drift.validate_for(&user_request).is_err(),
                 "v4 accepted invalid {invalid}"
             );
+        }
+        // V8 combines the same-account V4 contract with independent mixed PE
+        // admission and window facts. No new archive or independent app cleanup.
+        for installer_arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+            for selected_arch in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+                let mut project = project.clone();
+                let ApplicationSource::Exe(source) = &mut project.application else {
+                    unreachable!()
+                };
+                source.architecture = installer_arch;
+                let mut contract = user_request.capture.operator.as_ref().unwrap().clone();
+                contract.selected.architecture = selected_arch;
+                let compiled = compile_exe_install_capture_operation(
+                    &project,
+                    "capture",
+                    1024,
+                    r"Vendor\Product",
+                    300,
+                    ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe,
+                    Some(contract.clone()),
+                )
+                .unwrap();
+                let mixed_request = ExeInstallCaptureGuestRequest::new(
+                    "mixed-user",
+                    &user_request.sandbox_id,
+                    &user_request.config_sha256,
+                    &user_request.agent_sha256,
+                    &user_request.project_revision_sha256,
+                    compiled,
+                )
+                .unwrap();
+                assert_eq!(
+                    mixed_request.schema_version,
+                    CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_REQUEST_SCHEMA
+                );
+                let mut mixed = user_result.clone();
+                mixed.scope = mixed_request.capture.scope;
+                mixed.schema_version =
+                    CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_OBSERVATION_SCHEMA.into();
+                mixed.request_sha256 = mixed_request.request_sha256.clone();
+                mixed.semantic_sha256 = mixed_request.capture.semantic_sha256.clone();
+                mixed.process.as_mut().unwrap().wow64_architecture =
+                    (installer_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                let app = mixed.operator.as_mut().unwrap();
+                app.selected = Some(contract.selected);
+                app.process.as_mut().unwrap().wow64_architecture =
+                    (selected_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                app.window_wow64_architecture =
+                    (selected_arch == ApplicationArchitecture::X86).then_some(wow64.clone());
+                assert!(
+                    mixed.passed()
+                        && mixed.current_user_same_logon_verified()
+                        && !mixed.has_captured_archive()
+                );
+                mixed.validate_for(&mixed_request).unwrap();
+                assert!(mixed.validate_for(&user_request).is_err());
+                for invalid in 0..7 {
+                    let mut wrong = mixed.clone();
+                    match invalid {
+                        0 => {
+                            wrong.process.as_mut().unwrap().wow64_architecture = (installer_arch
+                                != ApplicationArchitecture::X86)
+                                .then_some(wow64.clone())
+                        }
+                        1 => {
+                            wrong
+                                .operator
+                                .as_mut()
+                                .unwrap()
+                                .process
+                                .as_mut()
+                                .unwrap()
+                                .wow64_architecture = (selected_arch
+                                != ApplicationArchitecture::X86)
+                                .then_some(wow64.clone())
+                        }
+                        2 => {
+                            wrong.operator.as_mut().unwrap().window_wow64_architecture =
+                                (selected_arch != ApplicationArchitecture::X86)
+                                    .then_some(wow64.clone())
+                        }
+                        3 => {
+                            wrong.operator.as_mut().unwrap().authentication_id =
+                                Some("0000000000000002".into())
+                        }
+                        4 => {
+                            wrong
+                                .operator
+                                .as_mut()
+                                .unwrap()
+                                .account_cleanup
+                                .account_deleted = Some(true)
+                        }
+                        5 => wrong.process.as_mut().unwrap().token.is_elevated = true,
+                        _ => wrong.account_cleanup.as_mut().unwrap().account_deleted = None,
+                    }
+                    assert!(
+                        wrong.validate_for(&mixed_request).is_err(),
+                        "v8 accepted invalid {invalid}"
+                    );
+                }
+            }
         }
         let mut user_failed = user_result.clone();
         let app = user_failed.operator.as_mut().unwrap();
@@ -2634,17 +2781,26 @@ pub(crate) mod tests {
                 .push(ScenarioStep::OperatorCheckpoint {
                     prompt: contract.task.clone(),
                 });
-            assert!(
-                compile_exe_install_capture_operation(
-                    &operator_project,
-                    "capture",
-                    1024,
-                    &request.capture.root_relative_path,
-                    300,
-                    scope,
-                    Some(contract),
-                )
-                .is_err()
+            let operator = compile_exe_install_capture_operation(
+                &operator_project,
+                "capture",
+                1024,
+                &request.capture.root_relative_path,
+                300,
+                scope,
+                Some(contract),
+            )
+            .unwrap();
+            assert!(operator.is_current_user_mixed_installed_operator());
+            assert_eq!(
+                operator.schema_version,
+                COMPILED_CURRENT_USER_MIXED_INSTALLED_EXE_OPERATOR_SCHEMA
+            );
+            assert_eq!(operator.installer_execution_architecture(), arch);
+            assert!(new_request.capture.operator.is_none());
+            assert_ne!(
+                operator.semantic_sha256,
+                new_request.capture.semantic_sha256
             );
         }
         assert!(result.validate_for(&super::tests::request()).is_err());

@@ -59,6 +59,10 @@ records merged revisions, checks and issue dispositions.
 
 ## Remaining scope
 
+- The current-user mixed-PE EXE installed-context path extends the existing
+  same-logon broker and measured x86/x64 lifecycle to a separate reviewed test
+  from a settled prior capture. See [the installed-context workflow](APPLICATION-ASSESSMENT.md#test-an-application-in-its-installed-context).
+
 - The desktop can prepare, approve, start, and cancel generic assessments. It can reopen and export retained reports and
   [compare two retained runs](APPLICATION-ASSESSMENT.md#compare-generic-retained-assessments-in-the-desktop).
   [Preparation and review](APPLICATION-ASSESSMENT.md#prepare-and-review-a-generic-assessment-in-the-desktop).
