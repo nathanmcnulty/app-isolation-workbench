@@ -15,6 +15,7 @@
     "allow-load-exe-install-capture",
     "allow-export-exe-install-capture",
     "allow-prepare-reviewed-msi-capture",
+    "allow-verify-bundled-guest-agent",
     "allow-load-generic-installer-report",
     "allow-load-msi-capture",
     "allow-export-msi-capture", "allow-review-msi-replay-package",

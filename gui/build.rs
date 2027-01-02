@@ -26,6 +26,7 @@ fn main() {
             "load_exe_install_capture",
             "export_exe_install_capture",
             "prepare_reviewed_msi_capture",
+            "verify_bundled_guest_agent",
             "load_generic_installer_report",
             "load_msi_capture",
             "export_msi_capture",
