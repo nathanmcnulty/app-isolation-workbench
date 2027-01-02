@@ -41,6 +41,11 @@ pub use powershell::{
 };
 
 #[cfg(windows)]
+mod desktop_distribution;
+#[cfg(windows)]
+pub use desktop_distribution::{VerifiedBundledGuestAgent, verify_current_desktop_bundled_agent};
+
+#[cfg(windows)]
 mod msix_vm_worker;
 #[cfg(windows)]
 mod signed_msix_lifecycle;

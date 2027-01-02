@@ -13,6 +13,20 @@ Payloads and generated packages remain outside the repository and AIW distributi
 ## Reuse assessment setup for this desktop session
 
 In Workflow, open **Assessment setup (reuse during this session)**. Choose the enrolled guest agent and its independently recorded SHA-256, an existing evidence parent, and the operator identity. Select **Use this setup** to fill blank inputs across MSI, EXE, portable assessment and replay preparation. Existing deliberate per-workflow choices are preserved (including a locally selected agent whose own pin is still blank). Changing the agent file clears its old pin. Replacing the shared setup updates only fields still using it; **Clear session setup** removes those shared values without clearing separate choices or retained evidence. No choice is saved when Workbench closes, no trusted pin is generated automatically, and application source, task, approval and Start remain separate for each run. Every existing preparation still verifies its exact input bytes and guest-agent enrollment. A basic portable check saves its draft using the selected evidence parent; choose a different folder before saving or choose one when prompted if none is set. The same explicitly selected session operator fills blank operator fields for Results repeat and installed-context workflows; local overrides stay separate, and clearing setup does not modify retained evidence.
+For a current flat AIW desktop distribution, paste the **canonical final
+distribution receipt SHA-256** (the trusted build/archive sidecar's
+`receiptSha256`, not the raw JSON-file `receiptFileSha256`) and choose
+**Use bundled agent from verified distribution**. Workbench holds its exact
+distribution directory and running desktop image, uses its embedded copy of
+the original verifier, measures the bundled AMD64 guest agent and fills only
+blank or unchanged shared-agent fields. The independently obtained canonical
+digest also binds the source revision; an adjacent self-consistent receipt
+cannot enroll itself. This is not an authenticity claim for an untrusted
+unsigned archive. Use the separately delivered final signed receipt pin for
+a signed package; an unsigned predecessor pin need not match. Manual agent
+selection remains available for loose deployments or alternative enrolled
+agents. Evidence folder, operator, Review and Start remain separate.
+
 ## Start with an MSI in Workbench
 
 Select **Assess a Windows installer**, choose a known x64 MSI (architecture is declared, not detected) and its intended install scope, and supply the enrolled guest agent, its independently recorded hash, an evidence folder and operator identity. **Prepare install assessment for review** saves a protected copy and a generated install project without running the installer. Inspect and approve the actual staged plan; only a separate **Start** runs it. Registration-only is the default for current-user scope; choose **Capture installed files** for a reviewed current-user subtree. Machine scope can also report eligible executable key paths. Neither launches the installed app. After a verified install-only run, select **View install results** to reopen that run's evidence without re-entering its location. This checks the evidence again; it does not repeat the installation. Keep the generated `install.jsn` under the run's sibling `-inputs` folder to reopen the result.
