@@ -22,10 +22,20 @@ window permissions and obsolete picker/render state are removed, not hidden.
 Read-only historical readers/summary and verified document export, exact
 recorded-worker cancellation/recovery and their verifiers remain. Use the
 matching verified historical package when a retained report or export requires
-original named manifest/project/agent assets. The fixed CLI/service, guest and
-runtime paths remain migration code; no generic Bambu export or 7-Zip archive
-workflow parity is claimed. Retiring those remaining execution paths requires
-transferred regressions and the [R5 matrix and holdout](ROADMAP.md#r5---prove-generality-and-retire-fixed-execution).
+original named manifest/project/agent assets.
+
+**CLI retirement slice:** the named `admin assess`, `admin launch-document`,
+`package export-wsb-bambu`, `package import-bambu`, and `run prepare-wsb-bambu`
+commands and unused `build-preview-package.ps1` named authoring builder are
+removed. Historical Bambu bundle verification/reporting, verified document
+export, exact recovery/cancellation and the existing preview verifier remain.
+Use the original verified historical executable or [pinned earlier source](CLEAN-HOST-PREVIEW.md)
+for the old authoring record, not the current CLI. Shared typed MSI commands,
+including the local-settings developer regression, and paired/7-Zip controls
+still cover distinct mechanisms. The remaining fixed CLI/service, guest and
+runtime paths remain migration code; no generic Notepad++ document, Bambu export
+or 7-Zip archive parity is claimed. Retiring the remaining execution paths
+requires transferred regressions and the [R5 matrix and holdout](ROADMAP.md#r5---prove-generality-and-retire-fixed-execution).
 Generic authoring is downstream. [Draft PR #111](https://github.com/nathanmcnulty/app-isolation-workbench/pull/111)
 is paused as a legacy research record. Its lifetime, image and job-accounting
 mechanisms require independent integration and tests in the generic collector
@@ -56,7 +66,7 @@ requires a repository-wide symbol/call-site audit and deletion evidence.
 | Surface and inspected source | Fixed coupling audited | Replacement and retirement condition |
 | --- | --- | --- |
 | [Schema](../crates/aiw-schema/src/lib.rs) and [schemas](../schemas) | `ApplicationSource` and `ScenarioStep` are generic, but accepted steps exceed live executor coverage. | Extend/version these concepts; publish capability validation and reject unsupported steps explicitly. Preserve old wire meanings. |
-| [CLI](../crates/aiw-cli/src/main.rs) | Product selection and separate MSI/Bambu/7-Zip command families. | One generic service entry; remove new-execution product selection after equivalent generic acceptance. Keep explicit retained-report/recovery compatibility. |
+| [CLI](../crates/aiw-cli/src/main.rs) | Product selection and separate MSI/Bambu/7-Zip command families. | Named Notepad++/Bambu new-authoring entry points removed. Preserve shared typed MSI and remaining developer controls, explicit retained Bambu reports/verification, document export and exact recovery. Transfer remaining execution regressions before further retirement. |
 | [Admin service](../crates/aiw-admin-workflow/src/lib.rs), [packaging](../crates/aiw-admin-workflow/src/packaging.rs), [7-Zip](../crates/aiw-admin-workflow/src/sevenzip.rs), [MSIX](../crates/aiw-admin-workflow/src/msix.rs) | Fixed product IDs, asset manifests, scenarios and package recipes; closed installer expectations. | Generic intake/plan/review/start services and runtime assets; independent source identity supplied at run time. Preserve approval, separate Start and safe export services. |
 | [Scenario compiler](../crates/aiw-provider-wsb/src/scenario.rs), [Bambu](../crates/aiw-provider-wsb/src/bambu_scenario.rs), [7-Zip](../crates/aiw-provider-wsb/src/sevenzip.rs), imported requests | Fixed paths/process names, stage sequences, installer hashes and result shapes. | One typed capability-selected compiler/protocol. Fixture paths/arguments/assertions become declarative data. Retain legacy validation only for old evidence/recovery. |
 | [Guest dispatch](../crates/aiw-guest-agent/src/main.rs) and its workload modules | Product-specific request variants and execution. | Generic bounded operations and version dispatch. Remove legacy new-execution variants after regression transfer; retain no arbitrary shell verb. |

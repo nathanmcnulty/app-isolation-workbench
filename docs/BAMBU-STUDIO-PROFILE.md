@@ -7,6 +7,18 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
+**CLI retirement:** the new-authoring commands `admin assess --product
+bambu-studio-export`, `package export-wsb-bambu`, `package import-bambu`, and
+`run prepare-wsb-bambu` are no longer in the current CLI. The command transcript
+below is historical, tied to its original verified executable and sources.
+[Pre-retirement 3cfb1ac4](https://github.com/nathanmcnulty/app-isolation-workbench/tree/3cfb1ac4f38977be68dd8dcc0f9167958bd44b5b)
+retains the old entry points for interpreting that history. Current
+`package verify-bambu`, `package report-wsb-bambu`, and
+`run report-wsb-bambu-run` still authenticate matching retained evidence.
+The compilers retained for inspection are not new execution authority.
+Generic EXE intake, capture and operator tasks do not establish parity
+with the automated STL-to-3MF geometry and artifact verification below.
+
 The second application profile targets the supplied Bambu Studio 02.08.02.60 EXE. A separately typed STL-to-3MF export now uses protected preparation, approved Sandbox execution, standard-user launch, artifact verification, and retained JSON/Markdown reporting. The original information-query compiler below remains metadata-only (`executionSupported: false`). Neither profile produces an application compatibility or effective-isolation verdict. [Mixed application report sets](REPORT-SETS.md) combine both production reporting profiles.
 
 ## Approved export and retained reporting

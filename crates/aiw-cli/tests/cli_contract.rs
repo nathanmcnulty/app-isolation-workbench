@@ -1043,52 +1043,38 @@ fn interactive_approval_rejects_redirected_input_without_mutation() {
 }
 
 #[test]
-fn administrator_route_rejects_redirected_input_before_evidence_mutation() {
+fn retired_named_authoring_refuses_at_cli_boundary_without_evidence_mutation() {
     let temp = TempDir::new();
-    let output = Command::new(aiw())
-        .args([
+    let parent = temp.path().to_str().unwrap();
+    let pin = "a".repeat(64);
+    // Complete argument shapes previously supported by the CLI. None may
+    // reach source intake, preparation, bundle creation or provider authority.
+    for args in [
+        vec![
             "admin",
             "assess",
             "--installer",
             "missing.msi",
             "--evidence",
-        ])
-        .arg(temp.path())
-        .args(["--identity", "operator"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains("Assessment stopped:"));
-    assert!(message.contains("AIW_ADMIN_WORKFLOW_FAILED"));
-    assert!(message.contains("requires terminal input"));
-    assert!(!message.contains("\"stage\""));
-    let advanced = Command::new(aiw())
-        .args([
+            parent,
+            "--identity",
+            "operator",
+        ],
+        vec![
             "admin",
             "assess",
+            "--product",
+            "notepad-plus-plus",
             "--installer",
             "missing.msi",
             "--evidence",
-        ])
-        .arg(temp.path())
-        .args(["--identity", "operator", "--format", "json"])
-        .output()
-        .unwrap();
-    assert!(!advanced.status.success());
-    assert!(advanced.stdout.is_empty());
-    let error: Value = serde_json::from_slice(&advanced.stderr).unwrap();
-    assert_eq!(error["code"], "AIW_ADMIN_WORKFLOW_FAILED");
-    assert_eq!(error["stage"], "adminWorkflow");
-    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
-}
-
-#[test]
-fn bambu_administrator_route_requires_visible_approval_before_mutation() {
-    let temp = TempDir::new();
-    let output = Command::new(aiw())
-        .args([
+            parent,
+            "--identity",
+            "operator",
+            "--format",
+            "json",
+        ],
+        vec![
             "admin",
             "assess",
             "--product",
@@ -1096,16 +1082,76 @@ fn bambu_administrator_route_requires_visible_approval_before_mutation() {
             "--installer",
             "missing.exe",
             "--evidence",
-        ])
-        .arg(temp.path())
-        .args(["--identity", "operator"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains("requires terminal input"));
-    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+            parent,
+            "--identity",
+            "operator",
+        ],
+        vec![
+            "admin",
+            "launch-document",
+            "--installer",
+            "missing.msi",
+            "--document-input",
+            "input.txt",
+            "--evidence",
+            parent,
+            "--identity",
+            "operator",
+        ],
+        vec![
+            "package",
+            "export-wsb-bambu",
+            "--project",
+            "missing-project.json",
+            "--import-receipt",
+            "import.json",
+            "--scenario",
+            "local-file-export",
+            "--output-parent",
+            parent,
+            "--bundle-id",
+            "never-created",
+        ],
+        vec![
+            "package",
+            "import-bambu",
+            "--bundle",
+            parent,
+            "--manifest-sha256",
+            &pin,
+            "--intake-parent",
+            parent,
+            "--intake-id",
+            "never-created",
+        ],
+        vec![
+            "run",
+            "prepare-wsb-bambu",
+            "--run-id",
+            "never-created",
+            "--project",
+            "missing-project.json",
+            "--guest-agent",
+            "agent.exe",
+            "--guest-agent-sha256",
+            &pin,
+            "--workspace-parent",
+            parent,
+            "--created-at",
+            "2026-12-31T00:00:00Z",
+            "--import-receipt",
+            "import.json",
+            "--scenario",
+            "local-file-export",
+        ],
+    ] {
+        let output = Command::new(aiw()).args(&args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = parse_one_json(&output.stderr);
+        assert_eq!(error["code"], "AIW_CLI_ARGUMENT_INVALID", "{args:?}");
+        assert!(fs::read_dir(temp.path()).unwrap().next().is_none());
+    }
 }
 
 #[cfg(windows)]
@@ -1243,31 +1289,25 @@ fn bundle_failure_preserves_actionable_diagnostic() {
 
 #[cfg(windows)]
 #[test]
-fn bambu_bundle_rejection_is_structured_and_creates_no_intake() {
+fn historical_bambu_bundle_verify_rejection_is_structured_and_creates_no_intake() {
     let temp = TempDir::new();
-    for command in ["verify-bambu", "import-bambu"] {
-        let mut cli = Command::new(aiw());
-        cli.args(["package", command, "--bundle"])
-            .arg(temp.path())
-            .args(["--manifest-sha256", "bad-hash"]);
-        if command == "import-bambu" {
-            cli.arg("--intake-parent")
-                .arg(temp.path())
-                .args(["--intake-id", "never-created"]);
-        }
-        let result = cli.output().unwrap();
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        let error = parse_one_json(&result.stderr);
-        assert_eq!(error["code"], "AIW_SANDBOX_BUNDLE_REJECTED");
-        assert!(
-            error["detail"]
-                .as_str()
-                .unwrap()
-                .contains("expected manifest hash")
-        );
-        assert!(!temp.path().join("never-created").exists());
-    }
+    let result = Command::new(aiw())
+        .args(["package", "verify-bambu", "--bundle"])
+        .arg(temp.path())
+        .args(["--manifest-sha256", "bad-hash"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    let error = parse_one_json(&result.stderr);
+    assert_eq!(error["code"], "AIW_SANDBOX_BUNDLE_REJECTED");
+    assert!(
+        error["detail"]
+            .as_str()
+            .unwrap()
+            .contains("expected manifest hash")
+    );
+    assert!(fs::read_dir(temp.path()).unwrap().next().is_none());
 }
 
 #[test]

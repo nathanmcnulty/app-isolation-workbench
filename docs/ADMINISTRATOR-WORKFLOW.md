@@ -7,6 +7,18 @@ inputs and observations. Follow the [current roadmap](ROADMAP.md) and
 selections, future-tense tasks and operator commands are not current priorities,
 publication guidance or execution authorization.
 
+**CLI retirement:** the current CLI does not offer the named `admin assess`
+or `admin launch-document` authoring commands. The assessment descriptions below
+are historical. Use the original verified package/executable when interpreting
+that evidence; a pinned pre-retirement source containing these commands is
+[3cfb1ac4](https://github.com/nathanmcnulty/app-isolation-workbench/tree/3cfb1ac4f38977be68dd8dcc0f9167958bd44b5b).
+The current `admin export-document` and `run export-wsb-msi-document` retain
+their exact verified historical export scope; the first still needs its
+matching historical interactive assets. For new work, use the
+[application-neutral assessment](APPLICATION-ASSESSMENT.md), not the
+old product command. Generic operator use is not evidence of the previous
+automated Notepad++ document-workflow semantics.
+
 The packaged Windows desktop now provides the supported Notepad++ assessment and
 interactive document workflows through selection, full review, exact approval,
 separate Start, verified results, and explicit export. See

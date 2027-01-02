@@ -81,10 +81,13 @@ Packaged acceptance for opening generic retained reports is tracked in
   [paired controls](PAIRED-NATIVE-APPROVAL.md) measure selected mechanisms.
   Application-specific target and descendant claims require their own observations.
 - The fixed Notepad++ document, Bambu Studio and 7-Zip workflows and fixed MSIX
-  lifecycle remain in the CLI, shared service and worker migration code. The
-  desktop no longer exposes their new-authoring IPC or controls. Remaining
-  recipe selection, request dispatch and package assembly are migration work;
-  preserve their scoped historical evidence and exact recovery. [Migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition),
+  lifecycle remain in shared service and worker migration code, historical CLI
+  readers, and the remaining shared typed execution and developer controls. The
+  desktop no longer exposes their named new-authoring IPC or controls; the CLI
+  named Notepad++/Bambu assessment, document launch and Bambu bundle authoring
+  commands and old preview builder are removed. Remaining recipe selection,
+  request dispatch and package assembly are migration work; preserve scoped
+  historical evidence and exact recovery. [Migration inventory](APPLICATION-AGNOSTIC-MIGRATION.md#source-inventory-and-disposition),
   [7-Zip assessment](SEVENZIP-ASSESSMENT.md), [MSIX execution](MSIX-EXECUTION.md).
 - [MXC](../crates/aiw-provider-mxc/src) remains pinned and planning-only. Its
   research and adoption gate is separate from the implemented Sandbox worker.
