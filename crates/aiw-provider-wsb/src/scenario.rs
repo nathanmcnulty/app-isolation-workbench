@@ -190,6 +190,8 @@ const CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-installed-operator/v0alpha1";
 pub const CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION: &str =
     "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha21";
+pub const CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION: &str =
+    "aiw.dev/windows-sandbox-compiled-msi-scenario/v0alpha23";
 const CURRENT_USER_X86_MSI_CAPTURE_PROFILE: &str =
     "aiw.dev/windows-sandbox/msi-current-user-x86-capture/v0alpha1";
 const MACHINE_X86_MSI_CAPTURE_PROFILE: &str =
@@ -330,9 +332,25 @@ pub fn compile_current_user_msi_installed_operator(
     {
         return Err(ScenarioCompileError::UnsupportedScenario);
     }
-    let mut operation = generic_msi_operation(project, scenario_id, *timeout_seconds, true)?;
+    let intel = contract.intel_capture.is_some();
+    let mut operation = generic_msi_operation_for_architecture(
+        project,
+        scenario_id,
+        *timeout_seconds,
+        true,
+        if intel {
+            ApplicationArchitecture::X86
+        } else {
+            ApplicationArchitecture::X64
+        },
+    )?;
     operation.profile = CURRENT_USER_MSI_INSTALLED_OPERATOR_PROFILE.into();
-    operation.schema_version = CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION.into();
+    operation.schema_version = if intel {
+        CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+    } else {
+        CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+    }
+    .into();
     operation.install_arguments = current_user_msi_arguments();
     operation.current_user_installed_operator = Some(contract.clone());
     operation.validate()?;
@@ -691,6 +709,23 @@ impl CompiledMsiScenario {
             .or(self.current_user_x86_capture.as_ref())
     }
 
+    /// The same explicit Intel package declaration also binds a fresh installed test.
+    pub fn intel_package_contract(&self) -> Option<&crate::IntelMsiCaptureContract> {
+        self.intel_capture_contract().or_else(|| {
+            self.current_user_installed_operator
+                .as_ref()
+                .and_then(|contract| contract.intel_capture.as_ref())
+        })
+    }
+
+    pub fn is_current_user_intel_installed_operator(&self) -> bool {
+        self.is_current_user_installed_operator()
+            && self
+                .current_user_installed_operator
+                .as_ref()
+                .is_some_and(|contract| contract.intel_capture.is_some())
+    }
+
     pub fn is_capture(&self) -> bool {
         self.is_reviewed_capture() || self.is_current_user_capture() || self.is_intel_capture()
     }
@@ -898,7 +933,12 @@ impl CompiledMsiScenario {
                 .current_user_installed_operator
                 .as_ref()
                 .ok_or(ScenarioCompileError::InvalidCompiledProfile)?;
-            if self.schema_version != CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+            if self.schema_version
+                != if contract.intel_capture.is_some() {
+                    CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+                } else {
+                    CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+                }
                 || self.reviewed_entry_point.is_some()
                 || self.capture_root_relative_path.is_some()
                 || !contract.valid_for_installer(&self.application_sha256)
@@ -2259,6 +2299,7 @@ mod tests {
         let prior = compile_current_user_msi_capture(&project, "first-run", "Vendor").unwrap();
         let discovery = current_user_discovery_fixture();
         let contract = CurrentUserMsiInstalledOperatorContract {
+            intel_capture: None,
             root_relative_path: "Vendor".into(),
             source_product_code: discovery.product_code.clone(),
             source_project_revision_sha256: "b".repeat(64),
@@ -2370,6 +2411,7 @@ mod tests {
         let mut app_token = user.installer_token.clone();
         app_token.process_id = 43;
         let observation = CurrentUserMsiInstalledOperatorObservation {
+            intel_client: None,
             installer_creation_time_100ns: "12345".into(),
             installer_authentication_id: "0000000000001234".into(),
             installer_image_path: crate::CURRENT_USER_MSI_CLIENT_IMAGE_PATH.into(),
@@ -2462,6 +2504,154 @@ mod tests {
                 "change {change}"
             );
             assert!(!wrong.successful(), "change {change}");
+        }
+        // Explicit Intel installed-context testing is distinct from the legacy
+        // x64 closure and the original capture-only result. No archive is made.
+        assert!(
+            serde_json::to_value(&contract)
+                .unwrap()
+                .get("intelCapture")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(result.current_user_installed_operator.as_ref().unwrap())
+                .unwrap()
+                .get("intelClient")
+                .is_none()
+        );
+        let mut intel_project = project.clone();
+        let ApplicationSource::Msi(source) = &mut intel_project.application else {
+            unreachable!()
+        };
+        source.architecture = ApplicationArchitecture::X86;
+        let mut intel_contract = contract.clone();
+        intel_contract.intel_capture = Some(crate::IntelMsiCaptureContract {
+            root_relative_path: contract.root_relative_path.clone(),
+            installer_architecture: ApplicationArchitecture::X86,
+            package_template: "Intel;1033".into(),
+        });
+        assert!(
+            compile_current_user_msi_installed_operator(
+                &intel_project,
+                "first-run",
+                "fresh",
+                &contract
+            )
+            .is_err()
+        );
+        assert!(
+            compile_current_user_msi_installed_operator(
+                &project,
+                "first-run",
+                "fresh",
+                &intel_contract
+            )
+            .is_err()
+        );
+        for architecture in [ApplicationArchitecture::X86, ApplicationArchitecture::X64] {
+            intel_contract.operator.selected.architecture = architecture;
+            let operation = compile_current_user_msi_installed_operator(
+                &intel_project,
+                "first-run",
+                "fresh",
+                &intel_contract,
+            )
+            .unwrap();
+            assert_eq!(
+                operation.schema_version,
+                CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION
+            );
+            assert!(
+                !operation.is_capture() && operation.is_current_user_intel_installed_operator()
+            );
+            let mut downgraded = operation.clone();
+            downgraded.schema_version = CURRENT_USER_MSI_INSTALLED_OPERATOR_SCENARIO_VERSION.into();
+            assert!(downgraded.validate().is_err());
+            let intel_request = bind("fresh", operation).unwrap();
+            assert_eq!(
+                intel_request.schema_version,
+                crate::CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+            );
+            let mut observed = result.current_user_installed_operator.clone().unwrap();
+            observed.intel_client = Some(crate::IntelMsiInstalledClientObservation {
+                package_template: "Intel;1033".into(),
+                client_architecture: ApplicationArchitecture::X64,
+            });
+            observed.operator.selected = Some(intel_contract.operator.selected.clone());
+            if architecture == ApplicationArchitecture::X86 {
+                let wow = crate::operator_execution::Wow64ArchitectureObservation {
+                    process_machine: 0x014c,
+                    native_machine: 0x8664,
+                };
+                observed
+                    .operator
+                    .process
+                    .as_mut()
+                    .unwrap()
+                    .wow64_architecture = Some(wow.clone());
+                observed.operator.window_wow64_architecture = Some(wow);
+            }
+            let intel_result = crate::ImportedMsiScenarioResult::current_user_installed_operator(
+                &intel_request,
+                discovery.clone(),
+                observed,
+            )
+            .unwrap();
+            assert_eq!(
+                intel_result.schema_version,
+                crate::CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION
+            );
+            assert!(intel_result.successful() && intel_result.captured_payload.is_none());
+            assert!(intel_result.validate_for_request(&request).is_err());
+            assert!(result.validate_for_request(&intel_request).is_err());
+            for change in 0..5 {
+                let mut wrong = intel_result.clone();
+                let observation = wrong.current_user_installed_operator.as_mut().unwrap();
+                match change {
+                    0 => observation.intel_client = None,
+                    1 => {
+                        observation
+                            .intel_client
+                            .as_mut()
+                            .unwrap()
+                            .client_architecture = ApplicationArchitecture::X86
+                    }
+                    2 => {
+                        observation.intel_client.as_mut().unwrap().package_template =
+                            "Intel;1040".into()
+                    }
+                    3 => {
+                        observation
+                            .operator
+                            .process
+                            .as_mut()
+                            .unwrap()
+                            .wow64_architecture = if architecture == ApplicationArchitecture::X86 {
+                            None
+                        } else {
+                            Some(crate::operator_execution::Wow64ArchitectureObservation {
+                                process_machine: 0x014c,
+                                native_machine: 0x8664,
+                            })
+                        }
+                    }
+                    _ => {
+                        observation.operator.window_wow64_architecture =
+                            if architecture == ApplicationArchitecture::X86 {
+                                None
+                            } else {
+                                Some(crate::operator_execution::Wow64ArchitectureObservation {
+                                    process_machine: 0x014c,
+                                    native_machine: 0x8664,
+                                })
+                            }
+                    }
+                }
+                assert!(
+                    wrong.validate_for_request(&intel_request).is_err(),
+                    "Intel installed test change {change}"
+                );
+            }
         }
         let mut mismatch = result.clone();
         mismatch.install_discovery.as_mut().unwrap().product_code =

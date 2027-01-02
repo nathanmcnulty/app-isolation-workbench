@@ -125,7 +125,8 @@ pub fn prepare_verified_current_user_msi_installed_operator(
             let WsbMsiRunReport::CompletedAssessment(report) = report else {
                 return Err(RunnerError::ApprovalBinding);
             };
-            if !msi.scenario.is_current_user_capture()
+            if !(msi.scenario.is_current_user_capture()
+                || msi.scenario.is_current_user_x86_capture())
                 || !report.recorded_cleanup_verified
                 || report.outcome != RunOutcome::InsufficientEvidence
                 || report.receipt_sha256 != input.receipt_sha256
@@ -137,10 +138,11 @@ pub fn prepare_verified_current_user_msi_installed_operator(
             {
                 return Err(RunnerError::ApprovalBinding);
             }
-            let root = msi
-                .scenario
-                .capture_root_relative_path
-                .as_deref()
+            let intel_capture = msi.scenario.current_user_x86_capture.clone();
+            let root = intel_capture
+                .as_ref()
+                .map(|intel| intel.root_relative_path.as_str())
+                .or(msi.scenario.capture_root_relative_path.as_deref())
                 .ok_or(RunnerError::ApprovalBinding)?;
             let payload = report
                 .scenario
@@ -148,29 +150,36 @@ pub fn prepare_verified_current_user_msi_installed_operator(
                 .as_ref()
                 .filter(|payload| payload.root_relative_path == root)
                 .ok_or(RunnerError::ApprovalBinding)?;
-            let captured = report
-                .scenario
-                .current_user_capture
-                .as_ref()
-                .ok_or(RunnerError::ApprovalBinding)?;
+            let (candidates, scope) = if intel_capture.is_some() {
+                (&report.scenario.current_user_x86_capture.as_ref().ok_or(RunnerError::ApprovalBinding)?.capture.candidates, aiw_provider_wsb::ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe)
+            } else {
+                (
+                    &report
+                        .scenario
+                        .current_user_capture
+                        .as_ref()
+                        .ok_or(RunnerError::ApprovalBinding)?
+                        .candidates,
+                    aiw_provider_wsb::ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+                )
+            };
             let discovery = report
                 .scenario
                 .install_discovery
                 .as_ref()
                 .filter(|discovery| discovery.current_user.is_some())
                 .ok_or(RunnerError::ApprovalBinding)?;
-            let selected = captured
-                .candidates
+            let selected = candidates
                 .iter()
                 .find(|candidate| candidate.relative_path == input.selected_entrypoint)
                 .ok_or(RunnerError::ApprovalBinding)?
                 .clone();
-            aiw_provider_wsb::exe_install_capture::validate_installed_exe_candidates(
-                payload,
-                &captured.candidates,
+            aiw_provider_wsb::exe_install_capture::validate_installed_exe_candidates_for_scope(
+                payload, candidates, scope,
             )
             .map_err(RunnerError::Receipt)?;
             let contract = CurrentUserMsiInstalledOperatorContract {
+                intel_capture: intel_capture.clone(),
                 root_relative_path: root.into(),
                 source_product_code: discovery.product_code.clone(),
                 source_project_revision_sha256: report.project_revision_sha256.clone(),

@@ -119,6 +119,20 @@ fn msi_execution_trust_delta(msi: &WsbMsiApplication) -> String {
         );
     }
     if let Some(contract) = &msi.scenario.current_user_installed_operator {
+        if let Some(intel) = &contract.intel_capture {
+            return format!(
+                "repeats exact reviewed Intel MSI (Template Summary {}) in one fresh ordinary logon for up to {} seconds in offline Windows Sandbox; measures actual native x64 System32 client, same-user unmanaged ProductCode {} registration (no managed or machine registration), fresh reviewed subtree {}, and exact selected {:?} executable {} (SHA-256 {}) from settled capture {}; uses the exact held installed application in the same ordinary logon for up to {} seconds after an owned visible window, requiring actual I386-on-AMD64 root and window if selected x86, natural exits, empty owned jobs and verified account/profile cleanup; no elevation, fallback, host install, capture ZIP or automatic export; outside-owned-job installer behavior, task success, dependencies, compatibility and isolation are unmeasured",
+                intel.package_template,
+                msi.scenario.install_timeout_seconds,
+                contract.source_product_code,
+                contract.root_relative_path,
+                contract.operator.selected.architecture,
+                contract.operator.selected.relative_path,
+                contract.operator.selected.sha256,
+                contract.operator.source_run_id,
+                contract.operator.operator_session_seconds
+            );
+        }
         return format!(
             "repeats the exact approved current-user MSI in one fresh ordinary logon inside an offline disposable Windows Sandbox for up to {} seconds; verifies ProductCode {} same-user unmanaged registration (no managed or machine registration), fresh LocalAppData Programs subtree {}, and selected x64 executable {} (SHA-256 {}) from settled capture {}; uses the exact selected installed application in the same ordinary logon for up to {} seconds after an owned visible window, requires natural installer/application exits, empty owned jobs and one verified account/profile cleanup; no elevation, fallback, host install, capture ZIP or automatic export; installer service/custom-action behavior outside the owned client job, task success, dependencies, compatibility and isolation are unmeasured",
             msi.scenario.install_timeout_seconds,
@@ -2107,7 +2121,7 @@ pub(crate) fn verify_intel_msi_template(
     msi: &WsbMsiApplication,
     staged: &aiw_windows_platform::HeldApplicationFile,
 ) -> Result<(), WsbPreparationError> {
-    if let Some(contract) = msi.scenario.intel_capture_contract() {
+    if let Some(contract) = msi.scenario.intel_package_contract() {
         let intake =
             aiw_windows_platform::open_verified_application_file_import(&msi.import_receipt)
                 .map_err(|e| WsbPreparationError::Contract(e.to_string()))?;
@@ -5412,6 +5426,7 @@ pub(crate) mod tests {
         let project =
             crate::installed_current_user_msi_operator_project(&prior_project, task).unwrap();
         let contract = CurrentUserMsiInstalledOperatorContract {
+            intel_capture: None,
             root_relative_path: r"Vendor\Product".into(),
             source_product_code: "{AAA6B4DB-7254-4D4D-AF72-4576195E8824}".into(),
             source_project_revision_sha256: aiw_orchestrator::project_revision_hash(&prior_project)

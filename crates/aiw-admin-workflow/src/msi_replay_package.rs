@@ -76,18 +76,31 @@ pub fn prepare_installed_current_user_msi_operator(
         input.project,
         input.guest_agent_sha256,
     )?;
-    let aiw_runner::WsbMsiCaptureRunReport::CompletedCurrentUserCapture(prior) = prior else {
-        bail!("Choose a verified completed current-user MSI capture.");
+    let verified = match &prior {
+        aiw_runner::WsbMsiCaptureRunReport::CompletedCurrentUserCapture(prior) => {
+            prior.recorded_cleanup_verified
+                && prior.receipt_sha256 == input.receipt_sha256
+                && prior.evidence_root_hash == input.evidence_root_hash
+                && prior
+                    .current_user_capture
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.relative_path == input.selected_entrypoint)
+        }
+        aiw_runner::WsbMsiCaptureRunReport::CompletedCurrentUserX86Capture(prior) => {
+            prior.recorded_cleanup_verified
+                && prior.receipt_sha256 == input.receipt_sha256
+                && prior.evidence_root_hash == input.evidence_root_hash
+                && prior
+                    .current_user_x86_capture
+                    .capture
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.relative_path == input.selected_entrypoint)
+        }
+        _ => bail!("Choose a verified completed current-user MSI capture."),
     };
-    if !prior.recorded_cleanup_verified
-        || prior.receipt_sha256 != input.receipt_sha256
-        || prior.evidence_root_hash != input.evidence_root_hash
-        || !prior
-            .current_user_capture
-            .candidates
-            .iter()
-            .any(|candidate| candidate.relative_path == input.selected_entrypoint)
-    {
+    if !verified {
         bail!("Reopen the verified MSI capture and select its measured executable again.");
     }
     let task = input.task.trim();

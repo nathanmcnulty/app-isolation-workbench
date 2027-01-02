@@ -41,6 +41,10 @@ pub const CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha7";
 pub const CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha11";
+pub const CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION: &str =
+    "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha9";
+pub const CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION: &str =
+    "aiw.dev/windows-sandbox-imported-msi-scenario-result/v0alpha13";
 pub const MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION: &str =
     "aiw.dev/windows-sandbox-imported-msi-guest-request/v0alpha8";
 pub const MACHINE_X86_MSI_CAPTURE_RESULT_VERSION: &str =
@@ -409,6 +413,8 @@ impl ImportedMsiGuestRequest {
         let mut value = Self {
             schema_version: if scenario.is_intel_capture() {
                 MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION
+            } else if scenario.is_current_user_intel_installed_operator() {
+                CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
             } else if scenario.is_current_user_installed_operator() {
                 CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
             } else if scenario.is_current_user_capture() {
@@ -454,6 +460,8 @@ impl ImportedMsiGuestRequest {
         self.required_observations = required;
         self.schema_version = if self.scenario.is_intel_capture() {
             MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION
+        } else if self.scenario.is_current_user_intel_installed_operator() {
+            CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
         } else if self.scenario.is_current_user_installed_operator() {
             CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
         } else if self.scenario.is_current_user_capture() {
@@ -517,7 +525,11 @@ impl ImportedMsiGuestRequest {
             {
                 return Err(ImportedMsiRequestError::InvalidRequest);
             }
-            CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+            if self.scenario.is_current_user_intel_installed_operator() {
+                CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+            } else {
+                CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+            }
         } else if self.scenario.is_current_user_capture() {
             if self.required_observations.is_some() {
                 return Err(ImportedMsiRequestError::InvalidRequest);
@@ -1100,6 +1112,8 @@ impl ImportedMsiScenarioResult {
         let value = Self {
             schema_version: if request.scenario.is_intel_capture() {
                 MACHINE_X86_MSI_CAPTURE_RESULT_VERSION.to_owned()
+            } else if request.scenario.is_current_user_intel_installed_operator() {
+                CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION.to_owned()
             } else if request.scenario.is_current_user_installed_operator() {
                 CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION.to_owned()
             } else if request.scenario.is_current_user_capture() {
@@ -1158,8 +1172,11 @@ impl ImportedMsiScenarioResult {
         let interactive_document =
             self.schema_version == IMPORTED_MSI_DOCUMENT_SCENARIO_RESULT_SCHEMA_VERSION;
         let current_user_capture = self.schema_version == CURRENT_USER_MSI_CAPTURE_RESULT_VERSION;
-        let current_user_operator =
-            self.schema_version == CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION;
+        let intel_installed_operator =
+            self.schema_version == CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION;
+        let current_user_operator = self.schema_version
+            == CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION
+            || intel_installed_operator;
         let intel_capture = self.schema_version == MACHINE_X86_MSI_CAPTURE_RESULT_VERSION;
         let machine_x86_capture = self.machine_x86_capture.is_some();
         let current_user_x86_capture = self.current_user_x86_capture.is_some();
@@ -1267,6 +1284,7 @@ impl ImportedMsiScenarioResult {
                     .ok_or(ImportedMsiRequestError::InvalidResult)?,
                 None,
                 self.launch_process_id,
+                intel_installed_operator,
             )?;
         }
         if interactive_document {
@@ -1299,8 +1317,11 @@ impl ImportedMsiScenarioResult {
             || self.machine_x86_capture.is_some() != request.scenario.is_machine_x86_capture()
             || self.current_user_x86_capture.is_some()
                 != request.scenario.is_current_user_x86_capture()
+            || (self.schema_version == CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION)
+                != request.scenario.is_current_user_intel_installed_operator()
             || (self.schema_version == CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION)
-                != request.scenario.is_current_user_installed_operator()
+                != (request.scenario.is_current_user_installed_operator()
+                    && !request.scenario.is_current_user_intel_installed_operator())
             || (self.schema_version == CURRENT_USER_MSI_CAPTURE_RESULT_VERSION)
                 != request.scenario.is_current_user_capture()
             || (self.schema_version == REVIEWED_MSI_CAPTURE_RESULT_VERSION)
@@ -1388,6 +1409,7 @@ impl ImportedMsiScenarioResult {
                         .ok_or(ImportedMsiRequestError::ResultBindingMismatch)?,
                 ),
                 self.launch_process_id,
+                request.scenario.is_current_user_intel_installed_operator(),
             )?;
         }
         if let Some(payload) = &self.captured_payload {
@@ -1431,6 +1453,7 @@ impl ImportedMsiScenarioResult {
             REVIEWED_MSI_DOCUMENT_RESULT_VERSION
                 | REVIEWED_MSI_ARTIFACT_RESULT_VERSION
                 | CURRENT_USER_MSI_INSTALLED_OPERATOR_RESULT_VERSION
+                | CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_RESULT_VERSION
         ) {
             return self.validate().is_ok();
         }

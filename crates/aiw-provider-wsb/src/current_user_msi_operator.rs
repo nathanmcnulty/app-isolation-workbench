@@ -19,6 +19,8 @@ pub struct CurrentUserMsiInstalledOperatorContract {
     pub source_project_revision_sha256: String,
     pub source_installer_sha256: String,
     pub operator: InstalledExeOperatorContract,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intel_capture: Option<crate::IntelMsiCaptureContract>,
 }
 
 impl CurrentUserMsiInstalledOperatorContract {
@@ -33,9 +35,16 @@ impl CurrentUserMsiInstalledOperatorContract {
                 value.len() == 64 && value.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
             })
             && crate::validate_msi_product_code(&self.source_product_code).is_ok()
+            && self.intel_capture.as_ref().is_none_or(|intel| {
+                intel.valid() && intel.root_relative_path == self.root_relative_path
+            })
             && self.operator.valid_for_scope(
                 &self.root_relative_path,
-                ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms,
+                if self.intel_capture.is_some() {
+                    ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe
+                } else {
+                    ExeInstallCaptureScope::CurrentUserLocalAppDataPrograms
+                },
             )
     }
 }
@@ -46,6 +55,15 @@ fn lifetime_ok(value: &str) -> bool {
         .ok()
         .filter(|v| *v > 0)
         .is_some_and(|v| v.to_string() == value)
+}
+
+/// Separate actual Intel-package/native-client facts for the explicit mixed
+/// PE installed-context profile; the client is not the package or app PE.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntelMsiInstalledClientObservation {
+    pub package_template: String,
+    pub client_architecture: ApplicationArchitecture,
 }
 
 /// Success-only measured facts. The installer's ordinary user token and PID,
@@ -66,6 +84,8 @@ pub struct CurrentUserMsiInstalledOperatorObservation {
     pub candidate_scan_complete: bool,
     pub operator: InstalledExeOperatorObservation,
     pub account_cleanup: AssessmentAccountCleanup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intel_client: Option<IntelMsiInstalledClientObservation>,
 }
 
 impl CurrentUserMsiInstalledOperatorObservation {
@@ -96,6 +116,7 @@ impl CurrentUserMsiInstalledOperatorObservation {
         discovery: &MsiInstallDiscovery,
         expected: Option<&CurrentUserMsiInstalledOperatorContract>,
         launch_process_id: u32,
+        intel_profile: bool,
     ) -> Result<(), ImportedMsiRequestError> {
         let user = discovery
             .current_user
@@ -134,7 +155,17 @@ impl CurrentUserMsiInstalledOperatorObservation {
                 .relative_path
                 .to_ascii_lowercase()
                 .ends_with(".exe")
-            || selected.architecture != ApplicationArchitecture::X64
+            || if intel_profile {
+                self.intel_client.as_ref().is_none_or(|client| {
+                    crate::validate_machine_x86_msi_template(&client.package_template).is_err()
+                        || client.client_architecture != ApplicationArchitecture::X64
+                }) || !matches!(
+                    selected.architecture,
+                    ApplicationArchitecture::X86 | ApplicationArchitecture::X64
+                )
+            } else {
+                self.intel_client.is_some() || selected.architecture != ApplicationArchitecture::X64
+            }
             || selected.size_bytes == 0
             || selected.size_bytes > crate::MAX_INSTALLED_CAPTURE_BYTES
             || selected.sha256.len() != 64
@@ -145,13 +176,22 @@ impl CurrentUserMsiInstalledOperatorObservation {
             || process.image_size_bytes != selected.size_bytes
             || process.image_sha256 != selected.sha256
             || process.administrator_group_present.is_some()
-            || process.wow64_architecture.is_some()
+            || (selected.architecture == ApplicationArchitecture::X64
+                && process.wow64_architecture.is_some())
         {
             return Err(ImportedMsiRequestError::InvalidResult);
         }
         if expected.is_some_and(|contract| {
             contract.source_product_code != discovery.product_code
                 || contract.operator.selected != *selected
+                || contract
+                    .intel_capture
+                    .as_ref()
+                    .map(|intel| &intel.package_template)
+                    != self
+                        .intel_client
+                        .as_ref()
+                        .map(|client| &client.package_template)
         }) {
             return Err(ImportedMsiRequestError::ResultBindingMismatch);
         }

@@ -1589,6 +1589,7 @@ fn read_request_with_exe_reader(
             | aiw_provider_wsb::REVIEWED_MSI_CAPTURE_REQUEST_VERSION
             | aiw_provider_wsb::CURRENT_USER_MSI_CAPTURE_REQUEST_VERSION
             | aiw_provider_wsb::CURRENT_USER_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
+            | aiw_provider_wsb::CURRENT_USER_INTEL_MSI_INSTALLED_OPERATOR_REQUEST_VERSION
             | aiw_provider_wsb::MACHINE_X86_MSI_CAPTURE_REQUEST_VERSION,
         ) => serde_json::from_value(value)
             .map(Box::new)
@@ -2751,6 +2752,7 @@ mod tests {
                 .is_current_user_installed_operator()
         );
         let contract = CurrentUserMsiInstalledOperatorContract {
+            intel_capture: None,
             root_relative_path: "AIW-PerUserMsiCapture".into(),
             source_product_code: "{12345678-1234-1234-1234-123456789ABC}".into(),
             source_project_revision_sha256: "1".repeat(64),

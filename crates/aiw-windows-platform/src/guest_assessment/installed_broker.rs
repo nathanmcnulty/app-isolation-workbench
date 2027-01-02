@@ -127,15 +127,17 @@ impl InstalledBrokerPlan {
             }
         }
     }
-    /// The admitted request, not the caller or PE header, selects stage
-    /// architecture. MSI stays pinned to its established x64 application.
+    /// The validated request, not the caller or PE header, selects stage
+    /// architecture. The fixed System32 MSI client is native x64 regardless
+    /// of the package template or independently measured installed executable.
+    /// Legacy MSI requests validate only x64 selected applications.
     fn stage_architecture(&self, stage: Stage) -> Result<ApplicationArchitecture> {
         match (self, stage) {
             (Self::Exe(request), Stage::Installer) => {
                 Ok(request.capture.installer_execution_architecture())
             }
-            (Self::Exe(_), Stage::Application) => Ok(self.operator()?.1.selected.architecture),
-            (Self::Msi(_), _) => Ok(ApplicationArchitecture::X64),
+            (Self::Msi(_), Stage::Installer) => Ok(ApplicationArchitecture::X64),
+            (_, Stage::Application) => Ok(self.operator()?.1.selected.architecture),
         }
     }
     fn timeout_seconds(&self) -> u64 {
@@ -1078,6 +1080,93 @@ mod tests {
         );
         assert_ne!(Stage::Application.ready(exe), Stage::Application.ready(msi));
     }
+    #[test]
+    fn installed_msi_stage_architecture_tracks_selected_application_not_package() {
+        use ApplicationArchitecture::{X64, X86};
+        use aiw_provider_wsb::{
+            CurrentUserMsiInstalledOperatorContract, InstalledExeCandidate,
+            IntelMsiCaptureContract, compile_current_user_msi_installed_operator,
+        };
+        let task = "Use and close normally";
+        let root = "Vendor";
+        for (package, selected, intel) in [(X64, X64, false), (X86, X86, true), (X86, X64, true)] {
+            let project: aiw_schema::Project = serde_json::from_value(serde_json::json!({
+                "schemaVersion":"aiw.dev/v0alpha2","kind":"AppIsolationProject",
+                "metadata":{"name":"aiw-msi-stage-control","displayName":"MSI stage control","owner":"test"},
+                "application":{"type":"msi","path":"inputs/control.msi","sha256":"a".repeat(64),"silentArguments":[],"entryPoints":[],"architecture":package,"mayReboot":false},
+                "isolationIntent":{"runtimeBoundary":"windowsSandbox","network":"blocked","allowClipboard":false,"allowHostFileAccess":false,"allowHostRegistryAccess":false,"requireDescendantCoverage":false},
+                "candidates":[{"id":"baseline","type":"unpackagedBaseline","config":{"type":"baseline"}}],
+                "scenarios":[{"id":"first-run","description":"Install then use the ordinary application.","required":true,"steps":[{"type":"installMsiForCurrentUser","timeoutSeconds":300},{"type":"operatorCheckpoint","prompt":task}]}],
+                "assertions":{"requireEffectiveBackendMatch":false,"requireTargetTokenEvidence":false,"requireExpectedChildCoverage":false,"requireOfflineCanaryDenied":false,"failOnEvidenceTruncation":false}
+            })).unwrap();
+            let contract = CurrentUserMsiInstalledOperatorContract {
+                root_relative_path: root.into(),
+                source_product_code: "{12345678-1234-1234-1234-123456789ABC}".into(),
+                source_project_revision_sha256: "1".repeat(64),
+                source_installer_sha256: "a".repeat(64),
+                intel_capture: intel.then(|| IntelMsiCaptureContract {
+                    root_relative_path: root.into(),
+                    installer_architecture: X86,
+                    package_template: "Intel;1033".into(),
+                }),
+                operator: InstalledExeOperatorContract {
+                    source_run_id: "prior".into(),
+                    source_receipt_sha256: "2".repeat(64),
+                    source_evidence_root_hash: "3".repeat(64),
+                    source_guest_agent_sha256: "4".repeat(64),
+                    selected: InstalledExeCandidate {
+                        relative_path: "control.exe".into(),
+                        sha256: "5".repeat(64),
+                        size_bytes: 512,
+                        architecture: selected,
+                    },
+                    task: task.into(),
+                    arguments: vec![],
+                    window_wait_seconds: 60,
+                    operator_session_seconds: 120,
+                },
+            };
+            let scenario = compile_current_user_msi_installed_operator(
+                &project,
+                "first-run",
+                "fresh",
+                &contract,
+            )
+            .unwrap();
+            let request = ImportedMsiGuestRequest::new(
+                "fresh",
+                "11111111-1111-1111-1111-111111111111",
+                "b".repeat(64),
+                "c".repeat(64),
+                scenario,
+                "a".repeat(64),
+                1024,
+                "d".repeat(64),
+            )
+            .unwrap();
+            let plan = InstalledBrokerPlan::Msi(Box::new(request));
+            assert!(plan.validate().is_ok());
+            assert_eq!(plan.stage_architecture(Stage::Installer).unwrap(), X64);
+            assert_eq!(
+                plan.stage_architecture(Stage::Application).unwrap(),
+                selected
+            );
+            if !intel {
+                let mut contradictory = contract;
+                contradictory.operator.selected.architecture = X86;
+                assert!(
+                    compile_current_user_msi_installed_operator(
+                        &project,
+                        "first-run",
+                        "fresh",
+                        &contradictory
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+
     #[test]
     fn installed_frames_and_gate_are_stage_and_receipt_bound() {
         let request = "a".repeat(64);

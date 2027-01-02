@@ -1178,7 +1178,9 @@ pub(crate) fn with_bound_msi_report<T>(
             },
             approved_document_transfer: msi.scenario.interactive_document.clone(),
             interactive_session_seconds: msi.scenario.interactive_session_seconds,
-            schema_version: if msi.scenario.is_intel_capture() {
+            schema_version: if msi.scenario.is_current_user_intel_installed_operator() {
+                "aiw.dev/wsb-msi-unsuccessful-report/v0alpha9"
+            } else if msi.scenario.is_intel_capture() {
                 "aiw.dev/wsb-msi-unsuccessful-report/v0alpha8"
             } else if msi.scenario.is_current_user_installed_operator() {
                 "aiw.dev/wsb-msi-unsuccessful-report/v0alpha7"
@@ -1398,7 +1400,9 @@ pub(crate) fn with_bound_msi_report<T>(
             .scenario
             .current_user_installed_operator
             .clone(),
-        schema_version: if msi.scenario.is_intel_capture() {
+        schema_version: if msi.scenario.is_current_user_intel_installed_operator() {
+            "aiw.dev/wsb-msi-assessment-report/v0alpha16"
+        } else if msi.scenario.is_intel_capture() {
             "aiw.dev/wsb-msi-assessment-report/v0alpha15"
         } else if msi.scenario.is_current_user_installed_operator() {
             "aiw.dev/wsb-msi-assessment-report/v0alpha14"

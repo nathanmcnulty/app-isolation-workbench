@@ -1463,16 +1463,20 @@ pub fn execute_current_user_msi_installed_operator(
     use crate::{
         guest_assessment::{self, CaptureInstallerStage, Directories, InstalledBroker},
         guest_installed_operator::{
-            InstalledOperatorContext, execute_installed_operator_in_session,
-            hold_reviewed_installed_entry,
+            InstalledOperatorArchitecturePolicy, InstalledOperatorContext,
+            execute_installed_operator_in_session, hold_reviewed_installed_entry,
+            hold_reviewed_installed_entry_for_architecture,
         },
         guest_msi_capture::{
             InstalledCaptureAnchor, hold_installed_payload_at, measured_candidates,
+            measured_candidates_for_scope,
         },
         guest_standard_user::StandardUserSession,
     };
     use MsiMachineProductState::{Installed, NotRegistered};
-    use aiw_provider_wsb::exe_install_capture::InstalledExeOperatorObservation;
+    use aiw_provider_wsb::exe_install_capture::{
+        ExeInstallCaptureScope, InstalledExeOperatorObservation,
+    };
     use aiw_provider_wsb::{CurrentUserMsiInstalledOperatorObservation, GENERIC_MSI_LOCAL_ROOT};
     use aiw_token::{IntegrityLevel, TokenType};
     use std::path::Path;
@@ -1488,6 +1492,7 @@ pub fn execute_current_user_msi_installed_operator(
             native("reviewed current-user MSI installed operator contract required".into())
         })?;
     let relative = contract.root_relative_path.as_str();
+    let intel_contract = contract.intel_capture.as_ref();
     guest_assessment::guard_no_impersonation().map_err(native)?;
     let agent = aiw_token::collect_current_process_token().map_err(|e| native(e.to_string()))?;
     if !agent.is_elevated
@@ -1515,6 +1520,9 @@ pub fn execute_current_user_msi_installed_operator(
         return Err(native(
             "fresh staged MSI differs from prior verified capture".into(),
         ));
+    }
+    if let Some(intel) = intel_contract {
+        read_reviewed_intel_msi_template(&local, intel)?;
     }
     let stage = Directories::hold(Path::new(GENERIC_MSI_LOCAL_ROOT)).map_err(native)?;
     let capture = ProductCapture::before_install()?;
@@ -1555,7 +1563,7 @@ pub fn execute_current_user_msi_installed_operator(
             stage: &stage,
             relative,
             agent_session_id,
-            intel_contract: None,
+            intel_contract,
         };
         let installed = execute_current_user_msi_install_in_session(
             operation,
@@ -1582,6 +1590,23 @@ pub fn execute_current_user_msi_installed_operator(
         if !installed.job_empty {
             return Err(native("ordinary MSI installer owned job unresolved".into()));
         }
+        let intel_client = if let Some(intel) = intel_contract {
+            let package_template = read_reviewed_intel_msi_template(&local, intel)?;
+            let (pid, measured_birth) = installed
+                .intel_client_lifetime
+                .ok_or_else(|| native("held native Intel MSI client lifetime missing".into()))?;
+            if pid != client.token.process_id || measured_birth.to_string() != birth {
+                return Err(native(
+                    "Intel MSI client lifetime differs from admitted ordinary installer".into(),
+                ));
+            }
+            Some(aiw_provider_wsb::IntelMsiInstalledClientObservation {
+                package_template,
+                client_architecture: aiw_schema::ApplicationArchitecture::X64,
+            })
+        } else {
+            None
+        };
         let discovery = installed.discovery;
         // Recheck the actual registration/policy before the fixed stage2 GO
         // and again after application use, in the same admitted user context.
@@ -1608,11 +1633,35 @@ pub fn execute_current_user_msi_installed_operator(
         anchor_hold.revalidate().map_err(native)?;
         stage.revalidate().map_err(native)?;
         let (held, manifest) = hold_installed_payload_at(anchor, relative)?;
-        let candidates = measured_candidates(&held, &manifest).map_err(native)?;
+        let scope = ExeInstallCaptureScope::CurrentUserLocalAppDataProgramsMixedPe;
+        let candidates = if intel_contract.is_some() {
+            measured_candidates_for_scope(&held, &manifest, scope).map_err(native)?
+        } else {
+            measured_candidates(&held, &manifest).map_err(native)?
+        };
         let root = session.local_app_data().join("Programs").join(relative);
-        let (entry_parent, selected) =
+        let (entry_parent, selected) = if intel_contract.is_some() {
+            hold_reviewed_installed_entry_for_architecture(
+                &held,
+                &candidates,
+                &root,
+                &contract.operator.selected,
+                contract.operator.selected.architecture,
+            )
+            .map_err(native)?
+        } else {
             hold_reviewed_installed_entry(&held, &candidates, &root, &contract.operator.selected)
-                .map_err(native)?;
+                .map_err(native)?
+        };
+        let architecture_policy = if intel_contract.is_some() {
+            InstalledOperatorArchitecturePolicy::for_exe_scope(
+                scope,
+                contract.operator.selected.architecture,
+            )
+            .map_err(native)?
+        } else {
+            InstalledOperatorArchitecturePolicy::LegacyX64
+        };
         drop(held);
         let broker = broker
             .as_mut()
@@ -1630,8 +1679,7 @@ pub fn execute_current_user_msi_installed_operator(
                 user: &session,
                 broker: Some((broker, &installer)),
                 installer_authentication_id: Some(&authentication_id),
-                architecture_policy:
-                    crate::guest_installed_operator::InstalledOperatorArchitecturePolicy::LegacyX64,
+                architecture_policy,
                 agent_session_id,
                 agent_user_sid: &agent.user_sid,
             },
@@ -1643,12 +1691,16 @@ pub fn execute_current_user_msi_installed_operator(
         selected.revalidate().map_err(|e| native(e.to_string()))?;
         entry_parent.revalidate().map_err(native)?;
         local.revalidate().map_err(|e| native(e.to_string()))?;
+        if let Some(intel) = intel_contract {
+            read_reviewed_intel_msi_template(&local, intel)?;
+        }
         anchor_hold.revalidate().map_err(native)?;
         stage.revalidate().map_err(native)?;
         agent_hold.revalidate().map_err(native)?;
         Ok((
             discovery,
             CurrentUserMsiInstalledOperatorObservation {
+                intel_client,
                 installer_creation_time_100ns: birth,
                 installer_authentication_id: authentication_id,
                 installer_image_path: client.image_path,
