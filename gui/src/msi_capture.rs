@@ -720,8 +720,12 @@ fn installed_operator_summary(report: &aiw_runner::WsbMsiAssessmentReport) -> St
             "unverified or not observed"
         }
     };
+    let intel = observation
+        .and_then(|o| o.intel_client.as_ref())
+        .zip(contract.and_then(|c| c.intel_capture.as_ref().map(|_| &c.operator.selected)));
+    let architecture_facts = intel.map(|(client, selected)| format!(" Intel MSI package template {}; measured native {:?} MSI client; measured selected {:?} executable.", client.package_template, client.client_architecture, selected.architecture)).unwrap_or_default();
     format!(
-        "Requested executable: {}. Requested task (not independently measured): {}. MSI client exit: {}. Ordinary same-account, session and logon: {}. Installer job empty: {}. Application window: {}. Natural application exit: {}. Application job empty: {}. Temporary ordinary account cleanup: {}. Historical Sandbox cleanup: {}.",
+        "Requested executable: {}. Requested task (not independently measured): {}. MSI client exit: {}. Ordinary same-account, session and logon: {}. Installer job empty: {}. Application window: {}. Natural application exit: {}. Application job empty: {}. Temporary ordinary account cleanup: {}. Historical Sandbox cleanup: {}.{}",
         contract
             .map(|c| c.operator.selected.relative_path.as_str())
             .unwrap_or("not recorded"),
@@ -742,6 +746,7 @@ fn installed_operator_summary(report: &aiw_runner::WsbMsiAssessmentReport) -> St
                 && o.account_cleanup.account_deleted == Some(true)
                 && o.account_cleanup.errors.is_empty())
         ),
-        fact(report.recorded_cleanup_verified)
+        fact(report.recorded_cleanup_verified),
+        architecture_facts
     )
 }

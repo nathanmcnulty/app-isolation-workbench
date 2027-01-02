@@ -2610,7 +2610,7 @@ fn build_execution_context(
         ))
     } else if let Some(msi) = &request.msi {
         revalidate_identity(&msi.staged_payload)?;
-        if msi.scenario.is_intel_capture() {
+        if msi.scenario.intel_package_contract().is_some() {
             #[cfg(windows)]
             {
                 let staged = aiw_windows_platform::HeldApplicationFile::open(Path::new(
