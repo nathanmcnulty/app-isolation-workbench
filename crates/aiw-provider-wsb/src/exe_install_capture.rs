@@ -1502,20 +1502,18 @@ pub(crate) mod tests {
         mislabeled_user_mixed.semantic_sha256 =
             canonical_hash(&mislabeled_user_mixed, "semanticSha256").unwrap();
         assert!(mislabeled_user_mixed.validate().is_err());
-        for scope in [ExeInstallCaptureScope::MachineProgramFilesDiscovery] {
-            assert!(
-                compile_exe_install_capture_operation(
-                    &project,
-                    "capture",
-                    1024,
-                    r"Vendor\Product",
-                    300,
-                    scope,
-                    Some(contract.clone())
-                )
-                .is_err()
-            );
-        }
+        assert!(
+            compile_exe_install_capture_operation(
+                &project,
+                "capture",
+                1024,
+                r"Vendor\Product",
+                300,
+                ExeInstallCaptureScope::MachineProgramFilesDiscovery,
+                Some(contract.clone())
+            )
+            .is_err()
+        );
         assert_ne!(current_user.semantic_sha256, capture.semantic_sha256);
         let mut wrong = current_user.clone();
         wrong.schema_version = COMPILED_INSTALLED_EXE_OPERATOR_SCHEMA.into();

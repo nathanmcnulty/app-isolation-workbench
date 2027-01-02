@@ -556,6 +556,7 @@ pub fn execute_exe_install_capture(
 mod tests {
     use super::*;
     use crate::HeldPortableDirectory;
+    use crate::guest_installed_operator::hold_reviewed_installed_entry;
     use aiw_provider_wsb::exe_install_capture::ExeInstallCaptureScope;
     use aiw_schema::ApplicationArchitecture;
     use std::fs::OpenOptions;
