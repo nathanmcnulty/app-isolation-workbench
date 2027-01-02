@@ -2585,9 +2585,9 @@ mod tests {
         #[serde(default)]
         installation_state_scope: Option<aiw_admin_workflow::guided_assessment::OperatorStateScope>,
         #[serde(default)]
-        expected_installation_file_sha256: Option<String>,
+        expected_installation_file: Option<Value>,
         #[serde(default)]
-        expected_installation_registry_sha256: Option<String>,
+        expected_installation_registry: Option<Value>,
         #[serde(default)]
         retained_capture: Option<NativeRetainedExeCapture>,
         #[serde(default)]
@@ -2875,23 +2875,54 @@ mod tests {
             let state = &observed["installationState"];
             assert_eq!(state["scope"], json!(scope));
             let changes = &report["installationStateChanges"];
-            if let Some(expected) = &fixture.expected_installation_file_sha256 {
+            if let Some(expected) = &fixture.expected_installation_file {
                 assert_eq!(state["before"]["filesystem"]["rootPresent"], false);
                 assert_eq!(state["after"]["filesystem"]["rootPresent"], true);
                 let diff = changes["filesystem"]["diffs"].as_array().unwrap();
                 assert_eq!(diff.len(), 1);
                 assert_eq!(diff[0]["kind"], "added");
-                assert_eq!(diff[0]["after"]["sha256"], *expected);
+                assert_eq!(diff[0]["after"], *expected);
                 assert_eq!(changes["filesystem"]["incompleteRoots"], json!([]));
             }
-            if let Some(expected) = &fixture.expected_installation_registry_sha256 {
+            if let Some(expected) = &fixture.expected_installation_registry {
                 let registry = &changes["registry"];
                 assert_eq!(registry["incompleteScopes"], json!([]));
+                let before = &state["before"]["registry"];
+                let after = &state["after"]["registry"];
+                assert_eq!(before["keys"], json!([]));
+                assert_eq!(before["values"], json!([]));
+                let keys = registry["keyChanges"].as_array().unwrap();
                 let values = registry["valueChanges"].as_array().unwrap();
                 assert!(!values.is_empty());
-                for value in values {
-                    assert_eq!(value["kind"], "added");
-                    assert_eq!(value["after"]["sha256"], *expected);
+                assert_eq!(keys.len(), values.len());
+                for view in ["registry64", "registry32"] {
+                    let root = json!({"root":"userApplication", "view":view});
+                    assert!(before["absentRoots"].as_array().unwrap().contains(&root));
+                    let view_values: Vec<_> = values
+                        .iter()
+                        .filter(|value| value["after"]["view"] == view)
+                        .collect();
+                    let view_keys: Vec<_> = keys
+                        .iter()
+                        .filter(|key| key["entry"]["view"] == view)
+                        .collect();
+                    if after["absentRoots"].as_array().unwrap().contains(&root) {
+                        assert!(view_values.is_empty() && view_keys.is_empty());
+                    } else {
+                        assert_eq!(view_values.len(), 1);
+                        assert_eq!(view_keys.len(), 1);
+                        assert_eq!(view_keys[0]["kind"], "added");
+                        assert_eq!(
+                            view_keys[0]["entry"],
+                            json!({"root":"userApplication", "view":view, "path":""})
+                        );
+                        assert_eq!(view_values[0]["kind"], "added");
+                        let mut measured = view_values[0]["after"].clone();
+                        assert_eq!(measured["root"], "userApplication");
+                        measured.as_object_mut().unwrap().remove("root");
+                        measured.as_object_mut().unwrap().remove("view");
+                        assert_eq!(measured, *expected);
+                    }
                 }
             }
         } else {
@@ -2960,6 +2991,17 @@ mod tests {
         let archive_manifest = &observed["capturedPayload"]["manifest"];
         let pin = archive_manifest["manifestSha256"].as_str().unwrap();
         let entries = archive_manifest["entries"].as_array().unwrap();
+        if fixture.installation_state_scope.is_some() {
+            // Qualification control has an exact known app payload; outside
+            // diagnostic files must not enter its separately captured archive.
+            assert_eq!(entries.len(), fixture.expected_companions.len() + 1);
+            assert!(entries.iter().all(|entry| {
+                entry["relativePath"] == fixture.entry_point
+                    || fixture
+                        .expected_companions
+                        .contains_key(entry["relativePath"].as_str().unwrap())
+            }));
+        }
         for (relative_path, sha256) in &fixture.expected_companions {
             assert_ne!(relative_path, &fixture.entry_point);
             assert!(
@@ -2969,6 +3011,22 @@ mod tests {
                         && item["kind"] == "file"
                         && item["sha256"] == *sha256)
             );
+        }
+        if fixture.installation_state_scope.is_some() {
+            assert!(fixture.installed_operator.is_none() && !fixture.build_msix);
+            let reopened = crate::exe_install_capture::load(
+                &capture_workspace,
+                &capture_run,
+                &locator.project,
+                &locator.guest_agent_sha256,
+            )
+            .unwrap();
+            assert_eq!(reopened, report);
+            println!(
+                "EXE installation effects capture result: {}",
+                serde_json::to_string_pretty(&report).unwrap()
+            );
+            return;
         }
         if let Some(check) = &fixture.installed_operator {
             let mut raw = json!({

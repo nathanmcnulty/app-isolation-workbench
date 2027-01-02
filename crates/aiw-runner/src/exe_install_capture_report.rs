@@ -285,7 +285,7 @@ fn with_bound_report<T>(
         ],
     };
     if report.requested_installation_state_scope.is_some() {
-        report.limitations.push("Optional metadata outside the captured app subtree: only the explicitly reviewed ordinary-user roots are observed before installation and after the held installer naturally exits successfully with a settled owned job. Files and registry values are not copied. Partial phases remain incomplete; no write attribution, dependency inventory or compatibility claim.".into());
+        report.limitations.push("Optional metadata outside the captured app subtree: only the explicitly reviewed ordinary-user roots are observed before installation and after the held installer naturally exits successfully with a settled owned job. No file contents or raw registry values are retained. Partial phases remain incomplete; no write attribution, dependency inventory or compatibility claim.".into());
     }
     let mut custody = Vec::new();
     if let Some(result) = terminal.filter(|r| r.cleanup_complete && r.evidence_root.is_some()) {
